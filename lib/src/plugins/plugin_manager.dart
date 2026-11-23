@@ -1716,6 +1716,7 @@ class PluginManager {
               url: String(input),
               method: init.method || "GET",
               headers: init.headers || {},
+              redirect: init.redirect ?? "follow",
               body: init.body ?? null
             }));
           });
@@ -5202,6 +5203,12 @@ class PluginManager {
         key.toString(): value.toString(),
     };
     Object? body = msg['body'];
+    final redirect = msg['redirect'] ?? 'follow';
+    if (redirect != 'follow' && redirect != 'error') {
+      throw ArgumentError(
+        'Unsupported fetch redirect mode: only "follow" and "error" are supported',
+      );
+    }
 
     // Redirects are followed here rather than by HttpClient, so every hop
     // passes the same check, with HttpClient's rules: GET and HEAD follow
@@ -5240,6 +5247,12 @@ class PluginManager {
       response = await request.close();
       final location = response.headers.value(HttpHeaders.locationHeader);
       if (location == null || !response.isRedirect) break;
+      if (redirect == 'error') {
+        request.abort();
+        throw StateError(
+          'fetch redirect rejected; configure the final server URL',
+        );
+      }
       await response.drain<void>();
       if (redirects == 5) {
         throw const RedirectException('Redirect limit exceeded', []);
