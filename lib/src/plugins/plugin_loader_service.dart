@@ -152,13 +152,11 @@ class PluginLoaderService {
     DecentProxyService? decentProxyService,
     this._credentialStore,
     this._accountConsentStore,
-    Future<bool> Function(String pluginId, String? scope)?
-    credentialScopeWriter,
+    this._credentialScopeWriter,
     PluginDeviceService? deviceService,
     Stream<void>? decentAccountChanges,
     DeviceOperationAdmission? admission,
-  }) : _credentialScopeWriter = credentialScopeWriter,
-       pluginManager = PluginManager(
+  }) : pluginManager = PluginManager(
          kvStore: kvStore,
          notifications: notifications,
          decentProxyService: decentProxyService,
