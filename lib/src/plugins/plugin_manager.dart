@@ -39,6 +39,12 @@ const _c11FaultCallerSettlesBackend = bool.fromEnvironment(
 
 enum _PendingOpKind { fetch, pluginHttp, decentProxy, localApi }
 
+/// Notice id the host uses to ask the user for a plugin's machine-control
+/// grant.
+const machineControlNoticeId = 'host.machine-control';
+
+bool _noMachineControl(String _) => false;
+
 enum PluginManagerLifecycle { active, disposing, disposed }
 
 class _PendingOp {
@@ -204,6 +210,10 @@ class PluginManager {
   /// loader wires it to its storage ownership registry.
   bool Function(String namespace, String pluginId) isForeignPluginStorage =
       _noForeignPluginStorage;
+
+  /// Whether the user allowed [pluginId] to write machine routes through
+  /// `fetch`. Asked with the id of the realm the request came from.
+  bool Function(String pluginId) machineControlGranted = _noMachineControl;
   final Duration decentProxyTimeout;
   final Duration localApiTimeout;
   final Duration transportCloseTimeout;
@@ -2723,6 +2733,17 @@ class PluginManager {
             );
             return;
           }
+          if (kind == 'websocket' &&
+              await _isRawMachineSocketUrl(payload['url'])) {
+            _replyTransport(
+              pluginId,
+              requestId,
+              bridgeToken,
+              error: 'Plugins cannot open the raw machine socket on the host',
+              code: 'machine_control_forbidden',
+            );
+            return;
+          }
           if (restricted && !ownsDeviceConnect && !cleanupTransportClose) {
             throw const PluginTransportException(
               'Restore-triggered action is restricted',
@@ -4621,6 +4642,10 @@ class PluginManager {
     ],
   );
 
+  static final _machineControlGrantPath = RegExp(
+    r'^/api/v1/plugins/[^/]+/machine-control/?$',
+  );
+
   /// The error a plugin `fetch` gets instead of reaching the host API, or
   /// null when the request may go out.
   Future<Map<String, String>?> _hostApiFetchRefusal(
@@ -4631,13 +4656,32 @@ class PluginManager {
     HttpConnectionInfo? peer,
   ) async {
     final path = _routePath(uri);
+    final route = path.toLowerCase();
+    final write = method != 'GET' && method != 'HEAD';
     final dataRoute = _isDataRoute(pluginId, path);
-    if (!dataRoute && !await _managesExtensions(pluginId, method, path, body)) {
+    final managesExtensions =
+        !dataRoute && await _managesExtensions(pluginId, method, path, body);
+    final rawSocket = route.startsWith('/ws/v1/machine/raw');
+    final grantRoute = write && _machineControlGrantPath.hasMatch(route);
+    final machineWrite =
+        write &&
+        (route == '/api/v1/machine' || route.startsWith('/api/v1/machine/'));
+    if (!dataRoute &&
+        !managesExtensions &&
+        !rawSocket &&
+        !grantRoute &&
+        !machineWrite) {
       return null;
     }
     if (peer != null &&
         !await _isHostApiPeer(peer.remoteAddress, peer.remotePort)) {
       return null;
+    }
+    if (grantRoute) {
+      return {
+        'error': 'Plugins cannot change machine-control grants',
+        'code': 'machine_control_forbidden',
+      };
     }
     if (dataRoute) {
       return {
@@ -4648,13 +4692,35 @@ class PluginManager {
         'code': 'plugin_data_forbidden',
       };
     }
+    if (managesExtensions) {
+      return {
+        'error':
+            'Plugin $pluginId cannot manage plugins or skins through fetch. '
+            'Use host.localApi instead (requires the manage.extensions '
+            'permission): it reaches the plugin and skin management routes '
+            'and the defaultSkinId and automaticUpdateCheck settings.',
+        'code': 'plugin_management_forbidden',
+      };
+    }
+    if (rawSocket) {
+      return {
+        'error': 'Plugins cannot open the raw machine socket on the host',
+        'code': 'machine_control_forbidden',
+      };
+    }
+    if (route.startsWith('/api/v1/machine/firmware')) {
+      return {
+        'error': 'Plugins cannot update machine firmware',
+        'code': 'machine_control_forbidden',
+      };
+    }
+    if (machineControlGranted(pluginId)) return null;
+    _askForMachineControl(pluginId);
     return {
       'error':
-          'Plugin $pluginId cannot manage plugins or skins through fetch. '
-          'Use host.localApi instead (requires the manage.extensions '
-          'permission): it reaches the plugin and skin management routes '
-          'and the defaultSkinId and automaticUpdateCheck settings.',
-      'code': 'plugin_management_forbidden',
+          'Plugin $pluginId is not allowed to control the machine; the user '
+          'can allow it in Settings > Plugins',
+      'code': 'machine_control_not_granted',
     };
   }
 
@@ -4709,6 +4775,43 @@ class PluginManager {
     }
     return settings is Map &&
         settings.keys.any(_extensionSettingsKeys.contains);
+  }
+
+  void _askForMachineControl(String pluginId) {
+    final name = _plugins[pluginId]?.manifest.name ?? pluginId;
+    unawaited(
+      notifications
+          .publish(
+            NativeNotification(
+              namespace: NotificationNamespace.plugin,
+              sourceId: pluginId,
+              sourceName: name,
+              id: machineControlNoticeId,
+              message:
+                  'Allow $name to control the machine? It tried to change the '
+                  'machine state. Allow it in Settings > Plugins > $name.',
+            ),
+          )
+          .catchError(
+            (Object error) =>
+                _log.fine('Could not ask for machine control: $error'),
+          ),
+    );
+  }
+
+  Future<bool> _isRawMachineSocketUrl(Object? url) async {
+    final uri = url is String ? Uri.tryParse(url) : null;
+    if (uri == null ||
+        uri.scheme.toLowerCase() != 'ws' ||
+        uri.port != hostApiPort() ||
+        !_routePath(uri).toLowerCase().startsWith('/ws/v1/machine/raw')) {
+      return false;
+    }
+    // A WebSocket gives no peer to check before its upgrade is sent, and a
+    // host name may resolve elsewhere when checked than when connecting, so
+    // only another device's numeric address is let through.
+    final literal = InternetAddress.tryParse(uri.host);
+    return literal == null || await _isHostApiPeer(literal, uri.port);
   }
 
   Future<T> _refuseHostApiSocket<T extends Socket>(T socket) async {

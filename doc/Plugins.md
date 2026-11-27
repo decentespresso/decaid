@@ -542,7 +542,7 @@ origin check and are judged by the credential policy instead.
 
 | Routes | What they are |
 |--------|---------------|
-| The 18 plugin and skin routes decaid#1031 put behind `extensions:manage` (and that need a token only while extension management protection is ON): those marked **yes** in [Plugin Lifecycle Management](#plugin-lifecycle-management-rest-api) and the skin routes in `doc/Skins.md` (`doc/Api.md` lists them all) | The plugin and skin management operations |
+| The 18 plugin and skin routes decaid#1031 put behind `extensions:manage` (and that need a token only while extension management protection is ON): those marked **yes** in [Plugin Lifecycle Management](#plugin-lifecycle-management-rest-api) and the skin routes in `doc/Skins.md` (`doc/Api.md` lists them all), except `PUT /api/v1/plugins/:id/machine-control`, which only the user changes | The plugin and skin management operations |
 | `GET /api/v1/plugins`, `GET /api/v1/plugins/{id}/settings` | Reading plugins and their settings |
 | `GET /api/v1/webui/skins`, `GET /api/v1/webui/skins/default`, `GET /api/v1/webui/skins/{id}`, `GET /api/v1/webui/server/status` | Reading skins and the skin server |
 | `POST /api/v1/settings` with a JSON object holding only `defaultSkinId` or `automaticUpdateCheck` | The settings that choose the default skin and turn automatic update checks on or off (plugin and skin updates are installed; app updates are only offered) |
@@ -887,10 +887,57 @@ everything this refusal covers except `webUiPath`, a setting no plugin changes.
   plugin's own namespace and namespaces no plugin owns, such as a skin's
   settings, stay open.
 
-The rest of the API stays open to `fetch`, as it is to any client on the
-network. These rules apply to the plugin's JavaScript runtime. A page the
-plugin serves runs in a browser and is an ordinary browser request, not a
-plugin request.
+Writes to the host's own `/api/v1/machine/*` routes need the user's
+[machine control grant](#machine-control-grant); machine reads and the rest of
+the API stay open to `fetch`, as they are to any client on the network. These
+rules apply to the plugin's JavaScript runtime. A page the plugin serves runs in
+a browser and is an ordinary browser request, not a plugin request.
+
+### Machine control grant
+
+A plugin `fetch` that writes (any method but `GET`/`HEAD`) to the host's own
+`/api/v1/machine/*` routes, for example `PUT /api/v1/machine/state/espresso`,
+reaches the API only after the user has allowed that plugin to control the
+machine. There is no manifest permission for it: a stock Decaid rejects unknown
+permission names, so the grant is a host-side, per-plugin setting the user turns
+on.
+
+- Without the grant the call does not reach the API. `fetch` resolves (it does
+  not reject) with `status` 403 and a JSON body
+  `{"error": "Plugin <id> is not allowed to control the machine; ...",
+  "code": "machine_control_not_granted"}`, and Decaid shows a notice
+  "Allow <plugin name> to control the machine?" under the plugin's name. Handle
+  the 403 by telling the user to allow it; retrying does not help.
+- The user allows or forbids it with the "Allow machine control" switch on the
+  plugin's card in Settings > Plugins (shown for plugins holding `api`), or a
+  client calls `PUT /api/v1/plugins/<id>/machine-control` with
+  `{"granted": true}` or `{"granted": false}` (an extension-management route:
+  `extensions:manage` token while protection is ON). `GET /api/v1/plugins`
+  reports it as `machineControl`.
+- No plugin can change a grant: `host.localApi` refuses the route, and a plugin
+  `fetch` to it on the host answers 403 `machine_control_forbidden`, whatever
+  the protection mode.
+- The host checks the grant of the plugin whose realm sent the request (see
+  [Plugin isolation](#plugin-isolation)); nothing in the request names the
+  plugin, so one plugin cannot use another plugin's grant.
+- The grant is stored per plugin id and survives restarts. It is cleared when
+  the plugin is removed, and whenever its `plugin.js` changes, by a source write
+  or a package install or update; an update that keeps the same `plugin.js`
+  keeps the grant. New code asks again.
+- Firmware (`/api/v1/machine/firmware`, `/api/v1/machine/firmware/apply`) is
+  refused for every plugin, with or without the grant, as 403
+  `{"code": "machine_control_forbidden"}`. So is a `fetch` to the raw machine
+  socket `/ws/v1/machine/raw`. `host.transport` refuses a WebSocket to
+  `/ws/v1/machine/raw` on the API port when the host is this device or a host
+  name, for every plugin (`machine_control_forbidden`); raw `tcp`/`tls` to the
+  API port is refused for every plugin anyway (see [HTTP Requests](#http-requests)).
+- The target counts as the host when the connection it opened goes to loopback,
+  `0.0.0.0` or an address of this device, on the API port. The check uses the
+  peer address of the open connection, before the request is sent, so a host
+  name that resolves differently on a second lookup cannot slip past it.
+- Other routes that act on the machine indirectly, such as `PUT /api/v1/workflow`
+  (which uploads the workflow's profile) or the scale and grinder routes, are
+  not machine routes and need no grant.
 
 ```javascript
 // Basic GET request
@@ -1961,6 +2008,9 @@ it in Decaid UI.
   routes answer 401 while protection is ON. Only `host.localApi`, with the
   `manage.extensions` permission, carries management authority, and only for
   the plugin's current loaded generation
+- Writes to the host's own `/api/v1/machine/*` routes are refused unless the
+  user granted the plugin [machine control](#machine-control-grant), and
+  firmware and the raw machine socket are refused for every plugin
 - Each loaded plugin runs in its own JavaScript realm: a separate engine
   instance with its own global object, built-ins, host bridge, timers and
   pending requests (see [Plugin isolation](#plugin-isolation)). A plugin cannot
@@ -2309,6 +2359,7 @@ OFF):
 | POST | `/api/v1/plugins/:id/enable` | yes | Load plugin + enable auto-load on startup |
 | POST | `/api/v1/plugins/:id/disable` | yes | Unload plugin + disable auto-load |
 | PUT | `/api/v1/plugins/:id/source` | yes | Create or overwrite `manifest.json` + `plugin.js` |
+| PUT | `/api/v1/plugins/:id/machine-control` | yes | Allow (`{"granted": true}`) or forbid machine control for the plugin ([details](#machine-control-grant)) |
 | DELETE | `/api/v1/plugins/:id` | yes | Remove plugin (unload + delete files) |
 | POST | `/api/v1/plugins/install` | yes | Not supported (501); use the GitHub endpoints below |
 | POST | `/api/v1/plugins/install/github-release` | yes | Install from a GitHub release asset |
