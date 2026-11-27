@@ -173,6 +173,7 @@ class PluginLoaderService {
       );
       return owner != null && owner != pluginId;
     };
+    pluginManager.machineControlGranted = machineControlGranted;
     _accountSubscription = decentAccountChanges?.listen((_) {
       if (_lifecycle == PluginLoaderLifecycle.active) {
         pluginManager.broadcastEvent('decentAccountChanged', const {});
@@ -387,6 +388,13 @@ class PluginLoaderService {
         approve: approveReplacement,
       );
       final wasLoaded = isPluginLoaded(pluginId);
+      final installedSource = File('${pluginDir.path}/plugin.js');
+      if (!installedSource.existsSync() ||
+          installedSource.readAsStringSync() !=
+              File('${package.root.path}/plugin.js').readAsStringSync()) {
+        // New code never inherits the grant the user gave the old code.
+        await _prefs.remove(_machineControlKey(pluginId));
+      }
 
       if (wasLoaded) {
         await _unloadPlugin(pluginId, preserveNotifications: true);
@@ -541,6 +549,10 @@ class PluginLoaderService {
 
       _PersistedSettings? settingsSnapshot;
       try {
+        // New code never inherits the grant the user gave the old code.
+        if (previousSource != pluginJs) {
+          await _prefs.remove(_machineControlKey(pluginId));
+        }
         settingsSnapshot = await _cutOver(
           manifest,
           secureSettings: secureSettings,
@@ -1020,6 +1032,7 @@ class PluginLoaderService {
       await _deleteSecureSettings(pluginId);
       await _prefs.remove('plugin.settings.$pluginId');
       await _prefs.remove('plugin.autoload.$pluginId');
+      await _prefs.remove(_machineControlKey(pluginId));
       await _prefs.remove(_loadFailureKey(pluginId));
       if (_prefs.getString(_loadingPluginKey) == pluginId) {
         await _prefs.remove(_loadingPluginKey);
@@ -1474,6 +1487,36 @@ class PluginLoaderService {
 
   List<PluginRuntime> get loadedPlugins {
     return pluginManager.loadedPlugins;
+  }
+
+  String _machineControlKey(String pluginId) =>
+      'plugin.machineControl.$pluginId';
+
+  /// Whether the user allowed [pluginId] to write the host's machine routes
+  /// through `fetch`.
+  bool machineControlGranted(String pluginId) =>
+      _initialized && (_prefs.getBool(_machineControlKey(pluginId)) ?? false);
+
+  /// Records the user's machine-control decision for [pluginId]. Only the
+  /// native Plugins screen and the REST route call this; plugins cannot.
+  Future<void> setMachineControlGrant(String pluginId, bool granted) async {
+    _ensureActive();
+    if (!_availablePluginsCache.containsKey(pluginId)) {
+      throw Exception('Plugin not found: $pluginId');
+    }
+    if (granted) {
+      await _prefs.setBool(_machineControlKey(pluginId), true);
+      await pluginManager.notifications.removeSource(
+        NotificationNamespace.plugin,
+        pluginId,
+        machineControlNoticeId,
+      );
+    } else {
+      await _prefs.remove(_machineControlKey(pluginId));
+    }
+    _log.info(
+      'Machine control ${granted ? 'granted to' : 'revoked from'} $pluginId',
+    );
   }
 
   String _loadFailureKey(String pluginId) =>

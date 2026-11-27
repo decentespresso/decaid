@@ -332,6 +332,7 @@ void main() {
         'and off localApi', () async {
       final actor = uniqueId('actor');
       await harness.install(actor, permissions: privilegedPermissions);
+      await harness.loader.setMachineControlGrant(actor, true);
 
       final bridged = await harness.localApi(
         actor,

@@ -138,10 +138,13 @@ void main() {
           },
           body: request.body == null ? null : jsonEncode(request.body),
         );
-        expectPluginManagementRefused(
-          outcome,
-          reason: '${request.method} ${request.path} via $host: $outcome',
-        );
+        final reason = '${request.method} ${request.path} via $host: $outcome';
+        if (request.path.endsWith('/machine-control')) {
+          expect(outcome.status, 403, reason: reason);
+          expect(outcome.jsonBody['code'], 'machine_control_forbidden');
+        } else {
+          expectPluginManagementRefused(outcome, reason: reason);
+        }
       }
     }
 
