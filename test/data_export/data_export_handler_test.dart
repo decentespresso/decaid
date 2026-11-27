@@ -20,6 +20,7 @@ import 'package:reaprime/src/services/webserver/data_export/data_transfer_result
 import 'package:reaprime/src/services/webserver/data_export/kv_store_export_section.dart';
 import 'package:reaprime/src/services/webserver/data_export_handler.dart';
 import 'package:reaprime/src/services/webserver/extension_management_auth.dart';
+import 'package:reaprime/src/services/webserver_service.dart';
 import 'package:shelf_plus/shelf_plus.dart';
 
 import 'streaming_test_helpers.dart';
@@ -648,7 +649,7 @@ void main() {
       });
 
       test(
-        'a foreign origin gets ordinary export data without plugin identifiers',
+        'a foreign origin is refused before any export data is built',
         () async {
           SharedPreferences.setMockInitialValues({});
           final store = FakeKeyValueStoreService();
@@ -689,7 +690,7 @@ void main() {
             );
           final guarded = const Pipeline()
               .addMiddleware(
-                extensionManagementBrowserOriginMiddleware(
+                browserAdmissionMiddleware(
                   ExtensionManagementBrowserOrigins(
                     apiListenerPort: () => 8080,
                     pagePorts: () => const {25707},
@@ -715,20 +716,12 @@ void main() {
               },
             ),
           );
-          expect(response.statusCode, 200);
-          final archive = ZipDecoder().decodeBytes(
-            await responseBytes(response),
-          );
-          final exported = jsonDecode(
-            utf8.decode(archive.findFile('store.json')!.content),
-          ) as Map<String, dynamic>;
+          expect(response.statusCode, 403);
+          expect(response.headers['access-control-allow-origin'], isNull);
           expect(
-            exported['namespaces'],
-            containsPair('ordinary', {'visible': true}),
+            utf8.decode(await responseBytes(response)),
+            isNot(contains('visible')),
           );
-          expect(exported['namespaces'], isNot(contains('foreign.plugin')));
-          expect(exported['ownership'], isNull);
-          expect(exported['omissions'], ['protected_plugin_storage']);
         },
       );
 

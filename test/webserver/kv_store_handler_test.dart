@@ -106,7 +106,7 @@ void main() {
       deviceAddresses: () async => const {'192.168.12.64'},
     );
     final guarded = const Pipeline()
-        .addMiddleware(extensionManagementBrowserOriginMiddleware(origins))
+        .addMiddleware(browserAdmissionMiddleware(origins))
         .addMiddleware(
           extensionManagementAuthMiddleware(
             tokens,
@@ -180,7 +180,7 @@ void main() {
       ).addRoutes(guardedApp);
       final guarded = const Pipeline()
           .addMiddleware(
-            extensionManagementBrowserOriginMiddleware(
+            browserAdmissionMiddleware(
               ExtensionManagementBrowserOrigins(
                 apiListenerPort: () => 8080,
                 pagePorts: () => const {25707},
@@ -255,7 +255,7 @@ void main() {
       ).addRoutes(guardedApp);
       final guarded = const Pipeline()
           .addMiddleware(
-            extensionManagementBrowserOriginMiddleware(
+            browserAdmissionMiddleware(
               ExtensionManagementBrowserOrigins(
                 apiListenerPort: () => 8080,
                 pagePorts: () => const {25707},
@@ -307,71 +307,75 @@ void main() {
     },
   );
 
-  test('a foreign browser origin cannot use protected storage in compatibility mode', () async {
-    SharedPreferences.setMockInitialValues({});
-    final ownership = PluginStorageOwnershipRegistry(
-      namespaceIdentity: (namespace) => namespace.toLowerCase(),
-      preferencesKey: 'kv.auth.origin.ownership',
-    );
-    await ownership.initialize();
-    await ownership.registerExplicit(pluginId: 'skale', namespace: 'skale');
-    final tokens = ProxyTokenService()
-      ..registerToken(
-        'manager-origin',
-        const ProxyCaller(
-          id: 'manager-origin',
-          scopes: {ProxyTokenService.scopeExtensionsManage},
+  test(
+    'a foreign browser origin cannot use storage in compatibility mode',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final ownership = PluginStorageOwnershipRegistry(
+        namespaceIdentity: (namespace) => namespace.toLowerCase(),
+        preferencesKey: 'kv.auth.origin.ownership',
+      );
+      await ownership.initialize();
+      await ownership.registerExplicit(pluginId: 'skale', namespace: 'skale');
+      final tokens = ProxyTokenService()
+        ..registerToken(
+          'manager-origin',
+          const ProxyCaller(
+            id: 'manager-origin',
+            scopes: {ProxyTokenService.scopeExtensionsManage},
+          ),
+        );
+      final guardedApp = Router().plus;
+      KvStoreHandler(
+        coordinator: coordinator,
+        store: store,
+        ownership: ownership,
+      ).addRoutes(guardedApp);
+      final guarded = const Pipeline()
+          .addMiddleware(
+            browserAdmissionMiddleware(
+              ExtensionManagementBrowserOrigins(
+                apiListenerPort: () => 8080,
+                pagePorts: () => const {25707},
+                deviceAddresses: () async => const {'192.168.12.64'},
+              ),
+            ),
+          )
+          .addMiddleware(
+            extensionManagementAuthMiddleware(
+              tokens,
+              requireExtensionManagementAuthorization: () async => false,
+            ),
+          )
+          .addHandler(guardedApp.call);
+
+      final foreign = await guarded(
+        Request(
+          'POST',
+          Uri.parse('http://localhost/api/v1/store/skale/key'),
+          body: 'true',
+          headers: const {
+            'origin': 'https://evil.example',
+            'authorization': 'Bearer manager-origin',
+          },
         ),
       );
-    final guardedApp = Router().plus;
-    KvStoreHandler(
-      coordinator: coordinator,
-      store: store,
-      ownership: ownership,
-    ).addRoutes(guardedApp);
-    final guarded = const Pipeline()
-        .addMiddleware(
-          extensionManagementBrowserOriginMiddleware(
-            ExtensionManagementBrowserOrigins(
-              apiListenerPort: () => 8080,
-              pagePorts: () => const {25707},
-              deviceAddresses: () async => const {'192.168.12.64'},
-            ),
-          ),
-        )
-        .addMiddleware(
-          extensionManagementAuthMiddleware(
-            tokens,
-            requireExtensionManagementAuthorization: () async => false,
-          ),
-        )
-        .addHandler(guardedApp.call);
+      expect(foreign.statusCode, 403);
+      expect(await store.get(namespace: 'skale', key: 'key'), isNull);
 
-    final foreign = await guarded(
-      Request(
-        'POST',
-        Uri.parse('http://localhost/api/v1/store/skale/key'),
-        body: 'true',
-        headers: const {
-          'origin': 'https://evil.example',
-          'authorization': 'Bearer manager-origin',
-        },
-      ),
-    );
-    expect(foreign.statusCode, 403);
-    expect(await store.get(namespace: 'skale', key: 'key'), isNull);
-
-    final ordinary = await guarded(
-      Request(
-        'POST',
-        Uri.parse('http://localhost/api/v1/store/ordinary/key'),
-        body: 'true',
-        headers: const {'origin': 'https://evil.example'},
-      ),
-    );
-    expect(ordinary.statusCode, 200);
-    expect(await store.get(namespace: 'ordinary', key: 'key'), true);
-  });
+      final ordinary = await guarded(
+        Request(
+          'POST',
+          Uri.parse('http://localhost/api/v1/store/ordinary/key'),
+          body: 'true',
+          headers: const {'origin': 'https://evil.example'},
+        ),
+      );
+      expect(ordinary.statusCode, 403);
+      expect(ordinary.headers['access-control-allow-origin'], isNull);
+      expect(await store.get(namespace: 'ordinary', key: 'key'), isNull);
+    },
+  );
 
   test('writes and deletes succeed outside maintenance', () async {
     expect((await send('POST', '/api/v1/store/ns/k', '"v"')).statusCode, 200);
