@@ -132,6 +132,23 @@ final class ExtensionManagementBrowserOrigins {
         : BrowserOriginVerdict.untrusted;
   }
 
+  Future<bool> isDeviceHost(String host) async {
+    final key = _hostKey(host);
+    if (key == null) return false;
+    if (_loopbackHostKeys.contains(key)) return true;
+    try {
+      return {for (final address in await deviceAddresses()) ?_hostKey(address)}
+          .contains(key);
+    } catch (error, stackTrace) {
+      _log.warning(
+        'Could not enumerate the device addresses; refusing host $host',
+        error,
+        stackTrace,
+      );
+      return false;
+    }
+  }
+
   static InternetAddress? _socketPeer(Object? connectionInfo) {
     if (connectionInfo is! HttpConnectionInfo) return null;
     try {
@@ -180,6 +197,17 @@ const extensionManagementRoutes = <ExtensionManagementRoute>[
   ExtensionManagementRoute('DELETE', '/api/v1/webui/skins/<id>'),
   ExtensionManagementRoute('POST', '/api/v1/webui/server/start'),
   ExtensionManagementRoute('POST', '/api/v1/webui/server/stop'),
+];
+
+const privilegedMachineRoutes = <ExtensionManagementRoute>[
+  ExtensionManagementRoute('GET', '/ws/v1/machine/raw'),
+  ExtensionManagementRoute('POST', '/api/v1/machine/firmware'),
+  ExtensionManagementRoute('POST', '/api/v1/machine/firmware/apply'),
+  ExtensionManagementRoute('POST', '/api/v1/machine/calibration'),
+  ExtensionManagementRoute('PUT', '/api/v1/machine/calibration/<target>'),
+  ExtensionManagementRoute('PUT', '/api/v1/machine/scaleCalibration'),
+  ExtensionManagementRoute('POST', '/api/v1/machine/settings/advanced'),
+  ExtensionManagementRoute('DELETE', '/api/v1/machine/settings/reset'),
 ];
 
 const extensionManagementReadRoutes = <ExtensionManagementRoute>[
@@ -461,7 +489,10 @@ Middleware extensionManagementAuthMiddleware(
   List<ExtensionManagementRoute> routes = extensionManagementRoutes,
   Future<bool> Function()? requireExtensionManagementAuthorization,
 }) {
-  final policy = ExtensionManagementRouteMatcher(routes);
+  final policy = ExtensionManagementRouteMatcher([
+    ...routes,
+    ...privilegedMachineRoutes,
+  ]);
   return (Handler inner) {
     return (Request request) async {
       final grant = request.context[extensionManagementGrantContextKey];
