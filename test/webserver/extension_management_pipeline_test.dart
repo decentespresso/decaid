@@ -37,7 +37,7 @@ const _trustedOrigin = 'http://127.0.0.1:$_trustedPagePort';
 const _origin = _trustedOrigin;
 const _untrustedOrigin = 'https://evil.example';
 const _originRefused =
-    'Extension management is not allowed from this browser origin';
+    'This API does not accept requests from this browser origin';
 const _bundledPluginIds = [
   'time-to-ready.reaplugin',
   'visualizer.reaplugin',
@@ -1915,7 +1915,7 @@ void main() {
           headers: forged,
         );
         expect(reply.status, 403, reason: '$reply');
-        expect(reply.error, _originRefused);
+        expect(reply.error, untrustedBrowserHostError);
 
         final raw = await rawSocketRequest(
           InternetAddress.loopbackIPv4,

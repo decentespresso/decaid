@@ -311,6 +311,15 @@ int _crc32(List<int> bytes) {
   return crc ^ 0xFFFFFFFF;
 }
 
+Handler _compatibilityMode(Handler routes) => const Pipeline()
+    .addMiddleware(
+      extensionManagementAuthMiddleware(
+        null,
+        requireExtensionManagementAuthorization: () async => false,
+      ),
+    )
+    .addHandler(routes);
+
 void main() {
   final sections = [
     MockExportSection(filename: 'profiles.json', exportData: {'profiles': []}),
@@ -332,7 +341,7 @@ void main() {
     );
     final app = Router().plus;
     syncHandler.addRoutes(app);
-    return app.call;
+    return _compatibilityMode(app.call);
   }
 
   Future<Response> sendSync(Handler handler, Map<String, dynamic> body) async =>
@@ -405,7 +414,7 @@ void main() {
       final app = Router().plus;
       syncHandler.addRoutes(app);
 
-      final response = await app.call(
+      final response = await _compatibilityMode(app.call)(
         Request(
           'POST',
           Uri.parse('http://localhost/api/v1/data/sync'),
@@ -479,7 +488,7 @@ void main() {
           null,
           () async => omit,
         );
-        final response = await app.call(
+        final response = await _compatibilityMode(app.call)(
           Request(
             'POST',
             Uri.parse('http://localhost/api/v1/data/sync'),
@@ -989,7 +998,7 @@ void main() {
         );
         final app = Router().plus;
         sync.addRoutes(app);
-        final response = await app.call(
+        final response = await _compatibilityMode(app.call)(
           Request(
             'POST',
             Uri.parse('http://localhost/api/v1/data/sync'),
@@ -1333,7 +1342,7 @@ void main() {
         );
         final app = Router().plus;
         sync.addRoutes(app);
-        final response = await app.call(
+        final response = await _compatibilityMode(app.call)(
           Request(
             'POST',
             Uri.parse('http://localhost/api/v1/data/sync'),
