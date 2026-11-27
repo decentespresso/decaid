@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_js/flutter_js.dart';
 import 'package:logging/logging.dart';
 import 'package:shelf/shelf.dart' as shelf;
@@ -57,7 +58,33 @@ class _PendingOp {
   HttpClientRequest? request;
   Completer<Map<String, dynamic>>? completer;
 
-  String get key => '${kind.name}:$requestId';
+  String get key => _PendingOp.keyFor(kind, pluginId, requestId);
+
+  static String keyFor(
+    _PendingOpKind kind,
+    String pluginId,
+    String requestId,
+  ) => '${kind.name}:$pluginId:$requestId';
+}
+
+final class _PluginRealm {
+  _PluginRealm({
+    required this.pluginId,
+    required this.generation,
+    required this.bridgeToken,
+    required this.js,
+  });
+
+  final String pluginId;
+  final int generation;
+  final String bridgeToken;
+  final JavascriptRuntime js;
+
+  JsEvalResult evaluate(String code) {
+    final result = js.evaluate(code);
+    while (js.executePendingJob() > 0) {}
+    return result;
+  }
 }
 
 class _PendingDeviceInvocation {
@@ -135,7 +162,10 @@ class PluginManager {
   final _log = Logger("PluginManager");
 
   final Map<String, PluginRuntime> _plugins = {};
-  final JavascriptRuntime js;
+  final Map<String, _PluginRealm> _realms = {};
+  final JavascriptRuntime Function() _createJsRuntime;
+  @visibleForTesting
+  final void Function(String pluginId, JavascriptRuntime js)? debugPrepareRealm;
   final KeyValueStoreService kvStore;
   final StorageOperationCoordinator storageCoordinator;
   final DeviceOperationAdmission admission;
@@ -144,8 +174,6 @@ class PluginManager {
   late final PluginDecentProxyBridge _decentProxyBridge;
   late final PluginLocalApiBridge _localApiBridge;
   final Map<String, _PluginExtensionGrant> _extensionGrants = {};
-  final Map<String, String> _pluginBridgeTokens = {};
-  final Map<String, String> _pluginIdsByBridgeToken = {};
   final Set<String> _loggedPermissionDenials = {};
   final Map<String, Set<PluginPermissions>> _closingPluginPermissions = {};
 
@@ -218,7 +246,8 @@ class PluginManager {
       .fold(0, (count, operations) => count + operations.length);
   bool get hasRegisteredPluginDevices => deviceService.hasRegistrations;
   int get trackedPluginGenerationCount => _pluginGenerations.length;
-  int get bridgeTokenCount => _pluginIdsByBridgeToken.length;
+  int get bridgeTokenCount => _realms.length;
+  int get liveRealmCount => _realms.length;
   int get reconciledTimedOutDeviceInvocationCount =>
       _reconciledTimedOutDeviceInvocations;
   int get unresolvedTimedOutDeviceInvocationCount =>
@@ -244,7 +273,8 @@ class PluginManager {
     this.pluginHttpTimeout = const Duration(seconds: 30),
     this.decentProxyTimeout = const Duration(seconds: 30),
     this.localApiTimeout = const Duration(seconds: 60),
-    JavascriptRuntime? js,
+    JavascriptRuntime Function()? createJsRuntime,
+    @visibleForTesting this.debugPrepareRealm,
     WebSocketConnector? connectWebSocket,
     SocketConnector? connectSocket,
     SecureSocketConnector? connectSecureSocket,
@@ -257,7 +287,8 @@ class PluginManager {
   }) : notifications = notifications ?? NotificationCenter(),
        storageCoordinator = storageCoordinator ?? StorageOperationCoordinator(),
        admission = admission ?? DeviceOperationAdmission(),
-       js = js ?? getJavascriptRuntime(xhr: false),
+       _createJsRuntime =
+           createJsRuntime ?? (() => getJavascriptRuntime(xhr: false)),
        deviceService = deviceService ?? PluginDeviceService() {
     this.deviceService.admission = this.admission;
     _decentProxyBridge = PluginDecentProxyBridge(
@@ -291,14 +322,12 @@ class PluginManager {
           (_pluginGenerations[driver.pluginId] == driver.generation &&
               _plugins[driver.pluginId]?.isAlive == true) ||
           _isDeviceDisconnectCleanup(driver.pluginId, driver.generation),
-      hasHandler: (driver, handle, operation) =>
-          this.js
-              .evaluate(
-                'globalThis.__deviceHasHandler(${jsonEncode(handle)},'
-                '${jsonEncode(driver.pluginId)},${driver.generation},${jsonEncode(operation)})',
-              )
-              .stringResult ==
-          'true',
+      hasHandler: (driver, handle, operation) => _deviceHasHandler(
+        driver.pluginId,
+        driver.generation,
+        handle,
+        operation,
+      ),
       eventSink: (driver, handle, event) async {
         await _invokeDeviceHandler(
           driver.pluginId,
@@ -308,15 +337,44 @@ class PluginManager {
           event,
         );
       },
-      removeHandlers: (handle) {
+      removeHandlers: (driver, handle) {
         if (_lifecycle == PluginManagerLifecycle.disposed) return;
-        this.js.evaluate(
+        _realmOf(driver.pluginId, driver.generation)?.evaluate(
           'globalThis.__deviceRemoveHandlers(${jsonEncode(handle)});',
         );
       },
     );
-    _bootstrapJs();
   }
+
+  _PluginRealm? _realmOf(String pluginId, [int? generation]) {
+    final realm = _realms[pluginId];
+    if (realm == null) return null;
+    if (generation != null && realm.generation != generation) return null;
+    return realm;
+  }
+
+  @visibleForTesting
+  JavascriptRuntime jsRealmOf(String pluginId) {
+    final realm = _realms[pluginId];
+    if (realm == null) {
+      throw StateError('Plugin has no JavaScript realm: $pluginId');
+    }
+    return realm.js;
+  }
+
+  bool _deviceHasHandler(
+    String pluginId,
+    int generation,
+    String handle,
+    String operation,
+  ) =>
+      _realmOf(pluginId, generation)
+          ?.evaluate(
+            'globalThis.__deviceHasHandler(${jsonEncode(handle)},'
+            '${jsonEncode(pluginId)},$generation,${jsonEncode(operation)})',
+          )
+          .stringResult ==
+      'true';
 
   void _ensureActive() {
     if (_lifecycle != PluginManagerLifecycle.active) {
@@ -371,7 +429,12 @@ class PluginManager {
       await runStage('async operation cleanup', _cancelAllOperations);
       await runStage('event stream closure', _emitController.close);
       await runStage('notification storage drain', () => notifications.settled);
-      await runStage('JavaScript runtime disposal', js.dispose);
+      for (final realm in _realms.values.toList()) {
+        await runStage(
+          'JavaScript realm disposal: ${realm.pluginId}',
+          () => _disposeRealm(realm),
+        );
+      }
     } finally {
       for (final record in _timers.values) {
         record.timer.cancel();
@@ -398,10 +461,7 @@ class PluginManager {
       _pluginStorageOperations.clear();
       _storageRequestHighWater.clear();
       _loggedStorageRequestDrops.clear();
-      if (_timedOutDeviceInvocations.isEmpty) {
-        _pluginBridgeTokens.clear();
-        _pluginIdsByBridgeToken.clear();
-      }
+      _realms.clear();
       _extensionGrants.clear();
       _localApiBridge.handler = null;
       for (final pending in _pendingDeviceInvocations.values) {
@@ -479,56 +539,82 @@ class PluginManager {
   String _permissionError(String pluginId, PluginPermissions permission) =>
       'PluginPermissionError: Plugin $pluginId requires manifest permission ${permission.wireName}';
 
-  String? _pluginIdForBridgeMessage(Map<String, dynamic> msg, String channel) {
-    final token = msg['bridgeToken'];
-    final pluginId = token is String ? _pluginIdsByBridgeToken[token] : null;
-    if (pluginId == null) {
+  String? _pluginIdForBridgeMessage(
+    _PluginRealm realm,
+    Map<String, dynamic> msg,
+    String channel,
+  ) {
+    if (!identical(_realms[realm.pluginId], realm)) {
+      _log.warning('Rejected $channel message from a retired plugin realm');
+      return null;
+    }
+    if (msg['bridgeToken'] != realm.bridgeToken) {
       _log.warning(
         'Rejected $channel message with invalid plugin bridge token',
       );
       return null;
     }
     final claimedPluginId = msg['pluginId'];
-    if (claimedPluginId != null && claimedPluginId != pluginId) {
+    if (claimedPluginId != null && claimedPluginId != realm.pluginId) {
       _log.warning(
-        'Rejected $channel message claiming plugin $claimedPluginId as $pluginId',
+        'Rejected $channel message claiming plugin $claimedPluginId as ${realm.pluginId}',
       );
       return null;
     }
-    return pluginId;
-  }
-
-  bool _hasTimedOutDeviceInvocationsForPlugin(String pluginId) =>
-      _timedOutDeviceInvocations.values.any(
-        (invocation) => invocation.pluginId == pluginId,
+    final generation = msg['generation'];
+    if (generation != null &&
+        (generation is! num || generation.toInt() != realm.generation)) {
+      _log.warning(
+        'Rejected $channel message for generation $generation of ${realm.pluginId}',
       );
-
-  void _removePluginBridgeToken(String pluginId) {
-    if (admission.unresolvedBackendCount != 0) return;
-    final token = _pluginBridgeTokens.remove(pluginId);
-    if (token != null && !_hasTimedOutDeviceInvocationsForPlugin(pluginId)) {
-      _pluginIdsByBridgeToken.remove(token);
+      return null;
     }
+    return realm.pluginId;
   }
 
-  void _removeRetiredBridgeTokensIfSettled(String pluginId) {
-    if (_hasTimedOutDeviceInvocationsForPlugin(pluginId)) return;
-    final currentToken = _pluginBridgeTokens[pluginId];
-    _pluginIdsByBridgeToken.removeWhere(
-      (token, mappedPluginId) =>
-          mappedPluginId == pluginId && token != currentToken,
+  _PluginRealm _createRealm(String pluginId, int generation) {
+    final realm = _PluginRealm(
+      pluginId: pluginId,
+      generation: generation,
+      bridgeToken: _newBridgeToken(),
+      js: _createJsRuntime(),
     );
+    try {
+      _bootstrapRealm(realm);
+      debugPrepareRealm?.call(pluginId, realm.js);
+      final lock = realm.js.evaluate('globalThis.__lockPluginHostBridge();');
+      if (lock.isError) {
+        throw StateError('Plugin realm lock failed: ${lock.stringResult}');
+      }
+    } catch (_) {
+      realm.js.dispose();
+      rethrow;
+    }
+    return realm;
   }
 
-  void _bootstrapJs() {
-    js.evaluate(r'''
+  void _disposeRealm(_PluginRealm realm) {
+    if (identical(_realms[realm.pluginId], realm)) {
+      _realms.remove(realm.pluginId);
+    }
+    realm.js.dispose();
+  }
+
+  void _bootstrapRealm(_PluginRealm realm) {
+    final js = realm.js;
+    _requireBootstrap(
+      js.evaluate(r'''
       (function () {
         "use strict";
-        if (globalThis.__plugins__) return;
+        const __pinGlobal = (name, value, enumerable = false) => {
+          Object.defineProperty(globalThis, name, {
+            get: () => value,
+            set: undefined,
+            enumerable: enumerable,
+            configurable: false
+          });
+        };
 
-        globalThis.__plugins__ = Object.create(null);
-        
-        // Add HTTP response handling
         const __nativeSendMessage = sendMessage;
         const __nativeJsonStringify = JSON.stringify.bind(JSON);
         const __nativeNumberIsFinite = Number.isFinite;
@@ -577,6 +663,19 @@ class PluginManager {
         function __mapForEach(map, callback) {
           return __nativeReflectApply(__nativeMapForEach, map, [callback]);
         }
+
+        let __plugin = null;
+        __pinGlobal("__registerPlugin", function (plugin) {
+          if (__plugin !== null) {
+            throw new __NativeError("Plugin registration refused");
+          }
+          __plugin = plugin;
+        });
+        __pinGlobal("__unregisterPlugin", function () {
+          const plugin = __plugin;
+          __plugin = null;
+          plugin?.onUnload?.();
+        });
 
         function __pendingDecentProxyByPlugin(pluginId) {
           if (!__mapHas(__pendingDecentProxyRequests, pluginId)) {
@@ -698,18 +797,13 @@ class PluginManager {
           }
         }
 
-        Object.defineProperty(globalThis, "__reaprimePluginBridge", {
-          value: __nativeFreeze({
-            decentProxy: __decentProxy,
-            localApi: __localApi,
-            completeDecentProxyRequest: __completeDecentProxyRequest,
-            cancelForPlugin: __cancelDecentProxyRequestsForPlugin,
-            cancelAll: __cancelAllDecentProxyRequests
-          }),
-          writable: false,
-          configurable: false,
-          enumerable: false
-        });
+        __pinGlobal("__reaprimePluginBridge", __nativeFreeze({
+          decentProxy: __decentProxy,
+          localApi: __localApi,
+          completeDecentProxyRequest: __completeDecentProxyRequest,
+          cancelForPlugin: __cancelDecentProxyRequestsForPlugin,
+          cancelAll: __cancelAllDecentProxyRequests
+        }));
         
         function __sendApiResponse(bridgeToken, generation, requestId, response) {
           __sendHostMessage({
@@ -725,36 +819,31 @@ class PluginManager {
           __sendApiResponse(bridgeToken, generation, requestId, {
             status: 500,
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ error: String(error) })
+            body: __nativeJsonStringify({ error: String(error) })
           });
         }
 
-        Object.defineProperty(globalThis, "__dispatchPluginHttp", {
-          value: function (pluginId, bridgeToken, generation, requestId, event) {
-            const plugin = globalThis.__plugins__[pluginId];
-            if (!plugin || typeof plugin.__httpRequestHandler !== "function") return;
-            try {
-              const response = plugin.__httpRequestHandler(event);
-              if (response && typeof response.then === "function") {
-                const promise = __nativeReflectApply(
-                  __nativePromiseResolve,
-                  __NativePromise,
-                  [response]
-                );
-                __nativeReflectApply(__nativePromiseThen, promise, [
-                  (result) => __sendApiResponse(bridgeToken, generation, requestId, result),
-                  (error) => __sendApiError(bridgeToken, generation, requestId, error)
-                ]);
-              } else if (response) {
-                __sendApiResponse(bridgeToken, generation, requestId, response);
-              }
-            } catch (error) {
-              __sendApiError(bridgeToken, generation, requestId, error);
+        __pinGlobal("__dispatchPluginHttp", function (bridgeToken, generation, requestId, event) {
+          const plugin = __plugin;
+          if (!plugin || typeof plugin.__httpRequestHandler !== "function") return;
+          try {
+            const response = plugin.__httpRequestHandler(event);
+            if (response && typeof response.then === "function") {
+              const promise = __nativeReflectApply(
+                __nativePromiseResolve,
+                __NativePromise,
+                [response]
+              );
+              __nativeReflectApply(__nativePromiseThen, promise, [
+                (result) => __sendApiResponse(bridgeToken, generation, requestId, result),
+                (error) => __sendApiError(bridgeToken, generation, requestId, error)
+              ]);
+            } else if (response) {
+              __sendApiResponse(bridgeToken, generation, requestId, response);
             }
-          },
-          writable: false,
-          configurable: false,
-          enumerable: false
+          } catch (error) {
+            __sendApiError(bridgeToken, generation, requestId, error);
+          }
         });
 
         // Provide btoa function if not available
@@ -801,28 +890,47 @@ class PluginManager {
             };
         }
 
-        globalThis.__dispatchToPlugin = function (pluginId, evt) {
-          const plugin = globalThis.__plugins__[pluginId];
+        if (typeof globalThis.atob === 'undefined') {
+          globalThis.atob = function (input) {
+            const chars =
+              "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            const str = String(input).replace(/[\t\n\f\r ]/g, "");
+            const clean = str.length % 4 === 0 ? str.replace(/==?$/, "") : str;
+            if (clean.length % 4 === 1 || /[^A-Za-z0-9+/]/.test(clean)) {
+              throw new Error("The string to be decoded is not correctly encoded.");
+            }
+            let output = "";
+            let buffer = 0;
+            let bits = 0;
+            for (let i = 0; i < clean.length; i++) {
+              buffer = (buffer << 6) | chars.indexOf(clean.charAt(i));
+              bits += 6;
+              if (bits >= 8) {
+                bits -= 8;
+                output += String.fromCharCode((buffer >> bits) & 0xff);
+              }
+            }
+            return output;
+          };
+        }
+
+        __pinGlobal("__dispatchToPlugin", function (evt) {
+          const plugin = __plugin;
           if (!plugin || typeof plugin.onEvent !== "function") return;
           try {
             plugin.onEvent(evt);
           } catch (e) {
-            console.error("Plugin error", pluginId, e);
+            console.error("Plugin error", e);
           }
-        };
+        });
 
         // Timer bridge: JS holds callbacks, Dart owns real Timers.
         const __timers = new Map();
         let __timerSeq = 0;
-        Object.defineProperty(globalThis, "__debugTimerCount", {
-          value: () => __timers.size,
-          writable: false,
-          configurable: false,
-          enumerable: false
-        });
+        __pinGlobal("__debugTimerCount", () => __timers.size);
         globalThis.__timerSet = function (bridgeToken, generation, callback, delay) {
           const id = ++__timerSeq;
-          __timers.set(id, { bridgeToken: bridgeToken, generation: generation, callback: callback });
+          __mapSet(__timers, id, { bridgeToken: bridgeToken, generation: generation, callback: callback });
           __sendHostMessage({
             bridgeToken: bridgeToken,
             generation: generation,
@@ -833,8 +941,8 @@ class PluginManager {
           return id;
         };
         globalThis.__timerClear = function (bridgeToken, id) {
-          const record = __timers.get(id);
-          if (record && record.bridgeToken === bridgeToken && __timers.delete(id)) {
+          const record = __mapGet(__timers, id);
+          if (record && record.bridgeToken === bridgeToken && __mapDelete(__timers, id)) {
             __sendHostMessage({
               bridgeToken: bridgeToken,
               generation: record.generation,
@@ -843,44 +951,30 @@ class PluginManager {
             });
           }
         };
-        globalThis.__fireTimer = function (id) {
-          const record = __timers.get(id);
+        __pinGlobal("__fireTimer", function (id) {
+          const record = __mapGet(__timers, id);
           if (!record) return;
           try {
             record.callback();
           } finally {
-            __timers.delete(id);
+            __mapDelete(__timers, id);
           }
-        };
-        Object.defineProperty(globalThis, "__cancelTimersForBridgeToken", {
-          value: function (bridgeToken) {
-            for (const [id, record] of __timers) {
-              if (record.bridgeToken === bridgeToken) __timers.delete(id);
-            }
-          },
-          writable: false,
-          configurable: false,
-          enumerable: false
         });
-        globalThis.__cancelAllTimers = function () {
-          __timers.clear();
-        };
+        __pinGlobal("__cancelTimersForBridgeToken", function (bridgeToken) {
+          __mapForEach(__timers, (record, id) => {
+            if (record.bridgeToken === bridgeToken) __mapDelete(__timers, id);
+          });
+        });
+        __pinGlobal("__cancelAllTimers", function () {
+          __mapClear(__timers);
+        });
 
         const __transportListeners = new Map();
         const __transportPending = new Map();
         function __sendTransportMessage(message) {
           __nativeSendMessage("transport", __nativeJsonStringify(message));
         }
-
-        const __frozenTransportGlobal = (name, value) => {
-          Object.defineProperty(globalThis, name, {
-            value: value,
-            writable: false,
-            configurable: false,
-            enumerable: false
-          });
-        };
-        __frozenTransportGlobal("__transportRequest", function (
+        __pinGlobal("__transportRequest", function (
           bridgeToken,
           generation,
           requestId,
@@ -903,16 +997,16 @@ class PluginManager {
           }
           __sendTransportMessage(message);
         });
-        __frozenTransportGlobal("__transportRegister", function (requestId, entry) {
+        __pinGlobal("__transportRegister", function (requestId, entry) {
           __mapSet(__transportPending, requestId, entry);
         });
-        __frozenTransportGlobal("__transportSetListener", function (handle, pluginId, listener) {
+        __pinGlobal("__transportSetListener", function (handle, pluginId, listener) {
           __mapSet(__transportListeners, handle, { pluginId: pluginId, listener: listener });
         });
-        __frozenTransportGlobal("__transportRemoveListener", function (handle) {
+        __pinGlobal("__transportRemoveListener", function (handle) {
           __mapDelete(__transportListeners, handle);
         });
-        __frozenTransportGlobal("__handleTransportReply", function (msg) {
+        __pinGlobal("__handleTransportReply", function (msg) {
           const pending = __mapGet(__transportPending, msg.requestId);
           if (!pending || pending.bridgeToken !== msg.bridgeToken) return;
           __mapDelete(__transportPending, msg.requestId);
@@ -924,7 +1018,7 @@ class PluginManager {
           }
           pending.resolve(msg.result || {});
         });
-        __frozenTransportGlobal("__dispatchTransportEvent", function (pluginId, handle, event) {
+        __pinGlobal("__dispatchTransportEvent", function (pluginId, handle, event) {
           const record = __mapGet(__transportListeners, handle);
           if (!record || record.pluginId !== pluginId || !record.listener) return;
           try {
@@ -933,25 +1027,25 @@ class PluginManager {
             console.error("Transport listener error", pluginId, e);
           }
         });
-        __frozenTransportGlobal("__rejectTransportPendingForToken", function (bridgeToken, error) {
+        __pinGlobal("__rejectTransportPendingForToken", function (bridgeToken, error) {
           __mapForEach(__transportPending, (pending, requestId) => {
             if (pending.bridgeToken !== bridgeToken) return;
             __mapDelete(__transportPending, requestId);
             pending.reject(new __NativeError(error));
           });
         });
-        __frozenTransportGlobal("__rejectAllTransportPending", function (error) {
+        __pinGlobal("__rejectAllTransportPending", function (error) {
           __mapForEach(__transportPending, (pending) => {
             pending.reject(new __NativeError(error));
           });
           __mapClear(__transportPending);
         });
-        __frozenTransportGlobal("__clearTransportListenersForPlugin", function (pluginId) {
+        __pinGlobal("__clearTransportListenersForPlugin", function (pluginId) {
           __mapForEach(__transportListeners, (record, handle) => {
             if (record.pluginId === pluginId) __mapDelete(__transportListeners, handle);
           });
         });
-        __frozenTransportGlobal("__clearAllTransportListeners", function () {
+        __pinGlobal("__clearAllTransportListeners", function () {
           __mapClear(__transportListeners);
         });
 
@@ -982,7 +1076,7 @@ class PluginManager {
         function __sendDeviceMessage(message, replacer) {
           __nativeSendMessage("devices", __nativeJsonStringify(message, replacer));
         }
-        __frozenTransportGlobal("__deviceRequest", function (bridgeToken, generation, requestId, type, payload, deviceInvocationId) {
+        __pinGlobal("__deviceRequest", function (bridgeToken, generation, requestId, type, payload, deviceInvocationId) {
           try {
             const message = {
               bridgeToken: bridgeToken,
@@ -1000,22 +1094,22 @@ class PluginManager {
             throw error;
           }
         });
-        __frozenTransportGlobal("__deviceRegisterPending", function (requestId, entry) {
+        __pinGlobal("__deviceRegisterPending", function (requestId, entry) {
           __mapSet(__devicePending, requestId, entry);
         });
-        __frozenTransportGlobal("__deviceSetHandlers", function (handle, entry) {
+        __pinGlobal("__deviceSetHandlers", function (handle, entry) {
           __mapSet(__deviceHandlers, handle, entry);
         });
-        __frozenTransportGlobal("__deviceRemoveHandlers", function (handle) {
+        __pinGlobal("__deviceRemoveHandlers", function (handle) {
           __mapGet(__deviceHandlers, handle)?.dispose?.();
           __mapDelete(__deviceHandlers, handle);
         });
-        __frozenTransportGlobal("__deviceHasHandler", function (handle, pluginId, generation, operation) {
+        __pinGlobal("__deviceHasHandler", function (handle, pluginId, generation, operation) {
           const entry = __mapGet(__deviceHandlers, handle);
           return !!entry && entry.pluginId === pluginId && entry.generation === generation &&
             typeof entry.handlers[operation] === "function";
         });
-        __frozenTransportGlobal("__handleDeviceReply", function (msg) {
+        __pinGlobal("__handleDeviceReply", function (msg) {
           const pending = __mapGet(__devicePending, msg.requestId);
           if (!pending || pending.bridgeToken !== msg.bridgeToken) return;
           __mapDelete(__devicePending, msg.requestId);
@@ -1027,7 +1121,7 @@ class PluginManager {
           }
           pending.resolve(msg.result || {});
         });
-        __frozenTransportGlobal("__dispatchDeviceInvocation", function (pluginId, generation, handle, invocationId, operation, payload) {
+        __pinGlobal("__dispatchDeviceInvocation", function (pluginId, generation, handle, invocationId, operation, payload) {
           const entry = __mapGet(__deviceHandlers, handle);
           if (!entry || entry.pluginId !== pluginId || entry.generation !== generation) return;
           const handler = entry.handlers[operation];
@@ -1080,18 +1174,18 @@ class PluginManager {
             });
           }
         });
-        __frozenTransportGlobal("__rejectDevicePendingForToken", function (bridgeToken, error) {
+        __pinGlobal("__rejectDevicePendingForToken", function (bridgeToken, error) {
           __mapForEach(__devicePending, (pending, requestId) => {
             if (pending.bridgeToken !== bridgeToken) return;
             __mapDelete(__devicePending, requestId);
             pending.reject(new __NativeError(error));
           });
         });
-        __frozenTransportGlobal("__rejectAllDevicePending", function (error) {
+        __pinGlobal("__rejectAllDevicePending", function (error) {
           __mapForEach(__devicePending, (pending) => pending.reject(new __NativeError(error)));
           __mapClear(__devicePending);
         });
-        __frozenTransportGlobal("__clearDeviceHandlersForPlugin", function (pluginId) {
+        __pinGlobal("__clearDeviceHandlersForPlugin", function (pluginId) {
           __mapForEach(__deviceHandlers, (entry, handle) => {
             if (entry.pluginId === pluginId) {
               entry.dispose?.();
@@ -1099,93 +1193,112 @@ class PluginManager {
             }
           });
         });
-        __frozenTransportGlobal("__clearAllDeviceHandlers", function () {
+        __pinGlobal("__clearAllDeviceHandlers", function () {
           __mapForEach(__deviceHandlers, entry => entry.dispose?.());
           __mapClear(__deviceHandlers);
         });
 
         let __notificationSeq = 0;
-        Object.defineProperty(globalThis, "host", {
-          value: __nativeFreeze({
-            log(bridgeToken, generation, message) {
-              __sendHostMessage({
-                bridgeToken: bridgeToken,
-                generation: generation,
-                type: "log",
-                payload: { message: String(message) }
-              });
-            },
-            emit(bridgeToken, generation, eventName, payload) {
-              __sendHostMessage({
-                bridgeToken: bridgeToken,
-                generation: generation,
-                type: "emit",
-                event: eventName,
-                payload: payload
-              });
-            },
-            notify(bridgeToken, generation, payload) {
-              const requestId = "notice_" + (++__notificationSeq);
-              __sendHostMessage({bridgeToken, generation, requestId, type: "notification", payload});
-              return requestId;
-            },
-            dismissNotification(bridgeToken, generation, id) {
-              __sendHostMessage({bridgeToken, generation, type: "notificationDismiss", payload: id ?? null});
-            },
-            storage(bridgeToken, generation, command) {
-              __sendHostMessage({
-                bridgeToken: bridgeToken,
-                generation: generation,
-                type: "pluginStorage",
-                payload: command
-              });
-            },
-            permissionDenied(bridgeToken, generation, permission) {
-              __sendHostMessage({
-                bridgeToken: bridgeToken,
-                generation: generation,
-                type: "permissionDenied",
-                payload: permission
-              });
-            }
-          }),
-          writable: false,
-          configurable: false,
-          enumerable: true
-        });
+        __pinGlobal("host", __nativeFreeze({
+          log(bridgeToken, generation, message) {
+            __sendHostMessage({
+              bridgeToken: bridgeToken,
+              generation: generation,
+              type: "log",
+              payload: { message: String(message) }
+            });
+          },
+          emit(bridgeToken, generation, eventName, payload) {
+            __sendHostMessage({
+              bridgeToken: bridgeToken,
+              generation: generation,
+              type: "emit",
+              event: eventName,
+              payload: payload
+            });
+          },
+          notify(bridgeToken, generation, payload) {
+            const requestId = "notice_" + (++__notificationSeq);
+            __sendHostMessage({bridgeToken, generation, requestId, type: "notification", payload});
+            return requestId;
+          },
+          dismissNotification(bridgeToken, generation, id) {
+            __sendHostMessage({bridgeToken, generation, type: "notificationDismiss", payload: id ?? null});
+          },
+          storage(bridgeToken, generation, command) {
+            __sendHostMessage({
+              bridgeToken: bridgeToken,
+              generation: generation,
+              type: "pluginStorage",
+              payload: command
+            });
+          },
+          permissionDenied(bridgeToken, generation, permission) {
+            __sendHostMessage({
+              bridgeToken: bridgeToken,
+              generation: generation,
+              type: "permissionDenied",
+              payload: permission
+            });
+          }
+        }), true);
       })();
-  ''');
+  '''),
+    );
 
-    js.evaluate(r'''
+    _requireBootstrap(
+      js.evaluate(r'''
       (function () {
         "use strict";
-        if (globalThis.fetch) return;
+        const __pinGlobal = (name, value, enumerable = false) => {
+          Object.defineProperty(globalThis, name, {
+            get: () => value,
+            set: undefined,
+            enumerable: enumerable,
+            configurable: false
+          });
+        };
 
         const nativeSendMessage = sendMessage;
         const nativeJsonStringify = JSON.stringify.bind(JSON);
+        const nativeJsonParse = JSON.parse.bind(JSON);
+        const nativeReflectApply = Reflect.apply.bind(Reflect);
+        const nativeMapGet = Map.prototype.get;
+        const nativeMapSet = Map.prototype.set;
+        const nativeMapDelete = Map.prototype.delete;
+        const nativeMapClear = Map.prototype.clear;
+        const nativeMapForEach = Map.prototype.forEach;
+        const nativeToLowerCase = String.prototype.toLowerCase;
+        const NativeMap = Map;
+        const NativePromise = Promise;
+        const NativeError = Error;
+        const mapGet = (map, key) => nativeReflectApply(nativeMapGet, map, [key]);
+        const mapSet = (map, key, value) => nativeReflectApply(nativeMapSet, map, [key, value]);
+        const mapDelete = (map, key) => nativeReflectApply(nativeMapDelete, map, [key]);
+        const lowerCase = (value) => nativeReflectApply(nativeToLowerCase, String(value), []);
         let _fetchSeq = 0;
-        const _pendingFetches = new Map();
+        const _pendingFetches = new NativeMap();
 
         function makeHeaders(headersObj) {
-          const map = new Map();
+          const map = new NativeMap();
           for (const k in headersObj || {}) {
-            map.set(k.toLowerCase(), String(headersObj[k]));
+            mapSet(map, lowerCase(k), String(headersObj[k]));
           }
           return {
             get(name) {
-              return map.get(name.toLowerCase()) ?? null;
+              return mapGet(map, lowerCase(name)) ?? null;
             }
           };
         }
 
         globalThis.__fetchFor = function (bridgeToken, generation, input, init = {}) {
           const id = ++_fetchSeq;
-          return new Promise((resolve, reject) => {
+          return new NativePromise((resolve, reject) => {
             if (!bridgeToken) {
-              reject(new Error("fetch is only available to plugins"));
+              reject(new NativeError("fetch is only available to plugins"));
               return;
             }
-            _pendingFetches.set(id, { bridgeToken: bridgeToken, generation: generation, resolve: resolve, reject: reject });
+            mapSet(_pendingFetches, id, { bridgeToken: bridgeToken, generation: generation, resolve: resolve, reject: reject });
 
             nativeSendMessage("fetch", nativeJsonStringify({
               id,
@@ -1203,13 +1316,13 @@ class PluginManager {
           return globalThis.__fetchFor(null, 0, input, init);
         };
 
-        globalThis.__handleFetchResponse = function (msg) {
-          const pending = _pendingFetches.get(msg.id);
+        __pinGlobal("__handleFetchResponse", function (msg) {
+          const pending = mapGet(_pendingFetches, msg.id);
           if (!pending) return;
-          _pendingFetches.delete(msg.id);
+          mapDelete(_pendingFetches, msg.id);
 
           if (msg.error) {
-            pending.reject(new Error(msg.error));
+            pending.reject(new NativeError(msg.error));
             return;
           }
 
@@ -1220,60 +1333,90 @@ class PluginManager {
             ok: msg.status >= 200 && msg.status < 300,
             headers,
             text: async () => msg.body ?? "",
-            json: async () => JSON.parse(msg.body ?? "null")
+            json: async () => nativeJsonParse(msg.body ?? "null")
           };
           pending.resolve(response);
-        };
+        });
 
-        globalThis.__cancelFetchesForBridgeToken = function (bridgeToken, error) {
-          for (const [id, pending] of _pendingFetches) {
-            if (pending.bridgeToken !== bridgeToken) continue;
-            _pendingFetches.delete(id);
-            pending.reject(new Error(error));
+        __pinGlobal("__cancelFetchesForBridgeToken", function (bridgeToken, error) {
+          nativeReflectApply(nativeMapForEach, _pendingFetches, [(pending, id) => {
+            if (pending.bridgeToken !== bridgeToken) return;
+            mapDelete(_pendingFetches, id);
+            pending.reject(new NativeError(error));
+          }]);
+        });
+
+        __pinGlobal("__cancelAllFetches", function (error) {
+          nativeReflectApply(nativeMapForEach, _pendingFetches, [(pending) => {
+            pending.reject(new NativeError(error));
+          }]);
+          nativeReflectApply(nativeMapClear, _pendingFetches, []);
+        });
+
+        const hostGlobalNames = Object.getOwnPropertyNames(globalThis).filter(
+          (name) => (name.startsWith("__") && !name.startsWith("__NATIVE_FLUTTER_JS__")) ||
+            name === "host" || name === "fetch" || name === "sendMessage"
+        );
+        __pinGlobal("__lockPluginHostBridge", function () {
+          if (globalThis.__reaprimePluginHostBridge) return;
+          __pinGlobal("__reaprimePluginHostBridge", Object.freeze({
+            log: globalThis.host.log,
+            emit: globalThis.host.emit,
+            notify: globalThis.host.notify,
+            dismissNotification: globalThis.host.dismissNotification,
+            storage: globalThis.host.storage,
+            permissionDenied: globalThis.host.permissionDenied,
+            fetch: globalThis.__fetchFor,
+            timerSet: globalThis.__timerSet,
+            timerClear: globalThis.__timerClear,
+            transportRequest: globalThis.__transportRequest,
+            deviceRequest: globalThis.__deviceRequest
+          }));
+          const intrinsicNames = [
+            "Object", "Function", "Array", "JSON", "Promise", "Map", "Set",
+            "WeakMap", "WeakSet", "String", "Number", "Boolean", "Symbol",
+            "Reflect", "Math", "Date", "RegExp", "Error", "TypeError",
+            "BigInt", "Proxy", "ArrayBuffer", "SharedArrayBuffer", "DataView",
+            "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array",
+            "Uint16Array", "Int32Array", "Uint32Array", "Float32Array",
+            "Float64Array", "BigInt64Array", "BigUint64Array", "TextEncoder",
+            "TextDecoder", "btoa", "atob"
+          ];
+          const freezeWithPrototype = (intrinsic, freezePrototype) => {
+            if (intrinsic === undefined || intrinsic === null) return;
+            Object.freeze(intrinsic);
+            if (freezePrototype && intrinsic.prototype) {
+              Object.freeze(intrinsic.prototype);
+            }
+          };
+          for (const name of intrinsicNames) {
+            freezeWithPrototype(
+              globalThis[name],
+              name !== "Error" && name !== "TypeError"
+            );
           }
-        };
-
-        globalThis.__cancelAllFetches = function (error) {
-          for (const pending of _pendingFetches.values()) {
-            pending.reject(new Error(error));
+          if (typeof Uint8Array === "function") {
+            freezeWithPrototype(Object.getPrototypeOf(Uint8Array), true);
           }
-          _pendingFetches.clear();
-        };
-
-        Object.defineProperty(globalThis, "__lockPluginHostBridge", {
-          value: function () {
-            if (globalThis.__reaprimePluginHostBridge) return;
-            Object.defineProperty(globalThis, "__reaprimePluginHostBridge", {
-              value: Object.freeze({
-                log: globalThis.host.log,
-                emit: globalThis.host.emit,
-                notify: globalThis.host.notify,
-                dismissNotification: globalThis.host.dismissNotification,
-                storage: globalThis.host.storage,
-                permissionDenied: globalThis.host.permissionDenied,
-                fetch: globalThis.__fetchFor,
-                timerSet: globalThis.__timerSet,
-                timerClear: globalThis.__timerClear,
-                transportRequest: globalThis.__transportRequest,
-                deviceRequest: globalThis.__deviceRequest
-              }),
-              writable: false,
-              configurable: false,
-              enumerable: false
-            });
-          },
-          writable: false,
-          configurable: false,
-          enumerable: false
+          for (const name of [...hostGlobalNames, ...intrinsicNames, "globalThis"]) {
+            const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
+            if (!descriptor || !descriptor.configurable) continue;
+            if ("value" in descriptor) {
+              __pinGlobal(name, descriptor.value, descriptor.enumerable);
+            } else {
+              Object.defineProperty(globalThis, name, { configurable: false });
+            }
+          }
         });
       })();
-    ''');
+    '''),
+    );
 
     js.onMessage("host", (raw) {
       try {
         _log.finest("receiving: ${_withoutBridgeToken(raw)}");
         final msg = raw as Map<String, dynamic>;
-        final pluginId = _pluginIdForBridgeMessage(msg, 'host');
+        final pluginId = _pluginIdForBridgeMessage(realm, msg, 'host');
 
         if (pluginId == null) {
           return;
@@ -1294,7 +1437,7 @@ class PluginManager {
     js.onMessage("fetch", (raw) {
       try {
         final msg = raw as Map<String, dynamic>;
-        final pluginId = _pluginIdForBridgeMessage(msg, 'fetch');
+        final pluginId = _pluginIdForBridgeMessage(realm, msg, 'fetch');
         if (pluginId != null) {
           unawaited(_handleFetchSafely(pluginId, msg));
         }
@@ -1306,7 +1449,7 @@ class PluginManager {
     js.onMessage("transport", (raw) {
       try {
         final msg = raw as Map<String, dynamic>;
-        final pluginId = _pluginIdForBridgeMessage(msg, 'transport');
+        final pluginId = _pluginIdForBridgeMessage(realm, msg, 'transport');
         if (pluginId != null) {
           unawaited(_handleTransportSafely(pluginId, msg));
         }
@@ -1318,7 +1461,7 @@ class PluginManager {
     js.onMessage("devices", (raw) {
       try {
         final msg = raw as Map<String, dynamic>;
-        final pluginId = _pluginIdForBridgeMessage(msg, 'devices');
+        final pluginId = _pluginIdForBridgeMessage(realm, msg, 'devices');
         if (pluginId != null) {
           final operation = _handleDeviceMessage(pluginId, msg);
           if (msg['type'] == 'bindDriver') {
@@ -1338,6 +1481,12 @@ class PluginManager {
         _log.warning("Invalid plugin device message", e, st);
       }
     });
+  }
+
+  void _requireBootstrap(JsEvalResult result) {
+    if (result.isError) {
+      throw StateError('Plugin realm bootstrap failed: ${result.stringResult}');
+    }
   }
 
   Future<void> _handleMessageSafely(
@@ -1488,6 +1637,7 @@ class PluginManager {
         final requestId = msg['requestId'];
         if (requestId is String) {
           _replyDevice(
+            pluginId,
             requestId,
             bridgeToken,
             error: 'Plugin device session retired',
@@ -1498,6 +1648,7 @@ class PluginManager {
         final requestId = msg['requestId'];
         if (requestId is String) {
           _replyDevice(
+            pluginId,
             requestId,
             bridgeToken,
             error: 'GATT operation refused during host maintenance',
@@ -1553,13 +1704,12 @@ class PluginManager {
             (driver) => driver.id == data['driverId'],
           );
           if (declarations.isEmpty ||
-              !js
-                  .evaluate(
-                    'globalThis.__deviceHasHandler(${jsonEncode(registrationHandle)},'
-                    '${jsonEncode(pluginId)},$generation,"create")',
-                  )
-                  .stringResult
-                  .contains('true')) {
+              !_deviceHasHandler(
+                pluginId,
+                generation,
+                registrationHandle,
+                'create',
+              )) {
             throw const PluginDeviceException(
               'BLE factory must name a declared driver',
             );
@@ -1571,7 +1721,7 @@ class PluginManager {
             factoryHandle: registrationHandle,
             permissions: _plugins[pluginId]!.manifest.permissions,
           );
-          _replyDevice(requestId, bridgeToken, result: const {});
+          _replyDevice(pluginId, requestId, bridgeToken, result: const {});
         case 'gatt':
           if (actualBleRegistrationHandle == null) {
             throw const PluginBleException(
@@ -1622,7 +1772,12 @@ class PluginManager {
               : call.settlement;
           unawaited(admission.trackBackend(lease, backendSettlement));
           final value = await call.result;
-          _replyDevice(requestId, bridgeToken, result: {'value': value});
+          _replyDevice(
+            pluginId,
+            requestId,
+            bridgeToken,
+            result: {'value': value},
+          );
         case 'blePublish':
           final snapshot = data['snapshot'];
           final sample = data['sample'];
@@ -1640,7 +1795,7 @@ class PluginManager {
             data['session'] as String?,
             sample: sample as String?,
           );
-          _replyDevice(requestId, bridgeToken, result: const {});
+          _replyDevice(pluginId, requestId, bridgeToken, result: const {});
         case 'blePublishInfo':
           final info = data['info'];
           if (info is! Map) {
@@ -1656,7 +1811,7 @@ class PluginManager {
             Map<String, dynamic>.from(info),
             data['session'] as String?,
           );
-          _replyDevice(requestId, bridgeToken, result: const {});
+          _replyDevice(pluginId, requestId, bridgeToken, result: const {});
         case 'bleDisconnected':
           bleService.reportDisconnected(
             pluginId,
@@ -1664,7 +1819,7 @@ class PluginManager {
             registrationHandle,
             data['session'] as String?,
           );
-          _replyDevice(requestId, bridgeToken, result: const {});
+          _replyDevice(pluginId, requestId, bridgeToken, result: const {});
         case 'register':
           final definition = data['definition'];
           if (definition is! Map) {
@@ -1719,14 +1874,12 @@ class PluginManager {
                 'setRpm',
             };
             for (final operation in PluginDeviceOperation.values) {
-              final present =
-                  js
-                      .evaluate(
-                        'globalThis.__deviceHasHandler(${jsonEncode(registrationHandle)},'
-                        '${jsonEncode(pluginId)},$generation,${jsonEncode(operation.name)})',
-                      )
-                      .stringResult ==
-                  'true';
+              final present = _deviceHasHandler(
+                pluginId,
+                generation,
+                registrationHandle,
+                operation.name,
+              );
               if (present != requiredHandlers.contains(operation.name)) {
                 throw PluginDeviceException(
                   '${driver.type.name} handler ${operation.name} does not match declared capabilities',
@@ -1750,6 +1903,7 @@ class PluginManager {
             ),
           );
           _replyDevice(
+            pluginId,
             requestId,
             bridgeToken,
             result: {'deviceId': registered.deviceId},
@@ -1768,7 +1922,7 @@ class PluginManager {
                 ? data['session'] as String
                 : null,
           );
-          _replyDevice(requestId, bridgeToken, result: const {});
+          _replyDevice(pluginId, requestId, bridgeToken, result: const {});
         case 'publishInfo':
           final info = data['info'];
           if (info is! Map) {
@@ -1786,7 +1940,7 @@ class PluginManager {
                 ? data['session'] as String
                 : null,
           );
-          _replyDevice(requestId, bridgeToken, result: const {});
+          _replyDevice(pluginId, requestId, bridgeToken, result: const {});
         case 'reportDisconnected':
           deviceService.reportDisconnected(
             pluginId: pluginId,
@@ -1796,7 +1950,7 @@ class PluginManager {
                 ? data['session'] as String
                 : null,
           );
-          _replyDevice(requestId, bridgeToken, result: const {});
+          _replyDevice(pluginId, requestId, bridgeToken, result: const {});
         case 'unregister':
           _rejectDeviceInvocations(
             pluginId,
@@ -1813,12 +1967,13 @@ class PluginManager {
             generation: generation,
             registrationHandle: registrationHandle,
           );
-          _replyDevice(requestId, bridgeToken, result: const {});
+          _replyDevice(pluginId, requestId, bridgeToken, result: const {});
         default:
           throw const PluginDeviceException('Unknown plugin device operation');
       }
     } on PluginBleException catch (error) {
       _replyDevice(
+        pluginId,
         requestId,
         bridgeToken,
         error: error.message,
@@ -1826,6 +1981,7 @@ class PluginManager {
       );
     } on PluginDeviceException catch (error) {
       _replyDevice(
+        pluginId,
         requestId,
         bridgeToken,
         error: error.message,
@@ -1833,6 +1989,7 @@ class PluginManager {
       );
     } catch (error) {
       _replyDevice(
+        pluginId,
         requestId,
         bridgeToken,
         error: error.toString(),
@@ -1842,6 +1999,7 @@ class PluginManager {
   }
 
   void _replyDevice(
+    String pluginId,
     String requestId,
     Object? bridgeToken, {
     Map<String, dynamic>? result,
@@ -1849,11 +2007,10 @@ class PluginManager {
     String? code,
   }) {
     try {
-      js.evaluate(
+      _realmOf(pluginId)?.evaluate(
         'globalThis.__handleDeviceReply('
         '${jsonEncode({'requestId': requestId, 'bridgeToken': ?bridgeToken, 'result': result, 'error': error, 'code': code})});',
       );
-      while (js.executePendingJob() > 0) {}
     } catch (error, stackTrace) {
       _log.warning('Failed to deliver plugin device reply', error, stackTrace);
     }
@@ -2082,13 +2239,16 @@ class PluginManager {
       );
     }
     try {
-      js.evaluate(
+      final realm = _realmOf(pluginId, generation);
+      if (realm == null) {
+        throw const PluginDeviceException('Plugin realm retired');
+      }
+      realm.evaluate(
         'globalThis.__dispatchDeviceInvocation('
         '${jsonEncode(pluginId)}, $generation, '
         '${jsonEncode(registrationHandle)}, ${jsonEncode(invocationId)}, '
         '${jsonEncode(operation.name)}, ${jsonEncode(payload)});',
       );
-      while (js.executePendingJob() > 0) {}
     } catch (error) {
       final pending = _pendingDeviceInvocations.remove(invocationId);
       pending?.timer?.cancel();
@@ -2180,8 +2340,6 @@ class PluginManager {
       if (timedOut.admissionLease != null) {
         admission.release(timedOut.admissionLease!);
       }
-      _removeRetiredBridgeTokensIfSettled(pluginId);
-      _clearDisposedBridgeStateIfSettled();
       return;
     }
     _pendingDeviceInvocations.remove(invocationId);
@@ -2210,15 +2368,6 @@ class PluginManager {
         ),
       );
     }
-  }
-
-  void _clearDisposedBridgeStateIfSettled() {
-    if (_lifecycle != PluginManagerLifecycle.disposed ||
-        _timedOutDeviceInvocations.isNotEmpty) {
-      return;
-    }
-    _pluginBridgeTokens.clear();
-    _pluginIdsByBridgeToken.clear();
   }
 
   void _reconcileRetiredDeviceInvocations({String? pluginId, int? generation}) {
@@ -2269,7 +2418,6 @@ class PluginManager {
         );
       }
     }
-    _clearDisposedBridgeStateIfSettled();
   }
 
   void _rejectDeviceInvocations(
@@ -2373,6 +2521,7 @@ class PluginManager {
         retiringTransportClose && cleanupTransportInvocation;
     if (!current && !retiringTransportClose && !cleanupTransportInvocation) {
       _replyTransport(
+        pluginId,
         requestId,
         bridgeToken,
         error: 'Plugin generation changed',
@@ -2381,6 +2530,7 @@ class PluginManager {
     }
     if (hasDeviceConnectClaim && !ownsDeviceConnect) {
       _replyTransport(
+        pluginId,
         requestId,
         bridgeToken,
         error: 'Plugin device connect retired',
@@ -2390,6 +2540,7 @@ class PluginManager {
     final payload = rawPayload;
     if (payload is! Map) {
       _replyTransport(
+        pluginId,
         requestId,
         bridgeToken,
         error: 'Invalid transport message payload',
@@ -2408,6 +2559,7 @@ class PluginManager {
           };
           if (permission == null) {
             _replyTransport(
+              pluginId,
               requestId,
               bridgeToken,
               error: 'Unknown transport kind',
@@ -2416,6 +2568,7 @@ class PluginManager {
           }
           if (!_hasPermission(pluginId, permission)) {
             _replyTransport(
+              pluginId,
               requestId,
               bridgeToken,
               error: _permissionError(pluginId, permission),
@@ -2480,6 +2633,7 @@ class PluginManager {
             return;
           }
           _replyTransport(
+            pluginId,
             requestId,
             bridgeToken,
             result: {
@@ -2492,6 +2646,7 @@ class PluginManager {
           final sendPayload = payload['payload'];
           if (handle is! String || sendPayload is! Map) {
             _replyTransport(
+              pluginId,
               requestId,
               bridgeToken,
               error: 'Invalid transport send message',
@@ -2542,11 +2697,12 @@ class PluginManager {
                 )
                 .catchError((Object _) {}),
           );
-          _replyTransport(requestId, bridgeToken, result: const {});
+          _replyTransport(pluginId, requestId, bridgeToken, result: const {});
         case 'close':
           final handle = payload['handle'];
           if (handle is! String) {
             _replyTransport(
+              pluginId,
               requestId,
               bridgeToken,
               error: 'Invalid transport close message',
@@ -2600,27 +2756,34 @@ class PluginManager {
               ),
             );
           }
-          _replyTransport(requestId, bridgeToken, result: const {});
+          _replyTransport(pluginId, requestId, bridgeToken, result: const {});
         case 'onEvent':
           final handle = payload['handle'];
           if (handle is String) {
             try {
               _transportService.onEventRegistered(pluginId, generation, handle);
             } on PluginTransportException {
-              _removeTransportListener(handle);
+              _removeTransportListener(pluginId, handle);
             }
           }
         default:
           _log.warning('Unknown transport message type from $pluginId: $type');
       }
     } on PluginTransportException catch (e) {
-      _replyTransport(requestId, bridgeToken, error: e.message, code: e.code);
+      _replyTransport(
+        pluginId,
+        requestId,
+        bridgeToken,
+        error: e.message,
+        code: e.code,
+      );
     } catch (e) {
-      _replyTransport(requestId, bridgeToken, error: e.toString());
+      _replyTransport(pluginId, requestId, bridgeToken, error: e.toString());
     }
   }
 
   void _replyTransport(
+    String pluginId,
     String requestId,
     Object? bridgeToken, {
     Map<String, dynamic>? result,
@@ -2628,11 +2791,10 @@ class PluginManager {
     String? code,
   }) {
     try {
-      js.evaluate(
+      _realmOf(pluginId)?.evaluate(
         'globalThis.__handleTransportReply('
         '${jsonEncode({'requestId': requestId, 'bridgeToken': ?bridgeToken, 'result': result, 'error': error, 'code': code})});',
       );
-      while (js.executePendingJob() > 0) {}
     } catch (e, st) {
       _log.warning('Failed to deliver transport reply', e, st);
     }
@@ -2648,25 +2810,23 @@ class PluginManager {
     if (_plugins[pluginId]?.isAlive != true) return;
     if (_pluginGenerations[pluginId] != generation) return;
     try {
-      js.evaluate(
+      _realmOf(pluginId, generation)?.evaluate(
         'globalThis.__dispatchTransportEvent('
         '${jsonEncode(pluginId)}, ${jsonEncode(handle)}, ${jsonEncode(event)});',
       );
-      while (js.executePendingJob() > 0) {}
       if (event['type'] == 'close') {
-        _removeTransportListener(handle);
+        _removeTransportListener(pluginId, handle);
       }
     } catch (e, st) {
       _log.warning('Failed to dispatch transport event to $pluginId', e, st);
     }
   }
 
-  void _removeTransportListener(String handle) {
+  void _removeTransportListener(String pluginId, String handle) {
     try {
-      js.evaluate(
+      _realmOf(pluginId)?.evaluate(
         'globalThis.__transportRemoveListener(${jsonEncode(handle)});',
       );
-      while (js.executePendingJob() > 0) {}
     } catch (e, st) {
       _log.warning('Failed to remove transport listener', e, st);
     }
@@ -2685,7 +2845,7 @@ class PluginManager {
     if (generation is num) return generation.toInt();
     final bridgeToken = msg['bridgeToken'];
     if (bridgeToken is! String ||
-        _pluginIdsByBridgeToken[bridgeToken] != pluginId) {
+        _realms[pluginId]?.bridgeToken != bridgeToken) {
       return null;
     }
     return _retiringPluginGenerations[pluginId] ?? _pluginGenerations[pluginId];
@@ -2760,14 +2920,13 @@ class PluginManager {
     if (restrictedRestoreGeneration) {
       _restrictedGenerations.add((id, generation));
     }
-    js.evaluate('globalThis.__lockPluginHostBridge();');
+    final realm = _createRealm(id, generation);
+    final pluginBridgeToken = realm.bridgeToken;
 
     final runtime = PluginRuntime(pluginId: id, manifest: manifest);
-    final pluginBridgeToken = _newBridgeToken();
 
     _plugins[id] = runtime;
-    _pluginBridgeTokens[id] = pluginBridgeToken;
-    _pluginIdsByBridgeToken[pluginBridgeToken] = id;
+    _realms[id] = realm;
     if (manifest.permissions.contains(PluginPermissions.manageExtensions)) {
       _extensionGrants[id] = _PluginExtensionGrant(this, runtime, generation);
     }
@@ -3077,7 +3236,7 @@ class PluginManager {
         }
         
         // Store the plugin object
-        globalThis.__plugins__[pluginId] = plugin;
+        globalThis.__registerPlugin(plugin);
         
         // Add HTTP API handler if the plugin defines one
         if (typeof plugin.handleHttpRequest === "function") {
@@ -3094,14 +3253,14 @@ class PluginManager {
       })();
     ''';
 
-      final result = js.evaluate(wrapperCode);
+      final result = realm.js.evaluate(wrapperCode);
       _log.fine("Plugin evaluation result: ${result.stringResult}");
       _log.fine("Is error: ${result.isError}");
 
       if (result.isError) {
         throw Exception("JS evaluation error: ${result.stringResult}");
       }
-      while (js.executePendingJob() > 0) {}
+      while (realm.js.executePendingJob() > 0) {}
 
       runtime.markRunning();
       while (_bleRegistrations[id]?.isNotEmpty == true) {
@@ -3159,10 +3318,11 @@ class PluginManager {
   Future<void> _unloadPlugin(String id) async {
     notifications.retireSource(NotificationNamespace.plugin, id);
     _loggedPermissionDenials.removeWhere((denial) => denial.startsWith('$id:'));
-    final pluginBridgeToken = _pluginBridgeTokens[id];
+    final realm = _realms[id];
+    final pluginBridgeToken = realm?.bridgeToken;
     final runtime = _plugins[id];
     if (runtime == null) {
-      _removePluginBridgeToken(id);
+      if (realm != null) _disposeRealm(realm);
       return;
     }
     _closingPluginPermissions[id] = runtime.manifest.permissions;
@@ -3175,17 +3335,8 @@ class PluginManager {
 
     try {
       try {
-        final result = js.evaluate('''
-          (function () {
-            const plugin = globalThis.__plugins__["$id"];
-            try {
-              plugin?.onUnload?.();
-            } finally {
-              delete globalThis.__plugins__["$id"];
-            }
-          })();
-        ''');
-        if (result.isError) {
+        final result = realm?.evaluate('globalThis.__unregisterPlugin();');
+        if (result != null && result.isError) {
           _log.warning('Plugin onUnload failed: $id: ${result.stringResult}');
         }
       } catch (e, st) {
@@ -3215,7 +3366,7 @@ class PluginManager {
       _timedOutDeviceConnects.removeWhere(
         (key, _) => key.$1 == id && key.$2 == retiringGeneration,
       );
-      _removePluginBridgeToken(id);
+      if (realm != null) _disposeRealm(realm);
       _log.info("unloaded: $id");
     }
   }
@@ -3239,13 +3390,10 @@ class PluginManager {
 
     attempt(() => _rejectOpsForPlugin(pluginId));
     attempt(() {
-      final fetchCancellation = pluginBridgeToken == null
-          ? ''
-          : '''globalThis.__cancelFetchesForBridgeToken(
-            ${jsonEncode(pluginBridgeToken)}, "plugin unloaded"
-          );''';
-      js.evaluate('''
-        $fetchCancellation
+      _realmOf(pluginId, retiringGeneration)?.evaluate('''
+        globalThis.__cancelFetchesForBridgeToken(
+          ${jsonEncode(pluginBridgeToken)}, "plugin unloaded"
+        );
         globalThis.__reaprimePluginBridge.cancelForPlugin(
           ${jsonEncode(pluginId)}, "plugin unloaded"
         );
@@ -3259,7 +3407,6 @@ class PluginManager {
           ${jsonEncode(pluginBridgeToken)}, "plugin unloaded"
         );
       ''');
-      while (js.executePendingJob() > 0) {}
     });
     attempt(() => _cancelTimersForPlugin(pluginId, pluginBridgeToken));
     attempt(
@@ -3292,12 +3439,11 @@ class PluginManager {
       _deviceDisconnectCleanup.remove((pluginId, retiringGeneration));
     }
     attempt(() {
-      js.evaluate('''
+      _realmOf(pluginId, retiringGeneration)?.evaluate('''
         globalThis.__clearDeviceHandlersForPlugin(
           ${jsonEncode(pluginId)}
         );
       ''');
-      while (js.executePendingJob() > 0) {}
     });
     try {
       await _transportService.closeAllForPlugin(pluginId, retiringGeneration);
@@ -3344,26 +3490,24 @@ class PluginManager {
         ? payload['requestId']
         : null;
     final requestId = requestIdValue is String ? requestIdValue : null;
-    final pluginBridgeToken = _pluginBridgeTokens[pluginId];
-    final httpDispatch =
-        name == 'httpRequest' && requestId != null && pluginBridgeToken != null
+    final realm = _realmOf(pluginId, generation);
+    if (realm == null) return;
+    final httpDispatch = name == 'httpRequest' && requestId != null
         ? '''globalThis.__dispatchPluginHttp(
-          ${jsonEncode(pluginId)},
-          ${jsonEncode(pluginBridgeToken)},
+          ${jsonEncode(realm.bridgeToken)},
           $generation,
           ${jsonEncode(requestId)},
           ${jsonEncode(payload)}
         );'''
         : '';
 
-    js.evaluate('''
-    __dispatchToPlugin("$pluginId", {
-      name: "$name",
+    realm.evaluate('''
+    globalThis.__dispatchToPlugin({
+      name: ${jsonEncode(name)},
       payload: ${jsonEncode(payload)}
     });
     $httpDispatch
   ''');
-    while (js.executePendingJob() > 0) {}
   }
 
   Future<void> _handleMessage(String pluginId, Map<String, dynamic> msg) async {
@@ -3485,7 +3629,7 @@ class PluginManager {
     }
   }
 
-  final Map<int, ({String pluginId, Timer timer})> _timers = {};
+  final Map<(String, int), ({String pluginId, Timer timer})> _timers = {};
 
   int get activeTimerCount => _timers.length;
 
@@ -3500,33 +3644,29 @@ class PluginManager {
   void _setTimer(String pluginId, int generation, int id, int delayMs) {
     if (!_plugins.containsKey(pluginId)) return;
     if (generation != (_pluginGenerations[pluginId] ?? 0)) return;
-    final existing = _timers[id];
-    if (existing != null && existing.pluginId != pluginId) return;
-    existing?.timer.cancel();
-    _timers[id] = (
+    final key = (pluginId, id);
+    _timers[key]?.timer.cancel();
+    _timers[key] = (
       pluginId: pluginId,
       timer: Timer(Duration(milliseconds: delayMs < 0 ? 0 : delayMs), () {
-        _fireTimer(id);
+        _fireTimer(pluginId, generation, id);
       }),
     );
   }
 
   void _clearTimer(String pluginId, int id) {
-    final record = _timers[id];
-    if (record?.pluginId != pluginId) return;
-    _timers.remove(id)?.timer.cancel();
+    _timers.remove((pluginId, id))?.timer.cancel();
   }
 
-  void _fireTimer(int id) {
-    final record = _timers.remove(id);
+  void _fireTimer(String pluginId, int generation, int id) {
+    final record = _timers.remove((pluginId, id));
     if (record == null) return;
     if (_lifecycle != PluginManagerLifecycle.active) return;
-    js.evaluate('globalThis.__fireTimer($id);');
-    while (js.executePendingJob() > 0) {}
+    _realmOf(pluginId, generation)?.evaluate('globalThis.__fireTimer($id);');
   }
 
   void _cancelTimersForPlugin(String pluginId, String? pluginBridgeToken) {
-    _timers.removeWhere((id, record) {
+    _timers.removeWhere((key, record) {
       if (record.pluginId == pluginId) {
         record.timer.cancel();
         return true;
@@ -3534,12 +3674,11 @@ class PluginManager {
       return false;
     });
     if (pluginBridgeToken != null) {
-      js.evaluate(
+      _realmOf(pluginId)?.evaluate(
         'globalThis.__cancelTimersForBridgeToken('
         '${jsonEncode(pluginBridgeToken)});',
       );
     }
-    while (js.executePendingJob() > 0) {}
   }
 
   void cancelAllOperations() {
@@ -3573,8 +3712,9 @@ class PluginManager {
       _httpClient?.close(force: true);
       _httpClient = null;
     });
-    attempt(() {
-      js.evaluate('''
+    for (final realm in _realms.values.toList()) {
+      attempt(() {
+        realm.evaluate('''
           globalThis.__cancelAllFetches("manager disposal");
           globalThis.__reaprimePluginBridge.cancelAll("manager disposal");
           globalThis.__rejectAllTransportPending("manager disposal");
@@ -3582,16 +3722,17 @@ class PluginManager {
           globalThis.__rejectAllDevicePending("manager disposal");
           globalThis.__clearAllDeviceHandlers();
         ''');
-      while (js.executePendingJob() > 0) {}
-    });
+      });
+    }
     for (final record in _timers.values) {
       record.timer.cancel();
     }
     _timers.clear();
-    attempt(() {
-      js.evaluate('globalThis.__cancelAllTimers();');
-      while (js.executePendingJob() > 0) {}
-    });
+    for (final realm in _realms.values.toList()) {
+      attempt(() {
+        realm.evaluate('globalThis.__cancelAllTimers();');
+      });
+    }
     try {
       await _transportService.dispose();
     } catch (error, stackTrace) {
@@ -3676,10 +3817,9 @@ class PluginManager {
         final fetchPayload = error != null
             ? {'id': int.parse(op.requestId), 'error': error}
             : result;
-        js.evaluate(
+        _realmOf(op.pluginId, op.generation)?.evaluate(
           'globalThis.__handleFetchResponse(${jsonEncode(fetchPayload)});',
         );
-        while (js.executePendingJob() > 0) {}
       case _PendingOpKind.pluginHttp:
         final completer = op.completer;
         if (completer == null || completer.isCompleted) return;
@@ -3689,12 +3829,11 @@ class PluginManager {
           completer.complete(result);
         }
       case _PendingOpKind.decentProxy || _PendingOpKind.localApi:
-        js.evaluate(
+        _realmOf(op.pluginId, op.generation)?.evaluate(
           'globalThis.__reaprimePluginBridge.completeDecentProxyRequest('
           '${jsonEncode(op.pluginId)}, ${jsonEncode(op.requestId)}, '
           '${jsonEncode(payload)});',
         );
-        while (js.executePendingJob() > 0) {}
     }
   }
 
@@ -3710,7 +3849,7 @@ class PluginManager {
     final generation = msg['generation'] is num
         ? (msg['generation'] as num).toInt()
         : 0;
-    if (msg['bridgeToken'] != _pluginBridgeTokens[pluginId]) {
+    if (msg['bridgeToken'] != _realms[pluginId]?.bridgeToken) {
       _log.warning('Decent proxy message from $pluginId has invalid token');
       final op = _PendingOp(
         kind: _PendingOpKind.decentProxy,
@@ -3817,7 +3956,7 @@ class PluginManager {
     }
     _pendingOps[op.key] = op;
 
-    if (msg['bridgeToken'] != _pluginBridgeTokens[pluginId]) {
+    if (msg['bridgeToken'] != _realms[pluginId]?.bridgeToken) {
       _log.warning('Local API message from $pluginId has invalid token');
       _completeOp(op, error: 'Invalid plugin local API caller');
       return;
@@ -4023,7 +4162,12 @@ class PluginManager {
       return;
     }
 
-    final op = _pendingOps['${_PendingOpKind.pluginHttp.name}:$requestId'];
+    final op =
+        _pendingOps[_PendingOp.keyFor(
+          _PendingOpKind.pluginHttp,
+          pluginId,
+          requestId,
+        )];
     if (op == null) {
       _log.fine(
         'Late or unknown HTTP response for request $requestId from $pluginId',
@@ -4223,38 +4367,34 @@ class PluginManager {
       return;
     }
     if (!_plugins.containsKey(pluginId)) {
-      js.evaluate(
+      _realmOf(pluginId)?.evaluate(
         'globalThis.__handleFetchResponse('
         '${jsonEncode({'id': id, 'error': 'plugin not loaded'})});',
       );
-      while (js.executePendingJob() > 0) {}
       return;
     }
     final generation = msg['generation'] is num
         ? (msg['generation'] as num).toInt()
         : 0;
     if (generation != (_pluginGenerations[pluginId] ?? 0)) {
-      js.evaluate(
+      _realmOf(pluginId, generation)?.evaluate(
         'globalThis.__handleFetchResponse('
         '${jsonEncode({'id': id, 'error': 'plugin generation changed'})});',
       );
-      while (js.executePendingJob() > 0) {}
       return;
     }
     if (_isRestrictedGeneration(pluginId, generation)) {
-      js.evaluate(
+      _realmOf(pluginId, generation)?.evaluate(
         'globalThis.__handleFetchResponse('
         '${jsonEncode({'id': id, 'error': 'restore-triggered action is restricted'})});',
       );
-      while (js.executePendingJob() > 0) {}
       return;
     }
     if (!_hasPermission(pluginId, PluginPermissions.api)) {
-      js.evaluate(
+      _realmOf(pluginId, generation)?.evaluate(
         'globalThis.__handleFetchResponse('
         '${jsonEncode({'id': id, 'error': _permissionError(pluginId, PluginPermissions.api)})});',
       );
-      while (js.executePendingJob() > 0) {}
       return;
     }
 
