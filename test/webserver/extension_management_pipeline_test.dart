@@ -1010,10 +1010,17 @@ void main() {
           'proxy.decent_api',
         ]);
 
+        if (!required) {
+          final tokenless = await send(
+            'POST',
+            '/api/v1/plugins/$_releasedId/update/approve',
+          );
+          expect(tokenless.status, 403, reason: '$tokenless');
+        }
         final approved = await send(
           'POST',
           '/api/v1/plugins/$_releasedId/update/approve',
-          authorization: bearer(),
+          authorization: 'Bearer $managerToken',
         );
         expect(approved.status, 200, reason: '$approved');
         final after = await listedPlugin(_releasedId);
