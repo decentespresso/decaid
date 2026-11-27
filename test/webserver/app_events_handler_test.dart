@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/controllers/workflow_controller.dart';
 import 'package:reaprime/src/services/app_events_service.dart';
 import 'package:reaprime/src/services/webserver/api_listener.dart';
+import 'package:reaprime/src/services/webserver/extension_management_auth.dart';
 import 'package:reaprime/src/services/webserver_service.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
@@ -215,7 +216,14 @@ void main() {
     final app = createApiRouter();
     handler.addRoutes(app);
     api = ApiListener(
-      handler: buildWebServerHandler(app.call),
+      handler: buildWebServerHandler(
+        app.call,
+        browserOrigins: ExtensionManagementBrowserOrigins(
+          apiListenerPort: () => api.port,
+          pagePorts: () => const {},
+          deviceAddresses: () async => const {},
+        ),
+      ),
       port: 0,
       onStopped: handler.dispose,
     );

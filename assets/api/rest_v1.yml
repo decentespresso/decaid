@@ -30,8 +30,24 @@ info:
     `extensions:manage` (or an approved plugin grant in process). Each such
     operation lists both security alternatives, the empty requirement and the
     `extensionsManage` scheme, so a client reads the credential as optional.
-    This setting covers extension management only; the rest of the API is
-    unchanged.
+    While the option is ON the same credential is also required for the
+    privileged machine routes: the raw machine WebSocket, firmware upload and
+    apply, calibration and scale calibration writes, advanced machine
+    settings and settings reset. The rest of the API is unchanged.
+
+    Every route, in both modes, applies one browser admission policy before
+    any handler runs. A request that carries `Origin` is admitted only from
+    one of the device's own origins (defined below); any other origin is
+    answered 403 with
+    `{"error":"This API does not accept requests from this browser origin"}`
+    for every method, preflights and WebSocket upgrades included, and
+    without `Access-Control-*` headers. CORS headers are sent only to the
+    device's own origins. A request that carries `Origin` or
+    `Sec-Fetch-Site` (a browser) is also refused with 403 and
+    `{"error":"This API only answers browsers on the device address"}` when
+    its `Host` is not `localhost`, a loopback address or a numeric address
+    currently assigned to the device. Requests without either header
+    (native apps, Home Assistant, scripts) are unaffected.
 
     Extension management also refuses a request whose browser `Origin` is not
     the device's own origin. That check applies in both modes, before any
@@ -953,6 +969,15 @@ paths:
         answers 409. Quick tare is deliberately not exposed here — use
         the integrated-scale tare path. Returns 404 when the connected
         machine is not a Bengle.
+
+        Privileged machine route: when protection is ON, this operation needs
+        `Authorization: Bearer <token>` scoped `extensions:manage` (see the
+        extensionsManage security scheme). When protection is OFF (the
+        default), it needs no credential. In both modes a browser request
+        from an origin that is not the device's own is refused with 403.
+      security:
+        - {}
+        - extensionsManage: []
       tags: [Machine]
       requestBody:
         required: true
@@ -961,6 +986,25 @@ paths:
             schema:
               $ref: "#/components/schemas/ScaleCalibrationCommandRequest"
       responses:
+        "401":
+          description: >-
+            When protection is ON, the bearer token is missing, malformed,
+            unknown or revoked; the request is refused before any change.
+            Also sends `WWW-Authenticate: Bearer`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: >-
+            When protection is ON, the token is not scoped for
+            `extensions:manage`; the request is refused before any change.
+            A browser `Origin` that is not the device's own origin is refused
+            with this status in both modes, before any change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "202":
           description: Command accepted, returns the new state
           content:
@@ -1049,6 +1093,15 @@ paths:
         raw serial nor device ID is available, defaults are used and no retained entry is
         created. The connect-time
         detection read and firmware handoff remain separate from this override.
+
+        Privileged machine route: when protection is ON, this operation needs
+        `Authorization: Bearer <token>` scoped `extensions:manage` (see the
+        extensionsManage security scheme). When protection is OFF (the
+        default), it needs no credential. In both modes a browser request
+        from an origin that is not the device's own is refused with 403.
+      security:
+        - {}
+        - extensionsManage: []
       tags: [Machine]
       requestBody:
         required: true
@@ -1057,6 +1110,25 @@ paths:
             schema:
               $ref: "#/components/schemas/De1AdvancedSettingsRequest"
       responses:
+        "401":
+          description: >-
+            When protection is ON, the bearer token is missing, malformed,
+            unknown or revoked; the request is refused before any change.
+            Also sends `WWW-Authenticate: Bearer`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: >-
+            When protection is ON, the token is not scoped for
+            `extensions:manage`; the request is refused before any change.
+            A browser `Origin` that is not the device's own origin is refused
+            with this status in both modes, before any change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "202":
           description: Advanced settings update accepted (one grouped serialized device write)
         "400":
@@ -1080,8 +1152,36 @@ paths:
         never replayed, so reset does not restore a calibration override.
         Profile and workflow are not touched. A reset acknowledgement is not evidence
         of factory restoration.
+
+        Privileged machine route: when protection is ON, this operation needs
+        `Authorization: Bearer <token>` scoped `extensions:manage` (see the
+        extensionsManage security scheme). When protection is OFF (the
+        default), it needs no credential. In both modes a browser request
+        from an origin that is not the device's own is refused with 403.
+      security:
+        - {}
+        - extensionsManage: []
       tags: [Machine]
       responses:
+        "401":
+          description: >-
+            When protection is ON, the bearer token is missing, malformed,
+            unknown or revoked; the request is refused before any change.
+            Also sends `WWW-Authenticate: Bearer`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: >-
+            When protection is ON, the token is not scoped for
+            `extensions:manage`; the request is refused before any change.
+            A browser `Origin` that is not the device's own origin is refused
+            with this status in both modes, before any change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "202":
           description: Reset accepted (one grouped serialized device write)
         "503":
@@ -1118,6 +1218,15 @@ paths:
         written value across a DE1 power cycle is unverified and manual calibration may be needed
         after power loss. For DE1 sensor calibration (flow/pressure/temperature) see
         PUT /api/v1/machine/calibration/{target}.
+
+        Privileged machine route: when protection is ON, this operation needs
+        `Authorization: Bearer <token>` scoped `extensions:manage` (see the
+        extensionsManage security scheme). When protection is OFF (the
+        default), it needs no credential. In both modes a browser request
+        from an origin that is not the device's own is refused with 403.
+      security:
+        - {}
+        - extensionsManage: []
       tags: [Machine]
       requestBody:
         required: true
@@ -1126,6 +1235,25 @@ paths:
             schema:
               $ref: "#/components/schemas/De1CalibrationRequest"
       responses:
+        "401":
+          description: >-
+            When protection is ON, the bearer token is missing, malformed,
+            unknown or revoked; the request is refused before any change.
+            Also sends `WWW-Authenticate: Bearer`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: >-
+            When protection is ON, the token is not scoped for
+            `extensions:manage`; the request is refused before any change.
+            A browser `Origin` that is not the device's own origin is refused
+            with this status in both modes, before any change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "202":
           description: Calibration settings updated successfully
         "400":
@@ -1189,6 +1317,15 @@ paths:
         `measuredValue - de1ReportedValue`. To set an absolute value X, first
         read the current calibration C, then write
         `de1ReportedValue: C, measuredValue: X`.
+
+        Privileged machine route: when protection is ON, this operation needs
+        `Authorization: Bearer <token>` scoped `extensions:manage` (see the
+        extensionsManage security scheme). When protection is OFF (the
+        default), it needs no credential. In both modes a browser request
+        from an origin that is not the device's own is refused with 403.
+      security:
+        - {}
+        - extensionsManage: []
       tags: [Machine]
       parameters:
         - name: target
@@ -1203,6 +1340,25 @@ paths:
             schema:
               $ref: "#/components/schemas/De1SensorCalibrationWriteRequest"
       responses:
+        "401":
+          description: >-
+            When protection is ON, the bearer token is missing, malformed,
+            unknown or revoked; the request is refused before any change.
+            Also sends `WWW-Authenticate: Bearer`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: >-
+            When protection is ON, the token is not scoped for
+            `extensions:manage`; the request is refused before any change.
+            A browser `Origin` that is not the device's own origin is refused
+            with this status in both modes, before any change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "202":
           description: Calibration write acknowledged by the machine
         "400":
@@ -1300,6 +1456,15 @@ paths:
         intermediate percentage updates. The stream emits `erasing` when the
         operation starts and remains silent during verification until either
         `done` or `error`.
+
+        Privileged machine route: when protection is ON, this operation needs
+        `Authorization: Bearer <token>` scoped `extensions:manage` (see the
+        extensionsManage security scheme). When protection is OFF (the
+        default), it needs no credential. In both modes a browser request
+        from an origin that is not the device's own is refused with 403.
+      security:
+        - {}
+        - extensionsManage: []
       tags: [Machine]
       requestBody:
         required: true
@@ -1310,6 +1475,25 @@ paths:
               format: binary
               maxLength: 16777216
       responses:
+        "401":
+          description: >-
+            When protection is ON, the bearer token is missing, malformed,
+            unknown or revoked; the request is refused before any change.
+            Also sends `WWW-Authenticate: Bearer`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: >-
+            When protection is ON, the token is not scoped for
+            `extensions:manage`; the request is refused before any change.
+            A browser `Origin` that is not the device's own origin is refused
+            with this status in both modes, before any change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "200":
           description: NDJSON progress stream (see FirmwareProgressEvent)
           content:
@@ -1352,6 +1536,15 @@ paths:
         and must arrive within 10 seconds. Accepts optional `force: true` to
         bypass version-newer policy (never bypasses integrity or compatibility
         checks).
+
+        Privileged machine route: when protection is ON, this operation needs
+        `Authorization: Bearer <token>` scoped `extensions:manage` (see the
+        extensionsManage security scheme). When protection is OFF (the
+        default), it needs no credential. In both modes a browser request
+        from an origin that is not the device's own is refused with 403.
+      security:
+        - {}
+        - extensionsManage: []
       tags: [Machine]
       requestBody:
         required: true
@@ -1369,6 +1562,25 @@ paths:
                   default: false
                   description: Allow downgrade/reinstall (default false)
       responses:
+        "401":
+          description: >-
+            When protection is ON, the bearer token is missing, malformed,
+            unknown or revoked; the request is refused before any change.
+            Also sends `WWW-Authenticate: Bearer`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: >-
+            When protection is ON, the token is not scoped for
+            `extensions:manage`; the request is refused before any change.
+            A browser `Origin` that is not the device's own origin is refused
+            with this status in both modes, before any change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "200":
           description: NDJSON progress stream
           content:
