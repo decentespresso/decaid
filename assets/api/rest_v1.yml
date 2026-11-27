@@ -4305,8 +4305,17 @@ paths:
         and reloaded; if the new source fails to load, the previous manifest,
         source, and running plugin are restored and the request fails. An
         unloaded plugin stays unloaded and its source is not validated.
-        Settings and the auto-load preference are preserved. Overwriting a
-        bundled plugin is temporary: on the next app start the bundled copy wins
+        Ordinary settings and the auto-load preference are preserved.
+        Installing over an installed plugin goes through the replacement
+        review described in doc/Plugins.md: a manifest that adds permissions
+        is refused with 409 unless the request carries an `extensions:manage`
+        credential and lists every added permission in approvePermissions, and
+        new code (a different plugin.js, or a package from another repository)
+        receives the plugin's stored secure settings only when the request
+        carries that credential and sets keepSecureSettings; otherwise they are
+        cleared before it loads and secureSettingsCleared is true. Without the
+        credential, approvePermissions or keepSecureSettings is refused with 403.
+        Overwriting a bundled plugin is temporary: on the next app start the bundled copy wins
         whenever its version is higher. This path shadows a plugin-declared
         endpoint named "source", the same way /settings does.
         When protection is ON, this operation needs `Authorization: Bearer
@@ -4338,22 +4347,26 @@ paths:
                 plugin:
                   type: string
                   description: JavaScript source written to plugin.js
+                approvePermissions:
+                  type: array
+                  items:
+                    type: string
+                  description: >
+                    Added permissions the caller approves when replacing an
+                    installed plugin. Needs an `extensions:manage` credential.
+                keepSecureSettings:
+                  type: boolean
+                  default: false
+                  description: >
+                    Let replacement code keep the plugin's stored secure
+                    settings. Needs an `extensions:manage` credential.
       responses:
         "200":
           description: Plugin source updated
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  message:
-                    type: string
-                  id:
-                    type: string
-                  version:
-                    type: string
-                  loaded:
-                    type: boolean
+                $ref: '#/components/schemas/PluginInstallResult'
         "400":
           description: >
             Invalid JSON body, missing manifest or plugin source, invalid
@@ -4379,22 +4392,22 @@ paths:
             When protection is ON, the token is not scoped for
             `extensions:manage`; the request is refused before any change.
             A browser `Origin` that is not the device's own origin is refused
-            with this status in both modes, before any change.
+            with this status in both modes, before any change. Also returned
+            when approvePermissions or keepSecureSettings is sent without an
+            `extensions:manage` credential.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "409":
           description: >
-            The submitted version is lower than the installed version; remove
-            the plugin before installing an older version
+            The submitted version is lower than the installed version (remove
+            the plugin before installing an older version), or the manifest
+            adds permissions that the request did not approve
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  error:
-                    type: string
+                $ref: "#/components/schemas/PluginReplacementConflict"
         "500":
           description: >
             The plugin could not be written, or the new source failed to load
@@ -4573,6 +4586,15 @@ paths:
         Malformed downloaded data and package manifests return HTTP 400 with
         plain-language validation errors, without parser diagnostics or source snippets.
         This includes missing or incorrectly typed release fields and asset entries.
+        Installing over an installed plugin goes through the replacement
+        review described in doc/Plugins.md: a manifest that adds permissions
+        is refused with 409 unless the request carries an `extensions:manage`
+        credential and lists every added permission in approvePermissions, and
+        new code (a different plugin.js, or a package from another repository)
+        receives the plugin's stored secure settings only when the request
+        carries that credential and sets keepSecureSettings; otherwise they are
+        cleared before it loads and secureSettingsCleared is true. Without the
+        credential, approvePermissions or keepSecureSettings is refused with 403.
         When protection is ON, this operation needs `Authorization: Bearer
         <token>` scoped `extensions:manage` (see the extensionsManage
         security scheme). When protection is OFF (the default), it needs no
@@ -4598,6 +4620,19 @@ paths:
                 includePrerelease:
                   type: boolean
                   default: false
+                approvePermissions:
+                  type: array
+                  items:
+                    type: string
+                  description: >
+                    Added permissions the caller approves when replacing an
+                    installed plugin. Needs an `extensions:manage` credential.
+                keepSecureSettings:
+                  type: boolean
+                  default: false
+                  description: >
+                    Let replacement code keep the plugin's stored secure
+                    settings. Needs an `extensions:manage` credential.
       responses:
         "200":
           description: Plugin installed
@@ -4625,17 +4660,21 @@ paths:
             When protection is ON, the token is not scoped for
             `extensions:manage`; the request is refused before any change.
             A browser `Origin` that is not the device's own origin is refused
-            with this status in both modes, before any change.
+            with this status in both modes, before any change. Also returned
+            when approvePermissions or keepSecureSettings is sent without an
+            `extensions:manage` credential.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "409":
-          description: The release is older than the installed version
+          description: >
+            The release is older than the installed version, or it adds
+            permissions to the installed plugin that the request did not approve
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Error"
+                $ref: "#/components/schemas/PluginReplacementConflict"
         "500":
           description: Download or installation failed
           content:
@@ -4655,6 +4694,15 @@ paths:
         transport exceptions.
         Invalid GitHub commit response structures return HTTP 400 with
         plain-language validation guidance and no response-body snippets.
+        Installing over an installed plugin goes through the replacement
+        review described in doc/Plugins.md: a manifest that adds permissions
+        is refused with 409 unless the request carries an `extensions:manage`
+        credential and lists every added permission in approvePermissions, and
+        new code (a different plugin.js, or a package from another repository)
+        receives the plugin's stored secure settings only when the request
+        carries that credential and sets keepSecureSettings; otherwise they are
+        cleared before it loads and secureSettingsCleared is true. Without the
+        credential, approvePermissions or keepSecureSettings is refused with 403.
         When protection is ON, this operation needs `Authorization: Bearer
         <token>` scoped `extensions:manage` (see the extensionsManage
         security scheme). When protection is OFF (the default), it needs no
@@ -4677,6 +4725,19 @@ paths:
                 branch:
                   type: string
                   default: main
+                approvePermissions:
+                  type: array
+                  items:
+                    type: string
+                  description: >
+                    Added permissions the caller approves when replacing an
+                    installed plugin. Needs an `extensions:manage` credential.
+                keepSecureSettings:
+                  type: boolean
+                  default: false
+                  description: >
+                    Let replacement code keep the plugin's stored secure
+                    settings. Needs an `extensions:manage` credential.
       responses:
         "200":
           description: Plugin installed
@@ -4704,17 +4765,22 @@ paths:
             When protection is ON, the token is not scoped for
             `extensions:manage`; the request is refused before any change.
             A browser `Origin` that is not the device's own origin is refused
-            with this status in both modes, before any change.
+            with this status in both modes, before any change. Also returned
+            when approvePermissions or keepSecureSettings is sent without an
+            `extensions:manage` credential.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "409":
-          description: The branch carries an older version than the installed one
+          description: >
+            The branch carries an older version than the installed one, or it
+            adds permissions to the installed plugin that the request did not
+            approve
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Error"
+                $ref: "#/components/schemas/PluginReplacementConflict"
         "500":
           description: Download or installation failed
           content:
@@ -4728,9 +4794,11 @@ paths:
       description: >
         Runs the same check the app runs on its update cadence. Unchanged
         plugins only get a new lastChecked; changed plugins are validated and
-        installed when the candidate keeps the same permissions or fewer, and
-        recorded as a pendingUpdate when it asks for more. One plugin failing
-        does not stop the others.
+        installed when the candidate keeps the same permissions or fewer and
+        does not hand the plugin's stored secure settings to new code, and
+        recorded as a pendingUpdate otherwise. The app's scheduled check also
+        skips plugins installed from a GitHub branch. One plugin failing does
+        not stop the others.
         After all items are processed, per-item outcomes are returned in the
         `results` array: `updated`, `alreadyCurrent`, `pendingApproval`, or
         `failed` with a plain-language `error`. Partial failures no longer
@@ -4797,12 +4865,18 @@ paths:
 
   /api/v1/plugins/{id}/update/approve:
     post:
-      summary: Approve and install a permission-escalating update
+      summary: Approve and install a pending update
       description: >
         Installs the exact candidate recorded in pendingUpdate - the stored
         release tag or commit - accepting its added permissions. If the source
         moved since detection, the fetched candidate is refused, recorded as
-        the new pendingUpdate and has to be approved again.
+        the new pendingUpdate and has to be approved again. The new code
+        receives the plugin's stored secure settings only when
+        keepSecureSettings is true; otherwise they are cleared before it loads.
+        When the update adds permissions or the plugin has stored secure
+        settings, approval needs an `extensions:manage` credential in both
+        modes (or the native Plugins screen); without one it is refused with
+        403 before anything is downloaded.
         When protection is ON, this operation needs `Authorization: Bearer
         <token>` scoped `extensions:manage` (see the extensionsManage
         security scheme). When protection is OFF (the default), it needs no
@@ -4817,6 +4891,19 @@ paths:
           required: true
           schema:
             type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                keepSecureSettings:
+                  type: boolean
+                  default: false
+                  description: >
+                    Let the approved version keep the plugin's stored secure
+                    settings. Needs an `extensions:manage` credential.
       responses:
         "200":
           description: Plugin updated
@@ -4844,7 +4931,10 @@ paths:
             When protection is ON, the token is not scoped for
             `extensions:manage`; the request is refused before any change.
             A browser `Origin` that is not the device's own origin is refused
-            with this status in both modes, before any change.
+            with this status in both modes, before any change. Also returned
+            without an `extensions:manage` credential when the update adds
+            permissions or the plugin has stored secure settings, or when
+            keepSecureSettings is sent without one.
           content:
             application/json:
               schema:
@@ -9709,7 +9799,8 @@ components:
           nullable: true
           description: >
             An update that was found but not installed because it requests
-            permissions the installed version does not hold.
+            permissions the installed version does not hold, or because it
+            would hand the plugin's stored secure settings to new code.
 
     PluginSettingSchema:
       type: object
@@ -9776,6 +9867,33 @@ components:
           type: string
         loaded:
           type: boolean
+        secureSettingsCleared:
+          type: boolean
+          description: >
+            True when the plugin's stored secure settings were cleared because
+            new code replaced the code they were configured for
+
+    PluginReplacementConflict:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+        id:
+          type: string
+          description: Plugin id; present when the conflict is an unapproved replacement
+        addedPermissions:
+          type: array
+          items:
+            type: string
+          description: >
+            Permissions the replacement adds; resend with these in
+            approvePermissions to approve them
+        credentialRequired:
+          type: boolean
+          description: >
+            True when the request carried no `extensions:manage` credential and
+            therefore cannot approve the added permissions
 
     PluginSource:
       type: object
@@ -9830,6 +9948,11 @@ components:
           type: array
           items:
             type: string
+        handsOverSecureSettings:
+          type: boolean
+          description: >
+            True when installing the candidate would give new code the plugin's
+            stored secure settings; approval decides whether they are kept
         detectedAt:
           type: string
           format: date-time
