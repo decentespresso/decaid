@@ -170,8 +170,8 @@ void main() {
         .where((event) => event['event'] == 'wrongCapability')
         .map((event) => event['payload'] as String)
         .first;
-    harness.evaluate('globalThis.noCapability();');
-    harness.evaluate('globalThis.wrongCapability();');
+    harness.evaluate(pluginId, 'globalThis.noCapability();');
+    harness.evaluate(pluginId, 'globalThis.wrongCapability();');
     expect(
       await noCapability.timeout(const Duration(seconds: 2)),
       'maintenance',
@@ -182,7 +182,7 @@ void main() {
     );
     expect(frames, isEmpty, reason: 'SAME_CONTEXT_CLEANUP_AUTHORITY_LEAK');
 
-    harness.evaluate('globalThis.releaseStop();');
+    harness.evaluate(pluginId, 'globalThis.releaseStop();');
     await frameReceived.future.timeout(const Duration(seconds: 2));
     await stop;
     expect(frames, ['STOP'], reason: 'SAME_CONTEXT_CLEANUP_AUTHORITY_LEAK');
@@ -343,7 +343,7 @@ void main() {
           .where((event) => event['event'] == 'foreign')
           .map((event) => event['payload'] as String)
           .first;
-      harness.evaluate('globalThis.sendForeign();');
+      harness.evaluate(pluginId, 'globalThis.sendForeign();');
       expect(
         await foreign.timeout(const Duration(seconds: 2)),
         'maintenance',
@@ -351,7 +351,7 @@ void main() {
       );
       expect(frames, isEmpty, reason: 'CROSS_REGISTRATION_CLEANUP_AUTHORITY');
 
-      harness.evaluate('globalThis.releaseFirstStop();');
+      harness.evaluate(pluginId, 'globalThis.releaseFirstStop();');
       await frameReceived.future.timeout(const Duration(seconds: 2));
       await stop;
       expect(frames, [

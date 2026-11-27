@@ -222,16 +222,14 @@ function createPlugin(host) {
   return {
     id: "$id",
     onLoad() {
-      globalThis.loaderRestoreCount = (globalThis.loaderRestoreCount || 0) + 1;
-      host.emit("loaded", String(globalThis.loaderRestoreCount));
-      if (globalThis.loaderRestoreCount > 1) {
-        new Promise((resolve) => { globalThis.releaseDelayed = resolve; }).then(() => {
-          fetch("http://127.0.0.1:1/loader-delayed").then(
-            () => host.emit("action", "RESTORE_ASYNC_AUTHORITY_LEAK"),
-            error => host.emit("action", String(error))
-          );
-        });
-      }
+      // Each load runs in a fresh realm, so the host counts the loads.
+      host.emit("loaded", "ready");
+      new Promise((resolve) => { globalThis.releaseDelayed = resolve; }).then(() => {
+        fetch("http://127.0.0.1:1/loader-delayed").then(
+          () => host.emit("action", "RESTORE_ASYNC_AUTHORITY_LEAK"),
+          error => host.emit("action", String(error))
+        );
+      });
     }
   };
 }
@@ -241,11 +239,11 @@ function createPlugin(host) {
           .where((event) => event['event'] == 'loaded')
           .map((event) => event['payload'] as String);
       await service.loadPlugin(id);
-      expect(await loaded.first.timeout(const Duration(seconds: 2)), '1');
+      expect(await loaded.first.timeout(const Duration(seconds: 2)), 'ready');
 
       await service.runStorageMaintenance({id}, () async {});
       expect(service.isPluginLoaded(id), isTrue);
-      expect(await loaded.first.timeout(const Duration(seconds: 2)), '2');
+      expect(await loaded.first.timeout(const Duration(seconds: 2)), 'ready');
 
       var actionCalled = false;
       Object? refusal;
@@ -277,8 +275,9 @@ function createPlugin(host) {
           .map((event) => event['payload'] as String)
           .first
           .timeout(const Duration(seconds: 2));
-      service.pluginManager.js.evaluate('globalThis.releaseDelayed();');
-      while (service.pluginManager.js.executePendingJob() > 0) {}
+      final js = service.pluginManager.jsRealmOf(id);
+      js.evaluate('globalThis.releaseDelayed();');
+      while (js.executePendingJob() > 0) {}
       expect(await action, contains('restore-triggered'));
     },
   );
