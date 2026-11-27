@@ -901,6 +901,8 @@ Future<void> startDecaidNormalServices({
   webUIService.legacySkinPathsProvider = webUIStorage.legacySkinPaths;
   webUIService.publicSkinIdProvider = (path) =>
       _activeSkinConsent(path, webUIStorage)?.id;
+  webUIService.allowedHostNamesProvider = () =>
+      settingsController.allowedHostNames;
 
   DecentAccountService? decentAccountService;
   DecentProxyService? decentProxyService;
