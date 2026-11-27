@@ -21,6 +21,7 @@ import '../notifications/native_notification.dart';
 import 'package:reaprime/src/plugins/plugin_manager.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
 import 'package:reaprime/src/plugins/plugin_package.dart';
+import 'package:reaprime/src/plugins/plugin_replacement.dart';
 import 'package:reaprime/src/plugins/plugin_runtime.dart';
 import 'package:reaprime/src/plugins/plugin_version.dart';
 import 'package:reaprime/src/services/account/decent_account_service.dart'
@@ -287,13 +288,22 @@ class PluginLoaderService {
   Future<PluginManifest> installPluginPackage(
     Directory stagedDir, {
     bool allowDowngrade = false,
+    bool sourceChanged = false,
+    PluginReplacementApprover? approveReplacement,
   }) => _withLifecycleAdmission(
-    () => _installPluginPackage(stagedDir, allowDowngrade: allowDowngrade),
+    () => _installPluginPackage(
+      stagedDir,
+      allowDowngrade: allowDowngrade,
+      sourceChanged: sourceChanged,
+      approveReplacement: approveReplacement,
+    ),
   );
 
   Future<PluginManifest> _installPluginPackage(
     Directory stagedDir, {
     bool allowDowngrade = false,
+    bool sourceChanged = false,
+    PluginReplacementApprover? approveReplacement,
   }) async {
     final package = resolvePluginPackage(stagedDir);
     final manifest = package.manifest;
@@ -302,11 +312,19 @@ class PluginLoaderService {
     return _withPluginMutationLock(pluginId, () async {
       _ensureActive();
       if (!allowDowngrade) _ensureNotDowngrade(manifest);
-      final settingsSnapshot = await _capturePersistedSettings(pluginId);
 
       final pluginDir = Directory('${_pluginsDir.path}/$pluginId');
       final backupDir = Directory('${pluginDir.path}$_backupSuffix');
       final previousManifest = _availablePluginsCache[pluginId];
+      final keepSecureSettings = await _reviewReplacement(
+        installed: previousManifest,
+        candidate: manifest,
+        installedCode: _readText(File('${pluginDir.path}/plugin.js')),
+        candidateCode: _readText(File('${package.root.path}/plugin.js')),
+        sourceChanged: sourceChanged,
+        approve: approveReplacement,
+      );
+      final settingsSnapshot = await _capturePersistedSettings(pluginId);
       final wasLoaded = isPluginLoaded(pluginId);
 
       if (wasLoaded) {
@@ -318,6 +336,7 @@ class PluginLoaderService {
       if (hadPrevious) pluginDir.renameSync(backupDir.path);
 
       try {
+        if (!keepSecureSettings) await _clearSecureSettings(pluginId);
         pluginDir.createSync(recursive: true);
         await _copyDirectory(package.root, pluginDir);
         _availablePluginsCache[pluginId] = manifest;
@@ -366,11 +385,13 @@ class PluginLoaderService {
     String pluginId, {
     required Map<String, dynamic> manifestJson,
     required String pluginJs,
+    PluginReplacementApprover? approveReplacement,
   }) => _withLifecycleAdmission(
     () => _updatePluginSource(
       pluginId,
       manifestJson: manifestJson,
       pluginJs: pluginJs,
+      approveReplacement: approveReplacement,
     ),
   );
 
@@ -378,6 +399,7 @@ class PluginLoaderService {
     String pluginId, {
     required Map<String, dynamic> manifestJson,
     required String pluginJs,
+    PluginReplacementApprover? approveReplacement,
   }) async {
     if (!isSafePathComponent(pluginId)) {
       throw FormatException(
@@ -400,19 +422,23 @@ class PluginLoaderService {
     return _withPluginMutationLock(pluginId, () async {
       _ensureActive();
       _ensureNotDowngrade(manifest);
-      final settingsSnapshot = await _capturePersistedSettings(pluginId);
 
       final previousManifest = _availablePluginsCache[pluginId];
       final pluginDir = Directory('${_pluginsDir.path}/$pluginId');
       final manifestFile = File('${pluginDir.path}/manifest.json');
       final sourceFile = File('${pluginDir.path}/plugin.js');
       final directoryExisted = pluginDir.existsSync();
-      final previousManifestSource = manifestFile.existsSync()
-          ? manifestFile.readAsStringSync()
-          : null;
-      final previousSource = sourceFile.existsSync()
-          ? sourceFile.readAsStringSync()
-          : null;
+      final previousManifestSource = _readText(manifestFile);
+      final previousSource = _readText(sourceFile);
+      final keepSecureSettings = await _reviewReplacement(
+        installed: previousManifest,
+        candidate: manifest,
+        installedCode: previousSource,
+        candidateCode: pluginJs,
+        sourceChanged: false,
+        approve: approveReplacement,
+      );
+      final settingsSnapshot = await _capturePersistedSettings(pluginId);
       final wasLoaded = isPluginLoaded(pluginId);
 
       pluginDir.createSync(recursive: true);
@@ -435,6 +461,7 @@ class PluginLoaderService {
       }
 
       try {
+        if (!keepSecureSettings) await _clearSecureSettings(pluginId);
         stagedManifest.renameSync(manifestFile.path);
         stagedSource.renameSync(sourceFile.path);
         _availablePluginsCache[pluginId] = manifest;
@@ -531,6 +558,59 @@ class PluginLoaderService {
     }
     file.writeAsStringSync(contents);
   }
+
+  Future<bool> _reviewReplacement({
+    required PluginManifest? installed,
+    required PluginManifest candidate,
+    required String? installedCode,
+    required String? candidateCode,
+    required bool sourceChanged,
+    required PluginReplacementApprover? approve,
+  }) async {
+    final holdsSecureSettings = await hasStoredSecureSettings(candidate.id);
+    if (installed == null) {
+      if (holdsSecureSettings) {
+        _log.warning(
+          'Clearing secure settings left behind by a removed ${candidate.id}',
+        );
+      }
+      return !holdsSecureSettings;
+    }
+    final replacement = PluginReplacement(
+      installed: installed,
+      candidate: candidate,
+      addedPermissions: addedPluginPermissions(installed, candidate),
+      codeChanged: installedCode != candidateCode,
+      sourceChanged: sourceChanged,
+      holdsSecureSettings: holdsSecureSettings,
+    );
+    if (!replacement.needsReview) return true;
+
+    final decision = await approve?.call(replacement);
+    if (decision == null || !decision.approvesPermissionsOf(replacement)) {
+      _log.warning(
+        'Replacement of ${candidate.id} refused without approval '
+        '(added permissions: ${replacement.addedPermissions}, secure '
+        'settings handed over: ${replacement.handsOverSecureSettings})',
+      );
+      throw PluginReplacementApprovalRequiredException(replacement);
+    }
+    final keep =
+        !replacement.handsOverSecureSettings || decision.keepSecureSettings;
+    if (!keep) {
+      _log.warning(
+        'Replacement of ${candidate.id} changes its code or source; clearing '
+        'its stored secure settings',
+      );
+    }
+    return keep;
+  }
+
+  Future<void> _clearSecureSettings(String pluginId) =>
+      _withPluginSettingsLock(pluginId, () => _deleteSecureSettings(pluginId));
+
+  static String? _readText(File file) =>
+      file.existsSync() ? file.readAsStringSync() : null;
 
   void _ensureNotDowngrade(PluginManifest manifest) {
     final installed = _availablePluginsCache[manifest.id];
@@ -773,6 +853,12 @@ class PluginLoaderService {
             key: {'isSet': stored.secure.containsKey(key)},
         };
       });
+
+  Future<bool> hasStoredSecureSettings(String pluginId) =>
+      _withPluginSettingsLock(
+        pluginId,
+        () async => (await _readSecureSettings(pluginId)).isNotEmpty,
+      );
 
   Future<void> savePluginSettings(
     String pluginId,
