@@ -1132,6 +1132,11 @@ structural JSON are validated for every selected section before storage is
 mutated; any failure returns `400` without importing a section. Semantic record
 errors are processed independently and are not transactional, so successful
 sections are not rolled back when another section reports semantic errors.
+`store.json` is imported first and holds plugin storage's maintenance boundary
+for the namespaces it restores. If that boundary is refused, because a write to
+one of those namespaces is still unresolved, no section is imported and every
+selected section reports the refusal; retry once plugin storage settles or after
+restarting the app.
 Export is atomic: if any requested
 section fails to export, the request returns an error identifying the failed
 section(s) and no partial ZIP is returned.
