@@ -394,7 +394,7 @@ if (event.name === "storageResult") {
 Bounds and ordering apply to legacy and version 2 commands alike:
 
 - Keys are strings of at most 255 bytes of UTF-8, the Hive limit. Longer keys
-  are refused before they reach storage. Values are not size-limited by the
+  are refused before they reach storage, and a backup restore skips them. Values are not size-limited by the
   host.
 - A timeout ends the plugin's wait, not the backend operation. A timed-out
   operation that reached the backend still counts toward the 32-operation

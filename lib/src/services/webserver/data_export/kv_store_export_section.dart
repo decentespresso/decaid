@@ -93,6 +93,12 @@ class KvStoreExportSection implements DataExportSection {
       }
       final namespace = event.keys[1];
       final key = event.keys[2];
+      if (!StorageOperationCoordinator.isValidKey(key)) {
+        errors.add(
+          'Skipped $namespace/$key: ${StorageErrorCode.invalidKey.message}',
+        );
+        continue;
+      }
       try {
         final existing = await _store.get(namespace: namespace, key: key);
         if (existing != null && strategy == ConflictStrategy.skip) {
