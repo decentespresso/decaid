@@ -67,7 +67,9 @@ class StorageOperationCoordinator {
   static String _namespace(String namespace) =>
       (namespace == 'default' ? defaultNamespace : namespace).toLowerCase();
 
-  static bool _isValidKey(String key) => utf8.encode(key).length <= 255;
+  /// Whether [key] fits Hive's one-byte UTF-8 key length. Hive only asserts
+  /// the UTF-16 length, so a longer key writes a frame the box cannot reopen.
+  static bool isValidKey(String key) => utf8.encode(key).length <= 255;
 
   int outstanding(String namespace) => _outstanding[_namespace(namespace)] ?? 0;
 
@@ -200,7 +202,7 @@ class StorageOperationCoordinator {
     String key,
     bool waitForCapacity,
   ) {
-    if (!_isValidKey(key)) return StorageErrorCode.invalidKey;
+    if (!isValidKey(key)) return StorageErrorCode.invalidKey;
     if (_guarded.contains(namespace)) return StorageErrorCode.maintenance;
     if ((_outstanding[namespace] ?? 0) < limits.maxOutstandingPerNamespace) {
       return null;

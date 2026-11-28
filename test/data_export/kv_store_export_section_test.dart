@@ -199,6 +199,27 @@ void main() {
       expect(store.boxes['plugins']!['setting'], 'on');
     });
 
+    test('skips a key Hive cannot store and imports the rest', () async {
+      final store = MockKvStore();
+      final section = KvStoreExportSection(
+        store: store,
+        coordinator: StorageOperationCoordinator(),
+      );
+      final tooLong = '\u20ac' * 100; // 100 code units, 300 UTF-8 bytes
+      final result = await importSectionJson(
+        section,
+        jsonEncode({
+          'namespaces': {
+            'plugins': {tooLong: 1, 'ok': 2},
+          },
+        }),
+        ConflictStrategy.overwrite,
+      );
+      expect(result.imported, 1);
+      expect(result.errors, hasLength(1));
+      expect(store.boxes['plugins'], {'ok': 2});
+    });
+
     test('rejects malformed payloads without importing', () async {
       final store = MockKvStore();
       final section = KvStoreExportSection(

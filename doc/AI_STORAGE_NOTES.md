@@ -80,9 +80,10 @@ data import); this section only records why it is built this way.
   and events. Legacy commands queue FIFO for a slot instead; a freed slot is handed straight to
   the next waiter, so other callers cannot overtake it. The waiting queue is bounded per
   namespace (`maxWaitingPerNamespace`), and overflow is logged as a warning.
-- **Key validation.** `hive_ce` only `assert`s string key length and writes the UTF-8 length
-  into one byte, so a key over 255 UTF-8 bytes throws in debug builds and corrupts the frame in
-  release builds. The coordinator refuses such keys with `invalid_key`.
+- **Key validation.** `hive_ce` only `assert`s the UTF-16 length of a string key but writes its
+  UTF-8 length into one byte, so a key over 255 UTF-8 bytes (multibyte keys even in debug
+  builds) is written without error and the box then fails to reopen. The coordinator refuses
+  such keys with `invalid_key`, and backup restore skips them with a per-entry error.
 - **Restore ordering.** `DataExportHandler` imports `store.json` before every other section so
   that a refused maintenance boundary aborts the import before any section is applied. Holding
   the boundary across the whole import was rejected because it would block plugin storage for
