@@ -72,21 +72,10 @@ class KvStoreExportSection implements DataExportSection {
     ConflictStrategy strategy,
   ) async {
     final namespaces = await validateJson(input);
-    try {
-      return await _coordinator.runMaintenance(
-        namespaces,
-        () => _restore(input, strategy),
-      );
-    } on StorageOperationException catch (e) {
-      return SectionImportResult(
-        imported: 0,
-        skipped: 0,
-        errors: [
-          'store.json was not restored because plugin storage is busy '
-              '(${e.code.wireName}); retry once plugin storage settles.',
-        ],
-      );
-    }
+    return _coordinator.runMaintenance(
+      namespaces,
+      () => _restore(input, strategy),
+    );
   }
 
   Future<SectionImportResult> _restore(

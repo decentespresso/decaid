@@ -6,14 +6,17 @@ import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/controllers/persistence_controller.dart';
 import 'package:reaprime/src/models/data/workflow_context.dart';
+import 'package:reaprime/src/services/storage/storage_operation_coordinator.dart';
 import 'package:reaprime/src/services/webserver/data_export/data_export_section.dart';
 import 'package:reaprime/src/services/webserver/data_export/shot_export_section.dart';
 import 'package:reaprime/src/services/webserver/data_export/data_transfer_limits.dart';
+import 'package:reaprime/src/services/webserver/data_export/kv_store_export_section.dart';
 import 'package:reaprime/src/services/webserver/data_export_handler.dart';
 import 'package:shelf_plus/shelf_plus.dart';
 
 import 'streaming_test_helpers.dart';
 import '../helpers/shot_event_storage.dart';
+import '../plugins/plugin_test_helpers.dart';
 
 void corruptCentralDirectoryCrc(List<int> zipBytes, String filename) {
   final nameBytes = utf8.encode(filename);
@@ -526,6 +529,56 @@ void main() {
           expect(shotsSection.importCalls, 1);
         } finally {
           await tempDir.delete(recursive: true);
+        }
+      });
+
+      test('a refused store restore imports no other section', () async {
+        final coordinator = StorageOperationCoordinator(
+          limits: const StorageOperationLimits(
+            operationTimeout: Duration(milliseconds: 50),
+          ),
+        );
+        await expectLater(
+          coordinator.write('plugin.a', 'k', () => Completer<void>().future),
+          throwsA(isA<StorageOperationException>()),
+        );
+        final store = FakeKeyValueStoreService();
+        final guarded = DataExportHandler(
+          sections: [
+            profileSection,
+            KvStoreExportSection(store: store, coordinator: coordinator),
+          ],
+          tempDirParent: scratchDir,
+        );
+        final app = Router().plus;
+        guarded.addRoutes(app);
+
+        final response = await app.call(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/data/import'),
+            body: buildZip({
+              'metadata.json': {'formatVersion': 1, 'platform': 'macos'},
+              'profiles.json': [
+                {'id': 'p1'},
+              ],
+              'store.json': {
+                'namespaces': {
+                  'plugin.a': {'k': 'restored'},
+                },
+              },
+            }),
+          ),
+        );
+
+        expect(response.statusCode, 207);
+        final body =
+            jsonDecode(await response.readAsString()) as Map<String, dynamic>;
+        expect(profileSection.importCalls, 0);
+        expect(await store.get(namespace: 'plugin.a', key: 'k'), isNull);
+        for (final section in ['profiles', 'store']) {
+          expect(body[section]['status'], 'failed');
+          expect(body[section]['errors'].single, contains('unresolved_writes'));
         }
       });
 

@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart' show ArchiveFile;
 import 'package:logging/logging.dart';
 import 'package:reaprime/build_info.dart';
+import 'package:reaprime/src/services/storage/storage_operation_coordinator.dart';
 import 'package:reaprime/src/services/webserver/data_export/data_export_section.dart';
 import 'package:reaprime/src/services/webserver/data_export/data_transfer_result.dart';
 import 'package:reaprime/src/services/webserver/data_export/data_transfer_limits.dart';
@@ -263,8 +264,22 @@ class DataExportHandler {
       }
 
       final results = <String, dynamic>{};
-      for (final key in entriesByKey.keys) {
+      String? storeRefusal;
+      for (final key in [
+        ...entriesByKey.keys.where(
+          (key) => sectionsByKey[key] is KvStoreExportSection,
+        ),
+        ...entriesByKey.keys.where(
+          (key) => sectionsByKey[key] is! KvStoreExportSection,
+        ),
+      ]) {
         final section = sectionsByKey[key]!;
+        if (storeRefusal != null) {
+          results[key] = {
+            'errors': [storeRefusal],
+          };
+          continue;
+        }
 
         try {
           var result = await _importSection(
@@ -299,6 +314,14 @@ class DataExportHandler {
           } else {
             results[key] = result.toJson();
           }
+        } on StorageOperationException catch (e) {
+          storeRefusal =
+              '${section.filename} could not be restored while plugin '
+              'storage is busy (${e.code.wireName}). Nothing was imported; '
+              'retry once plugin storage settles or after restarting the app.';
+          results[key] = {
+            'errors': [storeRefusal],
+          };
         } catch (e, st) {
           if (e is InvalidBackupException) {
             rethrow;

@@ -428,8 +428,8 @@ Bounds and ordering apply to legacy and version 2 commands alike:
 - Backup restore and data sync hold the namespaces they restore. While a
   restore holds a namespace, plugin reads and writes to it fail with
   `maintenance`. A restore waits up to 5 seconds for outstanding writes to the
-  namespaces it restores and is refused, without changing those namespaces,
-  while any write stays unresolved.
+  namespaces it restores and is refused while any write stays unresolved; a
+  refused restore imports no section of the backup.
 
 ### `host.decentProxy(path, options)`
 Call the Decent account proxy without exposing stored credentials to plugin code. `GET` requires the read-only `proxy.decent_api` permission. `POST` requires the distinct write permission `proxy.decent_api.write` **and** is restricted to an explicit path allowlist (currently only `support/api/shot_upload`); other methods/paths are rejected and logged. The first request from each plugin id pauses for approval in Decaid's native UI. Explicit allow and deny decisions are remembered; denial or timeout rejects the call before any upstream request.

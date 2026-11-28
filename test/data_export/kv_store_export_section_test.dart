@@ -257,6 +257,13 @@ void main() {
       const limits = StorageOperationLimits(
         operationTimeout: Duration(milliseconds: 50),
       );
+      final unresolved = throwsA(
+        isA<StorageOperationException>().having(
+          (e) => e.code,
+          'code',
+          StorageErrorCode.unresolvedWrites,
+        ),
+      );
       final backup = jsonEncode({
         'namespaces': {
           'plugin.a': {'k': 'restored'},
@@ -308,14 +315,10 @@ void main() {
           coordinator: coordinator,
         );
 
-        final result = await importSectionJson(
-          section,
-          backup,
-          ConflictStrategy.overwrite,
+        await expectLater(
+          importSectionJson(section, backup, ConflictStrategy.overwrite),
+          unresolved,
         );
-
-        expect(result.imported, 0);
-        expect(result.errors, hasLength(1));
         expect(store.boxes['plugin.a'], isNull);
         expect(coordinator.isQuarantined('plugin.a', 'k'), isTrue);
 
@@ -345,18 +348,18 @@ void main() {
           coordinator: coordinator,
         );
 
-        final result = await importSectionJson(
-          section,
-          jsonEncode({
-            'namespaces': {
-              'Visualizer.Reaplugin': {'k': 'restored'},
-            },
-          }),
-          ConflictStrategy.overwrite,
+        await expectLater(
+          importSectionJson(
+            section,
+            jsonEncode({
+              'namespaces': {
+                'Visualizer.Reaplugin': {'k': 'restored'},
+              },
+            }),
+            ConflictStrategy.overwrite,
+          ),
+          unresolved,
         );
-
-        expect(result.imported, 0);
-        expect(result.errors, hasLength(1));
         expect(store.boxes, isEmpty);
         gate.complete();
       });
