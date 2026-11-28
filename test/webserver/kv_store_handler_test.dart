@@ -45,7 +45,6 @@ void main() {
     coordinator = StorageOperationCoordinator(
       limits: const StorageOperationLimits(
         operationTimeout: Duration(seconds: 2),
-        drainTimeout: Duration(seconds: 2),
       ),
     );
     app = Router().plus;
@@ -117,6 +116,81 @@ void main() {
     expect((await rest).statusCode, 200);
     expect(store.log, ['set plugin', 'set rest']);
     expect(await store.get(namespace: 'plugin.a', key: 'k'), 'rest');
+  });
+
+  Future<List<Object?>> sendJson(
+    String method,
+    String path, [
+    String? body,
+  ]) async {
+    final response = await send(method, path, body);
+    return [response.statusCode, jsonDecode(await response.readAsString())];
+  }
+
+  Map<String, String> error(StorageErrorCode code) => {
+    'error': code.wireName,
+    'message': code.message,
+  };
+
+  test('timed-out writes return 504 and a quarantined key 503', () async {
+    coordinator = StorageOperationCoordinator(
+      limits: const StorageOperationLimits(
+        operationTimeout: Duration(milliseconds: 100),
+      ),
+    );
+    app = Router().plus;
+    KvStoreHandler(coordinator: coordinator, store: store).addRoutes(app);
+    store.gate = Completer<void>();
+
+    final stuck = sendJson('POST', '/api/v1/store/ns/k', '"stuck"');
+    final queued = sendJson('POST', '/api/v1/store/ns/k', '"queued"');
+    expect(await stuck, [504, error(StorageErrorCode.writeIndeterminate)]);
+    expect(await queued, [504, error(StorageErrorCode.timeout)]);
+    expect(await sendJson('DELETE', '/api/v1/store/ns/k'), [
+      503,
+      error(StorageErrorCode.quarantined),
+    ]);
+    expect(store.log, isEmpty);
+  });
+
+  test('a full namespace budget returns 503 capacity', () async {
+    for (var i = 0; i < 32; i++) {
+      coordinator.read('ns', 'r$i', () => Completer<Object?>().future).ignore();
+    }
+    expect(await sendJson('POST', '/api/v1/store/ns/k', '"v"'), [
+      503,
+      error(StorageErrorCode.capacity),
+    ]);
+    expect(store.log, isEmpty);
+  });
+
+  test('the default alias is held by a restore of kvStore', () async {
+    final hold = Completer<void>();
+    final maintenance = coordinator.runMaintenance({
+      'kvStore',
+    }, () => hold.future);
+    await Future<void>.delayed(Duration.zero);
+
+    expect(await sendJson('POST', '/api/v1/store/default/k', '"v"'), [
+      503,
+      error(StorageErrorCode.maintenance),
+    ]);
+    expect(store.log, isEmpty);
+    hold.complete();
+    await maintenance;
+  });
+
+  test('keys Hive cannot store return 400 invalid_key', () async {
+    final key = Uri.encodeComponent('é' * 128);
+    expect(await sendJson('POST', '/api/v1/store/ns/$key', '"v"'), [
+      400,
+      error(StorageErrorCode.invalidKey),
+    ]);
+    expect(await sendJson('DELETE', '/api/v1/store/ns/${'k' * 256}'), [
+      400,
+      error(StorageErrorCode.invalidKey),
+    ]);
+    expect(store.log, isEmpty);
   });
 
   test('a backend failure returns a bounded 500', () async {

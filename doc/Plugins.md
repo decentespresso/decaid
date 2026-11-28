@@ -361,13 +361,13 @@ if (event.name === "storageResult") {
 - `requestId` is a nonnegative JavaScript safe integer (`0` to
   `Number.MAX_SAFE_INTEGER`). Each ID must be greater than every ID the same
   plugin generation already sent. Reused, lower or malformed IDs are dropped
-  and logged; they never produce a result, so the original request still gets
-  its single result. The sequence restarts with each new generation.
-- Only an integer `version` selects the versioned protocol. `version: 2` opts
-  in. Any other integer `version` gets an `invalid_command` result when it
-  carries a valid `requestId`, and is dropped otherwise. A command whose
-  `version` is absent, `null` or not an integer stays on the legacy path
-  unchanged.
+  without a result, so the original request still gets its single result; the
+  host keeps only the highest ID, so it cannot tell an unused lower ID from a
+  reused one. The first drop in a generation is logged as a warning. Send IDs
+  from one increasing counter and do not reorder commands before sending them.
+  The sequence restarts with each new generation.
+- Only `version: 2` opts in. A command with any other `version`, or none,
+  stays on the legacy path unchanged, as it did before storage protocol 2.
 - Every accepted command gets exactly one `storageResult` event, delivered
   only to the generation that sent it. Results for a generation that has been
   unloaded or replaced are discarded. Concurrent requests can settle in any
@@ -382,7 +382,8 @@ if (event.name === "storageResult") {
 
 | `error.code` | Meaning |
 | --- | --- |
-| `invalid_command` | Unsupported `version`, unknown type, missing key, or a write without `data`. |
+| `invalid_command` | Unknown type, missing key, or a write without `data`. |
+| `invalid_key` | The key is longer than 255 bytes of UTF-8. |
 | `capacity` | The plugin already has 32 storage operations outstanding. |
 | `quarantined` | An earlier write to this key timed out and has not settled. |
 | `maintenance` | The host is restoring or maintaining this plugin's storage. |
@@ -392,6 +393,9 @@ if (event.name === "storageResult") {
 
 Bounds and ordering apply to legacy and version 2 commands alike:
 
+- Keys are strings of at most 255 bytes of UTF-8, the Hive limit. Longer keys
+  are refused before they reach storage. Values are not size-limited by the
+  host.
 - A timeout ends the plugin's wait, not the backend operation. A timed-out
   operation that reached the backend still counts toward the 32-operation
   budget until it settles; a queued write that gave up before starting frees
@@ -405,11 +409,17 @@ Bounds and ordering apply to legacy and version 2 commands alike:
   decides whether to write again. Other keys stay writable.
 - Reads have no read-after-write guarantee until the corresponding write
   succeeds.
+- A version 2 command over the budget fails at once with `capacity`. A legacy
+  command has no way to report that, so it waits for a free slot instead,
+  behind at most 256 other waiting commands of the same plugin, and runs in
+  arrival order. A legacy command that finds the wait full, or does not get a
+  slot within 5 seconds, fails with `capacity`.
 - Legacy events are dispatched only for operations that settle within the
-  deadline; failed, refused or timed-out legacy operations are logged without
-  an event, as failures were before.
-- Unload and reload wait at most 5 seconds for outstanding storage work, so a
-  stuck backend cannot block lifecycle completion. Writes issued from
+  deadline; failed, refused or timed-out legacy operations are logged as
+  warnings without an event, as failures were before.
+- Every storage operation settles within its 5-second deadline, so unload and
+  reload wait at most that long for outstanding storage work and a stuck
+  backend cannot block lifecycle completion. Writes issued from
   `onUnload` are still accepted while the generation retires.
 - Backup restore, data sync and the `/api/v1/store` `POST`/`DELETE` routes use
   the same storage coordinator, so a REST write to the plugin's namespace is

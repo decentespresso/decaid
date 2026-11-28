@@ -2,7 +2,11 @@ part of '../webserver_service.dart';
 
 final class KvStoreHandler {
   KvStoreHandler({required this.coordinator, KeyValueStoreService? store})
-    : store = store ?? HiveStoreService(defaultNamespace: "kvStore");
+    : store =
+          store ??
+          HiveStoreService(
+            defaultNamespace: StorageOperationCoordinator.defaultNamespace,
+          );
 
   final StorageOperationCoordinator coordinator;
   final KeyValueStoreService store;
@@ -18,6 +22,7 @@ final class KvStoreHandler {
     } on StorageOperationException catch (e) {
       final body = {'error': e.code.wireName, 'message': e.code.message};
       return switch (e.code) {
+        StorageErrorCode.invalidKey => jsonBadRequest(body),
         StorageErrorCode.storageError => jsonError(body),
         StorageErrorCode.timeout ||
         StorageErrorCode.writeIndeterminate => jsonGatewayTimeout(body),

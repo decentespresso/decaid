@@ -34,7 +34,7 @@ class PluginStorageCommand {
   }
 
   static bool isVersioned(dynamic data) =>
-      data is Map && data['version'] is int;
+      data is Map && data['version'] == version;
 
   static int? requestIdFrom(Object? value) {
     final id = switch (value) {

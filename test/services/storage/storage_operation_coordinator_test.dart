@@ -9,8 +9,8 @@ import 'package:reaprime/src/services/storage/storage_operation_coordinator.dart
 
 const _limits = StorageOperationLimits(
   operationTimeout: Duration(seconds: 5),
-  drainTimeout: Duration(seconds: 5),
   maxOutstandingPerNamespace: 3,
+  maxWaitingPerNamespace: 2,
 );
 
 Matcher _storageError(StorageErrorCode code) =>
@@ -24,8 +24,8 @@ void main() {
   test('default limits match the accepted contract', () {
     const defaults = StorageOperationLimits();
     expect(defaults.operationTimeout, const Duration(seconds: 5));
-    expect(defaults.drainTimeout, const Duration(seconds: 5));
     expect(defaults.maxOutstandingPerNamespace, 32);
+    expect(defaults.maxWaitingPerNamespace, 256);
   });
 
   test('reads return values or null and writes succeed', () async {
@@ -277,6 +277,97 @@ void main() {
     });
   });
 
+  test('the default alias shares the kvStore namespace', () {
+    fakeAsync((async) {
+      final hold = Completer<void>();
+      coordinator.runMaintenance({'kvStore'}, () => hold.future);
+      async.flushMicrotasks();
+      Object? error;
+      coordinator
+          .write('default', 'k', () async {})
+          .catchError((Object e) => error = e);
+      async.flushMicrotasks();
+      expect(error, _storageError(StorageErrorCode.maintenance));
+      hold.complete();
+      async.flushMicrotasks();
+    });
+  });
+
+  test('keys Hive cannot store are refused before reaching the backend', () {
+    fakeAsync((async) {
+      final errors = <Object>[];
+      var issued = 0;
+      for (final key in ['k' * 256, 'é' * 128]) {
+        coordinator
+            .read('p', key, () async => issued++)
+            .then((_) {}, onError: errors.add);
+        coordinator
+            .write('p', key, () async => issued++)
+            .catchError((Object e) => errors.add(e));
+      }
+      coordinator.write('p', 'k' * 255, () async => issued++);
+      coordinator.write('p', 'é' * 127, () async => issued++);
+      async.flushMicrotasks();
+      expect(errors, everyElement(_storageError(StorageErrorCode.invalidKey)));
+      expect(errors, hasLength(4));
+      expect(issued, 2);
+    });
+  });
+
+  test('waiting callers run in arrival order once capacity frees', () {
+    fakeAsync((async) {
+      final calls = <int>[];
+      for (var i = 0; i < 5; i++) {
+        coordinator.write('p', 'k', () async {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+          calls.add(i);
+        }, waitForCapacity: true);
+      }
+      Object? refused;
+      coordinator
+          .write('p', 'k', () async {}, waitForCapacity: true)
+          .catchError((Object e) => refused = e);
+      Object? direct;
+      coordinator
+          .read('p', 'other', () async => 1)
+          .catchError((Object e) => direct = e);
+      expect(coordinator.outstanding('p'), 3);
+
+      async.elapse(const Duration(seconds: 1));
+      expect(calls, [0, 1, 2, 3, 4]);
+      expect(refused, _storageError(StorageErrorCode.capacity));
+      expect(direct, _storageError(StorageErrorCode.capacity));
+      expect(coordinator.outstanding('p'), 0);
+    });
+  });
+
+  test('waiting callers give up with capacity at the deadline', () {
+    fakeAsync((async) {
+      final stuck = Completer<Object?>();
+      for (var i = 0; i < 3; i++) {
+        coordinator.read('p', 'k$i', () => stuck.future).ignore();
+      }
+      var issued = false;
+      final errors = <Object>[];
+      coordinator
+          .read('p', 'a', () async => issued = true, waitForCapacity: true)
+          .then((_) {}, onError: errors.add);
+      coordinator
+          .write('p', 'b', () async => issued = true, waitForCapacity: true)
+          .catchError((Object e) => errors.add(e));
+
+      async.elapse(const Duration(seconds: 5));
+      expect(errors, [
+        _storageError(StorageErrorCode.capacity),
+        _storageError(StorageErrorCode.capacity),
+      ]);
+      stuck.complete(null);
+      async.flushMicrotasks();
+      expect(issued, isFalse);
+      expect(coordinator.outstanding('p'), 0);
+    });
+  });
+
   group('maintenance', () {
     test('blocks new access and waits for pending writes', () {
       fakeAsync((async) {
@@ -395,7 +486,6 @@ void main() {
       coordinator = StorageOperationCoordinator(
         limits: const StorageOperationLimits(
           operationTimeout: Duration(milliseconds: 500),
-          drainTimeout: Duration(milliseconds: 500),
         ),
       );
     });
