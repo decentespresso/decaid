@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
-import 'package:clock/clock.dart';
 import 'package:flutter_js/flutter_js.dart';
 import 'package:logging/logging.dart';
 import 'package:shelf/shelf.dart' as shelf;
@@ -2175,20 +2174,10 @@ class PluginManager {
     int generation,
   ) async {
     final key = (pluginId, generation);
-    final elapsed = clock.stopwatch()..start();
     while (true) {
       final operations = _pluginStorageOperations[key]?.toList() ?? const [];
       if (operations.isEmpty) return;
-      final remaining =
-          storageCoordinator.limits.drainTimeout - elapsed.elapsed;
-      if (remaining <= Duration.zero) {
-        _log.warning(
-          'Plugin storage drain for $pluginId timed out with '
-          '${operations.length} operation(s) outstanding',
-        );
-        return;
-      }
-      await Future.wait(operations).timeout(remaining, onTimeout: () => []);
+      await Future.wait(operations);
     }
   }
 
@@ -3285,13 +3274,18 @@ class PluginManager {
     return out.isEmpty ? null : out;
   }
 
-  Future<Object?> _runPluginStorage(String pluginId, PluginStorageCommand cmd) {
+  Future<Object?> _runPluginStorage(
+    String pluginId,
+    PluginStorageCommand cmd, {
+    bool waitForCapacity = false,
+  }) {
     final namespace = pluginId;
     return switch (cmd.type) {
       PluginStorageCommandType.read => storageCoordinator.read(
         namespace,
         cmd.key,
         () => kvStore.get(key: cmd.key, namespace: namespace),
+        waitForCapacity: waitForCapacity,
       ),
       PluginStorageCommandType.write => storageCoordinator.write(
         namespace,
@@ -3301,6 +3295,7 @@ class PluginManager {
           namespace: namespace,
           value: cmd.data as Object,
         ),
+        waitForCapacity: waitForCapacity,
       ),
     };
   }
@@ -3312,7 +3307,7 @@ class PluginManager {
   ) async {
     final Object? value;
     try {
-      value = await _runPluginStorage(pluginId, cmd);
+      value = await _runPluginStorage(pluginId, cmd, waitForCapacity: true);
     } on StorageOperationException catch (e) {
       _log.warning(
         'Plugin storage ${cmd.type.name} failed for $pluginId: '
@@ -3341,13 +3336,9 @@ class PluginManager {
   ) async {
     final requestId = PluginStorageCommand.requestIdFrom(payload['requestId']);
     final admission = (pluginId, generation);
-    final live =
-        generation == _pluginGenerations[pluginId] ||
-        generation == _retiringPluginGenerations[pluginId];
-    if (!live ||
-        requestId == null ||
+    if (requestId == null ||
         requestId <= (_storageRequestHighWater[admission] ?? -1)) {
-      if (live && _loggedStorageRequestDrops.add(admission)) {
+      if (_loggedStorageRequestDrops.add(admission)) {
         _log.warning(
           'Dropped plugin storage request from $pluginId: '
           'invalid or reused request ID; further drops for this generation '
@@ -3365,9 +3356,6 @@ class PluginManager {
       'generation': generation,
     };
     try {
-      if (payload['version'] != PluginStorageCommand.version) {
-        throw const FormatException('Unsupported storage version');
-      }
       final value = await _runPluginStorage(
         pluginId,
         PluginStorageCommand.fromPlugin(payload),

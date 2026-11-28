@@ -3416,6 +3416,14 @@ paths:
               schema:
                 type: object
                 maxProperties: 0
+        "400":
+          description: >-
+            The key is longer than 255 bytes of UTF-8 (`invalid_key`). Nothing was
+            written.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoreWriteError"
         "500":
           description: The storage backend failed (`error` is `storage_error`).
           content:
@@ -3467,6 +3475,14 @@ paths:
               schema:
                 type: object
                 maxProperties: 0
+        "400":
+          description: >-
+            The key is longer than 255 bytes of UTF-8 (`invalid_key`). Nothing was
+            written.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoreWriteError"
         "500":
           description: The storage backend failed (`error` is `storage_error`).
           content:
@@ -6808,7 +6824,7 @@ components:
       properties:
         error:
           type: string
-          enum: [maintenance, quarantined, capacity, timeout, write_indeterminate, storage_error]
+          enum: [invalid_key, maintenance, quarantined, capacity, timeout, write_indeterminate, storage_error]
         message:
           type: string
     ScaleCommandError:

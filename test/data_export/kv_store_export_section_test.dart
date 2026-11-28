@@ -256,7 +256,6 @@ void main() {
     group('maintenance boundary', () {
       const limits = StorageOperationLimits(
         operationTimeout: Duration(milliseconds: 50),
-        drainTimeout: Duration(milliseconds: 50),
       );
       final backup = jsonEncode({
         'namespaces': {

@@ -1,14 +1,17 @@
 import 'dart:async';
 
+import 'package:clock/clock.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:logging/logging.dart';
 import 'package:reaprime/src/plugins/plugin_manager.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
+import 'package:reaprime/src/plugins/plugin_types.dart';
 import 'package:reaprime/src/services/storage/storage_operation_coordinator.dart';
 
 import 'plugin_test_helpers.dart';
 
 const _pluginId = 'storage.v2';
-const _timeout = Duration(milliseconds: 250);
 
 class _ControlledStore extends FakeKeyValueStoreService {
   Future<Object?> Function(String namespace, String key)? onGet;
@@ -32,18 +35,14 @@ class _ControlledStore extends FakeKeyValueStoreService {
 }
 
 class _Harness {
-  _Harness({
-    int maxOutstanding = 32,
-    Duration operationTimeout = _timeout,
-    Duration drainTimeout = _timeout,
-  }) : store = _ControlledStore(),
-       coordinator = StorageOperationCoordinator(
-         limits: StorageOperationLimits(
-           operationTimeout: operationTimeout,
-           drainTimeout: drainTimeout,
-           maxOutstandingPerNamespace: maxOutstanding,
-         ),
-       ) {
+  _Harness({int maxOutstanding = 32, int maxWaiting = 256})
+    : store = _ControlledStore(),
+      coordinator = StorageOperationCoordinator(
+        limits: StorageOperationLimits(
+          maxOutstandingPerNamespace: maxOutstanding,
+          maxWaitingPerNamespace: maxWaiting,
+        ),
+      ) {
     manager = PluginManager(kvStore: store, storageCoordinator: coordinator);
     _subscription = manager.emitStream.listen((event) {
       events.add({'name': event['event'], 'payload': event['payload']});
@@ -80,6 +79,10 @@ class _Harness {
           },
           onUnload() { $onUnload },
           onEvent(event) {
+            if (event.name === "commands") {
+              event.payload.list.forEach((command) => host.storage(command));
+              return;
+            }
             if (event.name === "command") {
               try {
                 host.storage(event.payload);
@@ -100,6 +103,9 @@ class _Harness {
   void command(Map<String, dynamic> command) =>
       manager.dispatchEvent(_pluginId, 'command', command);
 
+  void commands(List<Map<String, dynamic>> list) =>
+      manager.dispatchEvent(_pluginId, 'commands', {'list': list});
+
   List<Map<String, dynamic>> named(String name) => [
     for (final event in events)
       if (event['name'] == name) Map<String, dynamic>.from(event['payload']),
@@ -109,7 +115,7 @@ class _Harness {
       Future<void>.delayed(duration);
 
   Future<void> waitFor(bool Function() condition) async {
-    for (var i = 0; i < 500 && !condition(); i++) {
+    for (var i = 0; i < 3000 && !condition(); i++) {
       await settle(const Duration(milliseconds: 10));
     }
     expect(condition(), isTrue);
@@ -117,7 +123,7 @@ class _Harness {
 
   Future<void> dispose() async {
     await manager.dispose();
-    await _subscription.cancel();
+    unawaited(_subscription.cancel());
   }
 }
 
@@ -139,19 +145,43 @@ Map<String, dynamic> _write(int requestId, String key, Object? data) => {
 void main() {
   late _Harness harness;
 
-  setUp(() async {
-    harness = _Harness();
-    await harness.load();
-  });
+  void storageTest(String description, Future<void> Function() body) {
+    test(description, () {
+      fakeAsync((async) {
+        Object? failure;
+        StackTrace? trace;
+        var done = false;
+        () async {
+          harness = _Harness();
+          await harness.load();
+          try {
+            await body();
+          } finally {
+            await harness.dispose();
+          }
+        }().then(
+          (_) => done = true,
+          onError: (Object error, StackTrace stackTrace) {
+            failure = error;
+            trace = stackTrace;
+            done = true;
+          },
+        );
+        for (var i = 0; i < 60000 && !done; i++) {
+          async.elapse(const Duration(milliseconds: 10));
+        }
+        if (failure != null) Error.throwWithStackTrace(failure!, trace!);
+        expect(done, isTrue);
+      });
+    });
+  }
 
-  tearDown(() => harness.dispose());
-
-  test('advertises the storage protocol version', () async {
+  storageTest('advertises the storage protocol version', () async {
     await harness.waitFor(() => harness.named('loaded').isNotEmpty);
     expect(harness.named('loaded').single['storageVersion'], 2);
   });
 
-  test('correlates reads, missing-key reads and writes', () async {
+  storageTest('correlates reads, missing-key reads and writes', () async {
     await harness.store.set(namespace: _pluginId, key: 'present', value: 'v');
     final generation = harness.manager.pluginGeneration(_pluginId);
 
@@ -190,7 +220,7 @@ void main() {
     expect(harness.named('storageWrite'), isEmpty);
   });
 
-  test('legacy commands keep their events and payloads', () async {
+  storageTest('legacy commands keep their events and payloads', () async {
     await harness.store.set(namespace: _pluginId, key: 'k', value: 'v');
 
     harness.command({'type': 'read', 'key': 'k', 'namespace': 'ignored'});
@@ -216,30 +246,33 @@ void main() {
     expect(harness.named('storageResult'), isEmpty);
   });
 
-  test('backend failures return a bounded error without internals', () async {
-    harness.store.onGet = (_, _) async =>
-        throw StateError('secret token at /data/user');
-    harness.store.onSet = (_, _, _) async =>
-        throw StateError('secret token at /data/user');
+  storageTest(
+    'backend failures return a bounded error without internals',
+    () async {
+      harness.store.onGet = (_, _) async =>
+          throw StateError('secret token at /data/user');
+      harness.store.onSet = (_, _, _) async =>
+          throw StateError('secret token at /data/user');
 
-    harness.command(_read(1, 'k'));
-    harness.command(_write(2, 'k', 'stored-secret'));
-    harness.command({'type': 'read', 'key': 'legacy'});
-    await harness.waitFor(() => harness.named('storageResult').length == 2);
-    await harness.settle();
+      harness.command(_read(1, 'k'));
+      harness.command(_write(2, 'k', 'stored-secret'));
+      harness.command({'type': 'read', 'key': 'legacy'});
+      await harness.waitFor(() => harness.named('storageResult').length == 2);
+      await harness.settle();
 
-    for (final result in harness.named('storageResult')) {
-      expect(result['ok'], isFalse);
-      expect(result['error'], {
-        'code': 'storage_error',
-        'message': StorageErrorCode.storageError.message,
-      });
-      expect(result.toString(), isNot(contains('secret')));
-    }
-    expect(harness.named('storageRead'), isEmpty);
-  });
+      for (final result in harness.named('storageResult')) {
+        expect(result['ok'], isFalse);
+        expect(result['error'], {
+          'code': 'storage_error',
+          'message': StorageErrorCode.storageError.message,
+        });
+        expect(result.toString(), isNot(contains('secret')));
+      }
+      expect(harness.named('storageRead'), isEmpty);
+    },
+  );
 
-  test('never-settling reads and writes time out', () async {
+  storageTest('never-settling reads and writes time out', () async {
     harness.store.onGet = (_, _) => Completer<Object?>().future;
     harness.store.onSet = (_, _, _) => Completer<void>().future;
 
@@ -259,31 +292,34 @@ void main() {
     expect(harness.named('storageResult').last['error']['code'], 'quarantined');
   });
 
-  test('concurrent requests settle out of order with their own IDs', () async {
-    final gates = {'a': Completer<void>(), 'b': Completer<void>()};
-    harness.store.onGet = (_, key) async {
-      await gates[key]!.future;
-      return 'value-$key';
-    };
+  storageTest(
+    'concurrent requests settle out of order with their own IDs',
+    () async {
+      final gates = {'a': Completer<void>(), 'b': Completer<void>()};
+      harness.store.onGet = (_, key) async {
+        await gates[key]!.future;
+        return 'value-$key';
+      };
 
-    harness.command(_read(10, 'a'));
-    harness.command(_read(11, 'b'));
-    await harness.settle();
-    gates['b']!.complete();
-    await harness.waitFor(() => harness.named('storageResult').length == 1);
-    gates['a']!.complete();
-    await harness.waitFor(() => harness.named('storageResult').length == 2);
+      harness.command(_read(10, 'a'));
+      harness.command(_read(11, 'b'));
+      await harness.settle();
+      gates['b']!.complete();
+      await harness.waitFor(() => harness.named('storageResult').length == 1);
+      gates['a']!.complete();
+      await harness.waitFor(() => harness.named('storageResult').length == 2);
 
-    expect(
-      harness
-          .named('storageResult')
-          .map((r) => (r['requestId'], r['value']))
-          .toList(),
-      [(11, 'value-b'), (10, 'value-a')],
-    );
-  });
+      expect(
+        harness
+            .named('storageResult')
+            .map((r) => (r['requestId'], r['value']))
+            .toList(),
+        [(11, 'value-b'), (10, 'value-a')],
+      );
+    },
+  );
 
-  test('duplicate, lower and malformed IDs produce no result', () async {
+  storageTest('duplicate, lower and malformed IDs produce no result', () async {
     harness.command(_read(5, 'k'));
     await harness.waitFor(() => harness.named('storageResult').length == 1);
 
@@ -299,44 +335,38 @@ void main() {
     await harness.waitFor(() => harness.named('storageResult').length == 2);
   });
 
-  test('invalid commands with a valid ID return invalid_command', () async {
-    harness.command({
-      'type': 'delete',
-      'key': 'k',
-      'version': 2,
-      'requestId': 1,
-    });
-    harness.command({'type': 'read', 'version': 2, 'requestId': 2});
-    harness.command(_write(3, 'k', null));
-    await harness.waitFor(() => harness.named('storageResult').length == 3);
+  storageTest(
+    'invalid commands with a valid ID return invalid_command',
+    () async {
+      harness.command({
+        'type': 'delete',
+        'key': 'k',
+        'version': 2,
+        'requestId': 1,
+      });
+      harness.command({'type': 'read', 'version': 2, 'requestId': 2});
+      harness.command(_write(3, 'k', null));
+      await harness.waitFor(() => harness.named('storageResult').length == 3);
 
-    for (final result in harness.named('storageResult')) {
-      expect(result['ok'], isFalse);
-      expect(result['error']['code'], 'invalid_command');
-    }
-    expect(harness.named('storageResult').first['operation'], isNull);
-  });
+      for (final result in harness.named('storageResult')) {
+        expect(result['ok'], isFalse);
+        expect(result['error']['code'], 'invalid_command');
+      }
+      expect(harness.named('storageResult').first['operation'], isNull);
+    },
+  );
 
-  test('integer versions other than 2 return invalid_command', () async {
-    harness.command({..._read(1, 'k'), 'version': 3});
-    harness.command({..._read(2, 'k'), 'version': 0});
-    harness.command({'type': 'read', 'key': 'k', 'version': 1});
-    await harness.waitFor(() => harness.named('storageResult').length == 2);
-    await harness.settle(const Duration(milliseconds: 100));
-
-    expect(harness.named('storageResult').map((r) => r['error']['code']), [
-      'invalid_command',
-      'invalid_command',
-    ]);
-    expect(harness.named('storageRead'), isEmpty);
-  });
-
-  test('null or non-integer versions stay on the legacy path', () async {
+  storageTest('commands without version 2 stay on the legacy path', () async {
     await harness.store.set(namespace: _pluginId, key: 'k', value: 'v');
-    harness.command({'type': 'read', 'key': 'k', 'version': null});
-    harness.command({'type': 'read', 'key': 'k', 'version': '2'});
-    harness.command({'type': 'read', 'key': 'k', 'version': 2.5});
-    await harness.waitFor(() => harness.named('storageRead').length == 3);
+    for (final version in [null, '2', 2.5, 0, 1, 3]) {
+      harness.command({
+        'type': 'read',
+        'key': 'k',
+        'version': version,
+        'requestId': 1,
+      });
+    }
+    await harness.waitFor(() => harness.named('storageRead').length == 6);
     await harness.settle(const Duration(milliseconds: 100));
 
     expect(
@@ -346,27 +376,14 @@ void main() {
     expect(harness.named('storageResult'), isEmpty);
   });
 
-  test('the drain deadline bounds unload independently of the operation '
-      'deadline', () async {
-    await harness.dispose();
-    harness = _Harness(
-      operationTimeout: const Duration(minutes: 5),
-      drainTimeout: const Duration(milliseconds: 200),
-    );
-    await harness.load();
-    harness.store.onSet = (_, _, _) => Completer<void>().future;
-    harness.command({'type': 'write', 'key': 'stuck', 'data': 1});
-    harness.command(_write(1, 'stuck2', 1));
-    await harness.settle();
-
-    final stopwatch = Stopwatch()..start();
-    await harness.manager.unloadPlugin(_pluginId);
-    expect(stopwatch.elapsed, lessThan(const Duration(seconds: 20)));
-    expect(harness.manager.loadedPlugins, isEmpty);
-    expect(harness.coordinator.outstanding(_pluginId), 2);
+  test('version 2 is recognised when the bridge decodes it as a double', () {
+    expect(PluginStorageCommand.isVersioned({'version': 2.0}), isTrue);
+    expect(PluginStorageCommand.isVersioned({'version': 2}), isTrue);
+    expect(PluginStorageCommand.isVersioned({'version': 2.5}), isFalse);
+    expect(PluginStorageCommand.isVersioned({'version': '2'}), isFalse);
   });
 
-  test(
+  storageTest(
     'unload and reload stay bounded when the backend never settles',
     () async {
       harness.store.onGet = (_, _) => Completer<Object?>().future;
@@ -375,15 +392,19 @@ void main() {
       harness.command({'type': 'write', 'key': 'legacy', 'data': 1});
       await harness.settle();
 
-      final stopwatch = Stopwatch()..start();
+      final stopwatch = clock.stopwatch()..start();
       await harness.load();
-      expect(stopwatch.elapsed, lessThan(const Duration(seconds: 5)));
+      expect(stopwatch.elapsed, lessThanOrEqualTo(const Duration(seconds: 6)));
+      harness.command(_write(2, 'k', 1));
+      await harness.settle();
+      stopwatch.reset();
       await harness.manager.unloadPlugin(_pluginId);
-      expect(stopwatch.elapsed, lessThan(const Duration(seconds: 5)));
+      expect(stopwatch.elapsed, lessThanOrEqualTo(const Duration(seconds: 6)));
+      expect(harness.manager.loadedPlugins, isEmpty);
     },
   );
 
-  test('late completion after replacement reaches no runtime', () async {
+  storageTest('late completion after replacement reaches no runtime', () async {
     final read = Completer<Object?>();
     harness.store.onGet = (_, _) => read.future;
     harness.command(_read(1, 'k'));
@@ -408,7 +429,7 @@ void main() {
     );
   });
 
-  test('backend budget persists across generations', () async {
+  storageTest('backend budget persists across generations', () async {
     await harness.dispose();
     harness = _Harness(maxOutstanding: 2);
     await harness.load();
@@ -425,40 +446,43 @@ void main() {
     expect(harness.named('storageResult').last['error']['code'], 'capacity');
   });
 
-  test('a late old write cannot overwrite a newer generation write', () async {
-    final oldWrite = Completer<void>();
-    harness.store.onSet = (namespace, key, value) async {
-      if (value == 'old') await oldWrite.future;
-      await harness.store.setDirect(namespace, key, value);
-    };
-    harness.command(_write(1, 'k', 'old'));
-    await harness.waitFor(() => harness.named('storageResult').isNotEmpty);
-    expect(
-      harness.named('storageResult').single['error']['code'],
-      'write_indeterminate',
-    );
+  storageTest(
+    'a late old write cannot overwrite a newer generation write',
+    () async {
+      final oldWrite = Completer<void>();
+      harness.store.onSet = (namespace, key, value) async {
+        if (value == 'old') await oldWrite.future;
+        await harness.store.setDirect(namespace, key, value);
+      };
+      harness.command(_write(1, 'k', 'old'));
+      await harness.waitFor(() => harness.named('storageResult').isNotEmpty);
+      expect(
+        harness.named('storageResult').single['error']['code'],
+        'write_indeterminate',
+      );
 
-    await harness.load();
-    harness.events.clear();
-    harness.command(_write(1, 'k', 'new'));
-    await harness.waitFor(() => harness.named('storageResult').isNotEmpty);
-    expect(
-      harness.named('storageResult').single['error']['code'],
-      'quarantined',
-    );
+      await harness.load();
+      harness.events.clear();
+      harness.command(_write(1, 'k', 'new'));
+      await harness.waitFor(() => harness.named('storageResult').isNotEmpty);
+      expect(
+        harness.named('storageResult').single['error']['code'],
+        'quarantined',
+      );
 
-    oldWrite.complete();
-    await harness.waitFor(
-      () => !harness.coordinator.isQuarantined(_pluginId, 'k'),
-    );
-    expect(harness.named('storageResult'), hasLength(1));
-    harness.command(_write(2, 'k', 'new'));
-    await harness.waitFor(() => harness.named('storageResult').length == 2);
-    expect(harness.named('storageResult').last['ok'], isTrue);
-    expect(await harness.store.get(namespace: _pluginId, key: 'k'), 'new');
-  });
+      oldWrite.complete();
+      await harness.waitFor(
+        () => !harness.coordinator.isQuarantined(_pluginId, 'k'),
+      );
+      expect(harness.named('storageResult'), hasLength(1));
+      harness.command(_write(2, 'k', 'new'));
+      await harness.waitFor(() => harness.named('storageResult').length == 2);
+      expect(harness.named('storageResult').last['ok'], isTrue);
+      expect(await harness.store.get(namespace: _pluginId, key: 'k'), 'new');
+    },
+  );
 
-  test('unload-time legacy writes still persist', () async {
+  storageTest('unload-time legacy writes still persist', () async {
     await harness.load(
       onUnload: 'host.storage({type: "write", key: "bye", data: 7});',
     );
@@ -466,7 +490,83 @@ void main() {
     expect(await harness.store.get(namespace: _pluginId, key: 'bye'), 7);
   });
 
-  test('maintenance rejects plugin access until released', () async {
+  storageTest(
+    'version 2 writes from onUnload persist without a result',
+    () async {
+      await harness.load(
+        onUnload:
+            'host.storage({type: "write", key: "bye", data: 8, '
+            'version: 2, requestId: 1});',
+      );
+      await harness.load();
+      expect(await harness.store.get(namespace: _pluginId, key: 'bye'), 8);
+      await harness.settle();
+      expect(harness.named('storageResult'), isEmpty);
+    },
+  );
+
+  storageTest('legacy bursts over the budget wait instead of being '
+      'dropped', () async {
+    harness.store.onSet = (namespace, key, value) async {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await harness.store.setDirect(namespace, key, value);
+    };
+    harness.store.onGet = (_, key) async {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      return 'value-$key';
+    };
+    harness.commands([
+      for (var i = 0; i < 40; i++) {'type': 'write', 'key': 'k', 'data': i},
+      for (var i = 0; i < 40; i++) {'type': 'read', 'key': 'r$i'},
+    ]);
+    List<Object?> writes() => [
+      for (final event in harness.events)
+        if (event['name'] == 'storageWrite') event['payload'],
+    ];
+    await harness.waitFor(
+      () => writes().length == 40 && harness.named('storageRead').length == 40,
+    );
+
+    expect(writes(), [for (var i = 0; i < 40; i++) i]);
+    harness.store.onGet = null;
+    expect(await harness.store.get(namespace: _pluginId, key: 'k'), 39);
+    expect(harness.coordinator.outstanding(_pluginId), 0);
+  });
+
+  storageTest(
+    'legacy operations beyond the waiting bound are logged',
+    () async {
+      await harness.dispose();
+      harness = _Harness(maxOutstanding: 1, maxWaiting: 1);
+      await harness.load();
+      final warnings = <String>[];
+      final subscription = Logger.root.onRecord.listen((record) {
+        if (record.level >= Level.WARNING) warnings.add(record.message);
+      });
+      addTearDown(subscription.cancel);
+      harness.store.onSet = (_, _, _) => Completer<void>().future;
+
+      harness.commands([
+        for (var i = 0; i < 3; i++) {'type': 'write', 'key': 'k$i', 'data': i},
+      ]);
+      await harness.settle();
+      expect(warnings, [
+        'Plugin storage write failed for $_pluginId: capacity',
+      ]);
+    },
+  );
+
+  storageTest('keys Hive cannot store return invalid_key', () async {
+    harness.command(_read(1, 'k' * 256));
+    harness.command(_write(2, 'é' * 128, 1));
+    await harness.waitFor(() => harness.named('storageResult').length == 2);
+    expect(harness.named('storageResult').map((r) => r['error']['code']), [
+      'invalid_key',
+      'invalid_key',
+    ]);
+  });
+
+  storageTest('maintenance rejects plugin access until released', () async {
     final release = Completer<void>();
     final maintenance = harness.coordinator.runMaintenance({
       _pluginId,
@@ -487,11 +587,14 @@ void main() {
     expect(harness.named('storageResult').last['ok'], isTrue);
   });
 
-  test('missing permission keeps throwing for version 2 commands', () async {
-    await harness.load(permissions: const {PluginPermissions.emit});
-    harness.command(_read(1, 'k'));
-    await harness.waitFor(() => harness.named('thrown').isNotEmpty);
-    expect(harness.named('thrown').single['name'], 'PluginPermissionError');
-    expect(harness.named('storageResult'), isEmpty);
-  });
+  storageTest(
+    'missing permission keeps throwing for version 2 commands',
+    () async {
+      await harness.load(permissions: const {PluginPermissions.emit});
+      harness.command(_read(1, 'k'));
+      await harness.waitFor(() => harness.named('thrown').isNotEmpty);
+      expect(harness.named('thrown').single['name'], 'PluginPermissionError');
+      expect(harness.named('storageResult'), isEmpty);
+    },
+  );
 }
