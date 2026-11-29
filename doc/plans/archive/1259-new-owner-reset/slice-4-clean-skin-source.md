@@ -130,6 +130,45 @@ of otherwise runnable archive layouts, and host-only decoder/resource measuremen
 There is no browser/native cleanup, custom-package provenance, durable escrow,
 power-loss guarantee or physical new-owner handoff evidence.
 
+## Corrections after the first external review
+
+An independent review of the published implementation found three defects. Each was
+reproduced against that published commit before it was fixed, and each fix keeps the
+bounded read-only architecture unchanged.
+
+1. Installed special entities. `FileSystemEntity.type(path, followLinks: false)` is used
+to classify every listed managed entry; only `file` and `directory` are accepted, so a
+FIFO, Unix-domain socket, link or vanished entry rejects before any metadata or content
+access. The pinned listing API maps a FIFO and a socket to `File`, and a FIFO whose stat
+size matches an archive entry previously reached the read path and blocked there. The
+same non-following regular-file check runs again at each file read boundary, because the
+layout walk and the later open are separate operations. The layout walk reports
+`installedPackageUnsafe` and the read boundary reports `installedPackageUnreadable`,
+because the package content comparison maps a rejected read there; both are rejections.
+
+2. Package identity. A declared identity is accepted only from a normalized package-root
+manifest entry, which is the only place the installer reads it after unwrapping a single
+top-level folder. The previous two-component fallback let a nested manifest name a
+package the installer would not recognize, and let an unresolved competing source be
+treated as a demonstrably different identity and ignored. An archive with no root
+manifest is now unresolvable, so it blocks qualification instead of being skipped.
+
+3. Entry kinds. Locked `archive` 4.0.9 decides directory status from the entry-name
+suffix, and the extraction owner writes a regular file for any entry name without a
+trailing slash, including a Unix directory-mode entry. The qualifier previously derived
+kind from Unix mode and could therefore omit a file the installer would create. Kind now
+follows the name suffix, and a Unix-hosted entry rejects when its mode type disagrees with
+that suffix; a directory entry also has to reconcile its local and central headers and
+declare zero payload. Local size fields are overwritten by the decoder and are not used
+as an independent signal. A trailing-slash entry carrying a Unix regular-file mode was
+already rejected as an invalid relative path before this change and now rejects as an
+explicit contradiction.
+
+Ordinary installation and extraction behavior is untouched. Remaining limits are unchanged
+and now explicitly include non-atomic entity checks against a concurrently swapped package
+directory on POSIX hosts with FIFO support; the regression for that case runs only where
+`mkfifo` exists and is skipped on Windows.
+
 ## Scope checkpoint disposition
 
 Supervisor confirmed this read-only prerequisite before worker dispatch, with explicit limits for archive/file resources, cross-platform path collisions, non-following link inspection, real installation-layout positives and mutable-filesystem observation gaps added above. Qualification is content correspondence only. Custom/updated selections keep serving normally; unresolved clean-source provenance remains a future reset blocker. No final bundled-only product policy, escrow or destructive reset is approved.

@@ -434,11 +434,23 @@ updated packages without an exact clean bundled match reject; their normal
 installation and serving behavior is unchanged. Unreadable or uncertain sources,
 unsafe paths, links and over-budget packages reject rather than select a fallback.
 
+The installed package is inspected as files and directories only: each managed
+entry is classified with a non-following filesystem entity check, so a FIFO,
+socket or other special entry rejects instead of being read as a regular file,
+and the same check is repeated at each file read boundary. Archive identity is
+read only from a normalized package-root manifest, never from a nested one, so a
+manifest the installer would not read cannot qualify a package. Archive entry
+kinds follow the installer's own rule, in which a directory is an entry whose
+name ends with a slash; a contradictory Unix mode, a directory entry whose local
+and central headers disagree, or a directory entry that declares a payload
+rejects.
+
 Qualification is content correspondence at observation time, not installation
 origin, durable package preservation, personal-state cleanup or reset eligibility.
-The managed root must be trusted; reads are not atomic against concurrent swaps.
-A future guarded operation must revalidate and independently preserve the clean
-source. Destructive new-owner reset remains disabled. See the
+The managed root must be trusted; reads are not atomic against concurrent swaps,
+so an entity check and the following open can still straddle a swap. A future
+guarded operation must quiesce the package, revalidate and independently preserve
+the clean source. Destructive new-owner reset remains disabled. See the
 [Slice 4 design](plans/archive/1259-new-owner-reset/slice-4-clean-skin-source.md)
 for limits and remaining prerequisites.
 

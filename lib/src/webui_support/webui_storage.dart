@@ -400,19 +400,25 @@ String _stripCleanSkinTrailingSlashes(String name) {
 }
 
 _CleanSkinEntryKind _cleanSkinArchiveEntryKind(ZipFileHeader header) {
-  if (header.versionMadeBy >> 8 == 3) {
-    final fileType = (header.externalFileAttributes >> 16) & 0xf000;
-    if (fileType == 0x4000) return _CleanSkinEntryKind.directory;
-    if (fileType == 0x8000 || fileType == 0x0000) {
-      return _CleanSkinEntryKind.file;
-    }
-    if (fileType == 0xa000) return _CleanSkinEntryKind.link;
-    return _CleanSkinEntryKind.other;
-  }
-  final name = header.filename;
-  return name.endsWith('/') || name.endsWith('\\')
+  final directoryByName = header.filename.endsWith('/');
+  final kindFromName = directoryByName
       ? _CleanSkinEntryKind.directory
       : _CleanSkinEntryKind.file;
+  if (header.versionMadeBy >> 8 != 3) return kindFromName;
+  final fileType = (header.externalFileAttributes >> 16) & 0xf000;
+  if (fileType == 0x0000) return kindFromName;
+  if (fileType == 0x4000) {
+    return directoryByName
+        ? _CleanSkinEntryKind.directory
+        : _CleanSkinEntryKind.other;
+  }
+  if (fileType == 0x8000) {
+    return directoryByName
+        ? _CleanSkinEntryKind.other
+        : _CleanSkinEntryKind.file;
+  }
+  if (fileType == 0xa000) return _CleanSkinEntryKind.link;
+  return _CleanSkinEntryKind.other;
 }
 
 Uint8List _readCleanSkinArchiveContent(ZipFileHeader header) {
@@ -1395,18 +1401,24 @@ class WebUIStorage {
         if (!_isCleanSkinRelativePath(relativePath)) {
           throw const _CleanSkinRejected();
         }
-        if (entity is Directory) {
+        final type = await FileSystemEntity.type(
+          entity.path,
+          followLinks: false,
+        );
+        if (type == FileSystemEntityType.directory) {
           if (!index.add(relativePath, _CleanSkinEntryKind.directory)) {
             throw const _CleanSkinRejected();
           }
           await walk(entity.path, relativePath);
           continue;
         }
-        if (entity is! File) throw const _CleanSkinRejected();
+        if (type != FileSystemEntityType.file) {
+          throw const _CleanSkinRejected();
+        }
         if (!index.add(relativePath, _CleanSkinEntryKind.file)) {
           throw const _CleanSkinRejected();
         }
-        final length = await entity.length();
+        final length = await File(entity.path).length();
         if (length > _maxCleanSkinFileBytes) {
           throw const _CleanSkinRejected();
         }
@@ -1422,10 +1434,18 @@ class WebUIStorage {
     return sizes;
   }
 
+  Future<void> _requireCleanSkinRegularFile(String path) async {
+    if (await FileSystemEntity.type(path, followLinks: false) !=
+        FileSystemEntityType.file) {
+      throw const _CleanSkinRejected();
+    }
+  }
+
   Future<Uint8List> _readCleanSkinInstalledFile(
     String path,
     int expectedSize,
   ) async {
+    await _requireCleanSkinRegularFile(path);
     final builder = BytesBuilder(copy: false);
     var total = 0;
     await for (final chunk in File(path).openRead(0, expectedSize + 1)) {
@@ -1514,17 +1534,10 @@ class WebUIStorage {
   String? _readCleanSkinArchiveDeclaration(_CleanSkinArchiveLayout layout) {
     final candidates = [
       for (final name in layout.headers.keys)
-        if (name.split('/').length <= 2 &&
-            _skinManifestNames.contains(name.split('/').last))
-          name,
+        if (!name.contains('/') && _skinManifestNames.contains(name)) name,
     ];
-    final shallow = [
-      for (final name in candidates)
-        if (!name.contains('/')) name,
-    ];
-    final chosen = shallow.isEmpty ? candidates : shallow;
-    if (chosen.length != 1) return null;
-    final header = layout.headers[chosen.single];
+    if (candidates.length != 1) return null;
+    final header = layout.headers[candidates.single];
     if (header == null || header.uncompressedSize > _maxSkinManifestBytes) {
       return null;
     }
@@ -1580,26 +1593,19 @@ class WebUIStorage {
         if (!name.startsWith(prefix)) continue;
         name = name.substring(prefix.length);
       }
-      if (!index.add(name, kinds[entry.key]!)) return null;
-      if (kinds[entry.key] == _CleanSkinEntryKind.directory) continue;
+      final kind = kinds[entry.key]!;
+      if (!index.add(name, kind)) return null;
       final header = entry.value;
+      if (!_hasMatchingCleanSkinLocalHeader(header)) return null;
+      if (kind == _CleanSkinEntryKind.directory) {
+        if (header.uncompressedSize != 0 || header.compressedSize != 0) {
+          return null;
+        }
+        continue;
+      }
       if ((header.generalPurposeBitFlag & 0x1) != 0) return null;
       if (header.compressionMethod != ZipFile.zipCompressionStore &&
           header.compressionMethod != ZipFile.zipCompressionDeflate) {
-        return null;
-      }
-      final local = header.file;
-      if (local == null) return null;
-      if ((local.flags & 0x9) != (header.generalPurposeBitFlag & 0x9)) {
-        return null;
-      }
-      if (local.filename != header.filename) return null;
-      if (_cleanSkinCompressionCode(local.compressionMethod) !=
-          header.compressionMethod) {
-        return null;
-      }
-      if ((header.generalPurposeBitFlag & 0x8) == 0 &&
-          local.crc32 != header.crc32) {
         return null;
       }
       if (header.uncompressedSize > _maxCleanSkinFileBytes) return null;
@@ -1617,6 +1623,24 @@ class WebUIStorage {
     if (entryPoint == null || entryPoint == 0) return null;
 
     return _CleanSkinArchiveLayout(headers: files, sizes: sizes);
+  }
+
+  bool _hasMatchingCleanSkinLocalHeader(ZipFileHeader header) {
+    final local = header.file;
+    if (local == null) return false;
+    if ((local.flags & 0x9) != (header.generalPurposeBitFlag & 0x9)) {
+      return false;
+    }
+    if (local.filename != header.filename) return false;
+    if (_cleanSkinCompressionCode(local.compressionMethod) !=
+        header.compressionMethod) {
+      return false;
+    }
+    if ((header.generalPurposeBitFlag & 0x8) == 0 &&
+        local.crc32 != header.crc32) {
+      return false;
+    }
+    return true;
   }
 
   Future<CleanSkinSourceStatus?> _compareCleanSkinPackageContent(
