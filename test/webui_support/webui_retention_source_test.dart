@@ -2220,6 +2220,61 @@ void main() {
     );
   });
 
+  group('explicit archive wrapper entries', () {
+    Uint8List cleanWrappedZip() => _skinZip(
+      id: 'wrapped.skin',
+      root: 'wrapped.skin-main',
+      files: {'src/style.css': 'body {}'},
+    );
+
+    WebUIStorage storageFor(Uint8List source) => newStorage(
+      assets: _bundle(sourceIds: ['wrapped'], sources: {'wrapped': source}),
+    );
+
+    test('rejects a top-level wrapper whose local header name disagrees', () async {
+      final cleanZip = cleanWrappedZip();
+      final storage = storageFor(
+        _patchLocalHeader(
+          cleanZip,
+          'wrapped.skin-main/',
+          filename: 'wrapped.skin-maiN/',
+        ),
+      );
+      await install(storage, cleanZip);
+
+      final result = await storage.qualifyCleanBundledSkinSource(
+        'wrapped.skin',
+      );
+
+      expect(
+        result.status,
+        CleanSkinSourceStatus.bundledSourceUnsafe,
+        reason:
+            'a top-level wrapper whose local header name disagrees must reject',
+      );
+      expect(result.isQualified, isFalse);
+    });
+
+    test('rejects a top-level wrapper that declares a payload', () async {
+      final cleanZip = cleanWrappedZip();
+      final storage = storageFor(
+        _patchCentralEntry(cleanZip, 'wrapped.skin-main/', uncompressedSize: 4),
+      );
+      await install(storage, cleanZip);
+
+      final result = await storage.qualifyCleanBundledSkinSource(
+        'wrapped.skin',
+      );
+
+      expect(
+        result.status,
+        CleanSkinSourceStatus.bundledSourceUnsafe,
+        reason: 'a top-level wrapper that declares a payload must reject',
+      );
+      expect(result.isQualified, isFalse);
+    });
+  });
+
   group('special installed filesystem entities', () {
     void removeOwnedFifo(String fifoPath) {
       if (FileSystemEntity.typeSync(fifoPath, followLinks: false) ==

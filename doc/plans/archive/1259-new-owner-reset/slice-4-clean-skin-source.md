@@ -169,6 +169,22 @@ and now explicitly include non-atomic entity checks against a concurrently swapp
 directory on POSIX hosts with FIFO support; the regression for that case runs only where
 `mkfifo` exists and is skipped on Windows.
 
+## Corrections after the second external review
+
+A second independent review of the correction commit found one residual defect in that
+fix. It was reproduced at that commit before being fixed.
+
+1. Wrapper directory validation. Single-wrapper normalization treats one top-level folder
+as an implicit prefix rather than package content, and the excluded wrapper entry was
+skipped before local/central header reconciliation and before the directory zero-payload
+rule. A wrapper whose local header named a different root than its central-directory
+entry, or which declared a payload, therefore still qualified. Reconciliation and the
+directory payload rule now run for every entry before the prefix exclusion; a validated
+wrapper is still excluded from the path index, size map and byte comparison, so the
+package content it precedes is unchanged. Regressions cover a mismatched wrapper local
+header name and a wrapper that declares a payload, both from a real single-wrapper
+installer layout, and the existing flat and single-wrapper positives still qualify.
+
 ## Scope checkpoint disposition
 
 Supervisor confirmed this read-only prerequisite before worker dispatch, with explicit limits for archive/file resources, cross-platform path collisions, non-following link inspection, real installation-layout positives and mutable-filesystem observation gaps added above. Qualification is content correspondence only. Custom/updated selections keep serving normally; unresolved clean-source provenance remains a future reset blocker. No final bundled-only product policy, escrow or destructive reset is approved.
