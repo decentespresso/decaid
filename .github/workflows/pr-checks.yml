@@ -2,7 +2,6 @@ name: PR checks
 
 on:
   pull_request:
-    branches: [main]
     types: [opened, synchronize, reopened, edited]
 
 concurrency:
@@ -379,6 +378,69 @@ jobs:
           APPIMAGE="$RUNNER_TEMP/decaid-linux-x86_64-v0.0.0-test.AppImage"
           scripts/verify_appimage.sh "$APPIMAGE" x86-64
 
+  native-serial:
+    name: Native serial read / shutdown
+    needs: contribution-policy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Install Linux dependencies
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libsecret-1-dev
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.9'
+          cache: true
+          pub-cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Fetch external plugins
+        run: |
+          ./scripts/fetch_dye2_plugin.sh
+          ./scripts/fetch_shot_upload_plugin.sh
+          ./scripts/fetch_dcamp_plugin.sh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Stub bundled skins
+        run: |
+          mkdir -p assets/bundled_skins
+          printf '["stub-skin"]\n' > assets/bundled_skins/manifest.json
+          : > assets/bundled_skins/stub-skin.zip
+
+      - name: Build matching native library
+        run: flutter build linux --release --no-pub
+
+      - name: Run native serial suites without skips
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/test-results/native-serial
+          for suite in test/services/serial/*_test.dart; do
+            events="build/test-results/native-serial/$(basename "$suite" .dart).json"
+            python3 tool/serial_test/run_pty.py \
+              flutter test --no-pub --machine "$suite" | tee "$events"
+            python3 tool/ci/check_native_serial_tests.py "$events" "$suite"
+          done
+
+      - name: Upload native serial evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-serial-events
+          path: build/test-results/native-serial/*.json
+          if-no-files-found: error
+          retention-days: 7
+
   tools:
     name: Python tools tests
     needs: changes
@@ -397,6 +459,7 @@ jobs:
           python3 tools/analyze_weight_flow_test.py
           python3 -m unittest tool/ci/test_release_filenames.py
           python3 tool/ci/summarize_flutter_tests_test.py
+          python3 tool/ci/check_native_serial_tests_test.py
           python3 scripts/test_release_dye2.py
           python3 tool/ci/check_pr_evidence_test.py
           python3 tool/ci/test_contribution_policy.py
