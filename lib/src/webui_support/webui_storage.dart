@@ -1588,21 +1588,20 @@ class WebUIStorage {
     var totalBytes = 0;
     var totalCompressedBytes = 0;
     for (final entry in entries.entries) {
+      final kind = kinds[entry.key]!;
+      final header = entry.value;
+      if (!_hasMatchingCleanSkinLocalHeader(header)) return null;
+      if (kind == _CleanSkinEntryKind.directory &&
+          (header.uncompressedSize != 0 || header.compressedSize != 0)) {
+        return null;
+      }
       var name = entry.key;
       if (prefix.isNotEmpty) {
         if (!name.startsWith(prefix)) continue;
         name = name.substring(prefix.length);
       }
-      final kind = kinds[entry.key]!;
       if (!index.add(name, kind)) return null;
-      final header = entry.value;
-      if (!_hasMatchingCleanSkinLocalHeader(header)) return null;
-      if (kind == _CleanSkinEntryKind.directory) {
-        if (header.uncompressedSize != 0 || header.compressedSize != 0) {
-          return null;
-        }
-        continue;
-      }
+      if (kind == _CleanSkinEntryKind.directory) continue;
       if ((header.generalPurposeBitFlag & 0x1) != 0) return null;
       if (header.compressionMethod != ZipFile.zipCompressionStore &&
           header.compressionMethod != ZipFile.zipCompressionDeflate) {

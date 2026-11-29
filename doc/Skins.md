@@ -443,7 +443,10 @@ manifest the installer would not read cannot qualify a package. Archive entry
 kinds follow the installer's own rule, in which a directory is an entry whose
 name ends with a slash; a contradictory Unix mode, a directory entry whose local
 and central headers disagree, or a directory entry that declares a payload
-rejects.
+rejects. That reconciliation covers every entry, including the single top-level
+folder that is treated as a prefix rather than package content, so a wrapper
+directory cannot qualify the package while describing a different root or a
+payload of its own.
 
 Qualification is content correspondence at observation time, not installation
 origin, durable package preservation, personal-state cleanup or reset eligibility.
