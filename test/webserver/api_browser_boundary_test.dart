@@ -756,6 +756,32 @@ void main() {
       },
     );
 
+    test(
+      'an implicit HEAD scan is gated like GET before discovery starts',
+      () async {
+        protectedMode = true;
+        final refused = await send(
+          'HEAD',
+          '/api/v1/devices/scan?connect=true',
+          host: '$_deviceAddress:8080',
+          peer: '192.168.12.20',
+        );
+        expect(refused.statusCode, 401);
+        expect(reached, isEmpty);
+
+        final authorized = await send(
+          'HEAD',
+          '/api/v1/devices/scan',
+          host: '$_deviceAddress:8080',
+          peer: '192.168.12.20',
+          headers: {'authorization': 'Bearer $_managerToken'},
+        );
+        expect(authorized.statusCode, 200);
+        expect(await authorized.readAsString(), isEmpty);
+        expect(reached, ['GET scan']);
+      },
+    );
+
     test('the POST form needs no credential in either mode', () async {
       for (final mode in [true, false]) {
         protectedMode = mode;

@@ -529,19 +529,27 @@ Future<bool> _resolveRequirement(
 }
 
 final class ExtensionManagementRouteMatcher {
-  static final _matched = Response(204);
-  static final _unmatched = Response(204);
+  // Matching is decided by status code, not response identity: shelf_router
+  // serves an implicit HEAD through the GET handler and replaces the response
+  // to drop its body, so an identity check would let HEAD skip the gate.
+  static const _matchedStatus = 204;
 
-  final Router _router = Router(notFoundHandler: (_) => _unmatched);
+  final Router _router = Router(
+    notFoundHandler: (_) => Response.notFound(null),
+  );
 
   ExtensionManagementRouteMatcher(Iterable<ExtensionManagementRoute> routes) {
     for (final route in routes) {
-      _router.add(route.method, route.path, (Request _) => _matched);
+      _router.add(
+        route.method,
+        route.path,
+        (Request _) => Response(_matchedStatus),
+      );
     }
   }
 
   Future<bool> matches(Request request) async =>
-      identical(await _router.call(request), _matched);
+      (await _router.call(request)).statusCode == _matchedStatus;
 }
 
 Response _unauthorized(String error) => Response(
