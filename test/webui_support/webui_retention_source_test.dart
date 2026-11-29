@@ -144,6 +144,19 @@ class _MapAssetBundle extends AssetBundle {
   }
 }
 
+class _InterceptingAssetBundle extends AssetBundle {
+  _InterceptingAssetBundle(this.inner, this.beforeLoad);
+
+  final _MapAssetBundle inner;
+  final Future<void> Function(String key) beforeLoad;
+
+  @override
+  Future<ByteData> load(String key) async {
+    await beforeLoad(key);
+    return inner.load(key);
+  }
+}
+
 Uint8List _utf8Bytes(Object value) =>
     Uint8List.fromList(utf8.encode(jsonEncode(value)));
 
@@ -306,6 +319,7 @@ Uint8List _patchLocalHeader(
   Uint8List zip,
   String name, {
   int? flags,
+  int? compressionMethod,
   String? filename,
   int? crc32,
 }) {
@@ -314,6 +328,10 @@ Uint8List _patchLocalHeader(
   if (flags != null) {
     bytes[localHeader + 6] = flags & 0xff;
     bytes[localHeader + 7] = (flags >> 8) & 0xff;
+  }
+  if (compressionMethod != null) {
+    bytes[localHeader + 8] = compressionMethod & 0xff;
+    bytes[localHeader + 9] = (compressionMethod >> 8) & 0xff;
   }
   if (crc32 != null) {
     _writeUint32(bytes, localHeader + 14, crc32);
@@ -558,6 +576,20 @@ Uint8List _withUnixSymlinkEntry(Uint8List zip, String entryName) {
   fail('central directory entry "$entryName" not found');
 }
 
+Uint8List _withUnixHostedEntry(
+  Uint8List zip,
+  String name, {
+  required int externalFileAttributes,
+}) {
+  final bytes = Uint8List.fromList(zip);
+  final offset = _centralEntryOffset(bytes, name);
+  if (offset == null) fail('central directory entry "$name" not found');
+  bytes[offset + 4] = 0x1e;
+  bytes[offset + 5] = 0x03;
+  _writeUint32(bytes, offset + 38, externalFileAttributes);
+  return bytes;
+}
+
 Uint8List _withCentralExtraField(
   Uint8List zip,
   String name, {
@@ -612,6 +644,10 @@ Uint8List _withExtendedTimestampExtraField(Uint8List zip, String name) =>
       headerId: 0x5455,
       payload: const [0x01, 0x00, 0x00, 0x00, 0x00],
     );
+
+final String? _posixFifoSkipReason = Platform.isWindows
+    ? 'requires POSIX FIFOs created by mkfifo'
+    : null;
 
 bool _mayRestrictPermissions() {
   if (Platform.isWindows) return false;
@@ -2053,6 +2089,284 @@ void main() {
         final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
 
         expect(result.status, CleanSkinSourceStatus.bundledSourceUnsafe);
+      },
+    );
+  });
+
+  group('archive entry kinds', () {
+    const appJs = 'console.log("skin");';
+    final manifest = jsonEncode({'id': _flatSkinId, 'name': _flatSkinId});
+
+    List<ArchiveFile> entries({ArchiveFile? directory}) => [
+      directory ?? ArchiveFile.directory('assets/'),
+      ArchiveFile.string('skin-manifest.json', manifest),
+      ArchiveFile.string('index.html', '<html>skin</html>'),
+      ArchiveFile.string('assets/app.js', appJs),
+    ];
+
+    Uint8List archive(List<ArchiveFile> contents) =>
+        Uint8List.fromList(ZipEncoder().encode(_EntryListArchive(contents)));
+
+    Uint8List installable() =>
+        _skinZip(id: _flatSkinId, files: const {'assets/app.js': appJs});
+
+    WebUIStorage storageFor(Uint8List source) => newStorage(
+      assets: _bundle(sourceIds: [_flatSkinId], sources: {_flatSkinId: source}),
+    );
+
+    test('rejects a Unix directory mode without a trailing slash', () async {
+      final modeDirectory = _withUnixHostedEntry(
+        archive(entries(directory: ArchiveFile.string('assets', ''))),
+        'assets',
+        externalFileAttributes: 0x41ed0000,
+      );
+      final storage = storageFor(modeDirectory);
+      await install(storage, installable());
+
+      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+
+      expect(
+        result.status,
+        CleanSkinSourceStatus.bundledSourceUnsafe,
+        reason:
+            'a Unix directory-mode entry without a trailing slash must reject',
+      );
+      expect(result.isQualified, isFalse);
+    });
+
+    test('rejects a directory entry whose local header disagrees', () async {
+      final mismatched = _patchLocalHeader(
+        archive(entries()),
+        'assets/',
+        filename: 'assetz/',
+      );
+      final storage = storageFor(mismatched);
+      await install(storage, installable());
+
+      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+
+      expect(
+        result.status,
+        CleanSkinSourceStatus.bundledSourceUnsafe,
+        reason: 'a directory entry whose local header disagrees must reject',
+      );
+      expect(result.isQualified, isFalse);
+    });
+
+    test(
+      'rejects a directory entry whose local compression method disagrees',
+      () async {
+        final mismatched = _patchLocalHeader(
+          archive(entries()),
+          'assets/',
+          compressionMethod: 0,
+        );
+        final storage = storageFor(mismatched);
+        await install(storage, installable());
+
+        final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+
+        expect(
+          result.status,
+          CleanSkinSourceStatus.bundledSourceUnsafe,
+          reason: 'a directory entry whose local compression method disagrees must reject',
+        );
+        expect(result.isQualified, isFalse);
+      },
+    );
+
+    test(
+      'rejects a directory entry that declares an uncompressed payload',
+      () async {
+        final declared = _patchCentralEntry(
+          archive(entries()),
+          'assets/',
+          uncompressedSize: 4,
+        );
+        final storage = storageFor(declared);
+        await install(storage, installable());
+
+        final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+
+        expect(
+          result.status,
+          CleanSkinSourceStatus.bundledSourceUnsafe,
+          reason: 'a directory entry that declares a payload must reject',
+        );
+        expect(result.isQualified, isFalse);
+      },
+    );
+
+    test(
+      'rejects a directory entry that declares a compressed payload',
+      () async {
+        final declared = _patchCentralEntry(
+          archive(entries()),
+          'assets/',
+          compressedSize: 4,
+        );
+        final storage = storageFor(declared);
+        await install(storage, installable());
+
+        final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+
+        expect(
+          result.status,
+          CleanSkinSourceStatus.bundledSourceUnsafe,
+          reason: 'a directory entry that declares a payload must reject',
+        );
+        expect(result.isQualified, isFalse);
+      },
+    );
+  });
+
+  group('special installed filesystem entities', () {
+    void removeOwnedFifo(String fifoPath) {
+      if (FileSystemEntity.typeSync(fifoPath, followLinks: false) ==
+          FileSystemEntityType.pipe) {
+        File(fifoPath).deleteSync();
+      }
+    }
+
+    Future<Process> startOwnedFifoWriter(String fifoPath) =>
+        Process.start('/bin/sh', ['-c', 'exec 3>"\$1"', 'sh', fifoPath]);
+
+    test('rejects a POSIX FIFO in the installed package layout', () async {
+      final zip = _skinZip(id: _flatSkinId, files: {'assets/pipe.bin': ''});
+      final storage = newStorage(
+        assets: _bundle(sourceIds: [_flatSkinId], sources: {_flatSkinId: zip}),
+      );
+      await install(storage, zip);
+      final fifoPath = p.join(webUiDir.path, _flatSkinId, 'assets', 'pipe.bin');
+      File(fifoPath).deleteSync();
+      final mkfifo = Process.runSync('mkfifo', [fifoPath]);
+      expect(mkfifo.exitCode, 0, reason: 'mkfifo failed: ${mkfifo.stderr}');
+
+      Process? writer;
+      try {
+        writer = await startOwnedFifoWriter(fifoPath);
+
+        final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+
+        expect(
+          result.status,
+          CleanSkinSourceStatus.installedPackageUnsafe,
+          reason:
+              'a special filesystem entity must not qualify as a regular file',
+        );
+        expect(result.isQualified, isFalse);
+      } finally {
+        writer?.kill();
+        await writer?.exitCode;
+        removeOwnedFifo(fifoPath);
+      }
+    }, skip: _posixFifoSkipReason);
+
+    test('rejects a FIFO that replaces a file after the layout scan', () async {
+      final zip = _skinZip(id: _flatSkinId, files: {'assets/late.bin': ''});
+      final fifoPath = p.join(webUiDir.path, _flatSkinId, 'assets', 'late.bin');
+      Process? writer;
+      var replaced = false;
+      Object? interceptError;
+      final bundle = _InterceptingAssetBundle(
+        _bundle(sourceIds: [_flatSkinId], sources: {_flatSkinId: zip}),
+        (key) async {
+          try {
+            if (replaced || key != _sourceAssetKey(_flatSkinId)) return;
+            replaced = true;
+            File(fifoPath).deleteSync();
+            final mkfifo = Process.runSync('mkfifo', [fifoPath]);
+            expect(
+              mkfifo.exitCode,
+              0,
+              reason: 'mkfifo failed: ${mkfifo.stderr}',
+            );
+            writer = await startOwnedFifoWriter(fifoPath);
+          } catch (error) {
+            interceptError = error;
+            rethrow;
+          }
+        },
+      );
+      final storage = newStorage(assets: bundle);
+      await install(storage, zip);
+
+      try {
+        final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+
+        expect(interceptError, isNull);
+        expect(replaced, isTrue, reason: 'the layout scan ran too late');
+        expect(
+          result.status,
+          CleanSkinSourceStatus.installedPackageUnreadable,
+          reason: 'a FIFO swapped in after the layout scan must not be read',
+        );
+        expect(result.isQualified, isFalse);
+      } finally {
+        writer?.kill();
+        await writer?.exitCode;
+        removeOwnedFifo(fifoPath);
+      }
+    }, skip: _posixFifoSkipReason);
+  });
+
+  group('root-level archive identity', () {
+    test('rejects an archive whose only declared identity is nested', () async {
+      const indexHtml = '<html>skin</html>';
+      const appJs = 'console.log("skin");';
+      final nestedManifest = jsonEncode({'id': _flatSkinId});
+      final packagePath = p.join(webUiDir.path, _flatSkinId);
+      Directory(p.join(packagePath, 'assets')).createSync(recursive: true);
+      Directory(p.join(packagePath, 'nested')).createSync(recursive: true);
+      File(p.join(packagePath, 'index.html')).writeAsStringSync(indexHtml);
+      File(p.join(packagePath, 'assets', 'app.js')).writeAsStringSync(appJs);
+      File(p.join(packagePath, 'nested', 'skin-manifest.json'))
+          .writeAsStringSync(nestedManifest);
+      final archive = Archive()
+        ..addFile(ArchiveFile.string('index.html', indexHtml))
+        ..addFile(ArchiveFile.string('assets/app.js', appJs))
+        ..addFile(
+          ArchiveFile.string('nested/skin-manifest.json', nestedManifest),
+        );
+      final zip = Uint8List.fromList(ZipEncoder().encode(archive));
+      final storage = newStorage(
+        assets: _bundle(sourceIds: [_flatSkinId], sources: {_flatSkinId: zip}),
+      );
+
+      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+
+      expect(
+        result.status,
+        CleanSkinSourceStatus.bundledSourceUnreadable,
+        reason: 'a nested manifest must not establish declared identity',
+      );
+      expect(result.isQualified, isFalse);
+    });
+
+    test(
+      'a competing source cannot claim identity from a nested manifest',
+      () async {
+        final selected = _skinZip(id: _flatSkinId);
+        final competing = _skinZip(
+          id: 'competing.skin',
+          manifestName: 'vendor/manifest.json',
+        );
+        final storage = newStorage(
+          assets: _bundle(
+            sourceIds: [_flatSkinId, 'competing'],
+            sources: {_flatSkinId: selected, 'competing': competing},
+          ),
+        );
+        await install(storage, selected);
+
+        final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+
+        expect(
+          result.status,
+          CleanSkinSourceStatus.bundledSourceUnreadable,
+          reason: 'nested metadata must not establish an unrelated identity',
+        );
+        expect(result.isQualified, isFalse);
       },
     );
   });
