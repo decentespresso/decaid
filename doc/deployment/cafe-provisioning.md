@@ -1,5 +1,7 @@
 # Café and commercial device provisioning
 
+Last checked against Decaid 0.9.4-beta.1.
+
 How to harden a Decaid tablet in a place where you don't control every device
 nearby: a café, a roastery, an office, or anywhere else guests and staff use
 the same building's network. It applies to Decaid 0.9.3 and later, and it
@@ -140,10 +142,17 @@ open connections out.**
    staff phones and office computers off it.
 2. Deny every inbound connection to the tablets, from other networks and from
    other devices on the same one (often called client or AP isolation).
+   Isolation works both ways, so it also cuts the tablet off from a Wi-Fi
+   scale or networked grinder on the same SSID. Put such devices on a network
+   the tablet can reach out to, or allow tablet-to-device traffic explicitly,
+   then confirm they still connect.
 3. Allow the tablets out to the internet. They fetch updates, upload shots and
    reach whatever services their plugins use.
 4. Add an exception only for a host you can name, such as a Home Assistant
-   server or a management computer, and only to the port it needs.
+   server or a management computer, and only to the port it needs. Port 8080
+   is the whole API, so an exception host can do everything in the second and
+   third rows of the threat table with no token, in either mode. Treat every
+   exception host as trusted, the way you trust the tablet.
 
 Block by address, not by port. The ports are listed so you can write the
 exceptions:
@@ -157,16 +166,21 @@ exceptions:
 
 The machine and most scales connect over Bluetooth or USB, so these rules
 don't affect them. A device the tablet connects to over Wi-Fi, such as a Wi-Fi
-scale, has to be reachable from the tablet.
+scale, has to be reachable from the tablet (see step 2).
 
-To check it, try from a phone or laptop on the guest Wi-Fi:
+To check it, try every port from a phone or laptop on the guest Wi-Fi. Skin
+pages also serve the skin's token, so a rule written per port that leaves 3000
+or 24800 open fails the check:
 
 ```bash
-curl --max-time 5 "http://<tablet address>:8080/api/v1/info"
+for port in 8080 4001 3000 24800; do
+  curl --max-time 5 -s -o /dev/null "http://<tablet address>:$port/" \
+    && echo "$port OPEN" || echo "$port closed"
+done
 ```
 
-It must end in a curl error such as `Failed to connect` or `timed out`. If it
-prints Decaid's version, the network is still open.
+Every line must read `closed`. If you have installed more than one skin, add
+the port of each one (24801, 24802 and so on) to the list.
 
 ## 4. Manage it remotely
 
@@ -277,9 +291,11 @@ Decaid cannot protect itself from its own tablet.
 - **Each month**, compare the **Plugins** list and the token list with your
   record. `GET /api/v1/plugins` returns the installed plugins without a token.
 - **Back up.** **Data → Export Full Backup** saves shots, beans, profiles,
-  settings and plugin data. It does not contain the security switch or any
-  token, so after a restore or on a replacement tablet, turn protected mode on
-  again and create new tokens.
+  settings and plugin data. Plugin data may be incomplete for now
+  ([#1235](https://github.com/decentespresso/decaid/issues/1235)), so after a
+  restore check each plugin's settings and state. The backup does not contain
+  the security switch or any token, so after a restore or on a replacement
+  tablet, turn protected mode on again and create new tokens.
 
 ## Running several tablets
 

@@ -220,7 +220,7 @@ class _SecurityPageState extends State<SecurityPage> {
             const Divider(height: 1, indent: 56),
             ListTile(
               leading: const Icon(Icons.menu_book_outlined),
-              title: const Text('Café hardening guide'),
+              title: const Text('Café and commercial device provisioning'),
               subtitle: const Text(
                 'Securing a tablet on a shared or commercial network',
               ),

@@ -315,9 +315,7 @@ void main() {
       });
     }
 
-    testWidgets('the café hardening guide opens the guide page externally', (
-      tester,
-    ) async {
+    testWidgets('the provisioning guide opens externally', (tester) async {
       await useStoredMode(requireAuthorization: false);
       final launcher = _RecordingLauncher();
       final previous = UrlLauncherPlatform.instance;
@@ -332,7 +330,7 @@ void main() {
       );
       expect(find.textContaining('Future/planned'), findsNothing);
 
-      await tester.tap(find.text('Café hardening guide'));
+      await tester.tap(find.text('Café and commercial device provisioning'));
       await tester.pumpAndSettle();
 
       expect(launcher.launched, [
@@ -355,7 +353,10 @@ void main() {
         expect(tester.takeException(), isNull);
         expect(find.text(authorizationLabel), findsOneWidget);
         expect(find.text('API tokens'), findsOneWidget);
-        expect(find.text('Café hardening guide'), findsOneWidget);
+        expect(
+          find.text('Café and commercial device provisioning'),
+          findsOneWidget,
+        );
       });
     }
   });
