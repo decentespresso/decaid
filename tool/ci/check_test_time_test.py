@@ -22,6 +22,33 @@ class WaitExpressionsTest(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(len(guard.new_waits(source, {1})), 1)
 
+    def test_rejects_record_and_function_type_futures(self):
+        for source in (
+            "await Future<(int, String)>.delayed(\n  const Duration(seconds: 2),\n  () => (1, 'done'),\n);",
+            'Future<int Function(String)>.delayed(delay, callback);',
+            'Future<void Function({required int count})>.delayed(delay, callback);',
+            'async.Future<List<(int, String)>>.delayed(delay, callback);',
+            'Future<({int value, List<(String, bool)> items})>.delayed(delay, callback);',
+            'Future<Future<int Function((int, String))>>.delayed(delay, callback);',
+            'async.Future<\n  void Function(\n    (int, String), {required List<Future<int Function()>> values}\n  )\n> . delayed(delay, callback);',
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(len(guard.new_waits(source, set(range(1, 10)))), 1)
+
+    def test_generic_spellings_in_non_calls_are_not_waits(self):
+        for source in (
+            'OtherFuture<(int, String)>.delayed(delay);',
+            'async.FutureLike<int Function()>.delayed(delay);',
+            'Future<(int, String)>.delayedOther(delay);',
+            'Future<int Function()>.delayed;',
+            'final text = "Future<(int, String)>.delayed(delay)";',
+            "final text = r'Future<int Function()>.delayed(delay)';",
+            '// Future<(int, String)>.delayed(delay);',
+            '/* Future<int Function()>.delayed(delay); */',
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(guard.new_waits(source, {1}), [])
+
     def test_checks_changed_multiline_argument(self):
         source = 'await Future<void>.delayed(\n  const Duration(seconds: 5),\n);'
         self.assertEqual(guard.new_waits(source, {2}), [(1, 'Future<void>.delayed')])
@@ -169,6 +196,65 @@ class GitComparisonTest(unittest.TestCase):
     def test_bad_ref_is_input_failure_not_clean_result(self):
         with patch.object(guard, 'ROOT', self.root), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(guard.main(['missing-ref']), 2)
+
+    def baseline(self, source):
+        self.write('test/legacy_test.dart', source)
+        self.commit()
+        self.base = self.git('rev-parse', 'HEAD').strip()
+
+    def test_inline_comment_only_change_retains_legacy_wait(self):
+        self.baseline('await Future.delayed(delay); // old explanation\n')
+        self.write('test/legacy_test.dart', 'await Future.delayed(delay); // clearer explanation\n')
+        self.assertEqual(self.run_guard()[0], 0)
+
+    def test_multiline_comment_only_changes_retain_legacy_wait(self):
+        self.baseline('await Future /* old */ <void>.delayed(\n  delay, // old\n  callback,\n);\n')
+        self.write('test/legacy_test.dart', '// moved down\nawait Future /* clearer\n /* nested */ explanation */ <void>.delayed(\n  /* new note */ delay, // clearer\n  callback,\n);\n')
+        self.assertEqual(self.run_guard()[0], 0)
+
+    def test_expression_edits_are_not_hidden_by_comments(self):
+        before = "await Future<String>.delayed(const Duration(seconds: 2), () => 'old'); // old note\n"
+        self.baseline(before)
+        for after in (
+            before.replace('seconds: 2', 'seconds: 3'),
+            before.replace("=> 'old'", "=> 'new'"),
+            before.replace('<String>', '<Object>'),
+            before.replace('<String>', ''),
+            before.replace(", () => 'old'", ''),
+            before.replace('Future<String>', 'async.Future<String>'),
+        ):
+            with self.subTest(after=after):
+                self.write('test/legacy_test.dart', after.replace('// old note', '// clearer note'))
+                self.assertEqual(self.run_guard()[0], 1)
+
+    def test_new_wait_cannot_hide_behind_comment_changes(self):
+        self.baseline('await Future.delayed(delay); // old\n')
+        for added in ('sleep(delay);', 'await Future.delayed(delay);',
+                      'Future<(int, String)>.delayed(delay, callback);'):
+            with self.subTest(added=added):
+                self.write('test/legacy_test.dart', f'await Future.delayed(delay); {added} // clearer\n')
+                status, output = self.run_guard()
+                self.assertEqual(status, 1)
+                self.assertEqual(output.count('added/edited'), 1)
+
+    def test_unrelated_code_on_wait_line_does_not_modify_legacy_wait(self):
+        self.baseline('await Future.delayed(delay); final value = 1; // old\n')
+        self.write('test/legacy_test.dart', 'await Future.delayed(delay); final value = 2; // clearer\n')
+        self.assertEqual(self.run_guard()[0], 0)
+
+    def test_original_line_numbers_survive_comment_insertion(self):
+        self.baseline('await Future.delayed(delay); // old\n')
+        self.write('test/legacy_test.dart', '// header\n/* multiline\n explanation */\nawait Future.delayed(delay); // clearer\n\nFuture<int Function()>.delayed(delay, callback);\n')
+        status, output = self.run_guard()
+        self.assertEqual(status, 1)
+        self.assertIn('legacy_test.dart:6:', output)
+        self.assertEqual(output.count('added/edited'), 1)
+
+    def test_copied_legacy_file_is_new_code(self):
+        self.write('test/copied_test.dart', (self.root / 'test/legacy_test.dart').read_text())
+        status, output = self.run_guard()
+        self.assertEqual(status, 1)
+        self.assertIn('copied_test.dart:1:', output)
 
     def test_real_wait_fails_and_virtual_control_passes(self):
         self.write('test/new_test.dart', 'await Future.delayed(const Duration(seconds: 5));\n')

@@ -69,6 +69,11 @@ Standard stream subscription `cancel()` futures also never complete under `fakeA
 multiline calls) and `sleep` expressions in Dart files under `test/`. Explicit
 `Duration.zero` yields are allowed. Unchanged legacy waits stay out of scope,
 including across detected renames; a newly copied test file is new code.
+Generic arguments are scanned with balanced delimiters, including nested,
+record and function types. Comparison uses comment-free Dart tokens:
+comment/whitespace-only edits preserve legacy calls, while duration, callback,
+type-argument or call-structure edits are checked. String literals are retained
+in comparisons, and diagnostics use original source line numbers.
 
 Run locally against the PR target (includes tracked edits and untracked tests):
 
