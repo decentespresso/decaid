@@ -14,7 +14,7 @@ final class AppEventsHandler {
 
   void addRoutes(RouterPlus app) {
     app.get(path, (Request request) {
-      return admittedWebSocketHandler(_handleConnection)(request);
+      return admittedWebSocketHandler(handleConnection)(request);
     });
   }
 
@@ -26,7 +26,8 @@ final class AppEventsHandler {
     );
   }
 
-  void _handleConnection(WebSocketChannel socket, String? protocol) {
+  @visibleForTesting
+  void handleConnection(WebSocketChannel socket, String? protocol) {
     if (_disposed) {
       unawaited(socket.sink.close());
       return;
@@ -68,6 +69,7 @@ final class AppEventsHandler {
     _connections.add(teardown);
     try {
       send(_snapshotFrame());
+      if (closed) return;
       inbound = socket.stream.listen(
         (_) {},
         onDone: teardown,

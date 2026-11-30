@@ -48,6 +48,8 @@ Future<bool> _responds(Uri uri) async {
   }
 }
 
+const _reusedProxyToken = 'a-provider-may-reuse-this-token';
+
 void main() {
   final originalResolveWifiIp = WebUIService.resolveWifiIP;
 
@@ -63,6 +65,8 @@ void main() {
     WebUIService.resolveWifiIP = () async => 'localhost';
     WebUIService.aliasBindBarrier = null;
     WebUIService.servingShutdownBarrier = null;
+    WebUIService.entryCloseBarrier = null;
+    WebUIService.failedCleanupBarrier = null;
     entryPort = await _freePort();
     skinPortStart = await _freePort();
     WebUIService.skinPortRangeStart = skinPortStart;
@@ -86,6 +90,8 @@ void main() {
     WebUIService.resolveWifiIP = originalResolveWifiIp;
     WebUIService.aliasBindBarrier = null;
     WebUIService.servingShutdownBarrier = null;
+    WebUIService.entryCloseBarrier = null;
+    WebUIService.failedCleanupBarrier = null;
     WebUIService.skinPortRangeStart = 24800;
     WebUIService.skinPortRangeSize = 4096;
   });
@@ -629,58 +635,578 @@ void main() {
     },
   );
 
-  test('a stop requested by a generation listener cancels readiness', () async {
-    Future<void>? stop;
-    var requested = false;
-    webUI.serveGeneration.addListener(() {
-      if (requested) return;
-      requested = true;
-      stop = webUI.stopServing();
-    });
+  test(
+    'a generation-listener stop before ready publishes no candidate event',
+    () async {
+      Future<void>? stop;
+      var requested = false;
+      var candidatePort = 0;
+      webUI.serveGeneration.addListener(() {
+        if (requested) return;
+        requested = true;
+        candidatePort = webUI.port;
+        stop = webUI.stopServing();
+      });
 
-    await webUI.serveFolderAtPath(skin.path, port: entryPort);
-    await stop;
+      await webUI.serveFolderAtPath(skin.path, port: entryPort);
+      await stop;
 
-    expect(eventsNamed(AppEventNames.webuiServerReady), isEmpty);
-    expect(webUI.isServing, isFalse);
-    final stopped = eventsNamed(AppEventNames.webuiServerStopped).single;
-    final stoppedPort = dataOf(stopped)['port'] as int;
-    expect(
-      await _responds(Uri.parse('http://127.0.0.1:$stoppedPort/')),
-      isFalse,
-    );
-    expect(await _responds(entryUri()), isFalse);
-  });
+      expect(
+        frames,
+        isEmpty,
+        reason:
+            'a candidate cancelled before its readiness is published reports '
+            'neither ready nor stopped',
+      );
+      expect(webUI.isServing, isFalse);
+      expect(await webUI.checkHealth(), isFalse);
+      expect(
+        await _responds(Uri.parse('http://127.0.0.1:$candidatePort/')),
+        isFalse,
+      );
+      expect(await _responds(entryUri()), isFalse);
+
+      await webUI.stopServing();
+      await webUI.recover();
+      expect(
+        frames,
+        isEmpty,
+        reason: 'repeated stops and a retry create no orphan events',
+      );
+    },
+  );
+
+  test(
+    'a generation-listener stop keeps the previous announced shutdown only',
+    () async {
+      webUI.publicSkinIdProvider = (path) =>
+          path == skin.path ? 'skin-a' : 'skin-b';
+      await webUI.serveFolderAtPath(skin.path, port: entryPort);
+      final firstReady = eventsNamed(AppEventNames.webuiServerReady).single;
+      final firstPort = webUI.port;
+      final firstEntryId = (await _request(entryUri())).listenerId;
+
+      Future<void>? stop;
+      var requested = false;
+      webUI.serveGeneration.addListener(() {
+        if (requested) return;
+        requested = true;
+        stop = webUI.stopServing();
+      });
+
+      await webUI.serveFolderAtPath(otherSkin.path, port: entryPort);
+      await stop;
+
+      expect(frames.map((frame) => frame['event']), [
+        AppEventNames.webuiServerReady,
+        AppEventNames.webuiServerStopped,
+      ]);
+      final stopped = frames.last;
+      expect(dataOf(stopped), {'skinId': 'skin-a', 'port': firstPort});
+      expect(stopped['id'], isNot(firstReady['id']));
+      expect(webUI.isServing, isFalse);
+      expect(await webUI.checkHealth(), isFalse);
+      expect(
+        await _responds(Uri.parse('http://127.0.0.1:$firstPort/')),
+        isFalse,
+      );
+      expect(firstEntryId, isNotNull);
+      expect(await _responds(entryUri()), isFalse);
+
+      await webUI.stopServing();
+      await webUI.recover();
+      expect(
+        frames,
+        hasLength(2),
+        reason: 'repeated stops and a retry create no orphan events',
+      );
+    },
+  );
 
   test(
     'a generation superseded by a listener announces only the winner',
     () async {
       Future<void>? next;
       var requested = false;
-      var firstPort = 0;
       webUI.publicSkinIdProvider = (path) =>
           path == skin.path ? 'skin-a' : 'skin-b';
       webUI.serveGeneration.addListener(() {
         if (requested) return;
         requested = true;
-        firstPort = webUI.port;
         next = webUI.serveFolderAtPath(otherSkin.path, port: entryPort);
       });
 
       await webUI.serveFolderAtPath(skin.path, port: entryPort);
       await next;
 
-      final stopped = eventsNamed(AppEventNames.webuiServerStopped).single;
-      expect(dataOf(stopped)['skinId'], 'skin-a');
-      expect(dataOf(stopped)['port'], firstPort);
-      final ready = eventsNamed(AppEventNames.webuiServerReady);
-      expect(ready, hasLength(1));
-      expect(dataOf(ready.single)['skinId'], 'skin-b');
-      expect(dataOf(ready.single)['port'], webUI.port);
+      expect(frames.map((frame) => frame['event']), [
+        AppEventNames.webuiServerReady,
+      ]);
+      final ready = frames.single;
+      expect(dataOf(ready)['skinId'], 'skin-b');
+      expect(dataOf(ready)['port'], webUI.port);
+      expect(await webUI.checkHealth(), isTrue);
+      final entry = await _request(entryUri());
+      expect(entry.statusCode, HttpStatus.temporaryRedirect);
+      expect(entry.location, 'http://127.0.0.1:${webUI.port}/');
+      expect(entry.listenerId, isNotNull);
+    },
+  );
+
+  test(
+    'a recovery cancelled by a generation listener keeps the previous shutdown',
+    () async {
+      webUI.publicSkinIdProvider = (_) => 'streamline';
+      await webUI.serveFolderAtPath(skin.path, port: entryPort);
+      final previousPort = webUI.port;
+      final previousReady = eventsNamed(AppEventNames.webuiServerReady).single;
+      frames.clear();
+
+      await webUI.closeSkinListenerForTesting();
+      final blocker = await HttpServer.bind('0.0.0.0', previousPort);
+      addTearDown(() => blocker.close(force: true));
+
+      Future<void>? stop;
+      var requested = false;
+      webUI.serveGeneration.addListener(() {
+        if (requested) return;
+        requested = true;
+        stop = webUI.stopServing();
+      });
+
+      await webUI.recover();
+      await stop;
+      final replacementPort = webUI.port;
+
+      expect(frames.map((frame) => frame['event']), [
+        AppEventNames.webuiServerStopped,
+      ]);
+      final stopped = frames.single;
+      expect(dataOf(stopped), {'skinId': 'streamline', 'port': previousPort});
+      expect(stopped['id'], isNot(previousReady['id']));
+      expect(replacementPort, isNot(previousPort));
+      expect(webUI.isServing, isFalse);
+      expect(await webUI.checkHealth(), isFalse);
+      expect(
+        await _responds(Uri.parse('http://127.0.0.1:$replacementPort/')),
+        isFalse,
+      );
+      expect(await _responds(entryUri()), isFalse);
+
+      await webUI.stopServing();
+      await webUI.recover();
+      expect(
+        frames,
+        hasLength(1),
+        reason: 'repeated stops and a retry create no orphan events',
+      );
+    },
+  );
+
+  test('a recovery cancelled inside a generation listener publishes no replacement', () async {
+    webUI.publicSkinIdProvider = (_) => 'streamline';
+    await webUI.serveFolderAtPath(skin.path, port: entryPort);
+    final previousPort = webUI.port;
+    final previousReady = eventsNamed(AppEventNames.webuiServerReady).single;
+    frames.clear();
+
+    await webUI.closeSkinListenerForTesting();
+    await webUI.closeEntryListenerForTesting();
+    final blocker = await HttpServer.bind('0.0.0.0', previousPort);
+    addTearDown(() => blocker.close(force: true));
+
+    var cancelled = false;
+    webUI.serveGeneration.addListener(() => cancelled = true);
+
+    await webUI.recover(isCancelled: () => cancelled);
+    final replacementPort = webUI.port;
+
+    expect(replacementPort, isNot(previousPort));
+    expect(
+      await _responds(Uri.parse('http://127.0.0.1:$replacementPort/')),
+      isFalse,
+      reason: 'a cancelled recovery must close its replacement skin listener',
+    );
+    expect(
+      await _responds(entryUri()),
+      isFalse,
+      reason: 'a cancelled recovery must close its replacement entry listener',
+    );
+    expect(webUI.isServing, isFalse);
+    expect(await webUI.checkHealth(), isFalse);
+    expect(
+      frames.map((frame) => frame['event']),
+      [AppEventNames.webuiServerStopped],
+      reason:
+          'only the previous announced shutdown is reported for a cancelled '
+          'recovery',
+    );
+    final stopped = frames.single;
+    expect(dataOf(stopped), {'skinId': 'streamline', 'port': previousPort});
+    expect(stopped['id'], isNot(previousReady['id']));
+
+    await webUI.stopServing();
+    await webUI.recover();
+    expect(
+      frames,
+      hasLength(1),
+      reason: 'repeated stops and a retry create no orphan events',
+    );
+  });
+
+  test(
+    'a recovered ready stopped by a subscriber reports the announced shutdown',
+    () async {
+      webUI.publicSkinIdProvider = (_) => 'streamline';
+      await webUI.serveFolderAtPath(skin.path, port: entryPort);
+      final previousPort = webUI.port;
+      frames.clear();
+
+      await webUI.closeSkinListenerForTesting();
+      final blocker = await HttpServer.bind('0.0.0.0', previousPort);
+      addTearDown(() => blocker.close(force: true));
+
+      Future<void>? stop;
+      final detach = webUI.appEvents.subscribe((frame) {
+        if (stop != null) return;
+        if (!frame.contains(AppEventNames.webuiServerReady)) return;
+        stop = webUI.stopServing();
+      });
+      addTearDown(detach);
+
+      await webUI.recover();
+      await stop;
+
       expect(frames.map((frame) => frame['event']), [
         AppEventNames.webuiServerStopped,
         AppEventNames.webuiServerReady,
+        AppEventNames.webuiServerStopped,
       ]);
+      expect(dataOf(frames[0]), {'skinId': 'streamline', 'port': previousPort});
+      final recovered = frames[1];
+      final stopped = frames[2];
+      expect(dataOf(recovered)['port'], isNot(previousPort));
+      expect(dataOf(stopped), dataOf(recovered));
+      expect(stopped['id'], isNot(recovered['id']));
+      expect(webUI.isServing, isFalse);
+      expect(await webUI.checkHealth(), isFalse);
+      expect(
+        await _responds(
+          Uri.parse('http://127.0.0.1:${dataOf(recovered)['port']}/'),
+        ),
+        isFalse,
+      );
+      expect(await _responds(entryUri()), isFalse);
+    },
+  );
+
+  test(
+    'a stop started by a ready subscriber reports the announced shutdown',
+    () async {
+      webUI.publicSkinIdProvider = (path) =>
+          path == skin.path ? 'skin-a' : 'skin-b';
+      Future<void>? stop;
+      final detach = webUI.appEvents.subscribe((frame) {
+        if (stop != null) return;
+        if (!frame.contains(AppEventNames.webuiServerReady)) return;
+        stop = webUI.stopServing();
+      });
+      addTearDown(detach);
+
+      await webUI.serveFolderAtPath(skin.path, port: entryPort);
+      await stop;
+
+      expect(frames.map((frame) => frame['event']), [
+        AppEventNames.webuiServerReady,
+        AppEventNames.webuiServerStopped,
+      ]);
+      final ready = frames.first;
+      final stopped = frames.last;
+      expect(dataOf(ready)['skinId'], 'skin-a');
+      expect(dataOf(stopped), dataOf(ready));
+      expect(stopped['id'], isNot(ready['id']));
+      expect(webUI.isServing, isFalse);
+      expect(await webUI.checkHealth(), isFalse);
+      expect(
+        await _responds(
+          Uri.parse('http://127.0.0.1:${dataOf(ready)['port']}/'),
+        ),
+        isFalse,
+      );
+      expect(await _responds(entryUri()), isFalse);
+    },
+  );
+
+  test(
+    'obsolete entry cleanup keeps the superseding entry listener owned',
+    () async {
+      final thirdSkin = await Directory.systemTemp.createTemp(
+        'app_events_third',
+      );
+      addTearDown(() async {
+        if (thirdSkin.existsSync()) await thirdSkin.delete(recursive: true);
+      });
+      await File('${thirdSkin.path}/index.html').writeAsString('third skin');
+      webUI.publicSkinIdProvider = (path) => path == skin.path
+          ? 'skin-a'
+          : (path == otherSkin.path ? 'skin-b' : 'skin-c');
+      await webUI.serveFolderAtPath(skin.path, port: entryPort);
+      final firstPort = webUI.port;
+      final firstEntryId = (await _request(entryUri())).listenerId;
+      await webUI.closeEntryListenerForTesting();
+
+      final held = Completer<void>();
+      final release = Completer<void>();
+      addTearDown(() {
+        if (!release.isCompleted) release.complete();
+      });
+      var barrierUsed = false;
+      WebUIService.entryCloseBarrier = () async {
+        if (barrierUsed) return;
+        barrierUsed = true;
+        held.complete();
+        await release.future;
+      };
+
+      final obsolete = webUI.serveFolderAtPath(otherSkin.path, port: entryPort);
+      await held.future.timeout(const Duration(seconds: 5));
+      WebUIService.entryCloseBarrier = null;
+
+      await webUI.serveFolderAtPath(thirdSkin.path, port: entryPort);
+      final winnerPort = webUI.port;
+      final winnerEntry = await _request(entryUri());
+      expect(winnerEntry.listenerId, isNotNull);
+      expect(winnerEntry.listenerId, isNot(firstEntryId));
+      expect(await webUI.checkHealth(), isTrue);
+
+      release.complete();
+      await obsolete;
+
+      final afterRelease = await _request(entryUri());
+      final healthAfterRelease = await webUI.checkHealth();
+      final entryStartsAfterRelease = webUI.entryStartCount;
+      final eventsAfterRelease = frames.map((frame) => frame['event']).toList();
+      final announcedAfterRelease = frames.skip(1).map(dataOf).toList();
+
+      await webUI.stopServing();
+
+      expect(
+        await _responds(entryUri()),
+        isFalse,
+        reason: 'the stop must close the entry listener the winner owns',
+      );
+      expect(
+        await _responds(Uri.parse('http://127.0.0.1:$winnerPort/')),
+        isFalse,
+        reason: 'the stop must close the winner skin listener',
+      );
+      expect(afterRelease.statusCode, HttpStatus.temporaryRedirect);
+      expect(afterRelease.location, 'http://127.0.0.1:$winnerPort/');
+      expect(afterRelease.listenerId, winnerEntry.listenerId);
+      expect(healthAfterRelease, isTrue);
+      expect(entryStartsAfterRelease, 2);
+      expect(eventsAfterRelease, [
+        AppEventNames.webuiServerReady,
+        AppEventNames.webuiServerStopped,
+        AppEventNames.webuiServerReady,
+      ]);
+      expect(announcedAfterRelease, [
+        {'skinId': 'skin-a', 'port': firstPort},
+        {'skinId': 'skin-c', 'port': winnerPort},
+      ]);
+    },
+  );
+
+  test('a failed generation revokes its own proxy token', () async {
+    final revokedTokens = <String>[];
+    var issuedTokens = 0;
+    webUI.skinProxyTokenProvider = (_) => 'token-${++issuedTokens}';
+    webUI.skinProxyTokenRevoker = () {
+      revokedTokens.add(webUI.skinProxyToken!);
+    };
+    final blocker = await HttpServer.bind('0.0.0.0', entryPort);
+    addTearDown(() => blocker.close(force: true));
+
+    await expectLater(
+      webUI.serveFolderAtPath(skin.path, port: entryPort),
+      throwsA(isA<SocketException>()),
+    );
+
+    expect(revokedTokens, ['token-1']);
+    expect(webUI.skinProxyToken, isNull);
+    expect(webUI.isServing, isFalse);
+    expect(await webUI.checkHealth(), isFalse);
+    expect(frames, isEmpty);
+  });
+
+  Future<void> runObsoleteFailureCleanup({
+    required String? Function(String path) tokenProvider,
+    required String? expectedTokenAfterRelease,
+    required List<String> expectedRevocationsAfterRelease,
+  }) async {
+    final thirdSkin = await Directory.systemTemp.createTemp('app_events_third');
+    addTearDown(() async {
+      if (thirdSkin.existsSync()) await thirdSkin.delete(recursive: true);
+    });
+    await File('${thirdSkin.path}/index.html').writeAsString('third skin');
+    webUI.publicSkinIdProvider = (path) => path == skin.path
+        ? 'skin-a'
+        : (path == otherSkin.path ? 'skin-b' : 'skin-c');
+    final revokedTokens = <String>[];
+    webUI.skinProxyTokenProvider = tokenProvider;
+    webUI.skinProxyTokenRevoker = () {
+      revokedTokens.add(webUI.skinProxyToken!);
+    };
+
+    await webUI.serveFolderAtPath(skin.path, port: entryPort);
+    final previousPort = webUI.port;
+    final previousEntryId = (await _request(entryUri())).listenerId;
+    await webUI.closeEntryListenerForTesting();
+    final blocker = await HttpServer.bind('0.0.0.0', entryPort);
+    addTearDown(() => blocker.close(force: true));
+
+    final held = Completer<void>();
+    final release = Completer<void>();
+    addTearDown(() {
+      if (!release.isCompleted) release.complete();
+    });
+    var barrierUsed = false;
+    WebUIService.failedCleanupBarrier = () async {
+      if (barrierUsed) return;
+      barrierUsed = true;
+      held.complete();
+      await release.future;
+    };
+
+    final replaced = webUI.serveFolderAtPath(otherSkin.path, port: entryPort);
+    final failedStart = expectLater(replaced, throwsA(isA<SocketException>()));
+    await held.future.timeout(const Duration(seconds: 5));
+
+    final failedPort = webUI.port;
+    final failedSkinClosed = !await _responds(
+      Uri.parse('http://127.0.0.1:$failedPort/'),
+    );
+    WebUIService.failedCleanupBarrier = null;
+    await blocker.close(force: true);
+
+    await webUI.serveFolderAtPath(thirdSkin.path, port: entryPort);
+    final winnerPort = webUI.port;
+    final winnerEntryWhileSuspended = await _request(entryUri());
+    final winnerHealthyWhileSuspended = await webUI.checkHealth();
+
+    release.complete();
+    await failedStart;
+
+    final winnerSkinAfterRelease = await _request(
+      Uri.parse('http://127.0.0.1:$winnerPort/'),
+    );
+    final winnerEntryAfterRelease = await _request(entryUri());
+    final servingAfterRelease = webUI.isServing;
+    final healthyAfterRelease = await webUI.checkHealth();
+    final tokenAfterRelease = webUI.skinProxyToken;
+    final revokedAfterRelease = List<String>.from(revokedTokens);
+
+    await webUI.stopServing();
+
+    final entryClosedAfterStop = !await _responds(entryUri());
+    final skinClosedAfterStop = !await _responds(
+      Uri.parse('http://127.0.0.1:$winnerPort/'),
+    );
+
+    expect(
+      failedPort,
+      isNot(previousPort),
+      reason: 'the failed attempt bound its own skin listener',
+    );
+    expect(
+      failedSkinClosed,
+      isTrue,
+      reason:
+          'the failed attempt must close the skin listener it acquired '
+          'before its cleanup waits',
+    );
+    expect(winnerEntryWhileSuspended.listenerId, isNotNull);
+    expect(winnerEntryWhileSuspended.listenerId, isNot(previousEntryId));
+    expect(
+      winnerHealthyWhileSuspended,
+      isTrue,
+      reason:
+          'the superseding generation must be healthy while the obsolete '
+          'cleanup is suspended',
+    );
+    expect(
+      servingAfterRelease,
+      isTrue,
+      reason: 'the superseding generation keeps serving afterwards',
+    );
+    expect(healthyAfterRelease, isTrue);
+    expect(winnerSkinAfterRelease.body, contains('third skin'));
+    expect(
+      winnerEntryAfterRelease.listenerId,
+      winnerEntryWhileSuspended.listenerId,
+    );
+    expect(winnerEntryAfterRelease.location, 'http://127.0.0.1:$winnerPort/');
+    expect(
+      tokenAfterRelease,
+      expectedTokenAfterRelease,
+      reason: 'the superseding generation keeps its own proxy token',
+    );
+    expect(
+      revokedAfterRelease,
+      expectedRevocationsAfterRelease,
+      reason: 'each superseded generation revoked only the token it replaced',
+    );
+    expect(
+      entryClosedAfterStop,
+      isTrue,
+      reason:
+          'the stop must close the entry listener the superseding generation '
+          'owns',
+    );
+    expect(
+      skinClosedAfterStop,
+      isTrue,
+      reason:
+          'the stop must close the skin listener the superseding generation '
+          'owns',
+    );
+    expect(webUI.entryStartCount, 2);
+    expect(frames.map((frame) => frame['event']), [
+      AppEventNames.webuiServerReady,
+      AppEventNames.webuiServerStopped,
+      AppEventNames.webuiServerReady,
+      AppEventNames.webuiServerStopped,
+    ]);
+    final ready = eventsNamed(AppEventNames.webuiServerReady);
+    final stopped = eventsNamed(AppEventNames.webuiServerStopped);
+    expect(dataOf(ready.first), {'skinId': 'skin-a', 'port': previousPort});
+    expect(dataOf(stopped.first), dataOf(ready.first));
+    expect(stopped.first['id'], isNot(ready.first['id']));
+    expect(dataOf(ready.last), {'skinId': 'skin-c', 'port': winnerPort});
+    expect(dataOf(stopped.last), dataOf(ready.last));
+    expect(stopped.last['id'], isNot(ready.last['id']));
+  }
+
+  test(
+    'an obsolete failure cleanup keeps the superseding generation serving',
+    () async {
+      var issuedTokens = 0;
+      await runObsoleteFailureCleanup(
+        tokenProvider: (_) => 'token-${++issuedTokens}',
+        expectedTokenAfterRelease: 'token-3',
+        expectedRevocationsAfterRelease: ['token-1', 'token-2'],
+      );
+    },
+  );
+
+  test(
+    'an obsolete failure cleanup never revokes a reused token value',
+    () async {
+      await runObsoleteFailureCleanup(
+        tokenProvider: (_) => _reusedProxyToken,
+        expectedTokenAfterRelease: _reusedProxyToken,
+        expectedRevocationsAfterRelease: [_reusedProxyToken, _reusedProxyToken],
+      );
     },
   );
 
