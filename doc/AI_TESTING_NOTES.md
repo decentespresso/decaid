@@ -63,6 +63,43 @@ Standard stream subscription `cancel()` futures also never complete under `fakeA
 ### fakeAsync + wall clock
 `fakeAsync` virtualizes timers but code that reads `DateTime.now()` still sees real time. When watchdog/throttle logic combines timers and wall-clock comparisons, make both controllable: inject `DateTime Function() now` at the device boundary, defaulting to `clock.now` (`package:clock` is fake_async-aware, and identical to `DateTime.now` outside a fake zone). Then `fakeAsync` tests get deterministic liveness/watchdog coverage with production durations, no manual clock bookkeeping.
 
+### New explicit waits: diff-aware CI check
+
+`Analyze / test` rejects added/edited `Future.delayed` (including generic and
+multiline calls) and `sleep` expressions in Dart files under `test/`. Explicit
+`Duration.zero` yields are allowed. Unchanged legacy waits stay out of scope,
+including across detected renames; a newly copied test file is new code.
+
+Run locally against the PR target (includes tracked edits and untracked tests):
+
+```bash
+python3 tool/ci/check_test_time.py origin/main
+```
+
+CI supplies both base and exact head SHAs; it reads committed head content and
+compares from their merge base. Git/input errors fail rather than reporting an
+empty comparison. The guard's regression tests run with Python tools tests.
+
+Prefer `fakeAsync`/`time.elapse`, widget pumping, or an explicit completion event.
+An unavoidable real boundary needs a human-reviewed exception on the call's
+starting line or the immediately preceding line:
+
+```dart
+// real-time-test: real socket timeout runs outside the fake-time isolate
+await Future<void>.delayed(socketDeadline);
+```
+
+The reason marker is not approval; reviewers must confirm the boundary cannot
+be verified with synthetic time and that the wait is bounded. No file-wide
+opt-out exists. This is a spelling-based check, not Dart zone/alias analysis:
+intentional delayed futures inside `fakeAsync` also need a reason marker.
+
+**Reviewer check:** adding an enum/list/table value can create new tests through
+an unchanged body. Inspect all newly instantiated cases for inherited waits,
+wall-clock reads, aliases and helper calls; a green syntax check does not prove
+synthetic timing. `Timer`, `Stopwatch`, and `DateTime.now` are not banned by this
+check. Keep production durations under virtual time when timing is the subject.
+
 ### Hardware settle delays
 See [`device-notes/simulators.md`](device-notes/simulators.md#test-behavior).
 

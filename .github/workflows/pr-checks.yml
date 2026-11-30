@@ -184,6 +184,12 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Check new test waits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 tool/ci/check_test_time.py "$BASE_SHA" "$HEAD_SHA"
+
       - name: Test release aliases
         run: scripts/test_release_aliases.sh
 
@@ -394,6 +400,7 @@ jobs:
           python3 scripts/test_release_dye2.py
           python3 tool/ci/check_pr_evidence_test.py
           python3 tool/ci/test_contribution_policy.py
+          python3 tool/ci/check_test_time_test.py
 
   pr-evidence-advisory:
     name: PR evidence advisory
