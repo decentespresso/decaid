@@ -9,12 +9,20 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+# Keep closing angles separate so comments between generic closers do not change types.
+OPERATORS = (
+    '>>>=', '<<=', '>>=', '~/=', '??=', '...?', '?..', '...',
+    '++', '--', '=>', '==', '!=', '>=', '<=', '&&', '||', '<<',
+    '~/', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '??', '?.', '..',
+)
 TOKEN = re.compile(
     r"(?P<comment>//[^\n]*)|(?P<block>/\*)"
     r"|r?'''[\s\S]*?'''|r?\"\"\"[\s\S]*?\"\"\""
     r"|r'[^']*'|r\"[^\"]*\""
     r"|'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\""
-    r"|(?:[^\W\d]|\$)[\w$]*|\d+(?:\.\d+)?|\S",
+    r"|(?:[^\W\d]|\$)[\w$]*|\d+(?:\.\d+)?|"
+    + '|'.join(re.escape(operator) for operator in sorted(OPERATORS, key=len, reverse=True))
+    + r"|\S",
     re.DOTALL,
 )
 WAIT = re.compile(r"Future|sleep")
