@@ -509,6 +509,22 @@ the clean source. Destructive new-owner reset remains disabled. See the
 [Slice 4 design](plans/archive/1259-new-owner-reset/slice-4-clean-skin-source.md)
 for limits and remaining prerequisites.
 
+### In-memory Bundled Source Reacquisition
+
+`WebUIStorage.acquireCleanBundledSkinSource` is an opt-in internal operation
+that re-reads one exact listed bundled asset key for the retained skin ID,
+without consulting an installed package. It validates the declared identity, safe archive layout, complete file
+sizes/checksums and a nonempty entrypoint, and returns a defensive in-memory ZIP
+snapshot or an explicit rejection. Asset filenames are not skin identities;
+another key with the same declared identity is not a fallback. No production
+caller, installation or destructive-reset authority is added.
+
+This is current-build availability and structural consistency only, not
+authenticity, historical byte equality, durable escrow or a guarantee across
+upgrades. Existing custom skins and ordinary installation/serving behavior are
+unchanged. See the [Slice 6 design](plans/archive/1259-new-owner-reset/slice-6-bundled-source-reacquisition.md)
+for the inactive boundary and remaining prerequisites.
+
 ### Offline Operation
 
 Decaid serves installed skins from `localhost`, so Wi-Fi and internet access
