@@ -7,6 +7,7 @@ import 'package:reaprime/src/controllers/workflow_controller.dart';
 import 'package:reaprime/src/services/app_events_service.dart';
 import 'package:reaprime/src/services/webserver/api_listener.dart';
 import 'package:reaprime/src/services/webserver_service.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
 
 final _uuidPattern = RegExp(
   r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
@@ -86,6 +87,98 @@ final class _Subscriber {
     await _socket.close();
     await _subscription.cancel();
   }
+}
+
+final class _RecordingSink implements WebSocketSink {
+  _RecordingSink({required this.throwOnAdd});
+
+  final int throwOnAdd;
+  final List<String> frames = [];
+  final Completer<void> _done = Completer<void>();
+  int addCount = 0;
+  int closeCount = 0;
+
+  @override
+  void add(dynamic data) {
+    addCount++;
+    if (addCount >= throwOnAdd) throw StateError('socket write failed');
+    frames.add(data as String);
+  }
+
+  @override
+  void addError(Object error, [StackTrace? stackTrace]) {}
+
+  @override
+  Future<void> addStream(Stream<dynamic> stream) async {
+    await for (final frame in stream) {
+      add(frame);
+    }
+  }
+
+  @override
+  Future<void> close([int? closeCode, String? closeReason]) {
+    closeCount++;
+    if (!_done.isCompleted) _done.complete();
+    return _done.future;
+  }
+
+  @override
+  Future<void> get done => _done.future;
+}
+
+final class _RecordingInboundStream extends Stream<dynamic> {
+  _RecordingInboundStream() {
+    _controller = StreamController<dynamic>(
+      onListen: () => listenCount++,
+      onCancel: () => cancelCount++,
+    );
+  }
+
+  late final StreamController<dynamic> _controller;
+  int listenCount = 0;
+  int cancelCount = 0;
+
+  @override
+  StreamSubscription<dynamic> listen(
+    void Function(dynamic event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) => _controller.stream.listen(
+    onData,
+    onError: onError,
+    onDone: onDone,
+    cancelOnError: cancelOnError,
+  );
+}
+
+final class _FakeChannel implements WebSocketChannel {
+  _FakeChannel({required int throwOnAdd})
+    : sink = _RecordingSink(throwOnAdd: throwOnAdd);
+
+  final _RecordingInboundStream inbound = _RecordingInboundStream();
+
+  @override
+  final _RecordingSink sink;
+
+  @override
+  Stream<dynamic> get stream => inbound;
+
+  @override
+  String? get protocol => null;
+
+  @override
+  int? get closeCode => null;
+
+  @override
+  String? get closeReason => null;
+
+  @override
+  Future<void> get ready => Future<void>.value();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnsupportedError('${invocation.memberName} is not faked');
 }
 
 void main() {
@@ -335,6 +428,50 @@ void main() {
       () => controller.updateWorkflow(name: 'after shutdown'),
       returnsNormally,
     );
+  });
+
+  test('a failed initial snapshot write installs no inbound subscription', () {
+    final channel = _FakeChannel(throwOnAdd: 1);
+
+    handler.handleConnection(channel, null);
+
+    expect(channel.sink.addCount, 1);
+    expect(
+      channel.inbound.listenCount,
+      0,
+      reason: 'a torn-down connection must not install an inbound listener',
+    );
+    expect(channel.inbound.cancelCount, 0);
+    expect(channel.sink.closeCount, 1);
+    expect(events.subscriberCount, 0);
+
+    controller.updateWorkflow(name: 'after the failed write');
+    expect(channel.sink.addCount, 1);
+    expect(events.subscriberCount, 0);
+    expect(() => handler.dispose(), returnsNormally);
+    expect(() => handler.dispose(), returnsNormally);
+    expect(channel.sink.closeCount, 1);
+  });
+
+  test('a failed later publish cancels the live inbound subscription', () {
+    final channel = _FakeChannel(throwOnAdd: 2);
+
+    handler.handleConnection(channel, null);
+    expect(channel.inbound.listenCount, 1);
+    expect(channel.sink.frames, hasLength(1));
+    expect(
+      (jsonDecode(channel.sink.frames.single) as Map<String, dynamic>)['event'],
+      AppEventNames.workflowSnapshot,
+    );
+    expect(events.subscriberCount, 1);
+
+    controller.updateWorkflow(name: 'triggers a failed write');
+
+    expect(channel.sink.addCount, 2);
+    expect(channel.inbound.cancelCount, 1);
+    expect(events.subscriberCount, 0);
+    expect(channel.sink.closeCount, 1);
+    expect(() => handler.dispose(), returnsNormally);
   });
 
   test(
