@@ -13,11 +13,13 @@ class ApiListener {
     this.address = '0.0.0.0',
     required this._port,
     this.healthPath = '/api/v1/info',
+    this.onStopped,
   });
 
   final Handler handler;
   final Object address;
   final String healthPath;
+  final void Function()? onStopped;
   int _port;
   HttpServer? _server;
   String? _listenerId;
@@ -116,6 +118,7 @@ class ApiListener {
     _server = null;
     _listenerId = null;
     await server?.close(force: true);
+    onStopped?.call();
   }
 
   @visibleForTesting

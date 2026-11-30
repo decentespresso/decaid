@@ -87,6 +87,56 @@ this reload should be persisted through the Decaid API or browser storage.
 On Android, Decaid disables the WebView's native overscroll effect without
 disabling ordinary page scrolling.
 
+### App Lifecycle Events
+
+Skins observe workflow and WebUI server lifecycle changes on the read-only
+`/ws/v1/app/events` WebSocket (port 8080). It is the supported alternative to
+polling the workflow or guessing when the entry redirect is ready. Nothing the
+skin sends is dispatched: the socket cannot switch skins, reload a WebView or
+change app state.
+
+Every frame is one versioned envelope
+(`version`, `id`, `event`, `timestamp`, optional `data`).
+
+- `workflow.snapshot` — sent once per subscription with the complete current
+  workflow and its `revision`, so a skin needs no extra REST request to render
+  current state.
+- `workflow.updated` — sent after every committed revision from any source,
+  carrying the same `revision` and complete `workflow` JSON.
+- `webui.server.ready` — sent after the active skin HTTP listener and the entry
+  redirect actually serve, with the serving `port` and, when the served
+  directory has a known public ID, `skinId`.
+  It does **not** mean the embedded WebView adopted that port; no native SkinView
+  readiness event exists.
+- `webui.server.stopped` — sent after the previously serving skin listener
+  actually closed, with its `port` and, when known, `skinId`. It follows an
+  explicit stop, an intentional replacement (before the new
+  `webui.server.ready`), and a replacement that fails and leaves nothing
+  serving. An attempt that never served reports no stop.
+
+```javascript
+const events = new WebSocket(`ws://${location.hostname}:8080/ws/v1/app/events`);
+events.onmessage = (message) => {
+  const frame = JSON.parse(message.data);
+  if (frame.event === 'workflow.snapshot' || frame.event === 'workflow.updated') {
+    renderWorkflow(frame.data.workflow, frame.data.revision);
+  } else if (frame.event === 'webui.server.ready') {
+    noteServingPort(frame.data.port, frame.data.skinId);
+  } else if (frame.event === 'webui.server.stopped') {
+    noteServerStopped(frame.data.port, frame.data.skinId);
+  }
+};
+```
+
+Delivery is best-effort live broadcast with no replay, durable history or
+exactly-once guarantee. On reconnect, take the new `workflow.snapshot` as
+authoritative and ignore any assumption about occurrences you missed; revisions
+are process-local and restart from that snapshot. Apply `workflow.updated`
+frames in the order received (revisions increase), and tolerate unknown event
+names, unknown `data` fields and absent optional fields — the catalogue grows by
+additive events without an envelope version bump. Plugin event permissions and
+other WebSocket channels are unaffected.
+
 WebView pause/resume and timer bridge failures are awaited and logged without
 terminating the view; unsupported methods are skipped. Timer operations are
 ordered across view replacements; a failed resume remains eligible for retry on
