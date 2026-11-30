@@ -522,7 +522,12 @@ caller, installation or destructive-reset authority is added.
 This is current-build availability and structural consistency only, not
 authenticity, historical byte equality, durable escrow or a guarantee across
 upgrades. Existing custom skins and ordinary installation/serving behavior are
-unchanged. See the [Slice 6 design](plans/archive/1259-new-owner-reset/slice-6-bundled-source-reacquisition.md)
+unchanged. Clean-source reading shares the installer's nullable-string validation
+for known manifest fields and reconciles decoder-provided data-descriptor CRC and
+sizes with central metadata before qualification/acquisition. Descriptor rejection
+tests use inert metadata; a valid descriptor package exercises the real installer
+and reader. No malformed descriptor archive is used for negative coverage.
+See the [Slice 6 design](plans/archive/1259-new-owner-reset/slice-6-bundled-source-reacquisition.md)
 for the inactive boundary and remaining prerequisites.
 
 ### Offline Operation

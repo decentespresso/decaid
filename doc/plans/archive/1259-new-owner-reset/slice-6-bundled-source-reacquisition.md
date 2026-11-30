@@ -28,4 +28,12 @@ Pinned Flutter 3.47.9 / Dart 3.13.7 matches current PR CI; ignored bundled input
 
 This inactive owner operation needs no running app/device: real filesystem installer/qualification behavior is tested only with disposable fixtures. No live app data, accounts, credentials, hardware, cloud, native purge or physical Android reset/handoff is exercised. Current bundle reacquisition is not escrow, historical byte equality or guaranteed future recovery; persisted source identity/content pinning across upgrades remains unresolved. A future guarded executor must re-observe and preserve/revalidate packages with an explicitly approved durability and trust contract.
 
+## PR #1287 corrective delta
+
+The bounded correction shares the ordinary installer's pure nullable-string manifest validation with clean-source reading, preserving installer precedence and ID semantics. Exact acquisition still requires an independent declared ID, never a filename-derived identity. Non-string name, description and version each receive separate negative coverage, with omitted/null and flat/wrapped real-installer controls.
+
+Inspect archive 4.0.9's parsed `ZipFile` contract: its size fields are populated from central metadata for ordinary entries and replaced by descriptor values for bit-3 entries; its CRC is likewise replaced by the descriptor CRC for bit-3 entries. Compare these decoder-provided descriptor fields to the central header before clean-source qualification/acquisition. Preserve the existing local-header/layout/inflation/content checks and the ordinary installer. Negative tests operate only on inert parsed metadata, one differing field at a time; a normal valid descriptor ZIP establishes real reader/installer wiring. No malformed descriptor archive or bypass recipe is part of this work.
+
+Consider the acquired-status/null-fields invariant only through a small API-local constructor change. No escrow, lifecycle integration, reset authority, platform durability, human attestation or external G4 approval is added. Re-run the existing gates, executable safe counterexamples and independent two-model review/cross-exam against a new frozen candidate based on published SHA `327122db1834c2560d1c3c8188c37cd4649de162`. Preserve original evidence; store the separate corrective closeout and sanitized packet privately under `.lane`.
+
 Non-goals from #1259: backend data deletion, actual machine reset, OS factory reset, an MDM/provisioning protocol, remote API, onboarding-v2 visual redesign.

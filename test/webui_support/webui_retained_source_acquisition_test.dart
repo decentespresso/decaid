@@ -221,6 +221,7 @@ Uint8List _skinZip({
   Map<String, String> files = const {},
   List<ArchiveFile> extraEntries = const [],
   CompressionType? compression,
+  Map<String, Object?>? manifest,
 }) {
   final archive = Archive();
   if (root.isNotEmpty) {
@@ -229,7 +230,7 @@ Uint8List _skinZip({
   archive.addFile(
     ArchiveFile.string(
       _entryName(root, manifestName),
-      jsonEncode({'id': id, 'name': id}),
+      jsonEncode(manifest ?? {'id': id, 'name': id}),
     ),
   );
   if (includeIndex) {
@@ -697,6 +698,95 @@ void main() {
       expect(access.calls, isEmpty, reason: 'the operation read the package');
       expect(storage.installedSkins, isEmpty);
       expectNoStateChange(before);
+    });
+  });
+
+  group('declared manifest fields', () {
+    for (final field in ['name', 'description', 'version']) {
+      test('rejects a declared non-string $field', () async {
+        final zip = _skinZip(
+          id: _skinId,
+          manifest: {'id': _skinId, 'name': _skinId, field: 7},
+        );
+        final bundle = _bundle(
+          sourceIds: [_sourceId],
+          sources: {_sourceId: zip},
+        );
+        final storage = newStorage(assets: bundle);
+        final before = observeState();
+
+        final result = await acquire(storage, journalReference());
+
+        expect(
+          result.status,
+          CleanSkinSourceAcquisitionStatus.bundledSourceUnsafe,
+          reason: 'a non-string "$field" was accepted',
+        );
+        expect(result.isAcquired, isFalse);
+        expect(result.archiveBytes, isNull);
+        expect(result.skinId, isNull);
+        expect(result.bundledAssetKey, isNull);
+        expectNoStateChange(before);
+      });
+    }
+
+    test(
+      'acquires a flat source whose optional fields are omitted or null',
+      () async {
+        final zip = _skinZip(
+          id: _skinId,
+          manifest: {'id': _skinId, 'description': null},
+        );
+        final storage = newStorage(
+          assets: _bundle(sourceIds: [_sourceId], sources: {_sourceId: zip}),
+        );
+        final reference = journalReference();
+
+        final result = await acquire(storage, reference);
+
+        expect(result.status, CleanSkinSourceAcquisitionStatus.acquired);
+        expect(listEquals(result.archiveBytes, zip), isTrue);
+
+        await installArchive(storage, result.archiveBytes!);
+        expect(storage.getSkin(reference.skinId)?.name, reference.skinId);
+        expect(storage.getSkin(reference.skinId)?.description, isNull);
+        expect(storage.getSkin(reference.skinId)?.version, isNull);
+        final qualification = await storage.qualifyCleanBundledSkinSource(
+          reference.skinId,
+        );
+        expect(qualification.status, CleanSkinSourceStatus.qualified);
+      },
+    );
+
+    test('acquires a wrapped source whose optional fields are null', () async {
+      final zip = _skinZip(
+        id: _skinId,
+        root: 'studio-skin-main',
+        manifest: {
+          'id': _skinId,
+          'name': 'Studio Skin',
+          'description': null,
+          'version': null,
+        },
+      );
+      final storage = newStorage(
+        assets: _bundle(sourceIds: [_sourceId], sources: {_sourceId: zip}),
+      );
+      final reference = journalReference();
+
+      final result = await acquire(storage, reference);
+
+      expect(result.status, CleanSkinSourceAcquisitionStatus.acquired);
+      expect(listEquals(result.archiveBytes, zip), isTrue);
+
+      await installArchive(storage, result.archiveBytes!);
+      expect(storage.getSkin(reference.skinId)?.name, 'Studio Skin');
+      expect(storage.getSkin(reference.skinId)?.description, isNull);
+      expect(storage.getSkin(reference.skinId)?.version, isNull);
+      final qualification = await storage.qualifyCleanBundledSkinSource(
+        reference.skinId,
+      );
+      expect(qualification.status, CleanSkinSourceStatus.qualified);
     });
   });
 
