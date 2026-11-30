@@ -9,13 +9,20 @@ Since [the recovery-admission slice](recovery-admission-slice.md), the journal a
 caller: `main()` opens it through `NewOwnerRecoveryStartup` before Firebase and every normal service,
 and a blocked admission presents `NewOwnerRecoveryApp` instead of starting them. That slice adds the
 owned on-disk location, the cross-process lock, the per-process identity claim, the ambiguity-safe
-file store and the kernel-backed process-session identity; the schema and transition contract below
-is unchanged.
+file store and the kernel-backed process-session identity. The transition contract below is unchanged;
+[slice 5](slice-5-retained-journal-payload.md) adds a strict v2 retained payload while preserving v1
+reads and version-preserving transitions.
 
 ## State contract
 
-Schema version 1 contains only state, outstanding stage, retained machine/scale IDs, optional skin
-ID/package reference, and the opaque session ID that acknowledged handoff. Unknown fields at every
+Legacy schema version 1 contains only state, outstanding stage, retained machine/scale IDs, optional
+skin ID/package reference, and the opaque session ID that acknowledged handoff. Schema version 2
+also carries the selected devices' implementation/transport metadata and requires a selected skin
+with a build-bundled asset key in the existing package reference. Payload completeness distinguishes
+structurally complete v2 data from legacy v1 data; it is not reset eligibility, revalidated provenance
+or package preservation. The pure conversion accepts existing preflight and clean-source observations;
+no production caller or marker arming is added. Legacy records retain v1 through every transition;
+loading does not migrate or invent metadata. Unknown fields at every
 level, missing fields, wrong types, unknown versions/states/stages and inconsistent state fields
 fail closed. Typed outbound configuration is validated before journal transitions write or publish.
 The low-level file store is an internal persistence seam; transition validation belongs to the

@@ -26,8 +26,11 @@ not guess. `RememberedDevice` carries id/name/type/implementation/transportType.
 manual `wifi:<host>` scale, only the necessary selected host may be reconstructed, not the old host
 list. `usb-hds:any` is a scale selector, not a machine identity.
 
-The journal schema carries identifiers/package reference only. It is not the final reconnect or
-package-validation implementation. Retained choices do not complete onboarding steps; future steps
+The journal's strict v2 payload also carries selected implementation/transport metadata and the
+qualified bundled asset key in its existing package reference; v1 remains explicitly legacy/incomplete.
+The pure conversion reuses retention observations without adding a production caller. This is
+[retained-payload readiness](slice-5-retained-journal-payload.md), not durable package escrow, the final
+reconnect implementation or guarded package revalidation. Retained choices do not complete onboarding steps; future steps
 must preselect real restored choices and still request fresh customer consent.
 
 ## Owners and required fresh-install verification
