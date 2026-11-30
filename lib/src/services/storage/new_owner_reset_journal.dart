@@ -1,9 +1,22 @@
 import 'dart:convert';
 import 'dart:io';
 
-const int newOwnerResetJournalSchemaVersion = 1;
+import 'package:reaprime/src/models/device/device_implementation.dart';
+import 'package:reaprime/src/models/device/scale_preference.dart';
+import 'package:reaprime/src/models/device/transport/data_transport.dart';
+import 'package:reaprime/src/services/storage/new_owner_retention_preflight.dart';
+import 'package:reaprime/src/util/safe_path.dart';
+import 'package:reaprime/src/webui_support/webui_storage.dart';
+
+const int newOwnerResetJournalSchemaVersion = 2;
+
+const int newOwnerResetJournalLegacySchemaVersion = 1;
 
 const String newOwnerResetJournalFileName = 'new-owner-reset-journal.json';
+
+const String _bundledSkinAssetPrefix = 'assets/bundled_skins/';
+
+const String _bundledSkinArchiveSuffix = '.zip';
 
 enum NewOwnerResetState { resetting, ready, handoffArmed }
 
@@ -39,45 +52,190 @@ final class NewOwnerResetRetainedConfiguration {
     this.preferredMachineId,
     this.preferredScaleId,
     this.skin,
-  });
+  }) : machineMetadata = null,
+       scaleMetadata = null,
+       completeness = NewOwnerResetPayloadCompleteness.legacy;
 
-  static const Set<String> _keys = {
+  const NewOwnerResetRetainedConfiguration._complete({
+    required this.preferredMachineId,
+    required this.preferredScaleId,
+    required this.skin,
+    required this.machineMetadata,
+    required this.scaleMetadata,
+  }) : completeness = NewOwnerResetPayloadCompleteness.complete;
+
+  factory NewOwnerResetRetainedConfiguration.fromPreflight({
+    required NewOwnerRetentionPreflightResult retention,
+    required CleanSkinSourceQualification skinSource,
+  }) {
+    final allowlist = switch (retention) {
+      NewOwnerRetentionAccepted(:final allowlist) => allowlist,
+      NewOwnerRetentionRejected(:final reason) =>
+        throw NewOwnerResetRetainedConfigurationException(
+          'retention preflight was rejected (${reason.name})',
+        ),
+    };
+    if (!skinSource.isQualified) {
+      throw NewOwnerResetRetainedConfigurationException(
+        'clean skin source was not qualified (${skinSource.status.name})',
+      );
+    }
+    if (skinSource.skinId != allowlist.skin.skinId) {
+      throw NewOwnerResetRetainedConfigurationException(
+        'qualified clean skin source "${skinSource.skinId}" does not match the '
+        'retained skin "${allowlist.skin.skinId}"',
+      );
+    }
+    final bundledAssetKey = skinSource.bundledAssetKey!;
+    if (!_isBundledAssetKey(bundledAssetKey)) {
+      throw NewOwnerResetRetainedConfigurationException(
+        'qualified clean skin source asset key is not a bundled asset key: '
+        '"$bundledAssetKey"',
+      );
+    }
+    return _validated(
+      NewOwnerResetRetainedConfiguration._complete(
+        preferredMachineId: allowlist.preferredMachineId,
+        preferredScaleId: allowlist.preferredScaleId,
+        skin: RetainedSkinReference(
+          skinId: allowlist.skin.skinId,
+          packageId: bundledAssetKey,
+        ),
+        machineMetadata: allowlist.machineMetadata,
+        scaleMetadata: allowlist.scaleMetadata,
+      ),
+    );
+  }
+
+  static NewOwnerResetRetainedConfiguration _validated(
+    NewOwnerResetRetainedConfiguration candidate,
+  ) {
+    try {
+      return fromJson(
+        jsonDecode(jsonEncode(candidate.toJson())),
+        schemaVersion: newOwnerResetJournalSchemaVersion,
+      );
+    } on FormatException catch (error) {
+      throw NewOwnerResetRetainedConfigurationException(error.message);
+    }
+  }
+
+  static const Set<String> _legacyKeys = {
     'preferredMachineId',
     'preferredScaleId',
     'skin',
   };
 
+  static const Set<String> _completeKeys = {
+    'preferredMachineId',
+    'preferredScaleId',
+    'skin',
+    'machineMetadata',
+    'scaleMetadata',
+  };
+
   final String? preferredMachineId;
   final String? preferredScaleId;
   final RetainedSkinReference? skin;
+  final RetainedDeviceMetadata? machineMetadata;
+  final RetainedDeviceMetadata? scaleMetadata;
+  final NewOwnerResetPayloadCompleteness completeness;
+
+  bool get isComplete =>
+      completeness == NewOwnerResetPayloadCompleteness.complete;
+
+  int get schemaVersion => isComplete
+      ? newOwnerResetJournalSchemaVersion
+      : newOwnerResetJournalLegacySchemaVersion;
 
   Map<String, Object?> toJson() => {
     'preferredMachineId': preferredMachineId,
     'preferredScaleId': preferredScaleId,
     'skin': skin?.toJson(),
+    if (isComplete) ...{
+      'machineMetadata': _metadataToJson(machineMetadata),
+      'scaleMetadata': _metadataToJson(scaleMetadata),
+    },
   };
 
-  static NewOwnerResetRetainedConfiguration fromJson(Object? json) {
+  static NewOwnerResetRetainedConfiguration fromJson(
+    Object? json, {
+    required int schemaVersion,
+  }) {
     if (json is! Map<String, dynamic>) {
       throw const FormatException(
         'journal retained configuration must be a JSON object',
       );
     }
-    _rejectUnknownKeys(json, _keys, 'journal retained configuration');
-    _requireKeys(json, _keys, 'journal retained configuration');
-    final skin = json['skin'];
-    return NewOwnerResetRetainedConfiguration(
-      preferredMachineId: _optionalNonEmptyString(
-        json['preferredMachineId'],
-        'preferredMachineId',
-      ),
-      preferredScaleId: _optionalNonEmptyString(
-        json['preferredScaleId'],
-        'preferredScaleId',
-      ),
-      skin: skin == null ? null : RetainedSkinReference.fromJson(skin),
+    if (schemaVersion != newOwnerResetJournalSchemaVersion &&
+        schemaVersion != newOwnerResetJournalLegacySchemaVersion) {
+      throw FormatException(
+        'unsupported journal schema version "$schemaVersion"',
+      );
+    }
+    final complete = schemaVersion == newOwnerResetJournalSchemaVersion;
+    final keys = complete ? _completeKeys : _legacyKeys;
+    _rejectUnknownKeys(json, keys, 'journal retained configuration');
+    _requireKeys(json, keys, 'journal retained configuration');
+    final preferredMachineId = _optionalNonEmptyString(
+      json['preferredMachineId'],
+      'preferredMachineId',
+    );
+    final preferredScaleId = _optionalNonEmptyString(
+      json['preferredScaleId'],
+      'preferredScaleId',
+    );
+    final rawSkin = json['skin'];
+    final skin = rawSkin == null
+        ? null
+        : RetainedSkinReference.fromJson(rawSkin);
+    if (!complete) {
+      return NewOwnerResetRetainedConfiguration(
+        preferredMachineId: preferredMachineId,
+        preferredScaleId: preferredScaleId,
+        skin: skin,
+      );
+    }
+    if (skin == null) {
+      throw const FormatException(
+        'complete journal retained configuration requires a selected skin',
+      );
+    }
+    _requireBundledAssetKey(skin.packageId);
+    final machineMetadata = _optionalMetadataFromJson(
+      json['machineMetadata'],
+      'machineMetadata',
+    );
+    final scaleMetadata = _optionalMetadataFromJson(
+      json['scaleMetadata'],
+      'scaleMetadata',
+    );
+    final inconsistency = _selectionMetadataInconsistency(
+      preferredMachineId: preferredMachineId,
+      machineMetadata: machineMetadata,
+      preferredScaleId: preferredScaleId,
+      scaleMetadata: scaleMetadata,
+    );
+    if (inconsistency != null) throw FormatException(inconsistency);
+    return NewOwnerResetRetainedConfiguration._complete(
+      preferredMachineId: preferredMachineId,
+      preferredScaleId: preferredScaleId,
+      skin: skin,
+      machineMetadata: machineMetadata,
+      scaleMetadata: scaleMetadata,
     );
   }
+}
+
+enum NewOwnerResetPayloadCompleteness { legacy, complete }
+
+final class NewOwnerResetRetainedConfigurationException implements Exception {
+  const NewOwnerResetRetainedConfigurationException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => 'NewOwnerResetRetainedConfigurationException: $message';
 }
 
 final class NewOwnerResetJournalRecord {
@@ -124,7 +282,7 @@ final class NewOwnerResetJournalRecord {
   final String? armedBySessionId;
 
   Map<String, Object?> toJson() => {
-    'schemaVersion': newOwnerResetJournalSchemaVersion,
+    'schemaVersion': retained.schemaVersion,
     'state': state.name,
     'stage': stage?.name,
     'retained': retained.toJson(),
@@ -139,7 +297,9 @@ final class NewOwnerResetJournalRecord {
     _requireKeys(json, _keys, 'journal record');
 
     final version = json['schemaVersion'];
-    if (version is! int || version != newOwnerResetJournalSchemaVersion) {
+    if (version is! int ||
+        (version != newOwnerResetJournalSchemaVersion &&
+            version != newOwnerResetJournalLegacySchemaVersion)) {
       throw FormatException('unsupported journal schema version "$version"');
     }
 
@@ -179,7 +339,10 @@ final class NewOwnerResetJournalRecord {
     return NewOwnerResetJournalRecord._(
       state: state,
       stage: stage,
-      retained: NewOwnerResetRetainedConfiguration.fromJson(json['retained']),
+      retained: NewOwnerResetRetainedConfiguration.fromJson(
+        json['retained'],
+        schemaVersion: version,
+      ),
       armedBySessionId: armedBySessionId,
     );
   }
@@ -821,6 +984,78 @@ String _requireNonEmptyString(Object? value, String field) {
 String? _optionalNonEmptyString(Object? value, String field) {
   if (value == null) return null;
   return _requireNonEmptyString(value, field);
+}
+
+Map<String, Object?>? _metadataToJson(RetainedDeviceMetadata? metadata) {
+  if (metadata == null) return null;
+  return {
+    'implementation': metadata.implementation.name,
+    'transportType': metadata.transportType.name,
+  };
+}
+
+RetainedDeviceMetadata? _optionalMetadataFromJson(Object? json, String field) {
+  if (json == null) return null;
+  if (json is! Map<String, dynamic>) {
+    throw FormatException('journal field "$field" must be a JSON object');
+  }
+  const keys = {'implementation', 'transportType'};
+  _rejectUnknownKeys(json, keys, 'journal field "$field"');
+  _requireKeys(json, keys, 'journal field "$field"');
+  return RetainedDeviceMetadata(
+    implementation: _enumByName(
+      DeviceImplementation.values,
+      json['implementation'],
+      '$field implementation',
+    ),
+    transportType: _enumByName(
+      TransportType.values,
+      json['transportType'],
+      '$field transport',
+    ),
+  );
+}
+
+String? _selectionMetadataInconsistency({
+  required String? preferredMachineId,
+  required RetainedDeviceMetadata? machineMetadata,
+  required String? preferredScaleId,
+  required RetainedDeviceMetadata? scaleMetadata,
+}) {
+  if ((preferredMachineId != null) != (machineMetadata != null)) {
+    return 'journal machine reconnect metadata is required exactly for a '
+        'concrete preferred machine';
+  }
+  final concreteScale =
+      preferredScaleId != null && preferredScaleId != usbHdsScalePreference;
+  if (concreteScale != (scaleMetadata != null)) {
+    return 'journal scale reconnect metadata is required exactly for a '
+        'concrete preferred scale';
+  }
+  return null;
+}
+
+bool _isBundledAssetKey(String value) {
+  if (!value.startsWith(_bundledSkinAssetPrefix)) return false;
+  if (!value.endsWith(_bundledSkinArchiveSuffix)) return false;
+  final sourceId = value.substring(
+    _bundledSkinAssetPrefix.length,
+    value.length - _bundledSkinArchiveSuffix.length,
+  );
+  if (sourceId.codeUnits.any((unit) => unit < 0x20 || unit == 0x7f)) {
+    return false;
+  }
+  return isSafePathComponent(sourceId);
+}
+
+String _requireBundledAssetKey(Object? value) {
+  final key = _requireNonEmptyString(value, 'packageId');
+  if (!_isBundledAssetKey(key)) {
+    throw FormatException(
+      'journal field "packageId" is not a bundled asset key: "$key"',
+    );
+  }
+  return key;
 }
 
 T _enumByName<T extends Enum>(List<T> values, Object? name, String label) {

@@ -2,7 +2,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:reaprime/src/models/device/device_implementation.dart';
+import 'package:reaprime/src/models/device/scale_preference.dart';
+import 'package:reaprime/src/models/device/transport/data_transport.dart';
+import 'package:reaprime/src/services/storage/new_owner_retention_preflight.dart';
 import 'package:reaprime/src/services/storage/new_owner_reset_journal.dart';
+import 'package:reaprime/src/webui_support/webui_storage.dart';
 
 const _retained = NewOwnerResetRetainedConfiguration(
   preferredMachineId: 'synthetic-machine-a',
@@ -692,7 +697,7 @@ void main() {
 
     test('an unknown schema version is rejected', () {
       journalFile.writeAsStringSync(
-        jsonEncode({..._validResettingMap(), 'schemaVersion': 2}),
+        jsonEncode({..._validResettingMap(), 'schemaVersion': 3}),
       );
 
       final result = open().load();
@@ -1366,6 +1371,682 @@ void main() {
       expect(journal.record!.state, NewOwnerResetState.ready);
     });
   });
+
+  group('preflight conversion', () {
+    test(
+      'an accepted allowlist and matching qualified source convert whole',
+      () {
+        final converted = _convert();
+
+        expect(
+          converted.completeness,
+          NewOwnerResetPayloadCompleteness.complete,
+        );
+        expect(converted.schemaVersion, newOwnerResetJournalSchemaVersion);
+        expect(converted.preferredMachineId, 'synthetic-machine-a');
+        expect(converted.preferredScaleId, 'synthetic-scale-b');
+        expect(converted.skin!.skinId, _retainedSkinId);
+        expect(converted.skin!.packageId, _bundledAssetKey);
+        expect(
+          converted.machineMetadata!.implementation,
+          DeviceImplementation.unifiedDe1,
+        );
+        expect(converted.machineMetadata!.transportType, TransportType.ble);
+        expect(
+          converted.scaleMetadata!.implementation,
+          DeviceImplementation.decentScale,
+        );
+        expect(converted.scaleMetadata!.transportType, TransportType.ble);
+        expect(converted.toJson().keys.toSet(), {
+          'preferredMachineId',
+          'preferredScaleId',
+          'skin',
+          'machineMetadata',
+          'scaleMetadata',
+        });
+        expect(
+          jsonEncode(converted.toJson()),
+          isNot(contains('factory-skin-directory')),
+        );
+      },
+    );
+
+    test('a USB serialless scale and an absent machine keep null metadata', () {
+      final converted = _convert(
+        retention: NewOwnerRetentionAccepted(
+          _allowlist(
+            preferredMachineId: null,
+            machineMetadata: null,
+            preferredScaleId: usbHdsScalePreference,
+            scaleMetadata: null,
+          ),
+        ),
+      );
+
+      expect(converted.preferredMachineId, isNull);
+      expect(converted.machineMetadata, isNull);
+      expect(converted.preferredScaleId, 'usb-hds:any');
+      expect(converted.scaleMetadata, isNull);
+
+      final retained = converted.toJson();
+      expect(retained.keys.toSet(), contains('machineMetadata'));
+      expect(retained['machineMetadata'], isNull);
+      expect(retained['scaleMetadata'], isNull);
+
+      final reparsed = NewOwnerResetRetainedConfiguration.fromJson(
+        jsonDecode(jsonEncode(retained)),
+        schemaVersion: newOwnerResetJournalSchemaVersion,
+      );
+      expect(reparsed.completeness, NewOwnerResetPayloadCompleteness.complete);
+      expect(reparsed.preferredScaleId, 'usb-hds:any');
+      expect(reparsed.scaleMetadata, isNull);
+      expect(reparsed.machineMetadata, isNull);
+    });
+
+    test('conversion alone claims nothing and writes no journal', () {
+      final converted = _convert();
+      final again = _convert();
+
+      expect(jsonEncode(again.toJson()), jsonEncode(converted.toJson()));
+      expect(journalFile.existsSync(), isFalse);
+      expect(
+        Directory(temp.path)
+            .listSync()
+            .where((entry) => entry.path.endsWith('reset-journal.json')),
+        isEmpty,
+      );
+    });
+
+    test('a rejected preflight result never converts or writes', () {
+      for (final rejection in NewOwnerRetentionRejection.values) {
+        final journal = open()..load();
+
+        expect(
+          () => journal.beginReset(
+            retained: _convert(retention: NewOwnerRetentionRejected(rejection)),
+          ),
+          throwsA(isA<NewOwnerResetRetainedConfigurationException>()),
+          reason: 'converted a rejected ${rejection.name}',
+        );
+
+        expect(journal.record, isNull);
+        expect(journalFile.existsSync(), isFalse);
+        expect(File('${journalFile.path}.tmp').existsSync(), isFalse);
+      }
+    });
+
+    test('an unqualified clean skin source never converts', () {
+      for (final status in CleanSkinSourceStatus.values) {
+        if (status == CleanSkinSourceStatus.qualified) continue;
+
+        expect(
+          () => _convert(
+            skinSource: CleanSkinSourceQualification.rejected(status),
+          ),
+          throwsA(isA<NewOwnerResetRetainedConfigurationException>()),
+          reason: 'converted an unqualified $status',
+        );
+      }
+    });
+
+    test('a qualified source for another skin never converts', () {
+      expect(
+        () => _convert(skinSource: _qualifiedSource(skinId: 'other.js')),
+        throwsA(isA<NewOwnerResetRetainedConfigurationException>()),
+      );
+    });
+
+    test('an asset key can never become a path or a URL', () {
+      for (final assetKey in <String>[
+        '/etc/passwd',
+        '../escape.zip',
+        'assets/bundled_skins/../../escape.zip',
+        'assets//bundled_skins/default.zip',
+        'assets/bundled_skins/./default.zip',
+        r'assets\bundled_skins\default.zip',
+        ' assets/bundled_skins/default.zip',
+        'https://example.invalid/streamline.js.zip',
+        'file:///data/local/tmp/streamline.js.zip',
+        'C:/skins/default.zip',
+      ]) {
+        expect(
+          () => _convert(skinSource: _qualifiedSource(assetKey: assetKey)),
+          throwsA(isA<NewOwnerResetRetainedConfigurationException>()),
+          reason: 'accepted asset key $assetKey',
+        );
+      }
+    });
+
+    test('an asset key must name a bundled skin archive', () {
+      for (final assetKey in <String>[
+        'secrets.txt',
+        'assets/plugins/shot-upload.reaplugin',
+        'assets/bundled_skins/manifest.json',
+        'assets/bundled_skins/',
+        'assets/bundled_skins/.zip',
+        'assets/bundled_skins/sub/streamline_project.zip',
+        'assets/bundled_skins/../streamline_project.zip',
+        'bundled_skins/streamline_project.zip',
+        'streamline_project.zip',
+        '.zip',
+      ]) {
+        expect(
+          () => _convert(skinSource: _qualifiedSource(assetKey: assetKey)),
+          throwsA(isA<NewOwnerResetRetainedConfigurationException>()),
+          reason: 'accepted non-bundled asset key $assetKey',
+        );
+      }
+    });
+
+    test('real bundled skin archive keys convert', () {
+      for (final sourceId in <String>[
+        'streamline_project',
+        'WorkFlow-Skin',
+        'insight-js',
+        'NSX',
+      ]) {
+        final assetKey = 'assets/bundled_skins/$sourceId.zip';
+
+        final converted = _convert(
+          skinSource: _qualifiedSource(assetKey: assetKey),
+        );
+
+        expect(converted.skin!.packageId, assetKey);
+        expect(
+          converted.completeness,
+          NewOwnerResetPayloadCompleteness.complete,
+        );
+      }
+    });
+
+    test('a blank selected identifier never converts to a payload', () {
+      final blanked = <String, NewOwnerRetentionPreflightResult>{
+        'a blank preferred machine id': NewOwnerRetentionAccepted(
+          _allowlist(preferredMachineId: '   '),
+        ),
+        'a blank preferred scale id': NewOwnerRetentionAccepted(
+          _allowlist(preferredScaleId: '  '),
+        ),
+      };
+
+      blanked.forEach((label, retention) {
+        expect(
+          () => _convert(retention: retention),
+          throwsA(isA<NewOwnerResetRetainedConfigurationException>()),
+          reason: label,
+        );
+      });
+      expect(journalFile.existsSync(), isFalse);
+    });
+
+    test('a blank skin id never converts even when both sides agree', () {
+      expect(
+        () => _convert(
+          retention: NewOwnerRetentionAccepted(_allowlist(skinId: '   ')),
+          skinSource: _qualifiedSource(skinId: '   '),
+        ),
+        throwsA(isA<NewOwnerResetRetainedConfigurationException>()),
+      );
+      expect(journalFile.existsSync(), isFalse);
+    });
+
+    test(
+      'a selection and metadata presence mismatch is refused structurally',
+      () {
+        final complete = _completeRetainedMap();
+        final mismatched = <String, Map<String, Object?>>{
+          'a machine id without metadata': {
+            ...complete,
+            'machineMetadata': null,
+          },
+          'machine metadata without an id': {
+            ...complete,
+            'preferredMachineId': null,
+          },
+          'a concrete scale without metadata': {
+            ...complete,
+            'scaleMetadata': null,
+          },
+          'scale metadata for the USB selector': {
+            ...complete,
+            'preferredScaleId': usbHdsScalePreference,
+          },
+        };
+
+        mismatched.forEach((label, retained) {
+          expect(
+            () => NewOwnerResetRetainedConfiguration.fromJson(
+              retained,
+              schemaVersion: newOwnerResetJournalSchemaVersion,
+            ),
+            throwsFormatException,
+            reason: label,
+          );
+        });
+      },
+    );
+  });
+
+  group('retained configuration versioning', () {
+    test(
+      'a directly parsed retained payload rejects an unsupported version',
+      () {
+        final legacy = _validResettingMap()['retained'];
+
+        for (final version in <int>[-1, 0, 3, 99]) {
+          expect(
+            () => NewOwnerResetRetainedConfiguration.fromJson(
+              legacy,
+              schemaVersion: version,
+            ),
+            throwsFormatException,
+            reason: 'parsed an unsupported version $version as legacy',
+          );
+        }
+      },
+    );
+
+    test('versions 1 and 2 keep their documented shape', () {
+      final legacy = NewOwnerResetRetainedConfiguration.fromJson(
+        _validResettingMap()['retained'],
+        schemaVersion: newOwnerResetJournalLegacySchemaVersion,
+      );
+      expect(legacy.completeness, NewOwnerResetPayloadCompleteness.legacy);
+      expect(legacy.schemaVersion, newOwnerResetJournalLegacySchemaVersion);
+
+      final complete = NewOwnerResetRetainedConfiguration.fromJson(
+        _completeRetainedMap(),
+        schemaVersion: newOwnerResetJournalSchemaVersion,
+      );
+      expect(complete.completeness, NewOwnerResetPayloadCompleteness.complete);
+      expect(complete.schemaVersion, newOwnerResetJournalSchemaVersion);
+    });
+  });
+
+  group('complete payload persistence', () {
+    test(
+      'a converted payload reconstructs unchanged from the journal file',
+      () {
+        final journal = open()..load();
+        journal.beginReset(retained: _convert());
+        final raw = journalFile.readAsStringSync();
+
+        final reloaded = open()..load();
+        final record = reloaded.record!;
+
+        expect(record.state, NewOwnerResetState.resetting);
+        expect(record.stage, NewOwnerResetStage.deletion);
+        expect(
+          record.retained.completeness,
+          NewOwnerResetPayloadCompleteness.complete,
+        );
+        expect(record.retained.preferredMachineId, 'synthetic-machine-a');
+        expect(record.retained.preferredScaleId, 'synthetic-scale-b');
+        expect(record.retained.skin!.skinId, _retainedSkinId);
+        expect(record.retained.skin!.packageId, _bundledAssetKey);
+        expect(
+          record.retained.machineMetadata!.implementation,
+          DeviceImplementation.unifiedDe1,
+        );
+        expect(
+          record.retained.machineMetadata!.transportType,
+          TransportType.ble,
+        );
+        expect(
+          record.retained.scaleMetadata!.implementation,
+          DeviceImplementation.decentScale,
+        );
+        expect(jsonEncode(record.toJson()), raw);
+
+        final decoded = jsonDecode(raw) as Map<String, dynamic>;
+        expect(decoded['schemaVersion'], newOwnerResetJournalSchemaVersion);
+        expect((decoded['retained'] as Map<String, dynamic>).keys.toSet(), {
+          'preferredMachineId',
+          'preferredScaleId',
+          'skin',
+          'machineMetadata',
+          'scaleMetadata',
+        });
+        expect(File('${journalFile.path}.tmp').existsSync(), isFalse);
+      },
+    );
+
+    test('every transition preserves the complete payload and its version', () {
+      final journal = open()..load();
+      journal.beginReset(retained: _convert());
+
+      for (final stage in NewOwnerResetStage.values) {
+        journal.completeStage(stage);
+        final decoded =
+            jsonDecode(journalFile.readAsStringSync()) as Map<String, dynamic>;
+        expect(
+          decoded['schemaVersion'],
+          newOwnerResetJournalSchemaVersion,
+          reason: 'version changed after ${stage.name}',
+        );
+        expect(
+          (decoded['retained'] as Map<String, dynamic>)['machineMetadata'],
+          {'implementation': 'unifiedDe1', 'transportType': 'ble'},
+          reason: 'metadata lost after ${stage.name}',
+        );
+      }
+
+      journal.acknowledgeHandoff();
+      final armed =
+          jsonDecode(journalFile.readAsStringSync()) as Map<String, dynamic>;
+      expect(armed['schemaVersion'], newOwnerResetJournalSchemaVersion);
+
+      final reloaded = open(session: 'process-2')..load();
+      expect(reloaded.record!.state, NewOwnerResetState.handoffArmed);
+      expect(
+        reloaded.record!.retained.completeness,
+        NewOwnerResetPayloadCompleteness.complete,
+      );
+      expect(
+        reloaded.record!.retained.scaleMetadata!.transportType,
+        TransportType.ble,
+      );
+    });
+
+    test('a legacy payload stays legacy through every transition', () {
+      final journal = open()..load();
+      journal.beginReset(retained: _retained);
+
+      expect(
+        journal.record!.retained.completeness,
+        NewOwnerResetPayloadCompleteness.legacy,
+      );
+      for (final stage in NewOwnerResetStage.values) {
+        journal.completeStage(stage);
+        final decoded =
+            jsonDecode(journalFile.readAsStringSync()) as Map<String, dynamic>;
+        expect(
+          decoded['schemaVersion'],
+          newOwnerResetJournalLegacySchemaVersion,
+          reason: 'legacy version changed after ${stage.name}',
+        );
+        expect((decoded['retained'] as Map<String, dynamic>).keys.toSet(), {
+          'preferredMachineId',
+          'preferredScaleId',
+          'skin',
+        });
+      }
+
+      journal.acknowledgeHandoff();
+      final reloaded = open(session: 'process-2')..load();
+
+      expect(
+        reloaded.record!.retained.completeness,
+        NewOwnerResetPayloadCompleteness.legacy,
+      );
+      expect(reloaded.record!.retained.machineMetadata, isNull);
+      expect(reloaded.record!.retained.scaleMetadata, isNull);
+      expect(
+        (jsonDecode(journalFile.readAsStringSync())
+            as Map<String, dynamic>)['schemaVersion'],
+        newOwnerResetJournalLegacySchemaVersion,
+      );
+    });
+
+    test('a complete payload survives a stale owner and a revoked lease', () {
+      final lease = NewOwnerResetJournalLease();
+      final journal = open(lease: lease)..load();
+      final stale = open(session: 'process-2')..load();
+      journal.beginReset(retained: _convert());
+      final raw = journalFile.readAsStringSync();
+
+      expect(
+        () => stale.beginReset(retained: _retained),
+        throwsA(isA<NewOwnerResetJournalWriteException>()),
+      );
+      lease.revoke();
+      expect(
+        () => journal.completeStage(NewOwnerResetStage.deletion),
+        throwsA(isA<NewOwnerResetJournalLeaseRevokedException>()),
+      );
+
+      expect(journalFile.readAsStringSync(), raw);
+      final reloaded = open()..load();
+      expect(reloaded.record!.stage, NewOwnerResetStage.deletion);
+      expect(
+        reloaded.record!.retained.completeness,
+        NewOwnerResetPayloadCompleteness.complete,
+      );
+    });
+
+    test('a staging fault during arming keeps the complete payload', () {
+      final operations = _FaultyFileOperations();
+      final journal = NewOwnerResetJournal(
+        NewOwnerResetJournalFileStore(journalFile, operations: operations),
+        processSessionId: 'process-1',
+        authority: NewOwnerResetJournalLease(),
+      )..load();
+      journal.beginReset(retained: _convert());
+      journal.completeStage(NewOwnerResetStage.deletion);
+      journal.completeStage(NewOwnerResetStage.restoration);
+      journal.completeStage(NewOwnerResetStage.verification);
+      final readyRaw = journalFile.readAsStringSync();
+      operations.failRename = true;
+
+      expect(
+        () => journal.acknowledgeHandoff(),
+        throwsA(isA<NewOwnerResetJournalWriteException>()),
+      );
+
+      expect(journal.record!.state, NewOwnerResetState.ready);
+      expect(journal.durableStateUnknown, isFalse);
+      expect(journalFile.readAsStringSync(), readyRaw);
+      expect(File('${journalFile.path}.tmp').existsSync(), isFalse);
+      final reloaded = open()..load();
+      expect(reloaded.record!.state, NewOwnerResetState.ready);
+      expect(
+        reloaded.record!.retained.completeness,
+        NewOwnerResetPayloadCompleteness.complete,
+      );
+    });
+
+    test('an indeterminate complete-payload write latches and stops', () {
+      final operations = _FaultyFileOperations();
+      final journal = NewOwnerResetJournal(
+        NewOwnerResetJournalFileStore(journalFile, operations: operations),
+        processSessionId: 'process-1',
+        authority: NewOwnerResetJournalLease(),
+      )..load();
+      journal.beginReset(retained: _convert());
+      operations.corruptOnRenameFailure = true;
+
+      expect(
+        () => journal.completeStage(NewOwnerResetStage.deletion),
+        throwsA(isA<NewOwnerResetJournalIndeterminateWriteException>()),
+      );
+
+      expect(journal.durableStateUnknown, isTrue);
+      expect(
+        () => journal.completeStage(NewOwnerResetStage.deletion),
+        throwsA(isA<NewOwnerResetJournalStateException>()),
+      );
+      expect(open().load(), isA<NewOwnerResetJournalUnreadable>());
+    });
+
+    test('a failed consume keeps the armed complete payload', () {
+      final arming = open()..load();
+      arming.beginReset(retained: _convert());
+      arming.completeStage(NewOwnerResetStage.deletion);
+      arming.completeStage(NewOwnerResetStage.restoration);
+      arming.completeStage(NewOwnerResetStage.verification);
+      arming.acknowledgeHandoff();
+      final armedRaw = journalFile.readAsStringSync();
+      final faulty = _FaultyStore(store())..failDeletes = true;
+      final nextProcess = open(backing: faulty, session: 'process-2')..load();
+
+      expect(
+        () => nextProcess.consumeHandoff(),
+        throwsA(isA<NewOwnerResetJournalWriteException>()),
+      );
+
+      expect(journalFile.readAsStringSync(), armedRaw);
+      final retried = open(session: 'process-3')..load();
+      expect(
+        retried.record!.retained.completeness,
+        NewOwnerResetPayloadCompleteness.complete,
+      );
+      retried.consumeHandoff();
+      expect(journalFile.existsSync(), isFalse);
+    });
+  });
+
+  group('strict complete schema', () {
+    test('a complete record reads as complete', () {
+      journalFile.writeAsStringSync(jsonEncode(_completeResettingMap()));
+
+      final result = open().load();
+
+      final present = result as NewOwnerResetJournalPresent;
+      expect(
+        present.record.retained.completeness,
+        NewOwnerResetPayloadCompleteness.complete,
+      );
+      expect(
+        present.record.retained.machineMetadata!.implementation,
+        DeviceImplementation.unifiedDe1,
+      );
+      expect(present.record.retained.skin!.packageId, _bundledAssetKey);
+    });
+
+    test('inconsistent or incomplete complete payloads are unreadable', () {
+      final complete = _completeRetainedMap();
+      final invalid = <String, Map<String, Object?>>{
+        'a legacy-shaped retained payload': _withRetained({
+          'preferredMachineId': 'synthetic-machine-a',
+          'preferredScaleId': 'synthetic-scale-b',
+          'skin': {'skinId': _retainedSkinId, 'packageId': _bundledAssetKey},
+        }),
+        'a missing metadata key': _withRetained(
+          {...complete}..remove('scaleMetadata'),
+        ),
+        'an absent skin': _withRetained({...complete, 'skin': null}),
+        'a machine id without metadata': _withRetained({
+          ...complete,
+          'machineMetadata': null,
+        }),
+        'machine metadata without an id': _withRetained({
+          ...complete,
+          'preferredMachineId': null,
+        }),
+        'scale metadata for the USB sentinel': _withRetained({
+          ...complete,
+          'preferredScaleId': usbHdsScalePreference,
+        }),
+        'a concrete scale without metadata': _withRetained({
+          ...complete,
+          'scaleMetadata': null,
+        }),
+        'a blank machine id': _withRetained({
+          ...complete,
+          'preferredMachineId': '   ',
+        }),
+        'an unknown metadata field': _withRetained({
+          ...complete,
+          'machineMetadata': {
+            'implementation': 'unifiedDe1',
+            'transportType': 'ble',
+            'deviceId': 'synthetic-machine-a',
+          },
+        }),
+        'an unknown implementation': _withRetained({
+          ...complete,
+          'machineMetadata': {
+            'implementation': 'unifiedDe2',
+            'transportType': 'ble',
+          },
+        }),
+        'an unknown transport': _withRetained({
+          ...complete,
+          'scaleMetadata': {
+            'implementation': 'decentScale',
+            'transportType': 'bluetooth',
+          },
+        }),
+        'metadata that is not an object': _withRetained({
+          ...complete,
+          'machineMetadata': 'unifiedDe1',
+        }),
+        'metadata missing a key': _withRetained({
+          ...complete,
+          'scaleMetadata': {'implementation': 'decentScale'},
+        }),
+        'a managed directory name': _withRetained({
+          ...complete,
+          'directoryName': 'factory-skin-directory',
+        }),
+        'an asset key that is a path': _withRetained({
+          ...complete,
+          'skin': {
+            'skinId': _retainedSkinId,
+            'packageId': '/data/local/tmp/skin.zip',
+          },
+        }),
+        'an asset key that is a URL': _withRetained({
+          ...complete,
+          'skin': {
+            'skinId': _retainedSkinId,
+            'packageId': 'https://example.invalid/skin.zip',
+          },
+        }),
+        'an asset key that is a relative file': _withRetained({
+          ...complete,
+          'skin': {'skinId': _retainedSkinId, 'packageId': 'secrets.txt'},
+        }),
+        'an asset key from another asset namespace': _withRetained({
+          ...complete,
+          'skin': {
+            'skinId': _retainedSkinId,
+            'packageId': 'assets/plugins/dye2.reaplugin',
+          },
+        }),
+      };
+
+      invalid.forEach((label, record) {
+        final raw = jsonEncode(record);
+        journalFile.writeAsStringSync(raw);
+        final journal = open();
+
+        expect(
+          journal.load(),
+          isA<NewOwnerResetJournalUnreadable>(),
+          reason: label,
+        );
+        expect(
+          () => journal.completeStage(NewOwnerResetStage.deletion),
+          throwsA(isA<NewOwnerResetJournalStateException>()),
+          reason: label,
+        );
+        expect(journalFile.readAsStringSync(), raw, reason: label);
+        expect(File('${journalFile.path}.tmp').existsSync(), isFalse);
+      });
+    });
+
+    test('unreadable complete state is never overwritten', () {
+      final raw = jsonEncode({
+        ..._completeResettingMap(),
+        'retained': {..._completeRetainedMap(), 'accountToken': 'canary'},
+      });
+      journalFile.writeAsStringSync(raw);
+
+      expect(
+        () => store().write(
+          const NewOwnerResetJournalRecord.resetting(
+            stage: NewOwnerResetStage.deletion,
+            retained: _retained,
+          ),
+        ),
+        throwsA(isA<NewOwnerResetJournalWriteException>()),
+      );
+
+      expect(journalFile.readAsStringSync(), raw);
+      expect(File('${journalFile.path}.tmp').existsSync(), isFalse);
+    });
+  });
 }
 
 void _driveToReady(NewOwnerResetJournal journal) {
@@ -1386,6 +2067,73 @@ Map<String, Object?> _validResettingMap() => {
     'preferredScaleId': 'usb-hds:any',
     'skin': null,
   },
+};
+
+const _retainedSkinId = 'streamline.js';
+const _bundledAssetKey = 'assets/bundled_skins/streamline.js.zip';
+
+const _machineMetadata = RetainedDeviceMetadata(
+  implementation: DeviceImplementation.unifiedDe1,
+  transportType: TransportType.ble,
+);
+
+const _scaleMetadata = RetainedDeviceMetadata(
+  implementation: DeviceImplementation.decentScale,
+  transportType: TransportType.ble,
+);
+
+NewOwnerRetentionAllowlist _allowlist({
+  String? preferredMachineId = 'synthetic-machine-a',
+  RetainedDeviceMetadata? machineMetadata = _machineMetadata,
+  String? preferredScaleId = 'synthetic-scale-b',
+  RetainedDeviceMetadata? scaleMetadata = _scaleMetadata,
+  String skinId = _retainedSkinId,
+}) => NewOwnerRetentionAllowlist(
+  preferredMachineId: preferredMachineId,
+  machineMetadata: machineMetadata,
+  preferredScaleId: preferredScaleId,
+  scaleMetadata: scaleMetadata,
+  skin: RetainedManagedSkinPackage(
+    skinId: skinId,
+    directoryName: 'factory-skin-directory',
+  ),
+);
+
+CleanSkinSourceQualification _qualifiedSource({
+  String skinId = _retainedSkinId,
+  String assetKey = _bundledAssetKey,
+}) => CleanSkinSourceQualification.qualified(
+  skinId: skinId,
+  bundledAssetKey: assetKey,
+);
+
+NewOwnerResetRetainedConfiguration _convert({
+  NewOwnerRetentionPreflightResult? retention,
+  CleanSkinSourceQualification? skinSource,
+}) => NewOwnerResetRetainedConfiguration.fromPreflight(
+  retention: retention ?? NewOwnerRetentionAccepted(_allowlist()),
+  skinSource: skinSource ?? _qualifiedSource(),
+);
+
+Map<String, Object?> _completeRetainedMap() => {
+  'preferredMachineId': 'synthetic-machine-a',
+  'preferredScaleId': 'synthetic-scale-b',
+  'skin': {'skinId': _retainedSkinId, 'packageId': _bundledAssetKey},
+  'machineMetadata': {'implementation': 'unifiedDe1', 'transportType': 'ble'},
+  'scaleMetadata': {'implementation': 'decentScale', 'transportType': 'ble'},
+};
+
+Map<String, Object?> _completeResettingMap() => {
+  'schemaVersion': 2,
+  'state': 'resetting',
+  'stage': 'deletion',
+  'armedBySessionId': null,
+  'retained': _completeRetainedMap(),
+};
+
+Map<String, Object?> _withRetained(Map<String, Object?> retained) => {
+  ..._completeResettingMap(),
+  'retained': retained,
 };
 
 bool _mayRestrictPermissions() {
