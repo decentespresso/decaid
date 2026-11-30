@@ -195,6 +195,9 @@ class WebUIService implements SkinServingSelectionSource {
   ({int version, String? identity})? _pendingRecoveryGeneration;
 
   @visibleForTesting
+  void Function(Future<void> pendingShutdown)? pendingShutdownJoinObserver;
+
+  @visibleForTesting
   static Future<String?> Function() resolveWifiIP = NetworkInfo().getWifiIP;
 
   @visibleForTesting
@@ -814,9 +817,11 @@ class WebUIService implements SkinServingSelectionSource {
 
   Future<void> _awaitPendingShutdown() async {
     while (_pendingShutdowns.isNotEmpty) {
-      await Future.wait([
+      final aggregate = Future.wait([
         for (final pending in _pendingShutdowns) pending.future,
       ]);
+      pendingShutdownJoinObserver?.call(aggregate);
+      await aggregate;
     }
   }
 
