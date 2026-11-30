@@ -286,13 +286,28 @@ void main() {
   test('a superseded generation never announces readiness', () async {
     webUI.publicSkinIdProvider = (path) =>
         path == skin.path ? 'skin-a' : 'skin-b';
+    final resolverEntered = Completer<void>();
     final gate = Completer<void>();
+    addTearDown(() {
+      if (!gate.isCompleted) gate.complete();
+    });
     WebUIService.resolveWifiIP = () async {
+      if (!resolverEntered.isCompleted) resolverEntered.complete();
       await gate.future;
       return 'localhost';
     };
     final superseded = webUI.serveFolderAtPath(skin.path, port: entryPort);
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await resolverEntered.future.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () {},
+    );
+    expect(
+      resolverEntered.isCompleted,
+      isTrue,
+      reason:
+          'the superseded attempt must be inside the injected WiFi resolver '
+          'before the winner supersedes it',
+    );
 
     WebUIService.resolveWifiIP = () async => 'localhost';
     await webUI.serveFolderAtPath(otherSkin.path, port: entryPort);
@@ -1296,7 +1311,13 @@ void main() {
 
       final entered = Completer<void>();
       final release = Completer<void>();
+      final joinEntered = Completer<void>();
+      Future<void>? observedJoin;
+      var joinCompleted = false;
       addTearDown(() {
+        webUI.pendingShutdownJoinObserver = null;
+        WebUIService.servingShutdownBarrier = null;
+        if (!joinEntered.isCompleted) joinEntered.complete();
         if (!release.isCompleted) release.complete();
       });
       WebUIService.servingShutdownBarrier = () async {
@@ -1306,12 +1327,66 @@ void main() {
       final stopping = webUI.stopServing();
       await entered.future.timeout(const Duration(seconds: 2));
 
+      var resolverEntries = 0;
+      var resolverEnteredWhileHeld = false;
+      var resolverEnteredAfterJoin = false;
+      WebUIService.resolveWifiIP = () async {
+        resolverEntries++;
+        if (!release.isCompleted) resolverEnteredWhileHeld = true;
+        if (joinCompleted) resolverEnteredAfterJoin = true;
+        return 'localhost';
+      };
+
+      webUI.pendingShutdownJoinObserver = (joined) {
+        observedJoin = joined;
+        joined.whenComplete(() => joinCompleted = true).ignore();
+        if (!joinEntered.isCompleted) joinEntered.complete();
+      };
       var startingDone = false;
       final starting = webUI
           .serveFolderAtPath(otherSkin.path, port: entryPort)
           .whenComplete(() => startingDone = true);
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await joinEntered.future.timeout(
+        const Duration(seconds: 2),
+        onTimeout: () {},
+      );
+      expect(
+        observedJoin,
+        isNotNull,
+        reason:
+            'the newer generation must join the pending shutdown future '
+            'before it can report ready',
+      );
 
+      expect(
+        release.isCompleted,
+        isFalse,
+        reason: 'the shutdown barrier is still held at this point',
+      );
+      expect(
+        joinCompleted,
+        isFalse,
+        reason:
+            'the shutdown join awaited by the newer generation must still be '
+            'pending while the previous shutdown is unreported; a generation '
+            'that leaves the pending join unawaited is not waiting for the '
+            'shutdown and is not discriminated from a real wait',
+      );
+      expect(
+        resolverEntries,
+        0,
+        reason:
+            'the newer generation must not reach the WiFi resolver while the '
+            'previous shutdown is still unreported',
+      );
+      expect(
+        resolverEnteredWhileHeld,
+        isFalse,
+        reason:
+            'the WiFi resolver runs only after the pending shutdown join '
+            'resolves, so entering it while the shutdown barrier is still held '
+            'proves the caller did not await that join',
+      );
       expect(
         eventsNamed(AppEventNames.webuiServerReady),
         isEmpty,
@@ -1327,6 +1402,32 @@ void main() {
       WebUIService.servingShutdownBarrier = null;
       release.complete();
       await Future.wait([stopping, starting]);
+      await observedJoin!.timeout(const Duration(seconds: 2));
+      expect(
+        joinCompleted,
+        isTrue,
+        reason: 'the observed join completes once the shutdown is reported',
+      );
+      expect(
+        resolverEntries,
+        greaterThan(0),
+        reason: 'the started generation must reach the WiFi resolver',
+      );
+      expect(
+        resolverEnteredWhileHeld,
+        isFalse,
+        reason:
+            'the WiFi resolver must only run after the shutdown is reported',
+      );
+      expect(
+        resolverEnteredAfterJoin,
+        isTrue,
+        reason:
+            'the newer generation reaches the WiFi resolver only after it has '
+            'awaited the pending shutdown join, so a resolver entry that '
+            'precedes the observed join completion proves the caller did not '
+            'await that join',
+      );
 
       expect(frames.map((frame) => frame['event']), [
         AppEventNames.webuiServerStopped,
@@ -1339,6 +1440,14 @@ void main() {
       expect(dataOf(ready)['skinId'], 'skin-b');
       expect(dataOf(ready)['port'], webUI.port);
       expect(await webUI.checkHealth(), isTrue);
+      final served = await _request(skinUri());
+      expect(served.statusCode, HttpStatus.ok);
+      expect(served.body, contains('other skin'));
+      expect(served.listenerId, isNotNull);
+      final entry = await _request(entryUri());
+      expect(entry.statusCode, HttpStatus.temporaryRedirect);
+      expect(entry.location, 'http://127.0.0.1:${webUI.port}/');
+      expect(entry.listenerId, isNotNull);
     },
   );
 

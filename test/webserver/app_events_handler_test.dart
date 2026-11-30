@@ -127,16 +127,23 @@ final class _RecordingSink implements WebSocketSink {
 }
 
 final class _RecordingInboundStream extends Stream<dynamic> {
-  _RecordingInboundStream() {
+  _RecordingInboundStream({this.consumptionTarget = 0}) {
     _controller = StreamController<dynamic>(
       onListen: () => listenCount++,
       onCancel: () => cancelCount++,
     );
   }
 
+  final int consumptionTarget;
+  final Completer<void> _consumed = Completer<void>();
   late final StreamController<dynamic> _controller;
   int listenCount = 0;
   int cancelCount = 0;
+  int consumedCount = 0;
+
+  Future<void> get consumedFrames => _consumed.future;
+
+  void addFrame(String frame) => _controller.add(frame);
 
   @override
   StreamSubscription<dynamic> listen(
@@ -145,7 +152,15 @@ final class _RecordingInboundStream extends Stream<dynamic> {
     void Function()? onDone,
     bool? cancelOnError,
   }) => _controller.stream.listen(
-    onData,
+    onData == null
+        ? null
+        : (dynamic event) {
+            onData(event);
+            consumedCount++;
+            if (!_consumed.isCompleted && consumedCount >= consumptionTarget) {
+              _consumed.complete();
+            }
+          },
     onError: onError,
     onDone: onDone,
     cancelOnError: cancelOnError,
@@ -153,10 +168,13 @@ final class _RecordingInboundStream extends Stream<dynamic> {
 }
 
 final class _FakeChannel implements WebSocketChannel {
-  _FakeChannel({required int throwOnAdd})
-    : sink = _RecordingSink(throwOnAdd: throwOnAdd);
+  _FakeChannel({required int throwOnAdd, int inboundConsumptionTarget = 0})
+    : sink = _RecordingSink(throwOnAdd: throwOnAdd),
+      inbound = _RecordingInboundStream(
+        consumptionTarget: inboundConsumptionTarget,
+      );
 
-  final _RecordingInboundStream inbound = _RecordingInboundStream();
+  final _RecordingInboundStream inbound;
 
   @override
   final _RecordingSink sink;
@@ -329,11 +347,44 @@ void main() {
     );
     subscriber._socket.add('{"name":"hijacked","revision":99}');
     subscriber._socket.add('not json at all');
-    await Future<void>.delayed(const Duration(milliseconds: 100));
 
     expect(
       await subscriber.nextWithin(const Duration(milliseconds: 250)),
       isNull,
+    );
+    expect(controller.revision, revision);
+    expect(controller.currentWorkflow.toJson(), workflow);
+  });
+
+  test('inbound frames are consumed without changing state', () async {
+    final channel = _FakeChannel(throwOnAdd: 9999, inboundConsumptionTarget: 3);
+
+    handler.handleConnection(channel, null);
+    expect(channel.inbound.listenCount, 1);
+    expect(events.subscriberCount, 1);
+    final revision = controller.revision;
+    final workflow = controller.currentWorkflow.toJson();
+
+    channel.inbound.addFrame(
+      '{"event":"workflow.updated","data":{"revision":99}}',
+    );
+    channel.inbound.addFrame('{"name":"hijacked","revision":99}');
+    channel.inbound.addFrame('not json at all');
+
+    await channel.inbound.consumedFrames.timeout(
+      const Duration(seconds: 5),
+      onTimeout: () => fail('the handler never consumed the inbound frames'),
+    );
+
+    expect(channel.inbound.consumedCount, 3);
+    expect(
+      channel.sink.frames,
+      hasLength(1),
+      reason: 'inbound frames must not be answered or published',
+    );
+    expect(
+      (jsonDecode(channel.sink.frames.single) as Map<String, dynamic>)['event'],
+      AppEventNames.workflowSnapshot,
     );
     expect(controller.revision, revision);
     expect(controller.currentWorkflow.toJson(), workflow);
@@ -344,14 +395,17 @@ void main() {
     await subscriber.next();
     expect(events.subscriberCount, 1);
 
+    final detached = Completer<void>();
+    handler.onDetached = () {
+      if (!detached.isCompleted) detached.complete();
+    };
+    addTearDown(() => handler.onDetached = null);
+
     await subscriber.close();
-    for (
-      var attempt = 0;
-      attempt < 50 && events.subscriberCount != 0;
-      attempt++
-    ) {
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-    }
+    await detached.future.timeout(
+      const Duration(seconds: 5),
+      onTimeout: () => fail('the server never detached the closed socket'),
+    );
 
     expect(events.subscriberCount, 0);
     expect(events.hasSubscribers, isFalse);
@@ -477,6 +531,7 @@ void main() {
   test(
     'the channel keeps websocket admission limits and releases them',
     () async {
+      // real-time-test: the process-shared default gate uses a real Stopwatch, so virtual nowMs cannot expire its one-second upgrade window
       await Future<void>.delayed(const Duration(milliseconds: 1100));
       final sockets = <WebSocket>[];
       addTearDown(() async {
@@ -507,14 +562,16 @@ void main() {
         await socket.close();
       }
       sockets.clear();
+      controller.updateWorkflow(name: 'after the packed sockets');
+      // real-time-test: default-route readmission waits for real socket close processing and expiry of the shared real-Stopwatch window; virtual nowMs cannot advance it
       await Future<void>.delayed(const Duration(milliseconds: 1300));
 
       final subscriber = await _Subscriber.open(eventsUri());
       addTearDown(subscriber.close);
-      expect(
-        (await subscriber.next())['event'],
-        AppEventNames.workflowSnapshot,
-      );
+      final frame = await subscriber.next();
+      expect(frame['event'], AppEventNames.workflowSnapshot);
+      expect(frame['data']['revision'], controller.revision);
+      expect(frame['data']['workflow']['name'], 'after the packed sockets');
     },
   );
 }

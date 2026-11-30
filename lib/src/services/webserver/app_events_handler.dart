@@ -12,6 +12,9 @@ final class AppEventsHandler {
   final Set<void Function({bool closeSocket})> _connections = {};
   bool _disposed = false;
 
+  @visibleForTesting
+  void Function()? onDetached;
+
   void addRoutes(RouterPlus app) {
     app.get(path, (Request request) {
       return admittedWebSocketHandler(handleConnection)(request);
@@ -57,6 +60,7 @@ final class AppEventsHandler {
       final subscription = inbound;
       inbound = null;
       subscription?.cancel();
+      onDetached?.call();
       if (!closeSocket) return;
       try {
         unawaited(socket.sink.close());
