@@ -690,6 +690,9 @@ final class SystemManagedSkinFileAccess implements ManagedSkinFileAccess {
   }
 }
 
+bool isManagedSkinIdentifier(String skinId) =>
+    isSafePathComponent(skinId) && skinId != WebUIStorage._stagingDirName;
+
 class WebUIStorage {
   final _log = Logger('WebUIStorage');
   static const _stagingDirName = '.webui-install-staging';
@@ -859,7 +862,7 @@ class WebUIStorage {
     String? runtimePath,
     bool followLinks = true,
   }) async {
-    if (!isSafePathComponent(skinId) || skinId == _stagingDirName) {
+    if (!isManagedSkinIdentifier(skinId)) {
       return const ManagedSkinLookup.notManaged(
         ManagedSkinLookupStatus.invalidId,
       );
@@ -878,8 +881,7 @@ class WebUIStorage {
       final normalizedRuntimePath = p.normalize(p.absolute(runtimePath));
       final runtimeName = p.basename(normalizedRuntimePath);
       if (p.dirname(normalizedRuntimePath) != rootPath ||
-          runtimeName == _stagingDirName ||
-          !isSafePathComponent(runtimeName)) {
+          !isManagedSkinIdentifier(runtimeName)) {
         _log.warning(
           'Runtime skin selection is not a managed package directory',
         );
@@ -1095,7 +1097,7 @@ class WebUIStorage {
       );
     }
     final skinId = (declaredId as String?) ?? directoryName;
-    if (!isSafePathComponent(skinId) || skinId == _stagingDirName) {
+    if (!isManagedSkinIdentifier(skinId)) {
       return const _ManagedSkinInspection.skipped(
         ManagedSkinLookupStatus.invalidId,
       );
@@ -1271,7 +1273,7 @@ class WebUIStorage {
   }) async {
     debugCleanSkinInflationBytesWritten = null;
     debugCleanSkinParseBytesRead = null;
-    if (!isSafePathComponent(skinId) || skinId == _stagingDirName) {
+    if (!isManagedSkinIdentifier(skinId)) {
       return const CleanSkinSourceQualification.rejected(
         CleanSkinSourceStatus.invalidSkinId,
       );
