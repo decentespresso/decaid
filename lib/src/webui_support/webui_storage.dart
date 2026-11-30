@@ -220,6 +220,43 @@ final class CleanSkinSourceQualification {
   bool get isQualified => status == CleanSkinSourceStatus.qualified;
 }
 
+enum CleanSkinSourceAcquisitionStatus {
+  acquired,
+  invalidSkinId,
+  invalidBundledAssetKey,
+  bundledManifestUnavailable,
+  bundledSourceUnlisted,
+  bundledSourceUnavailable,
+  bundledSourceUnsafe,
+  declaredSkinIdMismatch,
+}
+
+final class CleanSkinSourceAcquisition {
+  const CleanSkinSourceAcquisition._acquired({
+    required this.skinId,
+    required this.bundledAssetKey,
+    required Uint8List ownedArchiveBytes,
+  }) : status = CleanSkinSourceAcquisitionStatus.acquired,
+       _archiveBytes = ownedArchiveBytes;
+
+  const CleanSkinSourceAcquisition.rejected(this.status)
+    : skinId = null,
+      bundledAssetKey = null,
+      _archiveBytes = null;
+
+  final CleanSkinSourceAcquisitionStatus status;
+  final String? skinId;
+  final String? bundledAssetKey;
+  final Uint8List? _archiveBytes;
+
+  bool get isAcquired => status == CleanSkinSourceAcquisitionStatus.acquired;
+
+  Uint8List? get archiveBytes {
+    final bytes = _archiveBytes;
+    return bytes == null ? null : Uint8List.fromList(bytes);
+  }
+}
+
 final class _CleanSkinArchiveLayout {
   const _CleanSkinArchiveLayout({required this.headers, required this.sizes});
 
@@ -261,6 +298,7 @@ const int _maxCleanSkinPathLength = 1024;
 const String _bundledSkinManifestAssetKey =
     'assets/bundled_skins/manifest.json';
 const String _bundledSkinAssetPrefix = 'assets/bundled_skins/';
+const String _bundledSkinArchiveSuffix = '.zip';
 
 const Set<String> _win32ReservedNames = {
   'CON',
@@ -388,6 +426,19 @@ bool _isCleanSkinPathComponent(String component) {
   return !_win32ReservedNames.contains(
     component.split('.').first.toUpperCase(),
   );
+}
+
+String? _cleanSkinSourceIdFromAssetKey(String assetKey) {
+  if (!assetKey.startsWith(_bundledSkinAssetPrefix)) return null;
+  if (!assetKey.endsWith(_bundledSkinArchiveSuffix)) return null;
+  final sourceId = assetKey.substring(
+    _bundledSkinAssetPrefix.length,
+    assetKey.length - _bundledSkinArchiveSuffix.length,
+  );
+  if (sourceId.codeUnits.any((unit) => unit < 0x20 || unit == 0x7f)) {
+    return null;
+  }
+  return isSafePathComponent(sourceId) ? sourceId : null;
 }
 
 String _stripCleanSkinTrailingSlashes(String name) {
@@ -1384,6 +1435,73 @@ class WebUIStorage {
     );
   }
 
+  Future<CleanSkinSourceAcquisition> acquireCleanBundledSkinSource({
+    required String skinId,
+    required String bundledAssetKey,
+  }) async {
+    if (!isManagedSkinIdentifier(skinId)) {
+      return const CleanSkinSourceAcquisition.rejected(
+        CleanSkinSourceAcquisitionStatus.invalidSkinId,
+      );
+    }
+    final sourceId = _cleanSkinSourceIdFromAssetKey(bundledAssetKey);
+    if (sourceId == null) {
+      return const CleanSkinSourceAcquisition.rejected(
+        CleanSkinSourceAcquisitionStatus.invalidBundledAssetKey,
+      );
+    }
+    final listedSourceIds = await _readBundledSkinSourceIds();
+    if (listedSourceIds == null) {
+      return const CleanSkinSourceAcquisition.rejected(
+        CleanSkinSourceAcquisitionStatus.bundledManifestUnavailable,
+      );
+    }
+    if (!listedSourceIds.contains(sourceId)) {
+      return const CleanSkinSourceAcquisition.rejected(
+        CleanSkinSourceAcquisitionStatus.bundledSourceUnlisted,
+      );
+    }
+    final loaded = await _loadBundledSkinAsset(bundledAssetKey);
+    if (loaded == null) {
+      return const CleanSkinSourceAcquisition.rejected(
+        CleanSkinSourceAcquisitionStatus.bundledSourceUnavailable,
+      );
+    }
+    if (loaded.length > _maxBundledSkinArchiveBytes) {
+      return const CleanSkinSourceAcquisition.rejected(
+        CleanSkinSourceAcquisitionStatus.bundledSourceUnsafe,
+      );
+    }
+    final snapshot = Uint8List.fromList(loaded);
+    final layout = _readCleanSkinArchiveLayout(snapshot);
+    if (layout == null) {
+      return const CleanSkinSourceAcquisition.rejected(
+        CleanSkinSourceAcquisitionStatus.bundledSourceUnsafe,
+      );
+    }
+    final declaration = _readCleanSkinArchiveDeclaration(layout);
+    if (declaration == null) {
+      return const CleanSkinSourceAcquisition.rejected(
+        CleanSkinSourceAcquisitionStatus.bundledSourceUnsafe,
+      );
+    }
+    if (declaration != skinId) {
+      return const CleanSkinSourceAcquisition.rejected(
+        CleanSkinSourceAcquisitionStatus.declaredSkinIdMismatch,
+      );
+    }
+    if (!_validateCleanSkinArchiveContent(layout)) {
+      return const CleanSkinSourceAcquisition.rejected(
+        CleanSkinSourceAcquisitionStatus.bundledSourceUnsafe,
+      );
+    }
+    return CleanSkinSourceAcquisition._acquired(
+      skinId: skinId,
+      bundledAssetKey: bundledAssetKey,
+      ownedArchiveBytes: snapshot,
+    );
+  }
+
   Future<Map<String, int>> _readCleanSkinInstalledLayout(
     String rootPath,
   ) async {
@@ -1497,22 +1615,7 @@ class WebUIStorage {
     Uint8List bytes,
     String skinId,
   ) {
-    if (!_hasBoundedCleanSkinCentralDirectory(bytes)) {
-      return const _CleanSkinSourceScanResult(_CleanSkinSourceScan.unsafe);
-    }
-    final ZipDirectory directory;
-    try {
-      directory = ZipDirectory()..read(_BoundedCleanSkinInput(bytes));
-    } on _CleanSkinRejected {
-      return const _CleanSkinSourceScanResult(_CleanSkinSourceScan.unsafe);
-    } catch (_) {
-      return const _CleanSkinSourceScanResult(_CleanSkinSourceScan.unsafe);
-    }
-    final headers = directory.fileHeaders;
-    if (headers.isEmpty || headers.length > _maxCleanSkinEntries) {
-      return const _CleanSkinSourceScanResult(_CleanSkinSourceScan.unsafe);
-    }
-    final layout = _validateCleanSkinArchiveLayout(headers);
+    final layout = _readCleanSkinArchiveLayout(bytes);
     if (layout == null) {
       return const _CleanSkinSourceScanResult(_CleanSkinSourceScan.unsafe);
     }
@@ -1531,6 +1634,30 @@ class WebUIStorage {
         sizes: layout.sizes,
       ),
     );
+  }
+
+  _CleanSkinArchiveLayout? _readCleanSkinArchiveLayout(Uint8List bytes) {
+    if (!_hasBoundedCleanSkinCentralDirectory(bytes)) return null;
+    final ZipDirectory directory;
+    try {
+      directory = ZipDirectory()..read(_BoundedCleanSkinInput(bytes));
+    } catch (_) {
+      return null;
+    }
+    final headers = directory.fileHeaders;
+    if (headers.isEmpty || headers.length > _maxCleanSkinEntries) return null;
+    return _validateCleanSkinArchiveLayout(headers);
+  }
+
+  bool _validateCleanSkinArchiveContent(_CleanSkinArchiveLayout layout) {
+    try {
+      for (final header in layout.headers.values) {
+        _readCleanSkinArchiveContent(header);
+      }
+    } catch (_) {
+      return false;
+    }
+    return true;
   }
 
   String? _readCleanSkinArchiveDeclaration(_CleanSkinArchiveLayout layout) {
