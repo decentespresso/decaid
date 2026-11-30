@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:flutter/foundation.dart';
@@ -245,6 +246,11 @@ int _uint32At(Uint8List bytes, int offset) =>
     (bytes[offset + 1] << 8) |
     (bytes[offset + 2] << 16) |
     (bytes[offset + 3] << 24);
+
+void _writeUint16(Uint8List bytes, int offset, int value) {
+  bytes[offset] = value & 0xff;
+  bytes[offset + 1] = (value >> 8) & 0xff;
+}
 
 void _writeUint32(Uint8List bytes, int offset, int value) {
   bytes[offset] = value & 0xff;
@@ -520,6 +526,66 @@ Uint8List _sharedLocalHeaderArchive() {
     _writeUint32(bytes, offset + 42, shared);
   }
   return bytes;
+}
+
+Uint8List _dataDescriptorZip(Map<String, String> files) {
+  final body = BytesBuilder(copy: false);
+  final central = BytesBuilder(copy: false);
+  var offset = 0;
+  for (final entry in files.entries) {
+    final name = utf8.encode(entry.key);
+    final content = utf8.encode(entry.value);
+    final compression = entry.key.endsWith('.html') ? 8 : 0;
+    final payload = Uint8List.fromList(
+      compression == 8 ? ZLibCodec(raw: true).encode(content) : content,
+    );
+    final crc = getCrc32(content);
+
+    final local = Uint8List(30 + name.length);
+    _writeUint32(local, 0, 0x04034b50);
+    _writeUint16(local, 4, 20);
+    _writeUint16(local, 6, 0x0008);
+    _writeUint16(local, 8, compression);
+    _writeUint16(local, 26, name.length);
+    local.setRange(30, 30 + name.length, name);
+
+    final descriptor = Uint8List(16);
+    _writeUint32(descriptor, 0, 0x08074b50);
+    _writeUint32(descriptor, 4, crc);
+    _writeUint32(descriptor, 8, payload.length);
+    _writeUint32(descriptor, 12, content.length);
+
+    body
+      ..add(local)
+      ..add(payload)
+      ..add(descriptor);
+
+    final record = Uint8List(46 + name.length);
+    _writeUint32(record, 0, 0x02014b50);
+    _writeUint16(record, 4, 20);
+    _writeUint16(record, 6, 20);
+    _writeUint16(record, 8, 0x0008);
+    _writeUint16(record, 10, compression);
+    _writeUint32(record, 16, crc);
+    _writeUint32(record, 20, payload.length);
+    _writeUint32(record, 24, content.length);
+    _writeUint16(record, 28, name.length);
+    _writeUint32(record, 42, offset);
+    record.setRange(46, 46 + name.length, name);
+    central.add(record);
+
+    offset += local.length + payload.length + descriptor.length;
+  }
+
+  final prefix = body.takeBytes();
+  final directory = central.takeBytes();
+  final end = Uint8List(22);
+  _writeUint32(end, 0, 0x06054b50);
+  _writeUint16(end, 8, files.length);
+  _writeUint16(end, 10, files.length);
+  _writeUint32(end, 12, directory.length);
+  _writeUint32(end, 16, prefix.length);
+  return Uint8List.fromList([...prefix, ...directory, ...end]);
 }
 
 Uint8List _corruptEntryPayload(Uint8List zip, String name) {
@@ -1942,6 +2008,44 @@ void main() {
         lessThanOrEqualTo(128 * 1024 * 1024 + 64 * 1024),
         reason: 'metadata parse reads must stop at the parse budget',
       );
+    });
+
+    test('qualifies a valid data-descriptor source installed by the real '
+        'installer', () async {
+      final streamed = _dataDescriptorZip({
+        'skin-manifest.json': jsonEncode({
+          'id': _flatSkinId,
+          'name': _flatSkinId,
+        }),
+        'index.html': '<html>streamed</html>',
+        'assets/app.js': 'console.log("streamed");',
+      });
+      final storage = newStorage(
+        assets: _bundle(
+          sourceIds: [_flatSkinId],
+          sources: {_flatSkinId: streamed},
+        ),
+      );
+      await install(storage, streamed);
+      expect(
+        storage.installedSkins.map((skin) => skin.id),
+        contains(_flatSkinId),
+      );
+      final before = observeState();
+
+      final qualification = await storage.qualifyCleanBundledSkinSource(
+        _flatSkinId,
+      );
+      final acquisition = await storage.acquireCleanBundledSkinSource(
+        skinId: _flatSkinId,
+        bundledAssetKey: _sourceAssetKey(_flatSkinId),
+      );
+
+      expect(qualification.status, CleanSkinSourceStatus.qualified);
+      expect(qualification.bundledAssetKey, _sourceAssetKey(_flatSkinId));
+      expect(acquisition.status, CleanSkinSourceAcquisitionStatus.acquired);
+      expect(listEquals(acquisition.archiveBytes, streamed), isTrue);
+      expectNoStateChange(before);
     });
 
     test('qualifies a deflate source within the parse budget', () async {

@@ -233,14 +233,15 @@ enum CleanSkinSourceAcquisitionStatus {
 
 final class CleanSkinSourceAcquisition {
   const CleanSkinSourceAcquisition._acquired({
-    required this.skinId,
-    required this.bundledAssetKey,
+    required String this.skinId,
+    required String this.bundledAssetKey,
     required Uint8List ownedArchiveBytes,
   }) : status = CleanSkinSourceAcquisitionStatus.acquired,
        _archiveBytes = ownedArchiveBytes;
 
-  const CleanSkinSourceAcquisition.rejected(this.status)
-    : skinId = null,
+  const CleanSkinSourceAcquisition._rejected(this.status)
+    : assert(status != CleanSkinSourceAcquisitionStatus.acquired),
+      skinId = null,
       bundledAssetKey = null,
       _archiveBytes = null;
 
@@ -299,6 +300,38 @@ const String _bundledSkinManifestAssetKey =
     'assets/bundled_skins/manifest.json';
 const String _bundledSkinAssetPrefix = 'assets/bundled_skins/';
 const String _bundledSkinArchiveSuffix = '.zip';
+
+const List<String> _manifestStringFields = [
+  'id',
+  'name',
+  'description',
+  'version',
+];
+
+@visibleForTesting
+String? invalidSkinManifestField(Map<String, dynamic> manifest) {
+  for (final field in _manifestStringFields) {
+    final value = manifest[field];
+    if (value == null || value is String) continue;
+    return field;
+  }
+  return null;
+}
+
+typedef SkinArchiveEntryChecksums = ({
+  int crc32,
+  int compressedSize,
+  int uncompressedSize,
+});
+
+@visibleForTesting
+bool cleanSkinDataDescriptorMatchesCentralDirectory(
+  SkinArchiveEntryChecksums descriptor,
+  SkinArchiveEntryChecksums central,
+) =>
+    descriptor.crc32 == central.crc32 &&
+    descriptor.compressedSize == central.compressedSize &&
+    descriptor.uncompressedSize == central.uncompressedSize;
 
 const Set<String> _win32ReservedNames = {
   'CON',
@@ -1440,58 +1473,58 @@ class WebUIStorage {
     required String bundledAssetKey,
   }) async {
     if (!isManagedSkinIdentifier(skinId)) {
-      return const CleanSkinSourceAcquisition.rejected(
+      return const CleanSkinSourceAcquisition._rejected(
         CleanSkinSourceAcquisitionStatus.invalidSkinId,
       );
     }
     final sourceId = _cleanSkinSourceIdFromAssetKey(bundledAssetKey);
     if (sourceId == null) {
-      return const CleanSkinSourceAcquisition.rejected(
+      return const CleanSkinSourceAcquisition._rejected(
         CleanSkinSourceAcquisitionStatus.invalidBundledAssetKey,
       );
     }
     final listedSourceIds = await _readBundledSkinSourceIds();
     if (listedSourceIds == null) {
-      return const CleanSkinSourceAcquisition.rejected(
+      return const CleanSkinSourceAcquisition._rejected(
         CleanSkinSourceAcquisitionStatus.bundledManifestUnavailable,
       );
     }
     if (!listedSourceIds.contains(sourceId)) {
-      return const CleanSkinSourceAcquisition.rejected(
+      return const CleanSkinSourceAcquisition._rejected(
         CleanSkinSourceAcquisitionStatus.bundledSourceUnlisted,
       );
     }
     final loaded = await _loadBundledSkinAsset(bundledAssetKey);
     if (loaded == null) {
-      return const CleanSkinSourceAcquisition.rejected(
+      return const CleanSkinSourceAcquisition._rejected(
         CleanSkinSourceAcquisitionStatus.bundledSourceUnavailable,
       );
     }
     if (loaded.length > _maxBundledSkinArchiveBytes) {
-      return const CleanSkinSourceAcquisition.rejected(
+      return const CleanSkinSourceAcquisition._rejected(
         CleanSkinSourceAcquisitionStatus.bundledSourceUnsafe,
       );
     }
     final snapshot = Uint8List.fromList(loaded);
     final layout = _readCleanSkinArchiveLayout(snapshot);
     if (layout == null) {
-      return const CleanSkinSourceAcquisition.rejected(
+      return const CleanSkinSourceAcquisition._rejected(
         CleanSkinSourceAcquisitionStatus.bundledSourceUnsafe,
       );
     }
     final declaration = _readCleanSkinArchiveDeclaration(layout);
     if (declaration == null) {
-      return const CleanSkinSourceAcquisition.rejected(
+      return const CleanSkinSourceAcquisition._rejected(
         CleanSkinSourceAcquisitionStatus.bundledSourceUnsafe,
       );
     }
     if (declaration != skinId) {
-      return const CleanSkinSourceAcquisition.rejected(
+      return const CleanSkinSourceAcquisition._rejected(
         CleanSkinSourceAcquisitionStatus.declaredSkinIdMismatch,
       );
     }
     if (!_validateCleanSkinArchiveContent(layout)) {
-      return const CleanSkinSourceAcquisition.rejected(
+      return const CleanSkinSourceAcquisition._rejected(
         CleanSkinSourceAcquisitionStatus.bundledSourceUnsafe,
       );
     }
@@ -1675,7 +1708,9 @@ class WebUIStorage {
         utf8.decode(_readCleanSkinArchiveContent(header)),
       );
       if (decoded is! Map) return null;
-      final id = decoded['id'];
+      final manifest = Map<String, dynamic>.from(decoded);
+      if (invalidSkinManifestField(manifest) != null) return null;
+      final id = manifest['id'];
       return id is String ? id : null;
     } catch (_) {
       return null;
@@ -1764,8 +1799,20 @@ class WebUIStorage {
         header.compressionMethod) {
       return false;
     }
-    if ((header.generalPurposeBitFlag & 0x8) == 0 &&
-        local.crc32 != header.crc32) {
+    if ((header.generalPurposeBitFlag & 0x8) == 0) {
+      if (local.crc32 != header.crc32) return false;
+    } else if (!cleanSkinDataDescriptorMatchesCentralDirectory(
+      (
+        crc32: local.crc32,
+        compressedSize: local.compressedSize,
+        uncompressedSize: local.uncompressedSize,
+      ),
+      (
+        crc32: header.crc32,
+        compressedSize: header.compressedSize,
+        uncompressedSize: header.uncompressedSize,
+      ),
+    )) {
       return false;
     }
     return true;
@@ -2891,8 +2938,6 @@ class WebUIStorage {
     return skinId;
   }
 
-  static const _manifestStringFields = ['id', 'name', 'description', 'version'];
-
   Future<String?> _readCandidateSkinId(Directory sourceDir) async {
     for (final manifestName in const ['skin-manifest.json', 'manifest.json']) {
       final manifestFile = File('${sourceDir.path}/$manifestName');
@@ -2914,15 +2959,14 @@ class WebUIStorage {
         );
       }
 
-      for (final field in _manifestStringFields) {
-        final value = manifest[field];
-        if (value == null || value is String) continue;
+      final invalidField = invalidSkinManifestField(manifest);
+      if (invalidField != null) {
         _log.warning(
           'Skin manifest $manifestName in ${sourceDir.path} has a non-string '
-          '"$field": $value',
+          '"$invalidField": ${manifest[invalidField]}',
         );
         throw UserFacingFormatException(
-          'The skin manifest has an invalid "$field" value.',
+          'The skin manifest has an invalid "$invalidField" value.',
         );
       }
 
