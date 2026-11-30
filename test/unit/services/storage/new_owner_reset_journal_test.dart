@@ -1627,6 +1627,131 @@ void main() {
     );
   });
 
+  group('managed skin identifier validation', () {
+    const unsafeSkinIds = <String>[
+      '../outside',
+      '..',
+      '.',
+      'nested/skin',
+      r'nested\skin',
+      '.webui-install-staging',
+      'C:evil',
+    ];
+
+    test('a matching unsafe skin id never converts', () {
+      for (final skinId in unsafeSkinIds) {
+        expect(
+          () => _convert(
+            retention: NewOwnerRetentionAccepted(_allowlist(skinId: skinId)),
+            skinSource: _qualifiedSource(skinId: skinId),
+          ),
+          throwsA(isA<NewOwnerResetRetainedConfigurationException>()),
+          reason: 'converted unsafe skin id "$skinId"',
+        );
+      }
+      expect(journalFile.existsSync(), isFalse);
+    });
+
+    test('a reserved or unsafe skin id fails strict parsing', () {
+      for (final skinId in unsafeSkinIds) {
+        final retained = {
+          ..._completeRetainedMap(),
+          'skin': {'skinId': skinId, 'packageId': _bundledAssetKey},
+        };
+
+        expect(
+          () => NewOwnerResetRetainedConfiguration.fromJson(
+            retained,
+            schemaVersion: newOwnerResetJournalSchemaVersion,
+          ),
+          throwsFormatException,
+          reason: 'parsed unsafe skin id "$skinId"',
+        );
+
+        final legacy = NewOwnerResetRetainedConfiguration.fromJson({
+          'preferredMachineId': 'synthetic-machine-a',
+          'preferredScaleId': 'usb-hds:any',
+          'skin': {'skinId': skinId, 'packageId': 'bundled:default'},
+        }, schemaVersion: newOwnerResetJournalLegacySchemaVersion);
+
+        expect(legacy.completeness, NewOwnerResetPayloadCompleteness.legacy);
+        expect(legacy.skin!.skinId, skinId);
+      }
+    });
+
+    test('valid managed skin ids still convert and round-trip', () {
+      for (final skinId in <String>[
+        'streamline.js',
+        'WorkFlow-Skin',
+        'insight-js',
+        'NSX',
+      ]) {
+        final converted = _convert(
+          retention: NewOwnerRetentionAccepted(_allowlist(skinId: skinId)),
+          skinSource: _qualifiedSource(skinId: skinId),
+        );
+
+        expect(converted.skin!.skinId, skinId);
+        expect(
+          converted.completeness,
+          NewOwnerResetPayloadCompleteness.complete,
+        );
+        expect(
+          NewOwnerResetRetainedConfiguration.fromJson(
+            jsonDecode(jsonEncode(converted.toJson())),
+            schemaVersion: newOwnerResetJournalSchemaVersion,
+          ).skin!.skinId,
+          skinId,
+        );
+      }
+    });
+
+    test('a persisted unsafe skin id is unreadable and never overwritten', () {
+      for (final skinId in unsafeSkinIds) {
+        final raw = jsonEncode(
+          _withRetained({
+            ..._completeRetainedMap(),
+            'skin': {'skinId': skinId, 'packageId': _bundledAssetKey},
+          }),
+        );
+        journalFile.writeAsStringSync(raw);
+
+        final journal = open();
+        final result = journal.load();
+
+        expect(
+          result,
+          isA<NewOwnerResetJournalUnreadable>(),
+          reason: 'read unsafe skin id "$skinId"',
+        );
+        expect(
+          (result as NewOwnerResetJournalUnreadable).reason,
+          contains('skinId'),
+        );
+        expect(
+          () => journal.beginReset(retained: _retained),
+          throwsA(isA<NewOwnerResetJournalStateException>()),
+        );
+        expect(
+          () => journal.completeStage(NewOwnerResetStage.deletion),
+          throwsA(isA<NewOwnerResetJournalStateException>()),
+        );
+        expect(
+          () => store().write(
+            const NewOwnerResetJournalRecord.resetting(
+              stage: NewOwnerResetStage.deletion,
+              retained: _retained,
+            ),
+          ),
+          throwsA(isA<NewOwnerResetJournalWriteException>()),
+          reason: 'overwrite unsafe skin id "$skinId"',
+        );
+        expect(journalFile.readAsStringSync(), raw);
+        expect(File('${journalFile.path}.tmp').existsSync(), isFalse);
+      }
+    });
+  });
+
   group('retained configuration versioning', () {
     test(
       'a directly parsed retained payload rejects an unsupported version',

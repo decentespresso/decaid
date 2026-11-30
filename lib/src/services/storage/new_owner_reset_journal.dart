@@ -86,6 +86,12 @@ final class NewOwnerResetRetainedConfiguration {
         'retained skin "${allowlist.skin.skinId}"',
       );
     }
+    if (!isManagedSkinIdentifier(allowlist.skin.skinId)) {
+      throw NewOwnerResetRetainedConfigurationException(
+        'retained skin "${allowlist.skin.skinId}" is not a managed skin '
+        'identifier',
+      );
+    }
     final bundledAssetKey = skinSource.bundledAssetKey!;
     if (!_isBundledAssetKey(bundledAssetKey)) {
       throw NewOwnerResetRetainedConfigurationException(
@@ -141,6 +147,10 @@ final class NewOwnerResetRetainedConfiguration {
   final RetainedDeviceMetadata? scaleMetadata;
   final NewOwnerResetPayloadCompleteness completeness;
 
+  /// Whether the retained payload carries the complete v2 shape.
+  ///
+  /// Structural payload completeness only: this is not execution authority for
+  /// a destructive reset.
   bool get isComplete =>
       completeness == NewOwnerResetPayloadCompleteness.complete;
 
@@ -201,6 +211,7 @@ final class NewOwnerResetRetainedConfiguration {
         'complete journal retained configuration requires a selected skin',
       );
     }
+    _requireManagedSkinId(skin.skinId);
     _requireBundledAssetKey(skin.packageId);
     final machineMetadata = _optionalMetadataFromJson(
       json['machineMetadata'],
@@ -1046,6 +1057,14 @@ bool _isBundledAssetKey(String value) {
     return false;
   }
   return isSafePathComponent(sourceId);
+}
+
+void _requireManagedSkinId(String value) {
+  if (!isManagedSkinIdentifier(value)) {
+    throw FormatException(
+      'journal field "skinId" is not a managed skin identifier: "$value"',
+    );
+  }
 }
 
 String _requireBundledAssetKey(Object? value) {
