@@ -33,6 +33,7 @@ import 'package:reaprime/src/plugins/plugin_manifest.dart';
 import 'package:reaprime/src/plugins/plugin_source.dart';
 import 'package:reaprime/src/plugins/plugin_source_service.dart';
 import 'package:reaprime/src/services/storage/hive_store_service.dart';
+import 'package:reaprime/src/services/app_events_service.dart';
 import 'package:reaprime/src/services/webserver/json_response.dart';
 import 'package:reaprime/src/services/webserver/opaque_path_component.dart';
 import 'package:reaprime/src/services/webserver/bounded_request_body.dart';
@@ -138,6 +139,7 @@ part 'webserver/account_handler.dart';
 part 'webserver/account_proxy_handler.dart';
 part 'webserver/derek_handler.dart';
 part 'webserver/update_handler.dart';
+part 'webserver/app_events_handler.dart';
 part 'webserver/admission_control.dart';
 
 const _corsExposedResponseHeaders = [
@@ -272,6 +274,11 @@ Future<ApiListener> startWebServer(
     webViewLogService: webViewLogService,
   );
 
+  final appEventsHandler = AppEventsHandler(
+    controller: workflowController,
+    events: webUIService.appEvents,
+  );
+
   PresenceHandler? presenceHandler;
   if (presenceController != null) {
     presenceHandler = PresenceHandler(
@@ -401,6 +408,7 @@ Future<ApiListener> startWebServer(
     feedbackHandler,
     logsHandler,
     webViewLogsHandler,
+    appEventsHandler,
     presenceHandler,
     displayHandler,
     accountHandler,
@@ -430,8 +438,17 @@ Future<ApiListener> startWebServer(
     updateHandler,
   );
   pluginService.pluginManager.attachLocalApi(handler);
-  final apiListener = ApiListener(handler: handler, port: 8080);
-  await apiListener.start();
+  final apiListener = ApiListener(
+    handler: handler,
+    port: 8080,
+    onStopped: appEventsHandler.dispose,
+  );
+  try {
+    await apiListener.start();
+  } catch (error) {
+    appEventsHandler.dispose();
+    rethrow;
+  }
   apiListenerPort = apiListener.port;
   apiListenerAddress = apiListener.addressString;
   log.info(
@@ -464,6 +481,7 @@ Handler _init(
   FeedbackHandler feedbackHandler,
   LogsHandler logsHandler,
   WebViewLogsHandler webViewLogsHandler,
+  AppEventsHandler appEventsHandler,
   PresenceHandler? presenceHandler,
   DisplayHandler? displayHandler,
   AccountHandler? accountHandler,
@@ -505,6 +523,7 @@ Handler _init(
   feedbackHandler.addRoutes(app);
   logsHandler.addRoutes(app);
   webViewLogsHandler.addRoutes(app);
+  appEventsHandler.addRoutes(app);
   if (presenceHandler != null) {
     presenceHandler.addRoutes(app);
   }

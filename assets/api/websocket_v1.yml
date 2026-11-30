@@ -260,6 +260,52 @@ channels:
         $ref: '#/components/messages/UpdateCommand'
       updateRejection:
         $ref: '#/components/messages/UpdateRejection'
+  AppEvents:
+    address: ws/v1/app/events
+    description: |
+      Read-only, versioned app lifecycle feed. It is not a command channel:
+      nothing a client sends is dispatched, and subscribing never authorizes
+      skin switching, WebView control or any other state change.
+
+      Every subscription first receives exactly one `workflow.snapshot` frame
+      carrying the complete current workflow and its revision, then the live
+      occurrences the server emits. The snapshot is connection-specific: it is
+      not event history, and an occurrence published before the subscription is
+      never replayed. Live occurrences are best-effort broadcasts; each one is
+      encoded once, so every connected client sees the same `id`, `timestamp`,
+      `event` and `data` for that occurrence, in the same order per connection.
+
+      Reconnect and reconcile: on reconnect, take the new `workflow.snapshot` as
+      the authoritative state and treat `workflow.updated` revisions as
+      strictly increasing. Revisions are process-local, so they restart from the
+      new snapshot after an app restart. Missing an occurrence is recoverable:
+      reconnect for a fresh snapshot, or read `GET /api/v1/workflow` and the
+      WebUI state. There is no durable history, replay, or exactly-once
+      delivery.
+
+      Lifecycle events are published after the state change succeeded.
+      `webui.server.ready` means the active skin HTTP listener and the entry
+      redirect are serving (`port` is the skin port) — not that an embedded
+      WebView has adopted that port. No native SkinView readiness event is
+      defined. A superseded server generation publishes no readiness and a
+      failed bind publishes no readiness. `webui.server.stopped` is published
+      after the previously serving skin listener actually closed, with that
+      listener's `skinId` and `port`: on an explicit stop, on an intentional
+      replacement (before the new `ready`), and on a replacement that fails and
+      leaves nothing serving. An attempt that never served publishes no stop,
+      and a losing generation never publishes a stop for the generation that
+      won. `skinId` is the authoritative public ID of the
+      served skin from the installed-skin registry (or an explicit skin ID
+      override); filesystem paths and directory names are never published, and
+      it is omitted when the served directory has no known public ID, such as an
+      arbitrary `--skin-path`.
+
+      Forward compatibility: consumers must tolerate unknown `event` values,
+      unknown fields inside `data`, and absent optional envelope fields. Additive
+      data fields do not change `version`; a breaking envelope change does.
+    messages:
+      appEvent:
+        $ref: '#/components/messages/AppEvent'
 
 operations:
   machineSnapshot:
@@ -357,6 +403,12 @@ operations:
       $ref: '#/channels/Update'
     messages:
       - $ref: '#/channels/Update/messages/updateCommand'
+  appEvents:
+    action: receive
+    channel:
+      $ref: '#/channels/AppEvents'
+    messages:
+      - $ref: '#/channels/AppEvents/messages/appEvent'
 
 components:
   messages:
@@ -485,7 +537,164 @@ components:
       summary: Transient reply sent only to the requesting connection.
       payload:
         $ref: '#/components/schemas/UpdateRejection'
+    AppEvent:
+      name: AppEvent
+      title: Decaid app lifecycle event
+      summary: >-
+        One versioned app lifecycle occurrence. The v1 catalogue is
+        workflow.snapshot, workflow.updated, webui.server.ready and
+        webui.server.stopped; it is illustrative, so consumers tolerate unknown
+        event values.
+      payload:
+        $ref: '#/components/schemas/AppEventEnvelope'
   schemas:
+    AppEventEnvelope:
+      type: object
+      description: >
+        Stable v1 envelope for one app lifecycle occurrence on
+        `ws/v1/app/events`. Every frame carries `version`, `id`, `event` and
+        `timestamp`; `data` is present only when the occurrence has a payload,
+        and event-specific fields may be added without an envelope version bump.
+        The envelope is open by design: `event` accepts values outside the v1
+        catalogue, and `data` accepts unknown fields and unknown event payloads.
+        Known payload shapes are documented per event and referenced from the
+        non-constraining `x-event-data-schemas` metadata rather than validated
+        as one union.
+      required: [version, id, event, timestamp]
+      properties:
+        version:
+          type: integer
+          minimum: 1
+          description: >
+            Envelope schema version. Currently 1. A breaking envelope change
+            increments it; additive data fields do not.
+          example: 1
+        id:
+          type: string
+          format: uuid
+          description: >
+            Unique identifier of this occurrence. Two occurrences never share
+            an id, and one live occurrence has the same id for every connected
+            client. It is not an event type or a request correlation token.
+          example: b8c5b8a0-9c6a-4a29-8102-73c02ab463e5
+        event:
+          type: string
+          description: >
+            Stable, namespaced event type. The value is open: the v1 catalogue
+            below is illustrative, not exhaustive, and consumers must tolerate
+            unknown values and unknown fields inside `data`.
+          examples:
+            - workflow.snapshot
+            - workflow.updated
+            - webui.server.ready
+            - webui.server.stopped
+        timestamp:
+          type: string
+          format: date-time
+          description: >
+            UTC RFC 3339 timestamp of emission. Fractional seconds may be
+            present.
+          example: '2026-11-06T07:10:00Z'
+        data:
+          type: object
+          additionalProperties: true
+          description: >
+            Optional event-specific object, omitted when the occurrence has no
+            payload. Any object is valid here, including a payload this version
+            does not document. Known v1 payloads: `workflow.snapshot` and
+            `workflow.updated` use WorkflowEventData, `webui.server.ready` uses
+            WebuiServerReadyData and `webui.server.stopped` uses
+            WebuiServerStoppedData.
+      x-event-data-schemas:
+        workflow.snapshot: '#/components/schemas/WorkflowEventData'
+        workflow.updated: '#/components/schemas/WorkflowEventData'
+        webui.server.ready: '#/components/schemas/WebuiServerReadyData'
+        webui.server.stopped: '#/components/schemas/WebuiServerStoppedData'
+      examples:
+        - version: 1
+          id: b8c5b8a0-9c6a-4a29-8102-73c02ab463e5
+          event: webui.server.ready
+          timestamp: '2026-11-06T07:10:00Z'
+          data:
+            skinId: streamline
+            port: 43210
+    WorkflowEventData:
+      type: object
+      description: >
+        Payload for `workflow.snapshot` (the complete current workflow, sent
+        once per subscription) and `workflow.updated` (after each committed
+        revision from any source: REST, native UI or plugins). Revisions are
+        strictly increasing on one connection.
+      required: [revision, workflow]
+      properties:
+        revision:
+          type: integer
+          minimum: 0
+          description: >
+            Process-local WorkflowController revision. It increases by one for
+            every committed change, including no-op writes, and restarts from
+            the new snapshot after an app restart.
+          example: 7
+        workflow:
+          type: object
+          additionalProperties: true
+          description: >
+            Complete workflow JSON (`WorkflowController.currentWorkflow`), the
+            same shape as the workflow resource in the REST API.
+      examples:
+        - revision: 7
+          workflow:
+            id: 0f9c2f04-6ce1-4d3c-9d5f-2c9a44d0f0f4
+            name: Morning espresso
+            description: ''
+    WebuiServerReadyData:
+      type: object
+      description: >
+        Payload for `webui.server.ready`, published after the active skin
+        listener and the entry redirect are both serving this generation. It
+        does not mean an embedded WebView adopted that port.
+      required: [port]
+      properties:
+        skinId:
+          type: string
+          description: >
+            Authoritative public ID of the served skin, taken from the installed
+            skin registry or an explicit skin ID override. Omitted when the
+            served directory has no known public ID; filesystem paths and
+            directory names are never published.
+          example: streamline
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          description: Actual skin HTTP port the entry redirect targets.
+          example: 43210
+      examples:
+        - skinId: streamline
+          port: 43210
+    WebuiServerStoppedData:
+      type: object
+      description: >
+        Payload for `webui.server.stopped`, published after the skin listener of
+        the previous serving generation actually closed. `port` and `skinId`
+        identify that listener, not the generation that replaced it.
+      required: [port]
+      properties:
+        skinId:
+          type: string
+          description: >
+            Public ID of the skin that was serving, when it was known. Omitted
+            for a serving generation with no known public ID.
+          example: streamline
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          description: Skin HTTP port that was serving before the shutdown.
+          example: 43210
+      examples:
+        - skinId: streamline
+          port: 43210
     Error:
       type: object
       properties:

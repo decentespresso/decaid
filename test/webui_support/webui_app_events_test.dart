@@ -1,0 +1,716 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:reaprime/src/services/app_events_service.dart';
+import 'package:reaprime/src/services/webserver/listener_health.dart';
+import 'package:reaprime/src/webui_support/webui_service.dart';
+
+Future<int> _freePort() async {
+  final server = await HttpServer.bind('0.0.0.0', 0);
+  final port = server.port;
+  await server.close(force: true);
+  return port;
+}
+
+Future<({int statusCode, String body, String? location, String? listenerId})>
+_request(Uri uri) async {
+  final client = HttpClient();
+  try {
+    final request = await client
+        .getUrl(uri)
+        .timeout(const Duration(seconds: 1));
+    request.followRedirects = false;
+    final response = await request.close().timeout(const Duration(seconds: 1));
+    final body = await response
+        .transform(utf8.decoder)
+        .join()
+        .timeout(const Duration(seconds: 1));
+    return (
+      statusCode: response.statusCode,
+      body: body,
+      location: response.headers.value(HttpHeaders.locationHeader),
+      listenerId: response.headers.value(listenerIdentityHeader),
+    );
+  } finally {
+    client.close(force: true);
+  }
+}
+
+Future<bool> _responds(Uri uri) async {
+  try {
+    await _request(uri);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+void main() {
+  final originalResolveWifiIp = WebUIService.resolveWifiIP;
+
+  late int entryPort;
+  late int skinPortStart;
+  late Directory skin;
+  late Directory otherSkin;
+  late WebUIService webUI;
+  late List<Map<String, dynamic>> frames;
+  late void Function() unsubscribe;
+
+  setUp(() async {
+    WebUIService.resolveWifiIP = () async => 'localhost';
+    WebUIService.aliasBindBarrier = null;
+    WebUIService.servingShutdownBarrier = null;
+    entryPort = await _freePort();
+    skinPortStart = await _freePort();
+    WebUIService.skinPortRangeStart = skinPortStart;
+    WebUIService.skinPortRangeSize = 1;
+    skin = await Directory.systemTemp.createTemp('app_events_skin');
+    otherSkin = await Directory.systemTemp.createTemp('app_events_other');
+    await File('${skin.path}/index.html').writeAsString('skin');
+    await File('${otherSkin.path}/index.html').writeAsString('other skin');
+    webUI = WebUIService(listLocalAddresses: () async => const []);
+    frames = <Map<String, dynamic>>[];
+    unsubscribe = webUI.appEvents.subscribe(
+      (frame) => frames.add(jsonDecode(frame) as Map<String, dynamic>),
+    );
+  });
+
+  tearDown(() async {
+    unsubscribe();
+    await webUI.stopServing();
+    if (skin.existsSync()) await skin.delete(recursive: true);
+    if (otherSkin.existsSync()) await otherSkin.delete(recursive: true);
+    WebUIService.resolveWifiIP = originalResolveWifiIp;
+    WebUIService.aliasBindBarrier = null;
+    WebUIService.servingShutdownBarrier = null;
+    WebUIService.skinPortRangeStart = 24800;
+    WebUIService.skinPortRangeSize = 4096;
+  });
+
+  Uri skinUri() => Uri.parse('http://127.0.0.1:${webUI.port}/');
+  Uri entryUri() => Uri.parse('http://127.0.0.1:$entryPort/');
+
+  List<Map<String, dynamic>> eventsNamed(String name) =>
+      frames.where((frame) => frame['event'] == name).toList();
+
+  Map<String, dynamic> dataOf(Map<String, dynamic> frame) =>
+      frame['data'] as Map<String, dynamic>;
+
+  test(
+    'readiness follows the skin and entry listeners actually serving',
+    () async {
+      webUI.publicSkinIdProvider = (_) => 'streamline';
+      expect(frames, isEmpty);
+
+      await webUI.serveFolderAtPath(skin.path, port: entryPort);
+
+      expect(frames, hasLength(1));
+      final event = frames.single;
+      expect(event['event'], AppEventNames.webuiServerReady);
+      expect(event['version'], AppEventsService.envelopeVersion);
+      final data = dataOf(event);
+      expect(data['skinId'], 'streamline');
+      expect(data['port'], webUI.port);
+
+      expect(await webUI.checkHealth(), isTrue);
+      final served = await _request(skinUri());
+      expect(served.statusCode, HttpStatus.ok);
+      expect(served.body, contains('skin'));
+      expect(served.listenerId, isNotNull);
+      final entry = await _request(entryUri());
+      expect(entry.statusCode, HttpStatus.temporaryRedirect);
+      expect(entry.location, 'http://127.0.0.1:${webUI.port}/');
+      expect(jsonEncode(frames), isNot(contains(skin.path)));
+      expect(
+        frames.map((frame) => frame['event']),
+        isNot(contains('webui.skin-view.ready')),
+        reason:
+            'HTTP readiness is announced without native SkinView adoption; '
+            'no view-ready event exists',
+      );
+    },
+  );
+
+  test('a failed binding reports no readiness', () async {
+    final blocker = await HttpServer.bind('0.0.0.0', entryPort);
+    addTearDown(() => blocker.close(force: true));
+
+    await expectLater(
+      webUI.serveFolderAtPath(skin.path, port: entryPort),
+      throwsA(anything),
+    );
+
+    expect(frames, isEmpty);
+    expect(webUI.isServing, isFalse);
+  });
+
+  test(
+    'a failed replacement stops the previous server and announces no new skin',
+    () async {
+      webUI.publicSkinIdProvider = (path) =>
+          path == skin.path ? 'skin-a' : 'skin-b';
+      await webUI.serveFolderAtPath(skin.path, port: entryPort);
+      final ready = eventsNamed(AppEventNames.webuiServerReady).single;
+      final servedPort = webUI.port;
+      final blockedEntryPort = await _freePort();
+      final blocker = await HttpServer.bind('0.0.0.0', blockedEntryPort);
+      addTearDown(() => blocker.close(force: true));
+
+      await expectLater(
+        webUI.serveFolderAtPath(otherSkin.path, port: blockedEntryPort),
+        throwsA(anything),
+      );
+
+      expect(eventsNamed(AppEventNames.webuiServerReady), [ready]);
+      final stopped = eventsNamed(AppEventNames.webuiServerStopped).single;
+      expect(dataOf(stopped)['skinId'], 'skin-a');
+      expect(dataOf(stopped)['port'], servedPort);
+      expect(frames.map((frame) => frame['event']), [
+        AppEventNames.webuiServerReady,
+        AppEventNames.webuiServerStopped,
+      ]);
+      expect(webUI.isServing, isFalse);
+      expect(
+        await _responds(Uri.parse('http://127.0.0.1:$servedPort/')),
+        isFalse,
+      );
+
+      await webUI.stopServing();
+      expect(eventsNamed(AppEventNames.webuiServerStopped), [
+        stopped,
+      ], reason: 'a stop with nothing serving reports no second shutdown');
+    },
+  );
+
+  test(
+    'a replacement stops the previous server before announcing the new one',
+    () async {
+      webUI.publicSkinIdProvider = (path) =>
+          path == skin.path ? 'skin-a' : 'skin-b';
+      await webUI.serveFolderAtPath(skin.path, port: entryPort);
+      final oldPort = webUI.port;
+
+      await webUI.serveFolderAtPath(otherSkin.path, port: entryPort);
+      final newPort = webUI.port;
+
+      expect(newPort, isNot(oldPort));
+      expect(frames.map((frame) => frame['event']), [
+        AppEventNames.webuiServerReady,
+        AppEventNames.webuiServerStopped,
+        AppEventNames.webuiServerReady,
+      ]);
+      final ready = eventsNamed(AppEventNames.webuiServerReady);
+      final stopped = eventsNamed(AppEventNames.webuiServerStopped).single;
+      expect(dataOf(ready.first)['skinId'], 'skin-a');
+      expect(dataOf(ready.first)['port'], oldPort);
+      expect(dataOf(stopped)['skinId'], 'skin-a');
+      expect(dataOf(stopped)['port'], oldPort);
+      expect(dataOf(ready.last)['skinId'], 'skin-b');
+      expect(dataOf(ready.last)['port'], newPort);
+      expect(ready.first['id'], isNot(stopped['id']));
+      expect(stopped['id'], isNot(ready.last['id']));
+      expect(
+        (await _request(entryUri())).location,
+        'http://127.0.0.1:$newPort/',
+      );
+      expect(await webUI.checkHealth(), isTrue);
+    },
+  );
+
+  test('shutdown reports the previous skin and port after it closed', () async {
+    webUI.publicSkinIdProvider = (_) => 'streamline';
+    await webUI.serveFolderAtPath(skin.path, port: entryPort);
+    final servedPort = webUI.port;
+
+    await webUI.stopServing();
+
+    final stopped = eventsNamed(AppEventNames.webuiServerStopped).single;
+    final data = dataOf(stopped);
+    expect(data['skinId'], 'streamline');
+    expect(data['port'], servedPort);
+    expect(frames.last, stopped);
+    expect(
+      await _responds(Uri.parse('http://127.0.0.1:$servedPort/')),
+      isFalse,
+    );
+    expect(await _responds(entryUri()), isFalse);
+    expect(jsonEncode(frames), isNot(contains(skin.path)));
+
+    await webUI.stopServing();
+    expect(eventsNamed(AppEventNames.webuiServerStopped), [
+      stopped,
+    ], reason: 'a repeated stop must not claim a second shutdown');
+  });
+
+  test('a stop with no serving listener publishes no stopped event', () async {
+    await webUI.stopServing();
+    expect(frames, isEmpty);
+  });
+
+  test('a restart announces a new ready occurrence', () async {
+    webUI.publicSkinIdProvider = (path) =>
+        path == skin.path ? 'skin-a' : 'skin-b';
+    await webUI.serveFolderAtPath(skin.path, port: entryPort);
+    final firstPort = webUI.port;
+    await webUI.stopServing();
+    await webUI.serveFolderAtPath(otherSkin.path, port: entryPort);
+
+    expect(frames.map((frame) => frame['event']), [
+      AppEventNames.webuiServerReady,
+      AppEventNames.webuiServerStopped,
+      AppEventNames.webuiServerReady,
+    ]);
+    final ready = eventsNamed(AppEventNames.webuiServerReady);
+    expect(ready.first['id'], isNot(ready.last['id']));
+    expect(dataOf(ready.first)['skinId'], 'skin-a');
+    expect(dataOf(ready.first)['port'], firstPort);
+    expect(
+      dataOf(eventsNamed(AppEventNames.webuiServerStopped).single)['port'],
+      firstPort,
+    );
+    final data = dataOf(ready.last);
+    expect(data['skinId'], 'skin-b');
+    expect(data['port'], webUI.port);
+    expect(await webUI.checkHealth(), isTrue);
+  });
+
+  test('a superseded generation never announces readiness', () async {
+    webUI.publicSkinIdProvider = (path) =>
+        path == skin.path ? 'skin-a' : 'skin-b';
+    final gate = Completer<void>();
+    WebUIService.resolveWifiIP = () async {
+      await gate.future;
+      return 'localhost';
+    };
+    final superseded = webUI.serveFolderAtPath(skin.path, port: entryPort);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    WebUIService.resolveWifiIP = () async => 'localhost';
+    await webUI.serveFolderAtPath(otherSkin.path, port: entryPort);
+    gate.complete();
+    await superseded;
+
+    final ready = eventsNamed(AppEventNames.webuiServerReady);
+    expect(ready, hasLength(1));
+    expect(dataOf(ready.single)['skinId'], 'skin-b');
+    expect(dataOf(ready.single)['port'], webUI.port);
+    expect(
+      eventsNamed(AppEventNames.webuiServerStopped),
+      isEmpty,
+      reason: 'cleanup of an attempt that never served must not report a stop',
+    );
+  });
+
+  test(
+    'recovery announces the rebound skin port, not an entry-only repair',
+    () async {
+      webUI.publicSkinIdProvider = (_) => 'streamline';
+      await webUI.serveFolderAtPath(skin.path, port: entryPort);
+      final firstPort = webUI.port;
+      frames.clear();
+
+      await webUI.closeSkinListenerForTesting();
+      final blocker = await HttpServer.bind('0.0.0.0', firstPort);
+      addTearDown(() => blocker.close(force: true));
+      await webUI.recover();
+
+      expect(webUI.port, isNot(firstPort));
+      final ready = eventsNamed(AppEventNames.webuiServerReady);
+      expect(ready, hasLength(1));
+      expect(dataOf(ready.single)['port'], webUI.port);
+      expect(dataOf(ready.single)['skinId'], 'streamline');
+      expect(await webUI.checkHealth(), isTrue);
+
+      frames.clear();
+      await webUI.closeEntryListenerForTesting();
+      await webUI.recover();
+      expect(
+        eventsNamed(AppEventNames.webuiServerReady),
+        isEmpty,
+        reason: 'an entry-only repair keeps the announced skin and port',
+      );
+    },
+  );
+
+  test(
+    'a retained entry listener that stopped accepting is rebound before ready',
+    () async {
+      webUI.publicSkinIdProvider = (path) =>
+          path == skin.path ? 'skin-a' : 'skin-b';
+      await webUI.serveFolderAtPath(skin.path, port: entryPort);
+      final firstPort = webUI.port;
+      final firstEntryId = (await _request(entryUri())).listenerId;
+      frames.clear();
+
+      await webUI.closeEntryListenerForTesting();
+      expect(await _responds(entryUri()), isFalse);
+
+      await webUI.serveFolderAtPath(otherSkin.path, port: entryPort);
+
+      final newPort = webUI.port;
+      expect(newPort, isNot(firstPort));
+      final ready = eventsNamed(AppEventNames.webuiServerReady).single;
+      expect(dataOf(ready)['skinId'], 'skin-b');
+      expect(dataOf(ready)['port'], newPort);
+      final entry = await _request(entryUri());
+      expect(entry.statusCode, HttpStatus.temporaryRedirect);
+      expect(entry.location, 'http://127.0.0.1:$newPort/');
+      expect(entry.listenerId, isNotNull);
+      expect(entry.listenerId, isNot(firstEntryId));
+      expect(webUI.entryStartCount, 2);
+      expect(await webUI.checkHealth(), isTrue);
+    },
+  );
+
+  test(
+    'nothing is announced ready when the entry listener cannot be rebound',
+    () async {
+      webUI.publicSkinIdProvider = (path) =>
+          path == skin.path ? 'skin-a' : 'skin-b';
+      await webUI.serveFolderAtPath(skin.path, port: entryPort);
+      final firstPort = webUI.port;
+      frames.clear();
+
+      await webUI.closeEntryListenerForTesting();
+      final blocker = await HttpServer.bind('0.0.0.0', entryPort);
+      addTearDown(() => blocker.close(force: true));
+
+      await expectLater(
+        webUI.serveFolderAtPath(otherSkin.path, port: entryPort),
+        throwsA(anything),
+      );
+
+      expect(eventsNamed(AppEventNames.webuiServerReady), isEmpty);
+      expect(webUI.isServing, isFalse);
+      final stopped = eventsNamed(AppEventNames.webuiServerStopped).single;
+      expect(dataOf(stopped)['skinId'], 'skin-a');
+      expect(dataOf(stopped)['port'], firstPort);
+    },
+  );
+
+  test(
+    'an internal identity that is a filesystem path is never published',
+    () async {
+      webUI.skinIdentityProvider = (path) => path;
+      webUI.publicSkinIdProvider = (_) => 'streamline';
+
+      await webUI.serveFolderAtPath(skin.path, port: entryPort);
+
+      final ready = eventsNamed(AppEventNames.webuiServerReady).single;
+      expect(dataOf(ready)['skinId'], 'streamline');
+      expect(jsonEncode(frames), isNot(contains(skin.path)));
+      expect(jsonEncode(frames), isNot(contains(Directory.systemTemp.path)));
+    },
+  );
+
+  test('the served directory name is never a public skin id', () async {
+    await webUI.serveFolderAtPath(skin.path, port: entryPort);
+
+    final ready = eventsNamed(AppEventNames.webuiServerReady).single;
+    expect(dataOf(ready).containsKey('skinId'), isFalse);
+    expect(jsonEncode(frames), isNot(contains(p.basename(skin.path))));
+    expect(jsonEncode(frames), isNot(contains(skin.path)));
+  });
+
+  test('the registry skin id wins over the directory name', () async {
+    final directoryName = p.basename(skin.path);
+    webUI.publicSkinIdProvider = (_) => 'net.decent.streamline';
+
+    await webUI.serveFolderAtPath(skin.path, port: entryPort);
+
+    final ready = eventsNamed(AppEventNames.webuiServerReady).single;
+    expect(dataOf(ready)['skinId'], 'net.decent.streamline');
+    expect(jsonEncode(frames), isNot(contains(directoryName)));
+  });
+
+  test('an explicit skin id override is authoritative', () async {
+    webUI.skinOverride = const SkinOverride.id('insight');
+
+    await webUI.serveFolderAtPath(skin.path, port: entryPort);
+
+    final ready = eventsNamed(AppEventNames.webuiServerReady).single;
+    expect(dataOf(ready)['skinId'], 'insight');
+    expect(jsonEncode(frames), isNot(contains(p.basename(skin.path))));
+  });
+
+  test(
+    'an arbitrary skin path with no known id publishes no skin id',
+    () async {
+      webUI.skinOverride = SkinOverride.path(skin.path);
+
+      await webUI.serveFolderAtPath(skin.path, port: entryPort);
+
+      final ready = eventsNamed(AppEventNames.webuiServerReady).single;
+      expect(dataOf(ready).containsKey('skinId'), isFalse);
+    },
+  );
+
+  test('a stop requested by a generation listener cancels readiness', () async {
+    Future<void>? stop;
+    var requested = false;
+    webUI.serveGeneration.addListener(() {
+      if (requested) return;
+      requested = true;
+      stop = webUI.stopServing();
+    });
+
+    await webUI.serveFolderAtPath(skin.path, port: entryPort);
+    await stop;
+
+    expect(eventsNamed(AppEventNames.webuiServerReady), isEmpty);
+    expect(webUI.isServing, isFalse);
+    final stopped = eventsNamed(AppEventNames.webuiServerStopped).single;
+    final stoppedPort = dataOf(stopped)['port'] as int;
+    expect(
+      await _responds(Uri.parse('http://127.0.0.1:$stoppedPort/')),
+      isFalse,
+    );
+    expect(await _responds(entryUri()), isFalse);
+  });
+
+  test(
+    'a generation superseded by a listener announces only the winner',
+    () async {
+      Future<void>? next;
+      var requested = false;
+      var firstPort = 0;
+      webUI.publicSkinIdProvider = (path) =>
+          path == skin.path ? 'skin-a' : 'skin-b';
+      webUI.serveGeneration.addListener(() {
+        if (requested) return;
+        requested = true;
+        firstPort = webUI.port;
+        next = webUI.serveFolderAtPath(otherSkin.path, port: entryPort);
+      });
+
+      await webUI.serveFolderAtPath(skin.path, port: entryPort);
+      await next;
+
+      final stopped = eventsNamed(AppEventNames.webuiServerStopped).single;
+      expect(dataOf(stopped)['skinId'], 'skin-a');
+      expect(dataOf(stopped)['port'], firstPort);
+      final ready = eventsNamed(AppEventNames.webuiServerReady);
+      expect(ready, hasLength(1));
+      expect(dataOf(ready.single)['skinId'], 'skin-b');
+      expect(dataOf(ready.single)['port'], webUI.port);
+      expect(frames.map((frame) => frame['event']), [
+        AppEventNames.webuiServerStopped,
+        AppEventNames.webuiServerReady,
+      ]);
+    },
+  );
+
+  test(
+    'a stop during an overlapping attempt reports only the served generation',
+    () async {
+      webUI.publicSkinIdProvider = (path) =>
+          path == skin.path ? 'skin-a' : 'skin-b';
+      await webUI.serveFolderAtPath(skin.path, port: entryPort);
+      final firstPort = webUI.port;
+
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      WebUIService.aliasBindBarrier = () async {
+        entered.complete();
+        await release.future;
+      };
+      final superseded = webUI.serveFolderAtPath(
+        otherSkin.path,
+        port: entryPort,
+      );
+      await entered.future.timeout(const Duration(seconds: 2));
+      final unannouncedPort = webUI.port;
+
+      await webUI.stopServing();
+      WebUIService.aliasBindBarrier = null;
+      release.complete();
+      await superseded;
+
+      final stopped = eventsNamed(AppEventNames.webuiServerStopped);
+      expect(stopped, hasLength(1));
+      expect(dataOf(stopped.single)['skinId'], 'skin-a');
+      expect(dataOf(stopped.single)['port'], firstPort);
+      expect(dataOf(stopped.single)['port'], isNot(unannouncedPort));
+      expect(eventsNamed(AppEventNames.webuiServerReady), hasLength(1));
+      expect(webUI.isServing, isFalse);
+    },
+  );
+
+  test(
+    'an immediate stop and restart reports the shutdown before ready',
+    () async {
+      webUI.publicSkinIdProvider = (path) =>
+          path == skin.path ? 'skin-a' : 'skin-b';
+      await webUI.serveFolderAtPath(skin.path, port: entryPort);
+      final firstPort = webUI.port;
+      final firstReady = eventsNamed(AppEventNames.webuiServerReady).single;
+
+      final stopping = webUI.stopServing();
+      final starting = webUI.serveFolderAtPath(otherSkin.path, port: entryPort);
+      await Future.wait([stopping, starting]);
+
+      expect(frames.map((frame) => frame['event']), [
+        AppEventNames.webuiServerReady,
+        AppEventNames.webuiServerStopped,
+        AppEventNames.webuiServerReady,
+      ]);
+      final stopped = eventsNamed(AppEventNames.webuiServerStopped).single;
+      expect(dataOf(stopped)['skinId'], 'skin-a');
+      expect(dataOf(stopped)['port'], firstPort);
+      final ready = eventsNamed(AppEventNames.webuiServerReady);
+      expect(stopped['id'], isNot(firstReady['id']));
+      expect(ready.last['id'], isNot(firstReady['id']));
+      expect(ready.last['id'], isNot(stopped['id']));
+      expect(dataOf(ready.last)['skinId'], 'skin-b');
+      expect(dataOf(ready.last)['port'], webUI.port);
+      expect(webUI.port, isNot(firstPort));
+      final oldPort = await _request(Uri.parse('http://127.0.0.1:$firstPort/'));
+      expect(oldPort.statusCode, HttpStatus.temporaryRedirect);
+      expect(oldPort.location, 'http://127.0.0.1:$entryPort/');
+      expect(
+        (await _request(entryUri())).location,
+        'http://127.0.0.1:${webUI.port}/',
+      );
+      expect(await webUI.checkHealth(), isTrue);
+    },
+  );
+
+  test(
+    'a new generation waits for an unreported shutdown before ready',
+    () async {
+      webUI.publicSkinIdProvider = (path) =>
+          path == skin.path ? 'skin-a' : 'skin-b';
+      await webUI.serveFolderAtPath(skin.path, port: entryPort);
+      final firstPort = webUI.port;
+      frames.clear();
+
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      addTearDown(() {
+        if (!release.isCompleted) release.complete();
+      });
+      WebUIService.servingShutdownBarrier = () async {
+        if (!entered.isCompleted) entered.complete();
+        await release.future;
+      };
+      final stopping = webUI.stopServing();
+      await entered.future.timeout(const Duration(seconds: 2));
+
+      var startingDone = false;
+      final starting = webUI
+          .serveFolderAtPath(otherSkin.path, port: entryPort)
+          .whenComplete(() => startingDone = true);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+
+      expect(
+        eventsNamed(AppEventNames.webuiServerReady),
+        isEmpty,
+        reason:
+            'a newer generation must not report ready while the previous '
+            'shutdown is still unreported',
+      );
+      expect(startingDone, isFalse);
+      expect(frames.map((frame) => frame['event']), [
+        AppEventNames.webuiServerStopped,
+      ]);
+
+      WebUIService.servingShutdownBarrier = null;
+      release.complete();
+      await Future.wait([stopping, starting]);
+
+      expect(frames.map((frame) => frame['event']), [
+        AppEventNames.webuiServerStopped,
+        AppEventNames.webuiServerReady,
+      ]);
+      final stopped = eventsNamed(AppEventNames.webuiServerStopped).single;
+      expect(dataOf(stopped)['skinId'], 'skin-a');
+      expect(dataOf(stopped)['port'], firstPort);
+      final ready = eventsNamed(AppEventNames.webuiServerReady).single;
+      expect(dataOf(ready)['skinId'], 'skin-b');
+      expect(dataOf(ready)['port'], webUI.port);
+      expect(await webUI.checkHealth(), isTrue);
+    },
+  );
+
+  test('overlapping replacements report the previous shutdown before the winner ready', () async {
+    final thirdSkin = await Directory.systemTemp.createTemp('app_events_third');
+    addTearDown(() async {
+      if (thirdSkin.existsSync()) await thirdSkin.delete(recursive: true);
+    });
+    await File('${thirdSkin.path}/index.html').writeAsString('third skin');
+    webUI.publicSkinIdProvider = (path) => path == skin.path
+        ? 'skin-a'
+        : (path == otherSkin.path ? 'skin-b' : 'skin-c');
+    await webUI.serveFolderAtPath(skin.path, port: entryPort);
+    final firstPort = webUI.port;
+    final firstReady = eventsNamed(AppEventNames.webuiServerReady).single;
+
+    final replaced = webUI.serveFolderAtPath(otherSkin.path, port: entryPort);
+    final stopping = webUI.stopServing();
+    final winner = webUI.serveFolderAtPath(thirdSkin.path, port: entryPort);
+    await Future.wait([replaced, stopping, winner]);
+
+    final stopped = eventsNamed(AppEventNames.webuiServerStopped);
+    expect(stopped, hasLength(1));
+    expect(dataOf(stopped.single)['skinId'], 'skin-a');
+    expect(dataOf(stopped.single)['port'], firstPort);
+    final ready = eventsNamed(AppEventNames.webuiServerReady);
+    expect(ready, hasLength(2));
+    expect(ready.last['id'], isNot(firstReady['id']));
+    expect(ready.last['id'], isNot(stopped.single['id']));
+    expect(dataOf(ready.last)['skinId'], 'skin-c');
+    expect(dataOf(ready.last)['port'], webUI.port);
+    expect(frames.map((frame) => frame['event']), [
+      AppEventNames.webuiServerReady,
+      AppEventNames.webuiServerStopped,
+      AppEventNames.webuiServerReady,
+    ]);
+    expect(await webUI.checkHealth(), isTrue);
+  });
+
+  test('an overlapping attempt never reports a stop for a server it never announced', () async {
+    webUI.publicSkinIdProvider = (path) => path == skin.path
+        ? 'skin-a'
+        : (path == otherSkin.path ? 'skin-b' : 'skin-c');
+    final thirdSkin = await Directory.systemTemp.createTemp('app_events_third');
+    addTearDown(() async {
+      if (thirdSkin.existsSync()) await thirdSkin.delete(recursive: true);
+    });
+    await File('${thirdSkin.path}/index.html').writeAsString('third skin');
+
+    await webUI.serveFolderAtPath(skin.path, port: entryPort);
+    final firstPort = webUI.port;
+
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    WebUIService.aliasBindBarrier = () async {
+      entered.complete();
+      await release.future;
+    };
+    final superseded = webUI.serveFolderAtPath(otherSkin.path, port: entryPort);
+    await entered.future.timeout(const Duration(seconds: 2));
+
+    WebUIService.aliasBindBarrier = null;
+    await webUI.serveFolderAtPath(thirdSkin.path, port: entryPort);
+    release.complete();
+    await superseded;
+
+    final stopped = eventsNamed(AppEventNames.webuiServerStopped);
+    expect(stopped, hasLength(1));
+    expect(dataOf(stopped.single)['skinId'], 'skin-a');
+    expect(dataOf(stopped.single)['port'], firstPort);
+    final ready = eventsNamed(AppEventNames.webuiServerReady);
+    expect(ready, hasLength(2));
+    expect(dataOf(ready.last)['skinId'], 'skin-c');
+    expect(dataOf(ready.last)['port'], webUI.port);
+    expect(frames.map((frame) => frame['event']), [
+      AppEventNames.webuiServerReady,
+      AppEventNames.webuiServerStopped,
+      AppEventNames.webuiServerReady,
+    ]);
+    expect(await webUI.checkHealth(), isTrue);
+  });
+}

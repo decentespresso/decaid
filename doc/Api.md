@@ -1342,6 +1342,65 @@ All WebSocket endpoints are on port 8080 at `/ws/v1/...`. See [`assets/api/webso
 | `/ws/v1/webview/logs` | WebView console log stream | WebView console messages |
 | `/ws/v1/display` | Display state changes | Brightness, wakelock |
 | `/ws/v1/update` | App-update state stream. Also accepts `{"command":"check"}` (refused on macOS and on externally managed App Store/TestFlight builds, where the store owns app updates) and `{"command":"install"}` (Android installs; refused elsewhere). Unsupported-platform/build refusals reply `{"error","url"}` carrying `releaseUrl`. Missing Android installation authorization replies only to the requesting client with `{"error":"Installation requires approval on the Android device","reason":"local_approval_required"}`, before any download or settings navigation, without changing the shared update state. Retry explicitly after granting permission locally. | `phase`, `progress`, `latestVersion`, `installable` |
+| `/ws/v1/app/events` | Read-only, versioned app lifecycle feed: workflow snapshots/updates and WebUI server readiness. Nothing a client sends is dispatched. See [App lifecycle events](#app-lifecycle-events). | `version`, `id`, `event`, `timestamp`, optional `data` |
+
+### App lifecycle events
+
+`/ws/v1/app/events` is a read-only v1 feed for skins and external API clients. It is not a command
+channel: inbound frames are ignored, and subscribing never authorizes skin switching, WebView control
+or any other state change. Every frame is one envelope:
+
+```json
+{
+  "version": 1,
+  "id": "b8c5b8a0-9c6a-4a29-8102-73c02ab463e5",
+  "event": "webui.server.ready",
+  "timestamp": "2026-11-06T07:10:00Z",
+  "data": {"skinId": "streamline", "port": 43210}
+}
+```
+
+- `version` is the envelope schema version (currently `1`); additive `data` fields do not bump it and
+  a breaking envelope change does. `id` identifies this occurrence — one live occurrence uses the same
+  `id`, `timestamp`, `event` and `data` on every connection. `timestamp` is UTC RFC 3339 at emission.
+  `data` is omitted when the occurrence has no payload.
+
+| Event | `data` | When it is published |
+|-------|--------|----------------------|
+| `workflow.snapshot` | `revision`, `workflow` | Once per subscription, before any live occurrence, with the complete current workflow |
+| `workflow.updated` | `revision`, `workflow` | After each committed `WorkflowController` revision, from any source (REST `PUT`, native UI, plugins) |
+| `webui.server.ready` | `skinId`, `port` | After the active skin listener and the entry redirect actually serve this generation |
+| `webui.server.stopped` | `skinId`, `port` | After the previously serving skin listener actually closed: an explicit stop, an intentional replacement, or a replacement that fails and leaves nothing serving |
+
+`revision` is the existing process-local `WorkflowController` revision, which also increments for a
+no-op `PUT /api/v1/workflow`; revisions are strictly increasing on one connection and restart from the
+new snapshot after an app restart. `workflow` is the same complete JSON the workflow resource exposes.
+`skinId` is the authoritative public ID of the served skin from the installed-skin registry (or an
+explicit skin ID override) and is omitted when the served directory has no known public ID;
+filesystem paths and directory names are never published.
+
+Delivery is best-effort live broadcast. There is no stored history, replay or exactly-once guarantee: an
+occurrence published before a subscription is never replayed, and a connection-specific snapshot is not
+replay. On reconnect, take the new `workflow.snapshot` as authoritative instead of assuming missed
+occurrences, then apply `workflow.updated` in revision order; a dropped connection is recovered by
+reconnecting (or by reading `GET /api/v1/workflow`).
+
+Lifecycle accuracy: `webui.server.ready` is never published before both listeners serve — a failed bind
+publishes no readiness, and a superseded generation reports no readiness at all. `webui.server.stopped`
+carries the skin and port that were actually serving before the shutdown and is published only after that
+listener closed: on an explicit stop, on an intentional replacement (the previous server stops before the
+new `ready`), and on a replacement that fails and leaves nothing serving (the previous server stops with
+no new `ready`). A generation that never became active, or an attempt whose cleanup never served,
+reports no stop, and a losing attempt never publishes a stop for the generation that won. Recovery that
+keeps the same skin and port does not re-announce; recovery that rebinds the skin port publishes a new
+`webui.server.ready` with the new port. `webui.server.ready` means the HTTP skin server and entry
+redirect serve — not that an embedded WebView adopted the port. No native SkinView readiness event is
+defined.
+
+Forward compatibility: consumers must tolerate unknown `event` values, unknown fields inside `data` and
+absent optional fields. The catalogue is intentionally small and grows only by additive events.
+Existing plugin delivery (`events.machine`, `events.shots`, `events.workflow` including
+`workflowUpdated`), other typed WebSocket channels and admission limits are unchanged by this feed.
 
 ### Machine sockets re-bind across a reconnect
 

@@ -715,6 +715,8 @@ Future<void> startDecaidNormalServices({
     credentials: githubCredentials,
   );
   webUIService.legacySkinPathsProvider = webUIStorage.legacySkinPaths;
+  webUIService.publicSkinIdProvider = (path) =>
+      _activeSkinConsent(path, webUIStorage)?.id;
 
   DecentAccountService? decentAccountService;
   DecentProxyService? decentProxyService;
