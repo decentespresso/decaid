@@ -34,6 +34,8 @@ Print this and tick it off per tablet. The links lead to each step.
       ([Manage it remotely](#4-manage-it-remotely))
 - [ ] USB debugging and Wireless debugging are off
       ([The tablet itself](#5-the-tablet-itself))
+- [ ] The commissioning test passes, and its two test tokens are revoked
+      ([Test it before service](#6-test-it-before-service))
 
 **Record**
 
@@ -63,6 +65,12 @@ Two things follow.
   the network has to close them, and
   [Restrict the network](#3-restrict-the-network) is a required step.
 
+The linked Decent account keeps its own token scopes in both modes. Reads
+through it need an `account:proxy` token, writes need `account:proxy:write`,
+and an `extensions:manage` token opens neither. It is in the third row because
+every skin page is handed a read token, and a device that can load the skin
+can read that token off the page.
+
 Tokens are also sent over plain HTTP. Anyone who can watch the network a token
 crosses can copy it. HTTPS for the API is tracked in
 [#925](https://github.com/decentespresso/decaid/issues/925).
@@ -70,6 +78,13 @@ crosses can copy it. HTTPS for the API is tracked in
 ## 1. Set the tablet up
 
 Do this before you turn protected mode on. Some of it is awkward afterwards.
+
+**Settings**, **Plugins** and **Skins** in this guide are Decaid's own screens,
+reached from its dashboard. A skin such as Streamline has a settings page of
+its own, and that page has no Security section. If a skin is on screen, leave
+it first: on an Android tablet, swipe inward from either screen edge, or
+reveal the navigation bar and tap Back. On a Mac, press ⌘D. On Windows, choose
+**Back to Dashboard** from the window's system menu.
 
 1. **Install a release you have tested.** Use the same Decaid version on every
    tablet at a site.
@@ -80,11 +95,13 @@ Do this before you turn protected mode on. Some of it is awkward afterwards.
    **Automatic skin and plugin updates**). While it is on, Decaid checks every
    12 hours and installs whatever each plugin's and skin's source has
    published, with nobody watching.
-   [Keep it that way](#6-keep-it-that-way) covers updating by hand.
+   [Keep it that way](#7-keep-it-that-way) covers updating by hand.
 3. **Review what is installed.** In **Plugins**, check where each plugin came
    from and read its permissions. Remove any you don't use or don't recognise.
-   A plugin that comes with the app returns at the next start if removed, so
-   for those choose **Unload** and turn **Auto-load on startup** off instead.
+   A plugin that comes with the app is copied back at the next start if
+   removed, and again by a Decaid update, so removing one does not get rid of
+   it. For those choose **Unload** and turn **Auto-load on startup** off
+   instead.
    A plugin that holds `manage.extensions` can manage plugins and skins, which
    is full control of the tablet; keep one only if you mean to manage the
    tablet through it ([Manage it remotely](#4-manage-it-remotely)).
@@ -162,25 +179,61 @@ exceptions:
 | 8080 | The REST and WebSocket API. This is the one that matters |
 | 4001 | The built-in API documentation viewer |
 | 3000 | The skin entry point, which redirects to the skin's own port |
-| 24800 and up | Skin pages, one assigned port per skin |
+| 24800 to 28895 | Skin pages. Each skin keeps one port. If that port is taken when Decaid starts, the skin is served on a temporary port, which can be any free port, until the next start |
 
 The machine and most scales connect over Bluetooth or USB, so these rules
 don't affect them. A device the tablet connects to over Wi-Fi, such as a Wi-Fi
 scale, has to be reachable from the tablet (see step 2).
 
-To check it, try every port from a phone or laptop on the guest Wi-Fi. Skin
-pages also serve the skin's token, so a rule written per port that leaves 3000
-or 24800 open fails the check:
+### Check it
 
-```bash
-for port in 8080 4001 3000 24800; do
-  curl --max-time 5 -s -o /dev/null "http://<tablet address>:$port/" \
-    && echo "$port OPEN" || echo "$port closed"
-done
-```
+A request that fails proves nothing by itself. A mistyped address, a tablet
+that is asleep and a Decaid that isn't running all fail the same way a
+firewall does. So the check has two halves: the tablet answers a host you
+trust, and at the same moment it does not answer anyone else.
 
-Every line must read `closed`. If you have installed more than one skin, add
-the port of each one (24801, 24802 and so on) to the list.
+1. **Get a baseline from a host you trust.** Use an exception host. If your
+   rules allow none, allow one laptop for the test and remove the exception
+   afterwards. With Decaid open on the tablet, run:
+
+   ```bash
+   curl --max-time 5 -s "http://<tablet address>:8080/api/v1/webui/server/status"
+   ```
+
+   It must answer with JSON such as
+   `{"serving":true,"path":"...","port":24837,"ip":"..."}`. That proves the
+   address is right and Decaid is running. Write down `port`: it is the port
+   the skin is served on now. Read it each time, because it can differ after a
+   restart.
+
+2. **Try every port from each network that must not reach the tablet.** That
+   is the guest Wi-Fi, the staff Wi-Fi, the office network, and a second
+   device on the tablets' own network, which tests isolation. Use the address
+   from step 1 and the skin port it gave you:
+
+   ```bash
+   for port in 8080 4001 3000 <skin port>; do
+     curl --max-time 5 -s -o /dev/null "http://<tablet address>:$port/" \
+       && echo "$port OPEN" || echo "$port closed"
+   done
+   ```
+
+   Every line must read `closed`. Skin pages also serve the skin's token, so a
+   rule written per port that leaves 3000 or the skin port open fails here.
+
+3. **Repeat step 1 straight away.** If the tablet still answers the trusted
+   host, the `closed` lines came from your rules. If it does not, the test
+   proved nothing: wake the tablet, open Decaid and start again.
+
+4. **Check IPv6 if your network carries it.** Decaid listens on IPv4 only
+   today, so nothing should answer on the tablet's IPv6 address from anywhere.
+   Apply the same deny rule to IPv6 anyway, and run step 2 against the
+   tablet's IPv6 address (`curl -g "http://[<address>]:8080/"`), so that a
+   later Decaid version cannot open a path your rules never covered.
+
+Keep a note of which networks you tested from. A port forward, a VPN and a
+second access point are each another way in, and this check only covers the
+places you ran it from.
 
 ## 4. Manage it remotely
 
@@ -194,7 +247,12 @@ different things.
 | What must be reachable | Port 8080 on the tablet, from the client | The plugin's server, from the tablet |
 | Who you are trusting | Whoever holds the token, and every network it crosses | The plugin, wherever its updates come from, the server it listens to, and every other plugin loaded beside it |
 | What it can do | Everything in extension management, which includes running code on the tablet | The same |
-| How to revoke it | Revoke the token on the tablet. It stops working at once | Remove the plugin on the tablet. To keep it installed, choose **Unload** and turn **Auto-load on startup** off; one without the other leaves it running or brings it back at the next start |
+| How to revoke it | Revoke the token on the tablet. It stops working at once | Remove the plugin on the tablet. To keep it installed, or if it came with the app, choose **Unload** and turn **Auto-load on startup** off; one without the other leaves it running or brings it back at the next start. A plugin that came with the app is copied back at the next start if you remove it, so removing alone does not revoke it |
+
+Revoking stops what the token or plugin can do from now on. It does not undo
+what was already done with it: a plugin it installed, a setting it changed or
+a permission it approved stays. If you revoke because you think it was
+misused, follow [If you suspect a compromise](#if-you-suspect-a-compromise).
 
 ### Named tokens
 
@@ -267,7 +325,59 @@ Decaid cannot protect itself from its own tablet.
   tablet.
 - **Use a screen lock or app pinning** if the tablet is in reach of customers.
 
-## 6. Keep it that way
+## 6. Test it before service
+
+Run this once per tablet when everything above is done, and again after a
+Decaid update, a restore or a tablet swap. It takes about ten minutes.
+
+The requests below name a plugin and a skin that do not exist,
+`no-such-plugin` and `no-such-skin`, so they change nothing whatever the
+answer. Don't test with a real install,
+update or approval on a tablet in service.
+
+**Set up**
+
+1. Restart the tablet, open Decaid, and open **Settings → Security**. It must
+   still read **Protected mode (ON)**.
+2. In **Settings → Security → API tokens**, create two tokens for the test:
+   `commissioning-manager` with **Manage plugins and skins** on, and
+   `commissioning-plain` with it off.
+3. On a host you trust (see [Check it](#check-it)), set:
+
+   ```bash
+   TABLET="http://<tablet address>:8080"
+   MANAGER="<the commissioning-manager token>"
+   PLAIN="<the commissioning-plain token>"
+   probe() { curl --max-time 5 -s -o /dev/null -w '%{http_code}\n' "$@"; }
+   ```
+
+**Run**
+
+| | Request | Must answer |
+|---|---|---|
+| A | `probe "$TABLET/api/v1/webui/server/status"` | `200`. The tablet is reachable from here, so the answers below mean something |
+| B | `probe -X POST "$TABLET/api/v1/plugins/no-such-plugin/enable"` | `401`. No token |
+| C | `probe -X POST "$TABLET/api/v1/plugins/no-such-plugin/settings" -H 'content-type: application/json' -d '{}'` | `401` |
+| D | `probe -X POST "$TABLET/api/v1/plugins/no-such-plugin/update/approve"` | `401` |
+| E | `probe -X DELETE "$TABLET/api/v1/plugins/no-such-plugin"` | `401` |
+| F | `probe -X PUT "$TABLET/api/v1/webui/skins/default" -H 'content-type: application/json' -d '{"skinId":"no-such-skin"}'` | `401` |
+| G | `probe -X POST "$TABLET/api/v1/plugins/no-such-plugin/enable" -H "Authorization: Bearer $PLAIN"` | `403`. A token without **Manage plugins and skins** |
+| H | `probe -X POST "$TABLET/api/v1/plugins/no-such-plugin/enable" -H "Authorization: Bearer $MANAGER"` | `404`. The manager token was accepted, and there was nothing to enable |
+
+If any of B to F answers something other than `401` (`404`, or `500` for C),
+protected mode is off. If H answers
+`401`, the token was mistyped or already revoked.
+
+**Finish**
+
+- [ ] The guest-device check in [Check it](#check-it) passes.
+- [ ] On the tablet, the skin opens, a shot runs from start to stop, and the
+      shot appears in the history. Steam and hot water work if you use them.
+- [ ] Each plugin you rely on still does its job: a shot uploads, for example.
+- [ ] Both `commissioning-` tokens are revoked, and request H now answers
+      `401`.
+
+## 7. Keep it that way
 
 - **Update on your schedule.** Pick a quiet time and update one tablet:
   Decaid itself from **Settings → Updates → Check for updates** (or through
@@ -286,8 +396,10 @@ Decaid cannot protect itself from its own tablet.
   with the app) and check the Security page.
 - **After a staff or device change**, revoke the tokens that person or device
   held.
-- **After any network change**, repeat the guest-device check in
-  [Restrict the network](#3-restrict-the-network).
+- **After any network change**, repeat [Check it](#check-it) under Restrict
+  the network.
+- **After a Decaid update, a restore or a tablet swap**, repeat
+  [Test it before service](#6-test-it-before-service).
 - **Each month**, compare the **Plugins** list and the token list with your
   record. `GET /api/v1/plugins` returns the installed plugins without a token.
 - **Back up.** **Data → Export Full Backup** saves shots, beans, profiles,
@@ -317,10 +429,45 @@ Decaid cannot protect itself from its own tablet.
 | Home Assistant, an MCP client or a script gets 401 on a management call | Protected mode | Give that client its own named token. Its reads and machine control are not affected |
 | 403, `Token is not scoped for extensions:manage` | The token was created without **Manage plugins and skins** | Create a manager token for that client |
 | 403, `Extension management is not allowed from this browser origin` | The request came from a web page on another host, or one opened by name. This applies in both modes, token or not | Call from a non-browser client, or open Decaid's own pages by the tablet's numeric address |
-| The switch was found off, or there is a plugin or token you don't recognise | Someone at the tablet, or a client that reached it while it was open | Turn the switch on, revoke every token, remove the unknown plugin, and read Decaid's log for management requests |
+| The switch was found off, or there is a plugin, skin or token you don't recognise | Someone at the tablet, or a client that reached it while it was open | Treat it as a compromise, not a setting to put back. See [If you suspect a compromise](#if-you-suspect-a-compromise) |
 | A token is lost or may have been seen | | Revoke it on the tablet and create a new one. Revoking takes effect at once |
 | The tablet answers a ping but nothing on port 8080 | Your network rules are blocking you, or Decaid isn't running | Try from a host you have allowed. If that fails too, open Decaid on the tablet. See system updates under [The tablet itself](#5-the-tablet-itself) |
 | You are locked out remotely | | Nothing is lost. Everything can be done at the tablet: its own screens need no token |
+
+### If you suspect a compromise
+
+Turning the switch back on, revoking a token or removing one unknown plugin
+closes the door. It does not tell you what came through it. Whoever could
+manage extensions could run code on the tablet, and that code could have
+installed or changed other plugins and skins, approved permissions, read
+plugin settings and read through the linked account. So:
+
+1. **Isolate the tablet.** Take it off the network, or block it at the
+   router. The machine still makes coffee from the tablet without one.
+2. **Take it out of remote management.** Revoke every token on it. Unload any
+   management plugin and turn its **Auto-load on startup** off. Removing a
+   management plugin that came with the app is not enough, because it is
+   copied back at the next start.
+3. **Look before you clean.** Save Decaid's log first. Then compare every
+   plugin and skin, its version, its source and its permissions with your
+   record, and look for plugin settings that changed, such as an upload
+   address. One unknown plugin is a reason to distrust all of them.
+4. **Rotate what the tablet held or could reach.** That is every API token,
+   the passwords and keys stored in plugin settings (Visualizer, for
+   example), and the Decent account password if an account was linked. If the
+   tablets share tokens, accounts or a management plugin's server, do the same
+   for the other tablets.
+5. **Rebuild if you cannot account for everything.** Uninstall Decaid or
+   clear its data, install the release you tested, and install plugins and
+   skins again from their sources. Don't carry plugins over from the old
+   install. A backup restores shots, beans and profiles; check restored
+   plugin settings by hand.
+6. **Start again from [Set the tablet up](#1-set-the-tablet-up)**, pass
+   [Test it before service](#6-test-it-before-service), and only then put the
+   tablet back on the network.
+
+Find out how it was reached before the tablet goes back: an open network
+path, a lost token, or someone at the screen.
 
 ## Related
 
