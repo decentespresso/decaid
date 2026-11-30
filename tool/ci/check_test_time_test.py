@@ -49,6 +49,13 @@ class WaitExpressionsTest(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(guard.new_waits(source, {1}), [])
 
+    def test_generic_closers_and_shift_operators_do_not_conflict(self):
+        for source in (
+            'Future<List<List<int>>>.delayed(delay, () => [[value >> 1]]);',
+            'Future<List<int>>.delayed(delay, () => [value >>> 1]);',
+        ):
+            self.assertEqual(len(guard.new_waits(source, {1})), 1)
+
     def test_checks_changed_multiline_argument(self):
         source = 'await Future<void>.delayed(\n  const Duration(seconds: 5),\n);'
         self.assertEqual(guard.new_waits(source, {2}), [(1, 'Future<void>.delayed')])
@@ -226,6 +233,36 @@ class GitComparisonTest(unittest.TestCase):
             with self.subTest(after=after):
                 self.write('test/legacy_test.dart', after.replace('// old note', '// clearer note'))
                 self.assertEqual(self.run_guard()[0], 1)
+
+    def test_duration_operator_boundaries_are_meaningful(self):
+        for before, after in (
+            ('a++ + b', 'a + ++b'),
+            ('a-- - b', 'a - --b'),
+            ('a++ + b', 'a+/* separator */++b'),
+        ):
+            with self.subTest(before=before, after=after):
+                self.baseline(f'await Future<int>.delayed(Duration(seconds: {before})); // old\n')
+                self.write('test/legacy_test.dart', f'await Future<int>.delayed(Duration(seconds: {after})); // clearer\n')
+                self.assertEqual(self.run_guard()[0], 1)
+
+    def test_callback_operator_boundaries_are_meaningful(self):
+        for before, after in (('a++ + b', 'a + ++b'), ('a-- - b', 'a - --b')):
+            with self.subTest(before=before, after=after):
+                self.baseline(f'await Future<int>.delayed(delay, () => {before}); // old\n')
+                self.write('test/legacy_test.dart', f'await Future<int>.delayed(delay, () => {after}); // clearer\n')
+                self.assertEqual(self.run_guard()[0], 1)
+
+    def test_operator_preserving_comment_and_spacing_edits_remain_legacy(self):
+        self.baseline('await Future<int>.delayed(delay, () => a++ + b); // old\n')
+        for expression in ('a+++b', 'a++/* same tokens */+b'):
+            with self.subTest(expression=expression):
+                self.write('test/legacy_test.dart', f'await Future<int>.delayed(delay, () => {expression}); // clearer\n')
+                self.assertEqual(self.run_guard()[0], 0)
+
+    def test_comments_between_generic_closers_remain_legacy(self):
+        self.baseline('await Future<List<List<int>>>.delayed(delay); // old\n')
+        self.write('test/legacy_test.dart', 'await Future<List<List<int>/* inner */>/* outer */>.delayed(delay); // clearer\n')
+        self.assertEqual(self.run_guard()[0], 0)
 
     def test_new_wait_cannot_hide_behind_comment_changes(self):
         self.baseline('await Future.delayed(delay); // old\n')

@@ -71,9 +71,10 @@ multiline calls) and `sleep` expressions in Dart files under `test/`. Explicit
 including across detected renames; a newly copied test file is new code.
 Generic arguments are scanned with balanced delimiters, including nested,
 record and function types. Comparison uses comment-free Dart tokens:
-comment/whitespace-only edits preserve legacy calls, while duration, callback,
-type-argument or call-structure edits are checked. String literals are retained
-in comparisons, and diagnostics use original source line numbers.
+comment/whitespace edits preserve legacy calls only when Dart tokens stay
+unchanged. Operator boundaries matter: `a++ + b` and `a + ++b` differ.
+Duration, callback, type-argument or call-structure edits are checked. String
+literals are retained in comparisons, and diagnostics use original source lines.
 
 Run locally against the PR target (includes tracked edits and untracked tests):
 
