@@ -949,6 +949,7 @@ class WebUIService implements SkinServingSelectionSource {
         if (version != _lifecycleVersion || (isCancelled?.call() ?? false)) {
           return;
         }
+        final announced = _announcedServing;
         await skinServer?.close(force: true);
         if (version != _lifecycleVersion || (isCancelled?.call() ?? false)) {
           return;
@@ -957,6 +958,12 @@ class WebUIService implements SkinServingSelectionSource {
           _server = null;
           _servedPath = null;
           _announcedServing = null;
+          if (announced != null && identical(announced.server, skinServer)) {
+            _publishServerStopped(
+              skinId: announced.skinId,
+              stoppedPort: announced.port,
+            );
+          }
         }
         final replacement = await _serveStable(handler, identity);
         if (version != _lifecycleVersion || (isCancelled?.call() ?? false)) {
