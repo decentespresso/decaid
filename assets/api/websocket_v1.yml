@@ -291,8 +291,13 @@ channels:
       failed bind publishes no readiness. `webui.server.stopped` is published
       after the previously serving skin listener actually closed, with that
       listener's `skinId` and `port`: on an explicit stop, on an intentional
-      replacement (before the new `ready`), and on a replacement that fails and
-      leaves nothing serving. An attempt that never served publishes no stop,
+      replacement (before the new `ready`), and when recovery confirms closure
+      of the previously active listener. Recovery emits stopped before the
+      replacement ready even when the same port is reused; entry-only repairs
+      emit no skin lifecycle events. Failed replacement binds emit no readiness
+      and retries do not repeat the previous shutdown. Timestamps describe
+      emission/observation rather than an inferred earlier listener loss.
+      An attempt that never served publishes no stop,
       and a losing generation never publishes a stop for the generation that
       won. `skinId` is the authoritative public ID of the
       served skin from the installed-skin registry (or an explicit skin ID

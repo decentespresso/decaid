@@ -305,35 +305,216 @@ void main() {
   });
 
   test(
-    'recovery announces the rebound skin port, not an entry-only repair',
+    'recovery reports the previous shutdown before the rebound ready',
     () async {
       webUI.publicSkinIdProvider = (_) => 'streamline';
       await webUI.serveFolderAtPath(skin.path, port: entryPort);
-      final firstPort = webUI.port;
+      final previousPort = webUI.port;
+      final previousReady = eventsNamed(AppEventNames.webuiServerReady).single;
       frames.clear();
 
       await webUI.closeSkinListenerForTesting();
-      final blocker = await HttpServer.bind('0.0.0.0', firstPort);
+      final blocker = await HttpServer.bind('0.0.0.0', previousPort);
       addTearDown(() => blocker.close(force: true));
       await webUI.recover();
 
-      expect(webUI.port, isNot(firstPort));
-      final ready = eventsNamed(AppEventNames.webuiServerReady);
-      expect(ready, hasLength(1));
-      expect(dataOf(ready.single)['port'], webUI.port);
-      expect(dataOf(ready.single)['skinId'], 'streamline');
+      expect(webUI.port, isNot(previousPort));
+      expect(frames.map((frame) => frame['event']), [
+        AppEventNames.webuiServerStopped,
+        AppEventNames.webuiServerReady,
+      ]);
+      final stopped = frames.first;
+      final ready = frames.last;
+      expect(dataOf(stopped)['skinId'], 'streamline');
+      expect(dataOf(stopped)['port'], previousPort);
+      expect(dataOf(ready)['skinId'], 'streamline');
+      expect(dataOf(ready)['port'], webUI.port);
+      expect(stopped['id'], isNot(previousReady['id']));
+      expect(ready['id'], isNot(stopped['id']));
       expect(await webUI.checkHealth(), isTrue);
 
       frames.clear();
       await webUI.closeEntryListenerForTesting();
       await webUI.recover();
       expect(
-        eventsNamed(AppEventNames.webuiServerReady),
+        frames,
         isEmpty,
-        reason: 'an entry-only repair keeps the announced skin and port',
+        reason:
+            'an entry-only repair keeps the announced skin and port, so it '
+            'reports neither a shutdown nor a new readiness',
       );
     },
   );
+
+  test(
+    'recovery publishes the shutdown of the previously serving listener',
+    () async {
+      webUI.publicSkinIdProvider = (_) => 'streamline';
+      await webUI.serveFolderAtPath(skin.path, port: entryPort);
+      final previousPort = webUI.port;
+      frames.clear();
+
+      await webUI.closeSkinListenerForTesting();
+      await webUI.recover();
+
+      expect(frames.map((frame) => frame['event']), [
+        AppEventNames.webuiServerStopped,
+        AppEventNames.webuiServerReady,
+      ]);
+      final stopped = frames.first;
+      expect(dataOf(stopped)['skinId'], 'streamline');
+      expect(dataOf(stopped)['port'], previousPort);
+      expect(dataOf(frames.last)['port'], webUI.port);
+      final stoppedAt = DateTime.parse(stopped['timestamp'] as String);
+      final readyAt = DateTime.parse(frames.last['timestamp'] as String);
+      expect(stoppedAt.isUtc, isTrue);
+      expect(readyAt.isUtc, isTrue);
+      expect(
+        stoppedAt.isAfter(
+          DateTime.now().toUtc().subtract(const Duration(minutes: 1)),
+        ),
+        isTrue,
+        reason: 'the observation timestamp describes when it was emitted',
+      );
+      expect(stoppedAt.isAfter(readyAt), isFalse);
+      expect(await webUI.checkHealth(), isTrue);
+    },
+  );
+
+  test(
+    'a recovery retry reports one shutdown and then the winner ready',
+    () async {
+      webUI.publicSkinIdProvider = (_) => 'streamline';
+      await webUI.serveFolderAtPath(skin.path, port: entryPort);
+      final previousPort = webUI.port;
+      frames.clear();
+
+      await webUI.closeListenersForTesting();
+      final blocker = await HttpServer.bind('0.0.0.0', entryPort);
+      await expectLater(webUI.recover(), throwsA(anything));
+
+      expect(frames.map((frame) => frame['event']), [
+        AppEventNames.webuiServerStopped,
+      ]);
+      expect(dataOf(frames.single)['skinId'], 'streamline');
+      expect(dataOf(frames.single)['port'], previousPort);
+      expect(eventsNamed(AppEventNames.webuiServerReady), isEmpty);
+
+      await webUI.closeSkinListenerForTesting();
+      await expectLater(webUI.recover(), throwsA(anything));
+
+      expect(
+        eventsNamed(AppEventNames.webuiServerStopped),
+        hasLength(1),
+        reason: 'a replacement that was never announced reports no shutdown',
+      );
+
+      await blocker.close(force: true);
+      await webUI.recover();
+
+      expect(eventsNamed(AppEventNames.webuiServerStopped), hasLength(1));
+      final ready = eventsNamed(AppEventNames.webuiServerReady).single;
+      expect(dataOf(ready)['skinId'], 'streamline');
+      expect(dataOf(ready)['port'], webUI.port);
+      expect(frames.map((frame) => frame['event']), [
+        AppEventNames.webuiServerStopped,
+        AppEventNames.webuiServerReady,
+      ]);
+      expect(await webUI.checkHealth(), isTrue);
+    },
+  );
+
+  test(
+    'recovery after a never-active attempt reports no lifecycle events',
+    () async {
+      final blocker = await HttpServer.bind('0.0.0.0', entryPort);
+      addTearDown(() => blocker.close(force: true));
+      await expectLater(
+        webUI.serveFolderAtPath(skin.path, port: entryPort),
+        throwsA(anything),
+      );
+
+      await webUI.recover();
+      await webUI.recover();
+
+      expect(frames, isEmpty);
+    },
+  );
+
+  test(
+    'overlapping recoveries report one shutdown and one readiness',
+    () async {
+      webUI.publicSkinIdProvider = (_) => 'streamline';
+      await webUI.serveFolderAtPath(skin.path, port: entryPort);
+      final previousPort = webUI.port;
+      frames.clear();
+
+      await webUI.closeSkinListenerForTesting();
+      final first = webUI.recover();
+      final second = webUI.recover();
+      await Future.wait([first, second]);
+
+      expect(frames.map((frame) => frame['event']), [
+        AppEventNames.webuiServerStopped,
+        AppEventNames.webuiServerReady,
+      ]);
+      expect(dataOf(frames.first)['port'], previousPort);
+      expect(dataOf(frames.last)['port'], webUI.port);
+      expect(await webUI.checkHealth(), isTrue);
+    },
+  );
+
+  test(
+    'a recovery superseded by a new generation reports one shutdown',
+    () async {
+      webUI.publicSkinIdProvider = (path) =>
+          path == skin.path ? 'skin-a' : 'skin-b';
+      await webUI.serveFolderAtPath(skin.path, port: entryPort);
+      final firstPort = webUI.port;
+      frames.clear();
+      await webUI.closeSkinListenerForTesting();
+
+      final recovery = webUI.recover();
+      final replacing = webUI.serveFolderAtPath(
+        otherSkin.path,
+        port: entryPort,
+      );
+      await Future.wait([recovery, replacing]);
+
+      final stopped = eventsNamed(AppEventNames.webuiServerStopped);
+      expect(stopped, hasLength(1));
+      expect(dataOf(stopped.single)['skinId'], 'skin-a');
+      expect(dataOf(stopped.single)['port'], firstPort);
+      final ready = eventsNamed(AppEventNames.webuiServerReady);
+      expect(ready, hasLength(1));
+      expect(dataOf(ready.single)['skinId'], 'skin-b');
+      expect(dataOf(ready.single)['port'], webUI.port);
+      expect(frames.map((frame) => frame['event']), [
+        AppEventNames.webuiServerStopped,
+        AppEventNames.webuiServerReady,
+      ]);
+      expect(await webUI.checkHealth(), isTrue);
+    },
+  );
+
+  test('a stop that overlaps recovery reports the shutdown once', () async {
+    webUI.publicSkinIdProvider = (_) => 'streamline';
+    await webUI.serveFolderAtPath(skin.path, port: entryPort);
+    final previousPort = webUI.port;
+    frames.clear();
+    await webUI.closeSkinListenerForTesting();
+
+    final recovery = webUI.recover();
+    final stopping = webUI.stopServing();
+    await Future.wait([recovery, stopping]);
+
+    expect(eventsNamed(AppEventNames.webuiServerReady), isEmpty);
+    final stopped = eventsNamed(AppEventNames.webuiServerStopped).single;
+    expect(dataOf(stopped)['skinId'], 'streamline');
+    expect(dataOf(stopped)['port'], previousPort);
+    expect(webUI.isServing, isFalse);
+    expect(await webUI.checkHealth(), isFalse);
+  });
 
   test(
     'a retained entry listener that stopped accepting is rebound before ready',

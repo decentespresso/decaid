@@ -1370,7 +1370,7 @@ or any other state change. Every frame is one envelope:
 | `workflow.snapshot` | `revision`, `workflow` | Once per subscription, before any live occurrence, with the complete current workflow |
 | `workflow.updated` | `revision`, `workflow` | After each committed `WorkflowController` revision, from any source (REST `PUT`, native UI, plugins) |
 | `webui.server.ready` | `skinId`, `port` | After the active skin listener and the entry redirect actually serve this generation |
-| `webui.server.stopped` | `skinId`, `port` | After the previously serving skin listener actually closed: an explicit stop, an intentional replacement, or a replacement that fails and leaves nothing serving |
+| `webui.server.stopped` | `skinId`, `port` | After the previously serving skin listener actually closed: an explicit stop, replacement, or confirmed closure during recovery |
 
 `revision` is the existing process-local `WorkflowController` revision, which also increments for a
 no-op `PUT /api/v1/workflow`; revisions are strictly increasing on one connection and restart from the
@@ -1392,8 +1392,11 @@ listener closed: on an explicit stop, on an intentional replacement (the previou
 new `ready`), and on a replacement that fails and leaves nothing serving (the previous server stops with
 no new `ready`). A generation that never became active, or an attempt whose cleanup never served,
 reports no stop, and a losing attempt never publishes a stop for the generation that won. Recovery that
-keeps the same skin and port does not re-announce; recovery that rebinds the skin port publishes a new
-`webui.server.ready` with the new port. `webui.server.ready` means the HTTP skin server and entry
+only repairs the entry redirect emits no skin lifecycle events. Recovery that confirms closure of a
+previously serving skin listener publishes `webui.server.stopped` with its previous identity and port,
+then `webui.server.ready` after the replacement serves, even when it reuses the same port. A failed
+recovery bind publishes no readiness; retries do not repeat the previous shutdown. Timestamps describe
+emission/observation, not an inferred earlier loss time. `webui.server.ready` means the HTTP skin server and entry
 redirect serve — not that an embedded WebView adopted the port. No native SkinView readiness event is
 defined.
 

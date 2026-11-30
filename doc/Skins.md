@@ -111,8 +111,10 @@ Every frame is one versioned envelope
 - `webui.server.stopped` — sent after the previously serving skin listener
   actually closed, with its `port` and, when known, `skinId`. It follows an
   explicit stop, an intentional replacement (before the new
-  `webui.server.ready`), and a replacement that fails and leaves nothing
-  serving. An attempt that never served reports no stop.
+  `webui.server.ready`), and confirmed closure during recovery, even when the
+  replacement reuses the same port. A failed replacement reports no readiness;
+  retries do not repeat the previous shutdown. Entry-only repairs emit no skin
+  lifecycle events. An attempt that never served reports no stop.
 
 ```javascript
 const events = new WebSocket(`ws://${location.hostname}:8080/ws/v1/app/events`);
