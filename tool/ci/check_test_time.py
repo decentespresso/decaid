@@ -9,58 +9,111 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-NON_CODE = re.compile(
+TOKEN = re.compile(
     r"(?P<comment>//[^\n]*)|(?P<block>/\*)"
     r"|r?'''[\s\S]*?'''|r?\"\"\"[\s\S]*?\"\"\""
     r"|r'[^']*'|r\"[^\"]*\""
-    r"|'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"",
+    r"|'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\""
+    r"|(?:[^\W\d]|\$)[\w$]*|\d+(?:\.\d+)?|\S",
     re.DOTALL,
 )
-WAIT = re.compile(r"\b(?:Future\s*(?:<[\w\s.,?<>\[\]]+>)?\s*\.\s*delayed|sleep)\s*\(")
-ZERO = re.compile(r"(?:const\s+)?Duration\s*\.\s*zero\s*(?:,|$)")
+WAIT = re.compile(r"Future|sleep")
 EXCEPTION = re.compile(r"//\s*real-time-test:\s*\S")
 
 
-def new_waits(source, added_lines):
-    comments = {}
-
-    # shortcut: spelling-based, not Dart zone/alias analysis; use an AST if that becomes necessary.
-    code = list(source)
+def dart_tokens(source):
+    tokens, comments = [], {}
     cursor = 0
-    while match := NON_CODE.search(source, cursor):
-        start, end = match.span()
+    while match := TOKEN.search(source, cursor):
+        cursor = match.end()
         if match.group('comment'):
-            comments[source.count('\n', 0, start) + 1] = match[0]
-        if match.group('block'):
+            comments[source.count('\n', 0, match.start()) + 1] = match[0]
+        elif match.group('block'):
             depth = 1
             while depth:
-                delimiter = re.search(r'/\*|\*/', source[end:])
+                delimiter = re.search(r'/\*|\*/', source[cursor:])
                 if delimiter is None:
-                    end = len(source)
+                    cursor = len(source)
                     break
                 depth += 1 if delimiter[0] == '/*' else -1
-                end += delimiter.end()
-        code[start:end] = re.sub(r'[^\n]', ' ', source[start:end])
-        cursor = end
-    code = ''.join(code)
-    added_lines = {n for n, text in enumerate(code.splitlines(), 1) if n in added_lines and text.strip()}
-    findings = []
-    for match in WAIT.finditer(code):
-        end = match.end()
-        depth = 1
-        while depth and end < len(code):
-            depth += (code[end] == '(') - (code[end] == ')')
-            end += 1
-        line = code.count('\n', 0, match.start()) + 1
-        last_line = code.count('\n', 0, end) + 1
-        if not added_lines.intersection(range(line, last_line + 1)):
+                cursor += delimiter.end()
+        else:
+            tokens.append(match)
+    return tokens, comments
+
+
+def balanced_end(values, start, generic=False):
+    pairs = {'(': ')', '[': ']', '{': '}'}
+    if generic:
+        pairs['<'] = '>'
+    stack = []
+    for index in range(start, len(values)):
+        value = values[index]
+        if value in pairs:
+            stack.append(pairs[value])
+        elif value in pairs.values():
+            if not stack or stack.pop() != value:
+                return None
+            if not stack:
+                return index + 1
+    return None
+
+
+def wait_calls(values):
+    # shortcut: spelling-based, not Dart zone/alias analysis; use an AST if that becomes necessary.
+    for index, value in enumerate(values):
+        if not WAIT.fullmatch(value):
             continue
-        if ZERO.match(code[match.end():end - 1].strip()):
+        opening = index + 1
+        if value == 'Future':
+            if opening < len(values) and values[opening] == '<':
+                opening = balanced_end(values, opening, generic=True)
+                if opening is None:
+                    continue
+            if values[opening:opening + 3] != ['.', 'delayed', '(']:
+                continue
+            opening += 2
+        elif values[opening:opening + 1] != ['(']:
+            continue
+        end = balanced_end(values, opening)
+        if end is not None:
+            start = index
+            if index >= 2 and values[index - 1] == '.' and re.fullmatch(r'[\w$]+', values[index - 2]):
+                start -= 2
+            yield start, opening, end
+
+
+def new_waits(source, added_lines, before=None):
+    tokens, comments = dart_tokens(source)
+    values = [token[0] for token in tokens]
+    calls = list(wait_calls(values))
+    unchanged = set()
+    if before is not None:
+        old_values = [token[0] for token in dart_tokens(before)[0]]
+        old_calls = {(start, end) for start, _, end in wait_calls(old_values)}
+        blocks = difflib.SequenceMatcher(None, old_values, values, autojunk=False).get_matching_blocks()
+        for index, (start, _, end) in enumerate(calls):
+            for block in blocks:
+                offset = block.a - block.b
+                if block.b <= start and end <= block.b + block.size and (start + offset, end + offset) in old_calls:
+                    unchanged.add(index)
+                    break
+    findings = []
+    for index, (start, opening, end) in enumerate(calls):
+        line = source.count('\n', 0, tokens[start].start()) + 1
+        if before is not None:
+            if index in unchanged:
+                continue
+        elif not any(source.count('\n', 0, token.start()) + 1 in added_lines for token in tokens[start:end]):
+            continue
+        arguments = values[opening + 1:end - 1]
+        if arguments[:1] == ['const']:
+            arguments = arguments[1:]
+        if arguments[:3] == ['Duration', '.', 'zero'] and (len(arguments) == 3 or arguments[3] == ','):
             continue
         if any(EXCEPTION.search(comments.get(n, '')) for n in (line - 1, line)):
             continue
-        name = re.sub(r'\s+', '', code[match.start():match.end() - 1])
-        findings.append((line, name))
+        findings.append((line, ''.join(values[start:opening])))
     return findings
 
 
@@ -95,13 +148,7 @@ def check(base, head=None, root=None):
                 sources[path] = ('', (root / path).read_text(encoding='utf-8'))
     findings = []
     for path, (before, after) in sources.items():
-        added_lines = set()
-        for tag, _, _, start, end in difflib.SequenceMatcher(
-            None, before.splitlines(), after.splitlines(), autojunk=False,
-        ).get_opcodes():
-            if tag in ('insert', 'replace'):
-                added_lines.update(range(start + 1, end + 1))
-        findings.extend((path, line, name) for line, name in new_waits(after, added_lines))
+        findings.extend((path, line, name) for line, name in new_waits(after, None, before))
     return findings
 
 
