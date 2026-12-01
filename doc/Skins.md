@@ -530,6 +530,26 @@ and reader. No malformed descriptor archive is used for negative coverage.
 See the [Slice 6 design](plans/archive/1259-new-owner-reset/slice-6-bundled-source-reacquisition.md)
 for the inactive boundary and remaining prerequisites.
 
+### Isolated Retained Package Readback
+
+The existing recovery file-storage owner now has opt-in fixed-slot snapshot
+write/read operations for a successful acquired package up to 32 MiB. They use
+an explicitly supplied, already owned recovery directory, preserve conflicting
+or interrupted evidence, verify identical retries, and return defensive bytes
+only after bounded length/SHA-256 checks against a supplied expected handle.
+Staging must be absent before publication can report success. No production
+caller or journal binding is added; v1/v2 and normal installation are unchanged.
+
+Disposable fresh-reader tests carry the expected handle independently and install
+and resolve returned bytes through normal owners without the old build bundle.
+This is not autonomous restart recovery, authenticity of caller-supplied identity
+labels, cross-upgrade trust, directory durability, power-loss proof or final
+escrow. A serialized caller must already own the root; hostile/concurrent path
+swaps are not covered. Interrupted staging deliberately blocks retries until an
+explicit recovery policy exists; no automatic cleanup is provided. Destructive
+reset remains disabled. See the
+[Slice 7 design](plans/archive/1259-new-owner-reset/slice-7-retained-package-snapshot.md).
+
 ### Offline Operation
 
 Decaid serves installed skins from `localhost`, so Wi-Fi and internet access
