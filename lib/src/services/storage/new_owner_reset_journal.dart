@@ -470,6 +470,10 @@ abstract interface class NewOwnerResetJournalBoundedFileRead {
   Uint8List readBytesBoundedSync(String path, {required int maxBytes});
 }
 
+abstract interface class NewOwnerResetJournalDirectoryObservation {
+  List<String> listEntryNamesSync(String path);
+}
+
 final class NewOwnerResetJournalReadBoundExceeded extends FileSystemException {
   NewOwnerResetJournalReadBoundExceeded(String path, this.maxBytes)
     : super('file exceeds the $maxBytes byte read bound', path);
@@ -486,12 +490,20 @@ abstract interface class NewOwnerResetJournalStagedWrite {
 final class IoNewOwnerResetJournalFileOperations
     implements
         NewOwnerResetJournalFileOperations,
-        NewOwnerResetJournalBoundedFileRead {
+        NewOwnerResetJournalBoundedFileRead,
+        NewOwnerResetJournalDirectoryObservation {
   const IoNewOwnerResetJournalFileOperations();
 
   @override
   FileSystemEntityType typeSync(String path) =>
       FileSystemEntity.typeSync(path, followLinks: false);
+
+  @override
+  List<String> listEntryNamesSync(String path) =>
+      Directory(path)
+          .listSync(recursive: false, followLinks: false)
+          .map((entity) => p.basename(entity.path))
+          .toList(growable: false);
 
   @override
   List<int> readBytesSync(String path) => File(path).readAsBytesSync();
@@ -762,12 +774,19 @@ final class NewOwnerResetJournalFileStore implements NewOwnerResetJournalStore {
       sha256Hex: _sha256Hex(source.bytes),
     );
     final bounded = _requireBoundedReads();
+    final observation = _requireDirectoryObservation();
     final paths = _retainedSkinPackagePaths(recoveryRoot);
-    _requireNoRetainedSkinPackageStaging(paths);
-    switch (operations.typeSync(paths.slotPath)) {
-      case FileSystemEntityType.notFound:
+    _requireNoRetainedSkinPackageStaging(observation, paths);
+    switch (_observeRetainedEntry(
+      observation,
+      paths,
+      newOwnerRetainedSkinPackageFileName,
+      paths.slotPath,
+    )) {
+      case _RetainedEntryAbsent():
         break;
-      case FileSystemEntityType.file:
+      case _RetainedEntryPresent(type: final type)
+          when type == FileSystemEntityType.file:
         final existing = _readRetainedSkinPackageSlot(
           bounded,
           paths.slotPath,
@@ -784,14 +803,26 @@ final class NewOwnerResetJournalFileStore implements NewOwnerResetJournalStore {
           'the fixed retained skin package slot already holds different bytes; '
           'refusing to overwrite them',
         );
-      default:
+      case _RetainedEntryPresent(:final type):
         throw NewOwnerRetainedSkinPackageException(
           NewOwnerRetainedSkinPackageRejection.slotNotRegularEntity,
-          'the fixed retained skin package slot is a '
-          '${operations.typeSync(paths.slotPath)}, not a regular file',
+          'the fixed retained skin package slot is a $type, not a regular file',
+        );
+      case _RetainedEntryUnresolved(:final detail):
+        throw NewOwnerRetainedSkinPackageException(
+          NewOwnerRetainedSkinPackageRejection.slotPresenceUnresolved,
+          'the fixed retained skin package slot is not corroborated as absent '
+          'in the trusted recovery root ($detail); refusing to classify, read '
+          'or overwrite it',
         );
     }
-    _publishRetainedSkinPackage(paths, source.bytes, handle, bounded);
+    _publishRetainedSkinPackage(
+      paths,
+      source.bytes,
+      handle,
+      bounded,
+      observation,
+    );
     return NewOwnerRetainedSkinPackageSnapshot(
       handle: handle,
       bytesPublished: true,
@@ -804,21 +835,35 @@ final class NewOwnerResetJournalFileStore implements NewOwnerResetJournalStore {
   }) {
     try {
       final bounded = _requireBoundedReads();
+      final observation = _requireDirectoryObservation();
       final paths = _retainedSkinPackagePaths(recoveryRoot);
-      _requireNoRetainedSkinPackageStaging(paths);
-      switch (operations.typeSync(paths.slotPath)) {
-        case FileSystemEntityType.notFound:
+      _requireNoRetainedSkinPackageStaging(observation, paths);
+      switch (_observeRetainedEntry(
+        observation,
+        paths,
+        newOwnerRetainedSkinPackageFileName,
+        paths.slotPath,
+      )) {
+        case _RetainedEntryAbsent():
           throw const NewOwnerRetainedSkinPackageException(
             NewOwnerRetainedSkinPackageRejection.slotAbsent,
             'no retained skin package is stored in the fixed slot',
           );
-        case FileSystemEntityType.file:
+        case _RetainedEntryPresent(type: final type)
+            when type == FileSystemEntityType.file:
           break;
-        default:
+        case _RetainedEntryPresent(:final type):
           throw NewOwnerRetainedSkinPackageException(
             NewOwnerRetainedSkinPackageRejection.slotNotRegularEntity,
-            'the fixed retained skin package slot is a '
-            '${operations.typeSync(paths.slotPath)}, not a regular file',
+            'the fixed retained skin package slot is a $type, not a regular '
+            'file',
+          );
+        case _RetainedEntryUnresolved(:final detail):
+          throw NewOwnerRetainedSkinPackageException(
+            NewOwnerRetainedSkinPackageRejection.slotPresenceUnresolved,
+            'the fixed retained skin package slot is not corroborated as absent '
+            'in the trusted recovery root ($detail); refusing to classify or '
+            'read it',
           );
       }
       final bytes = _readRetainedSkinPackageSlot(
@@ -898,6 +943,95 @@ final class NewOwnerResetJournalFileStore implements NewOwnerResetJournalStore {
     return operations as NewOwnerResetJournalBoundedFileRead;
   }
 
+  NewOwnerResetJournalDirectoryObservation _requireDirectoryObservation() {
+    final operations = this.operations;
+    if (operations is! NewOwnerResetJournalDirectoryObservation) {
+      throw const NewOwnerRetainedSkinPackageException(
+        NewOwnerRetainedSkinPackageRejection.directoryObservationUnavailable,
+        'the injected file operations cannot observe trusted recovery root '
+        'directory entries, so a retained skin package name can be corroborated '
+        'neither as present nor as absent',
+      );
+    }
+    return operations as NewOwnerResetJournalDirectoryObservation;
+  }
+
+  _RetainedEntryObservation _observeRetainedEntry(
+    NewOwnerResetJournalDirectoryObservation observation,
+    _RetainedSkinPackagePaths paths,
+    String name,
+    String path,
+  ) {
+    final type = operations.typeSync(path);
+    if (type != FileSystemEntityType.notFound) {
+      return _RetainedEntryPresent(type);
+    }
+    if (_retainedRootEntryNamesLeaveAbsenceUnresolved(
+      observation,
+      paths,
+      name,
+    )) {
+      return const _RetainedEntryUnresolved(
+        'the trusted recovery root lists an entry whose name equals the fixed '
+        'name up to ASCII case or is not plain ASCII, so the name equivalence a '
+        'required absence needs is not established',
+      );
+    }
+    return const _RetainedEntryAbsent();
+  }
+
+  bool _retainedRootEntryNamesLeaveAbsenceUnresolved(
+    NewOwnerResetJournalDirectoryObservation observation,
+    _RetainedSkinPackagePaths paths,
+    String name,
+  ) {
+    final List<String> names;
+    try {
+      names = observation.listEntryNamesSync(paths.rootPath);
+    } on FileSystemException catch (error) {
+      throw NewOwnerRetainedSkinPackageException(
+        NewOwnerRetainedSkinPackageRejection.directoryEnumerationFailed,
+        'the trusted recovery root entries could not be observed: '
+        '${error.message}',
+      );
+    }
+    final target = _asciiFolded(name);
+    if (target == null) {
+      return true;
+    }
+    return names.any((observed) {
+      final folded = _asciiFolded(observed);
+      return folded == null || folded == target;
+    });
+  }
+
+  static String? _asciiFolded(String name) {
+    final folded = StringBuffer();
+    for (final unit in name.codeUnits) {
+      if (unit > 0x7f) {
+        return null;
+      }
+      folded.writeCharCode(unit >= 0x41 && unit <= 0x5a ? unit + 0x20 : unit);
+    }
+    return folded.toString();
+  }
+
+  bool _observedAbsentAfterPublication(
+    NewOwnerResetJournalDirectoryObservation observation,
+    _RetainedSkinPackagePaths paths,
+  ) {
+    try {
+      return _observeRetainedEntry(
+        observation,
+        paths,
+        newOwnerRetainedSkinPackageStagingFileName,
+        paths.stagingPath,
+      ) is _RetainedEntryAbsent;
+    } on NewOwnerRetainedSkinPackageException {
+      return false;
+    }
+  }
+
   _RetainedSkinPackagePaths _retainedSkinPackagePaths(Directory recoveryRoot) {
     final type = operations.typeSync(recoveryRoot.path);
     if (type != FileSystemEntityType.directory) {
@@ -908,6 +1042,7 @@ final class NewOwnerResetJournalFileStore implements NewOwnerResetJournalStore {
       );
     }
     return _RetainedSkinPackagePaths(
+      rootPath: recoveryRoot.path,
       slotPath: p.join(recoveryRoot.path, newOwnerRetainedSkinPackageFileName),
       stagingPath: p.join(
         recoveryRoot.path,
@@ -916,14 +1051,32 @@ final class NewOwnerResetJournalFileStore implements NewOwnerResetJournalStore {
     );
   }
 
-  void _requireNoRetainedSkinPackageStaging(_RetainedSkinPackagePaths paths) {
-    final type = operations.typeSync(paths.stagingPath);
-    if (type == FileSystemEntityType.notFound) return;
-    throw NewOwnerRetainedSkinPackageException(
-      NewOwnerRetainedSkinPackageRejection.stagingOccupied,
-      'a retained skin package staging entity ($type) is already present; '
-      'refusing to overwrite or discard it',
-    );
+  void _requireNoRetainedSkinPackageStaging(
+    NewOwnerResetJournalDirectoryObservation observation,
+    _RetainedSkinPackagePaths paths,
+  ) {
+    switch (_observeRetainedEntry(
+      observation,
+      paths,
+      newOwnerRetainedSkinPackageStagingFileName,
+      paths.stagingPath,
+    )) {
+      case _RetainedEntryAbsent():
+        return;
+      case _RetainedEntryPresent(:final type):
+        throw NewOwnerRetainedSkinPackageException(
+          NewOwnerRetainedSkinPackageRejection.stagingOccupied,
+          'a retained skin package staging entity ($type) is already present; '
+          'refusing to overwrite or discard it',
+        );
+      case _RetainedEntryUnresolved(:final detail):
+        throw NewOwnerRetainedSkinPackageException(
+          NewOwnerRetainedSkinPackageRejection.stagingOccupied,
+          'a retained skin package staging entry is not corroborated as absent '
+          'in the trusted recovery root ($detail); refusing to overwrite or '
+          'discard it',
+        );
+    }
   }
 
   Uint8List _readRetainedSkinPackageSlot(
@@ -978,6 +1131,7 @@ final class NewOwnerResetJournalFileStore implements NewOwnerResetJournalStore {
     Uint8List bytes,
     NewOwnerRetainedSkinPackageHandle handle,
     NewOwnerResetJournalBoundedFileRead bounded,
+    NewOwnerResetJournalDirectoryObservation observation,
   ) {
     FileSystemException? failure;
     NewOwnerResetJournalStagedWrite? open;
@@ -1004,8 +1158,7 @@ final class NewOwnerResetJournalFileStore implements NewOwnerResetJournalStore {
       }
     }
     if (_slotMatches(bounded, paths, handle) &&
-        operations.typeSync(paths.stagingPath) ==
-            FileSystemEntityType.notFound) {
+        _observedAbsentAfterPublication(observation, paths)) {
       return;
     }
     if (failure == null) {
@@ -1105,6 +1258,9 @@ enum NewOwnerRetainedSkinPackageRejection {
   boundedReadUnavailable,
   writeFailed,
   publicationUnverified,
+  directoryObservationUnavailable,
+  directoryEnumerationFailed,
+  slotPresenceUnresolved,
 }
 
 final class NewOwnerRetainedSkinPackageException implements Exception {
@@ -1159,12 +1315,34 @@ String _sha256Hex(List<int> bytes) => sha256.convert(bytes).toString();
 
 final class _RetainedSkinPackagePaths {
   const _RetainedSkinPackagePaths({
+    required this.rootPath,
     required this.slotPath,
     required this.stagingPath,
   });
 
+  final String rootPath;
   final String slotPath;
   final String stagingPath;
+}
+
+sealed class _RetainedEntryObservation {
+  const _RetainedEntryObservation();
+}
+
+final class _RetainedEntryAbsent extends _RetainedEntryObservation {
+  const _RetainedEntryAbsent();
+}
+
+final class _RetainedEntryPresent extends _RetainedEntryObservation {
+  const _RetainedEntryPresent(this.type);
+
+  final FileSystemEntityType type;
+}
+
+final class _RetainedEntryUnresolved extends _RetainedEntryObservation {
+  const _RetainedEntryUnresolved(this.detail);
+
+  final String detail;
 }
 
 final class _AcquiredRetainedSkinPackage {
