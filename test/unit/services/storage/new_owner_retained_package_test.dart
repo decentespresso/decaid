@@ -960,6 +960,127 @@ void main() {
     }, skip: Platform.isWindows ? 'symlinks need privileges on Windows' : null);
   });
 
+  group('recovery root boundary', () {
+    test('refuses separator and terminal dot spellings of a linked recovery '
+        'root for both retained entrypoints', () async {
+      final zip = _skinZip(id: _skinId);
+      final acquisition = await acquire(zip);
+      final link = Link(p.join(workspace.path, 'linked-spellings'))
+        ..createSync(recoveryRoot.path);
+      final targetCanary = File(p.join(recoveryRoot.path, 'target-canary.txt'))
+        ..writeAsStringSync('target');
+
+      expect(preserve(acquisition).bytesPublished, isTrue);
+      final slotBytes = File(slotPath()).readAsBytesSync();
+      final targetCanaryBytes = targetCanary.readAsBytesSync();
+      final names = recoveryRootNames();
+
+      for (final spelling in [
+        link.path,
+        '${link.path}/',
+        '${link.path}/.',
+        '${link.path}/./',
+        '${link.path}//',
+        '${link.path}/./.',
+      ]) {
+        expect(
+          rejectionOf(read(handleFor(zip), root: Directory(spelling))),
+          NewOwnerRetainedSkinPackageRejection.recoveryRootUnavailable.name,
+          reason: spelling,
+        );
+        expect(
+          () => freshStore().preserveRetainedSkinPackage(
+            recoveryRoot: Directory(spelling),
+            acquisition: acquisition,
+          ),
+          throwsRejection(
+            NewOwnerRetainedSkinPackageRejection.recoveryRootUnavailable,
+          ),
+          reason: spelling,
+        );
+      }
+
+      expect(File(slotPath()).readAsBytesSync(), slotBytes);
+      expect(targetCanary.readAsBytesSync(), targetCanaryBytes);
+      expect(recoveryRootNames(), names);
+      expectCanariesIntact();
+    }, skip: Platform.isWindows ? 'symlinks need privileges on Windows' : null);
+
+    test('refuses raw parent components in a recovery root spelling without '
+        'touching either directory', () async {
+      final zip = _skinZip(id: _skinId);
+      final acquisition = await acquire(zip);
+      final link = Link(p.join(workspace.path, 'linked-parent'))
+        ..createSync(recoveryRoot.path);
+      final targetCanary = File(p.join(recoveryRoot.path, 'target-canary.txt'))
+        ..writeAsStringSync('target');
+
+      expect(preserve(acquisition).bytesPublished, isTrue);
+      final slotBytes = File(slotPath()).readAsBytesSync();
+      final targetCanaryBytes = targetCanary.readAsBytesSync();
+      final names = recoveryRootNames();
+
+      for (final spelling in [
+        p.join(recoveryRoot.path, '..', p.basename(recoveryRoot.path)),
+        p.join(link.path, '..', p.basename(recoveryRoot.path)),
+        p.join(recoveryRoot.path, '.', '..', p.basename(recoveryRoot.path)),
+      ]) {
+        expect(
+          rejectionOf(read(handleFor(zip), root: Directory(spelling))),
+          NewOwnerRetainedSkinPackageRejection.recoveryRootUnavailable.name,
+          reason: spelling,
+        );
+        expect(
+          () => freshStore().preserveRetainedSkinPackage(
+            recoveryRoot: Directory(spelling),
+            acquisition: acquisition,
+          ),
+          throwsRejection(
+            NewOwnerRetainedSkinPackageRejection.recoveryRootUnavailable,
+          ),
+          reason: spelling,
+        );
+      }
+
+      expect(File(slotPath()).readAsBytesSync(), slotBytes);
+      expect(targetCanary.readAsBytesSync(), targetCanaryBytes);
+      expect(recoveryRootNames(), names);
+      expectCanariesIntact();
+    }, skip: Platform.isWindows ? 'symlinks need privileges on Windows' : null);
+
+    test(
+      'accepts harmless suffix spellings of an ordinary recovery root',
+      () async {
+        final zip = _skinZip(id: _skinId);
+        final acquisition = await acquire(zip);
+
+        final snapshot = freshStore().preserveRetainedSkinPackage(
+          recoveryRoot: Directory('${recoveryRoot.path}/./'),
+          acquisition: acquisition,
+        );
+
+        expect(snapshot.bytesPublished, isTrue);
+        expect(File(slotPath()).readAsBytesSync(), zip);
+        expect(File(stagingPath()).existsSync(), isFalse);
+        for (final spelling in [
+          '${recoveryRoot.path}/',
+          '${recoveryRoot.path}/.',
+          '${recoveryRoot.path}/./',
+        ]) {
+          final result = read(handleFor(zip), root: Directory(spelling));
+          expect(rejectionOf(result), isNull, reason: spelling);
+          expect(
+            (result as NewOwnerRetainedSkinPackageBytes).archiveBytes,
+            zip,
+            reason: spelling,
+          );
+        }
+        expect(recoveryRootNames(), [newOwnerRetainedSkinPackageFileName]);
+        expectCanariesIntact();
+      },
+    );
+  });
+
   group('staged write and publication failures', () {
     test(
       'a byte-write failure keeps staged evidence and never publishes',

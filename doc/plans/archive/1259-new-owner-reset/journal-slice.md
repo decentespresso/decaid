@@ -62,6 +62,21 @@ re-run on a Linux `aarch64` host, where one parent and two child launches produc
 `proc:<boot id>:<pid>:<ticks>` values sharing one boot id. An earlier revision expected a child to
 resolve the parent's identity, which is false by construction.
 
+## Distinct opt-in prepared envelope (Slice 8)
+
+[Slice 8](slice-8-journal-bound-snapshot.md) adds an internal v3
+`retentionPrepared` envelope in this same fixed file, with its own bounded
+reader and package-first preparation method on the existing file-store owner.
+It is not a new ordinary reset state: the ordinary parser remains v1/v2 only,
+rejects v3 and cannot mutate it; unchanged admission reports uncertain. No
+legacy upgrade, backfill, ready transition or production wiring is added.
+The envelope binds the complete v2 selection to acquisition-derived exact
+package evidence. Fresh root-only readback needs no independently carried
+handle. This changes neither the ordinary transition contract above nor its
+filesystem semantics below. A package-only interruption before envelope
+publication has no marker and does not guard startup. Digest consistency grants
+no authenticity, restore authority or cross-upgrade trust.
+
 ## Filesystem boundary and limits
 
 The caller supplies one file in an isolated, owned directory. Production resolves

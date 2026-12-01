@@ -151,8 +151,20 @@ earlier attempt before it touches the live targets, so a retry cannot report
 ## Retained Package Absence Observation
 
 `NewOwnerResetJournalFileStore` publishes and reads `retained-skin-package.zip`
-and its `.staging` sibling inside the trusted new-owner recovery root. Its
-`FileSystemEntity.typeSync(..., followLinks: false)` result is never authority
+and its `.staging` sibling inside the trusted new-owner recovery root. All four
+retained-package and prepared-envelope entrypoints select the terminal directory
+boundary from the raw platform spelling before root lookup or child derivation.
+They reject raw `..` components, peel only trailing separators and terminal `.`
+components while preserving filesystem/volume roots, then inspect the terminal
+entity without following links. A linked, missing/unresolved or non-directory
+root is refused. Enumeration and subsequent I/O use the validated spelling;
+prepared journal binding runs afterward and also refuses raw `..` in the store
+path rather than normalizing it into authorization. Ordinary relative roots,
+including `.`, remain supported. Ancestors are trusted and callers serialized;
+this is not protection against concurrent replacement. See the
+[corrective boundary design](plans/archive/1259-new-owner-reset/g4-p2-1296-root-boundary.md).
+
+Its `FileSystemEntity.typeSync(..., followLinks: false)` result is never authority
 for absence: the pinned SDK returns `notFound` for a lookup that failed and for
 a present entry whose type it cannot represent (a block or character device).
 An unsearchable recovery root reproduces the first case with ordinary regular
@@ -204,6 +216,32 @@ whole listing on lookup failure. An unexpected `d_type` is fatal, not skipped.
 Windows classifies the actual `FindFirstFile` entry name and does not follow
 reparse points here; the
 sync listing propagates an error instead of returning its partial names.
+
+## Opt-in Prepared Retention Envelope
+
+`NewOwnerResetJournalFileStore.prepareRetainedRecovery` and
+`readPreparedRetainedRecovery` use a distinct strict v3 `retentionPrepared`
+envelope in the fixed journal slot under the supplied owned recovery root.
+The ordinary v1/v2 parser and transitions remain unchanged and reject this
+format, making existing admission uncertain; no production caller is added.
+The envelope carries the unchanged complete v2 selection plus matching package
+skin ID/asset key and writer-acquisition-derived length/SHA-256. Envelope reads
+are capped at 64 KiB before decoding; package reads use the recorded length,
+capped at 32 MiB. No expected digest is guessed from later slot bytes.
+
+Both journal names use the same conservative absence rule described above;
+the older ordinary journal writer's absence checks are not substituted for it.
+Package publication and exact readback precede envelope publication. Final
+success verifies both contents and absence of both staging names. Exact
+retries are read-only; stale, conflicting or unreadable evidence is preserved,
+not cleaned up, upgraded or repaired. Slot-only interruption leaves no marker
+and therefore no startup guard. Only an explicit identical validated acquisition
+can complete that preparation. No automatic fallback/reacquisition occurs.
+
+This is synthetic root-only reconstruction and byte-consistency evidence, not
+authenticity, execution authority, directory sync, power-loss survival,
+cross-version trust or live-reset readiness. See
+[Slice 8 design](plans/archive/1259-new-owner-reset/slice-8-journal-bound-snapshot.md).
 
 ## Account Auth State (gh#696)
 
