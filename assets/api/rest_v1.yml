@@ -533,7 +533,16 @@ paths:
   /api/v1/machine/profile:
     post:
       summary: Set Machine Profile
-      description: Uploads a new brewing profile to the machine.
+      description: >-
+        Uploads a new brewing profile to the machine. A pressure-controlled step
+        whose limiter is missing, null, or has a value of 0 is sent with a
+        requested wire flow limiter of 8.0 mL/s and a limiter range of
+        1.0 mL/s, or the authored positive range when one is set, on both DE1
+        and Bengle. Flow-controlled steps are sent unchanged. Send an explicit
+        nonzero limiter to request a different flow limit (for example
+        20.0 mL/s on Bengle). The stored profile, its content hash and the
+        returned representation are not modified, so an unset limiter still
+        reads back as unset.
       tags: [Machine]
       requestBody:
         required: true
@@ -7631,7 +7640,14 @@ components:
 
     StepLimiter:
       type: object
-      description: Safety limiter for a step (caps the non-controlled variable)
+      description: >-
+        Safety limiter for a step (caps the non-controlled variable). On a
+        pressure-controlled step, a missing limiter or a value of 0 is uploaded
+        as a requested wire flow limiter of 8.0 mL/s with a 1.0 mL/s range (an
+        authored positive range is preserved) on both DE1 and Bengle. Explicit
+        nonzero values are sent unchanged. The stored and returned profile
+        keeps the value it was given; the default exists only in the frames
+        sent to the machine.
       required:
         - value
         - range

@@ -48,6 +48,8 @@ part 'scale_calibration_capability.dart';
 part 'cup_warmer_capability.dart';
 part 'wake_schedule_capability.dart';
 
+enum _ProfileUploadPolicy { standard, maintenance }
+
 final class _FirmwareCancellationToken {
   final Completer<void> _cancelled = Completer<void>();
 
@@ -683,7 +685,10 @@ class UnifiedDe1 implements De1Interface, CanonicalDeviceIdentity {
       'applying onestep_cold workaround (1C profile, tank threshold 0 via '
       'profile.tankTemperature)',
     );
-    await setProfile(_onestepColdProfile);
+    await _enqueueProfileUpload(
+      _onestepColdProfile,
+      _ProfileUploadPolicy.maintenance,
+    );
     await Future.delayed(const Duration(seconds: 1));
   }
 
@@ -743,24 +748,37 @@ class UnifiedDe1 implements De1Interface, CanonicalDeviceIdentity {
 
   Profile? _currentProfile;
 
+  _ProfileUploadPolicy? _currentProfilePolicy;
+
   Future<void> _profileUploadQueue = Future.value();
 
   @override
-  Future<void> setProfile(Profile profile) {
+  Future<void> setProfile(Profile profile) =>
+      _enqueueProfileUpload(profile, _ProfileUploadPolicy.standard);
+
+  Future<void> _enqueueProfileUpload(
+    Profile profile,
+    _ProfileUploadPolicy policy,
+  ) {
     final upload = _profileUploadQueue.then(
-      (_) => _uploadProfileLocked(profile),
+      (_) => _uploadProfileLocked(profile, policy),
     );
     _profileUploadQueue = upload.catchError((_) {});
     return upload;
   }
 
-  Future<void> _uploadProfileLocked(Profile profile) async {
-    if (_currentProfile == profile) {
+  Future<void> _uploadProfileLocked(
+    Profile profile,
+    _ProfileUploadPolicy policy,
+  ) async {
+    if (_currentProfile == profile && _currentProfilePolicy == policy) {
       return;
     }
     _currentProfile = null;
-    await _sendProfile(profile);
+    _currentProfilePolicy = null;
+    await _sendProfile(profile, policy);
     _currentProfile = profile;
+    _currentProfilePolicy = policy;
     await Future.delayed(ConnectionTimings.profileDownloadGuard);
   }
 
