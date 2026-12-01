@@ -15,6 +15,10 @@ drain polling and existing platform pacing. Admission is bounded to 32 pending
 requests and 64 KiB. Each admitted request owns a copy of its bytes and a future;
 close rejects new work, finishes accepted work and waits for worker exit. Errors
 fail the affected request and any remaining requests when the worker exits.
+At the transport boundary, a queue-admission rejection intentionally uses the
+same disconnect policy as a failed write: callers must not continue a sequence
+as if the rejected command had reached the device. Already admitted writes
+still finish before close.
 
 The reader also needs an observable shutdown barrier. Its worker processes a
 stop message between native reads and acknowledges termination through isolate
@@ -27,8 +31,12 @@ uses the native handle, including when the stream subscription is paused.
 
 The desktop transport serializes connect/disconnect/dispose. It detaches the
 current reader/writer, joins both workers, cancels the subscription, then closes
-the native port. It frees the native allocation only during dispose. Callbacks
-from an old reader cannot tear down a replacement connection.
+the native port. An already-closed port needs no close. If native close fails,
+disconnect reports the error instead of announcing disconnection. Reconnect
+must close any workerless open handle before starting fresh workers. Disposal
+retains ownership on close failure: it rejects further connections and can be
+retried without freeing an open port. Callbacks from an old reader cannot tear
+down a replacement connection.
 
 Physical testing exposed Linux `close()` blocking while a stalled CDC endpoint
 still had unsent output. After the workers finish, shutdown flushes the remaining
@@ -39,14 +47,13 @@ after that policy has finished.
 
 ## Scope and integration
 
-The first fix can ship independently. The second depends on the reader's awaited
-close API. Both application changes pin exact public commits in
-`rheasman/libserialport.dart`, with matching git-source lock entries; no local
-path override is required. The library changes are proposed upstream in
-[tadelv/libserialport.dart#1](https://github.com/tadelv/libserialport.dart/pull/1)
-and [#2](https://github.com/tadelv/libserialport.dart/pull/2). Merge prompt receive
-before worker shutdown. After upstream integration, the fork URL can return to
-the upstream URL while preserving an exact verified revision.
+[Decaid #1273](https://github.com/decentespresso/decaid/pull/1273) merged the
+receive-only pin `ec7473780abd5e4f3f1fa20fa148a27c79901e5e` first.
+[Decaid #1275](https://github.com/decentespresso/decaid/pull/1275) builds on
+that change and pairs the awaited-close consumer with the merged library commit
+`ff14ea9bd23e3fdfd820ad355adc843f551d5cdb`. Both pins resolve from
+[tadelv/libserialport.dart](https://github.com/tadelv/libserialport.dart) and
+match the git dependency lockfile; neither stage needs a local override.
 
 No BLE/Android serial API, wire protocol, REST endpoint, database, notification
 publication policy or shot scheduler changes. Desktop consumers still receive a
