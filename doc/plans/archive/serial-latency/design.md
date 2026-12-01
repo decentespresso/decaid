@@ -36,7 +36,10 @@ disconnect reports the error instead of announcing disconnection. Reconnect
 must close any workerless open handle before starting fresh workers. Disposal
 retains ownership on close failure: it rejects further connections and can be
 retried without freeing an open port. Callbacks from an old reader cannot tear
-down a replacement connection.
+down a replacement connection. If discovery drops a device but cannot dispose
+its transport, each subsequent scan retries the retained owner before listing
+ports. The path need not be present or probeable, and discovery cannot install
+a new transport at that path until disposal succeeds.
 
 Physical testing exposed Linux `close()` blocking while a stalled CDC endpoint
 still had unsent output. After the workers finish, shutdown flushes the remaining
