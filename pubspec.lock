@@ -941,9 +941,9 @@ packages:
     dependency: "direct overridden"
     description:
       path: "."
-      ref: db3ad7b61447bbd8aa28516aac2a3232294618c3
-      resolved-ref: db3ad7b61447bbd8aa28516aac2a3232294618c3
-      url: "https://github.com/rheasman/libserialport.dart"
+      ref: ec7473780abd5e4f3f1fa20fa148a27c79901e5e
+      resolved-ref: ec7473780abd5e4f3f1fa20fa148a27c79901e5e
+      url: "https://github.com/tadelv/libserialport.dart"
     source: git
     version: "0.3.0+1"
   lints:
