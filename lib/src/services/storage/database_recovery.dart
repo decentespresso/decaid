@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 import 'package:reaprime/src/services/storage/app_directories.dart';
 
@@ -20,6 +21,7 @@ class ResetReport {
 enum DatabaseOwnerResetStatus { reset, alreadyClean, incomplete, refused }
 
 enum DatabaseOwnerResetFailure {
+  rootTraversalComponent,
   rootMissing,
   rootIsLink,
   rootNotDirectory,
@@ -85,7 +87,16 @@ class DatabaseReset {
       return refused(DatabaseOwnerResetFailure.invalidDatabaseFileName);
     }
 
-    final rootType = await FileSystemEntity.type(root, followLinks: false);
+    final boundary = validatedRootBoundary(root);
+    if (boundary.failure != null) {
+      return refused(boundary.failure!);
+    }
+    final rootSpelling = boundary.spelling!;
+
+    final rootType = await FileSystemEntity.type(
+      rootSpelling,
+      followLinks: false,
+    );
     if (rootType == FileSystemEntityType.notFound) {
       return refused(DatabaseOwnerResetFailure.rootMissing);
     }
@@ -96,7 +107,7 @@ class DatabaseReset {
       return refused(DatabaseOwnerResetFailure.rootNotDirectory);
     }
 
-    final rootEntries = await _listDirectory(root);
+    final rootEntries = await _listDirectory(rootSpelling);
     if (rootEntries == null) {
       return refused(DatabaseOwnerResetFailure.rootUnlistable);
     }
@@ -108,7 +119,7 @@ class DatabaseReset {
       '$databaseFileName-journal',
     ];
     final quarantineName = p.basename(
-      ownedQuarantinePath(root, databaseFileName),
+      ownedQuarantinePath(rootSpelling, databaseFileName),
     );
 
     for (final entry in rootEntries) {
@@ -194,7 +205,7 @@ class DatabaseReset {
     }
 
     final quarantineRoot = Directory(
-      ownedQuarantinePath(root, databaseFileName),
+      ownedQuarantinePath(rootSpelling, databaseFileName),
     );
     try {
       await quarantineRoot.create();
@@ -227,7 +238,7 @@ class DatabaseReset {
     }
 
     if (failures.isEmpty) {
-      final verification = await _listDirectory(root);
+      final verification = await _listDirectory(rootSpelling);
       if (verification == null) {
         failures.add(DatabaseOwnerResetFailure.absenceUnconfirmed);
       } else {
@@ -249,6 +260,115 @@ class DatabaseReset {
       failures: List.unmodifiable(failures.toList()),
     );
   }
+
+  static const String _parentComponent = '..';
+  static const int _slash = 0x2f;
+  static const int _backslash = 0x5c;
+  static const int _dot = 0x2e;
+  static const int _colon = 0x3a;
+  static const int _question = 0x3f;
+  static final RegExp _windowsSeparators = RegExp(r'[\\/]');
+  static final RegExp _posixSeparators = RegExp('/');
+  static final RegExp _driveParentComponent = RegExp(r'^[A-Za-z]:\.\.$');
+
+  @visibleForTesting
+  static ({String? spelling, DatabaseOwnerResetFailure? failure})
+  validatedRootBoundary(String root, {p.Style? style}) {
+    final windows = (style ?? p.style) == p.Style.windows;
+    for (final part in root.split(
+      windows ? _windowsSeparators : _posixSeparators,
+    )) {
+      if (part == _parentComponent ||
+          (windows && _driveParentComponent.hasMatch(part))) {
+        return (
+          spelling: null,
+          failure: DatabaseOwnerResetFailure.rootTraversalComponent,
+        );
+      }
+    }
+
+    final floor = _rootFloorLength(root, windows: windows);
+    var end = root.length;
+    while (end > floor) {
+      if (_isSeparator(root.codeUnitAt(end - 1), windows)) {
+        end -= 1;
+        continue;
+      }
+      final dotIndex = end - 1;
+      if (root.codeUnitAt(dotIndex) != _dot) break;
+      final atFloor = dotIndex == floor;
+      if (!atFloor && !_isSeparator(root.codeUnitAt(dotIndex - 1), windows)) {
+        break;
+      }
+      final next = atFloor || dotIndex - 1 == floor ? floor : dotIndex - 1;
+      if (next == 0) break;
+      end = next;
+    }
+
+    return (spelling: root.substring(0, end), failure: null);
+  }
+
+  static int _rootFloorLength(String raw, {required bool windows}) {
+    if (!windows) {
+      var index = 0;
+      while (index < raw.length && raw.codeUnitAt(index) == _slash) {
+        index += 1;
+      }
+      return index;
+    }
+
+    var index = 0;
+    while (index < raw.length && _isSeparator(raw.codeUnitAt(index), windows)) {
+      index += 1;
+    }
+    if (index == 1) return 1;
+    if (index < 2) {
+      if (raw.length < 2 ||
+          !_isAsciiLetter(raw.codeUnitAt(0)) ||
+          raw.codeUnitAt(1) != _colon) {
+        return 0;
+      }
+      if (raw.length > 2 && _isSeparator(raw.codeUnitAt(2), windows)) return 3;
+      return 2;
+    }
+
+    var cursor = index;
+    if (raw.length > cursor + 1 &&
+        (raw.codeUnitAt(cursor) == _question ||
+            raw.codeUnitAt(cursor) == _dot) &&
+        _isSeparator(raw.codeUnitAt(cursor + 1), windows)) {
+      cursor += 2;
+      if (raw.length >= cursor + 4 &&
+          _asciiLower(raw.substring(cursor, cursor + 3)) == 'unc' &&
+          _isSeparator(raw.codeUnitAt(cursor + 3), windows)) {
+        cursor += 4;
+      }
+    }
+    final driveEnd = cursor + 3;
+    if (raw.length >= driveEnd &&
+        _isAsciiLetter(raw.codeUnitAt(cursor)) &&
+        raw.codeUnitAt(cursor + 1) == _colon &&
+        _isSeparator(raw.codeUnitAt(cursor + 2), windows)) {
+      return driveEnd;
+    }
+    final serverEnd = _componentEnd(raw, cursor);
+    if (serverEnd >= raw.length) return cursor;
+    return _componentEnd(raw, serverEnd + 1);
+  }
+
+  static int _componentEnd(String raw, int start) {
+    var index = start;
+    while (index < raw.length && !_isSeparator(raw.codeUnitAt(index), true)) {
+      index += 1;
+    }
+    return index;
+  }
+
+  static bool _isSeparator(int unit, bool windows) =>
+      unit == _slash || (windows && unit == _backslash);
+
+  static bool _isAsciiLetter(int unit) =>
+      (unit >= 0x41 && unit <= 0x5a) || (unit >= 0x61 && unit <= 0x7a);
 
   static final RegExp _databaseFileNameShape = RegExp(
     r'^[A-Za-z0-9_-][A-Za-z0-9._-]*$',

@@ -73,6 +73,77 @@ String databasePathIn(String root) => p.join(root, databaseFileName);
 String quarantinePathFor(String root) =>
     p.join(root, '.$databaseFileName.owner-reset');
 
+Map<String, String> ownedFixtureBytes() => {
+  databaseFileName: 'factory database',
+  '$databaseFileName-wal': 'factory wal',
+  '$databaseFileName-shm': 'factory shm',
+  '$databaseFileName-journal': 'factory journal',
+  'notes.txt': 'unrelated canary',
+};
+
+Future<void> seedOwnedFixture(String root, Map<String, String> bytes) async {
+  for (final entry in bytes.entries) {
+    await File(p.join(root, entry.key)).writeAsString(entry.value);
+  }
+}
+
+Future<void> expectOwnedFixtureUnchanged(
+  String root,
+  Map<String, String> bytes,
+  String label,
+) async {
+  for (final entry in bytes.entries) {
+    final file = File(p.join(root, entry.key));
+    expect(
+      await file.exists(),
+      isTrue,
+      reason: '$label: ${entry.key} disappeared',
+    );
+    expect(
+      await file.readAsString(),
+      entry.value,
+      reason: '$label: ${entry.key} was rewritten',
+    );
+  }
+  expect(
+    await listNames(root),
+    orderedEquals(bytes.keys.toList()..sort()),
+    reason: '$label: the fixture directory changed shape',
+  );
+}
+
+Future<void> expectLinkedRootUnchanged(
+  String linkPath,
+  String target,
+  String label,
+) async {
+  expect(
+    await FileSystemEntity.type(linkPath, followLinks: false),
+    FileSystemEntityType.link,
+    reason: '$label: the linked root is no longer a link',
+  );
+  expect(
+    await Link(linkPath).target(),
+    target,
+    reason: '$label: the linked root changed target',
+  );
+}
+
+Future<Directory> createRelativeTempDir() async {
+  final directory = Directory(
+    p.join(
+      Directory.current.path,
+      '.dart_tool',
+      'owned-db-reset-relative-${DateTime.now().microsecondsSinceEpoch}',
+    ),
+  );
+  await directory.create(recursive: true);
+  addTearDown(() async {
+    if (await directory.exists()) await directory.delete(recursive: true);
+  });
+  return directory;
+}
+
 Future<AppDatabase> openDatabase(String path) async {
   final db = AppDatabase(NativeDatabase(File(path)));
   await db.initialize();
@@ -592,6 +663,117 @@ void main() {
       expect(await Directory(missing).exists(), isFalse);
     });
 
+    test('a raw parent component in the root spelling is refused', () async {
+      final temp = await createTempDir();
+      final relativeTemp = p.relative(temp.path);
+      final spellings = <String>[
+        p.join(relativeTemp, 'inert-root', '..'),
+        p.join(relativeTemp, '..'),
+        p.join(relativeTemp, 'inert', '.', '..', 'inert-root'),
+        p.join(relativeTemp, 'inert', 'inert', '..', '..', 'inert-root'),
+        '${p.join(relativeTemp, 'inert-root', '..')}${p.separator}',
+        '${p.join(relativeTemp, 'inert-root')}${p.separator}..',
+        p.join(temp.path, 'inert-root', '..'),
+        p.join(temp.path, '..'),
+        '${p.join(temp.path, 'inert-root', '..')}${p.separator}.',
+      ];
+      if (Platform.isWindows) {
+        final alternateSeparator = p.separator == '/' ? r'\' : '/';
+        spellings.addAll([
+          '${p.join(relativeTemp, 'inert-root')}$alternateSeparator..',
+          '${p.join(temp.path, 'inert-root', '..')}$alternateSeparator',
+        ]);
+      }
+
+      for (final spelling in spellings) {
+        final report = await DatabaseReset.resetOwnedDatabase(
+          root: spelling,
+          databaseFileName: databaseFileName,
+        );
+
+        expect(
+          report.status,
+          DatabaseOwnerResetStatus.refused,
+          reason: 'spelling "$spelling" was not refused',
+        );
+        expect(report.failures, [
+          DatabaseOwnerResetFailure.rootTraversalComponent,
+        ], reason: 'spelling "$spelling" was not refused as a traversal');
+        expect(report.removedPaths, isEmpty);
+        expect(report.reclaimedPaths, isEmpty);
+        expect(
+          await listNames(temp.path),
+          isEmpty,
+          reason: 'spelling "$spelling" created or removed an entry',
+        );
+      }
+    });
+
+    test('harmless suffix spellings name the same ordinary boundary', () async {
+      final temp = await createTempDir();
+      final suffixes = <String>[
+        '',
+        p.separator,
+        p.separator * 2,
+        '${p.separator}.',
+        '${p.separator}.${p.separator}',
+      ];
+      if (Platform.isWindows) {
+        final alternateSeparator = p.separator == '/' ? r'\' : '/';
+        suffixes.addAll([
+          alternateSeparator,
+          '$alternateSeparator.',
+          alternateSeparator * 2,
+        ]);
+      }
+
+      for (var index = 0; index < suffixes.length; index++) {
+        final suffix = suffixes[index];
+        final root = Directory(p.join(temp.path, 'appdata-$index'));
+        await root.create();
+        final path = p.join(root.path, databaseFileName);
+        await File(path).writeAsString('database for suffix "$suffix"');
+
+        final report = await DatabaseReset.resetOwnedDatabase(
+          root: '${root.path}$suffix',
+          databaseFileName: databaseFileName,
+        );
+
+        expect(
+          report.status,
+          DatabaseOwnerResetStatus.reset,
+          reason: 'absolute suffix "$suffix" was not accepted as a boundary',
+        );
+        expect(report.failures, isEmpty);
+        expect(report.removedPaths, [path]);
+        expect(await listNames(root.path), isEmpty);
+      }
+
+      final relativeTemp = await createRelativeTempDir();
+      for (var index = 0; index < suffixes.length; index++) {
+        final suffix = suffixes[index];
+        final root = Directory(p.join(relativeTemp.path, 'appdata-$index'));
+        await root.create();
+        final base = p.relative(root.path);
+        final path = p.join(base, databaseFileName);
+        await File(path).writeAsString('relative database for "$suffix"');
+
+        final report = await DatabaseReset.resetOwnedDatabase(
+          root: '$base$suffix',
+          databaseFileName: databaseFileName,
+        );
+
+        expect(
+          report.status,
+          DatabaseOwnerResetStatus.reset,
+          reason: 'relative suffix "$suffix" was not accepted as a boundary',
+        );
+        expect(report.failures, isEmpty);
+        expect(report.removedPaths, [path]);
+        expect(await listNames(root.path), isEmpty);
+      }
+    });
+
     test('a symlinked root does not grant ownership outside it', () async {
       final temp = await createTempDir();
       final root = await createRoot(temp);
@@ -611,6 +793,122 @@ void main() {
       expect(await canary.readAsString(), 'factory database');
       expect(await link.exists(), isTrue);
     });
+
+    test(
+      'a traversal spelling beside a linked root is refused untouched',
+      () async {
+        final temp = await createTempDir();
+        final root = await createRoot(temp);
+        final ownedBytes = ownedFixtureBytes();
+        await seedOwnedFixture(root, ownedBytes);
+        final outside = Directory(p.join(temp.path, 'outside'));
+        await outside.create();
+        final outsideBytes = ownedFixtureBytes();
+        await seedOwnedFixture(outside.path, outsideBytes);
+        final linkedRoot = Link(p.join(temp.path, 'linked-root'));
+        await linkedRoot.create(root);
+
+        final spellings = <String>[
+          p.join(linkedRoot.path, '..', 'outside'),
+          p.join(linkedRoot.path, '.', '..', 'outside'),
+          '${p.join(linkedRoot.path, '..', 'outside')}${p.separator}',
+          '${p.join(linkedRoot.path, '..')}${p.separator}outside',
+        ];
+        if (Platform.isWindows) {
+          final alternateSeparator = p.separator == '/' ? r'\' : '/';
+          spellings.addAll([
+            '${p.join(linkedRoot.path, '..')}${alternateSeparator}outside',
+            '${p.join(linkedRoot.path)}$alternateSeparator..'
+                '${alternateSeparator}outside',
+          ]);
+        }
+
+        for (final spelling in spellings) {
+          final report = await DatabaseReset.resetOwnedDatabase(
+            root: spelling,
+            databaseFileName: databaseFileName,
+          );
+
+          expect(
+            report.status,
+            DatabaseOwnerResetStatus.refused,
+            reason: 'spelling "$spelling" was not refused',
+          );
+          expect(report.failures, [
+            DatabaseOwnerResetFailure.rootTraversalComponent,
+          ], reason: 'spelling "$spelling" was not refused as a traversal');
+          expect(report.removedPaths, isEmpty);
+          expect(report.reclaimedPaths, isEmpty);
+          await expectLinkedRootUnchanged(
+            linkedRoot.path,
+            root,
+            'spelling "$spelling"',
+          );
+          await expectOwnedFixtureUnchanged(
+            root,
+            ownedBytes,
+            'spelling "$spelling" link target',
+          );
+          await expectOwnedFixtureUnchanged(
+            outside.path,
+            outsideBytes,
+            'spelling "$spelling" outside directory',
+          );
+        }
+      },
+      skip: isPosix ? null : 'POSIX link creation required',
+    );
+
+    test('a harmless suffix does not soften a linked root', () async {
+      final temp = await createTempDir();
+      final root = await createRoot(temp);
+      final ownedBytes = ownedFixtureBytes();
+      await seedOwnedFixture(root, ownedBytes);
+      final linkedRoot = Link(p.join(temp.path, 'linked-root'));
+      await linkedRoot.create(root);
+
+      final spellings = <String>[
+        '${linkedRoot.path}${p.separator}',
+        '${linkedRoot.path}${p.separator}.',
+        '${linkedRoot.path}${p.separator}${p.separator}',
+        '${linkedRoot.path}${p.separator}.${p.separator}',
+      ];
+      if (Platform.isWindows) {
+        final alternateSeparator = p.separator == '/' ? r'\' : '/';
+        spellings.addAll([
+          '${linkedRoot.path}$alternateSeparator',
+          '${linkedRoot.path}$alternateSeparator.',
+        ]);
+      }
+
+      for (final spelling in spellings) {
+        final report = await DatabaseReset.resetOwnedDatabase(
+          root: spelling,
+          databaseFileName: databaseFileName,
+        );
+
+        expect(
+          report.status,
+          DatabaseOwnerResetStatus.refused,
+          reason: 'spelling "$spelling" was not refused',
+        );
+        expect(report.failures, [
+          DatabaseOwnerResetFailure.rootIsLink,
+        ], reason: 'spelling "$spelling" was not refused as a link');
+        expect(report.removedPaths, isEmpty);
+        expect(report.reclaimedPaths, isEmpty);
+        await expectLinkedRootUnchanged(
+          linkedRoot.path,
+          root,
+          'spelling "$spelling"',
+        );
+        await expectOwnedFixtureUnchanged(
+          root,
+          ownedBytes,
+          'spelling "$spelling" link target',
+        );
+      }
+    }, skip: isPosix ? null : 'POSIX link creation required');
 
     test('a root that is a regular file is refused', () async {
       final temp = await createTempDir();
@@ -1072,6 +1370,154 @@ void main() {
     });
   });
 
+  group('root boundary parser', () {
+    test('raw Windows parent components are refused', () {
+      const spellings = [
+        r'C:..',
+        r'C:../x',
+        r'C:..\x',
+        r'C:/..',
+        r'C:\a\..\b',
+        r'C:/a\..\b',
+        r'\a/..\b',
+        r'..\a',
+        r'C:a\..\b',
+        r'\\server\..\share',
+        r'\\..\share\x',
+        r'\\server\share\..\x',
+        r'\\server\share\a\..',
+        r'\\?\C:\..\x',
+      ];
+
+      for (final spelling in spellings) {
+        final boundary = DatabaseReset.validatedRootBoundary(
+          spelling,
+          style: p.Style.windows,
+        );
+
+        expect(
+          boundary.spelling,
+          isNull,
+          reason: 'spelling "$spelling" produced a boundary',
+        );
+        expect(
+          boundary.failure,
+          DatabaseOwnerResetFailure.rootTraversalComponent,
+          reason: 'spelling "$spelling" was not refused as a traversal',
+        );
+      }
+    });
+
+    test('ordinary Windows roots and harmless suffixes are preserved', () {
+      const cases = <String, String>{
+        r'C:\': r'C:\',
+        'C:': 'C:',
+        r'C:\Users\app\': r'C:\Users\app',
+        r'C:\Users\app\.': r'C:\Users\app',
+        'C:/Users/app/': 'C:/Users/app',
+        r'\\server\share': r'\\server\share',
+        r'\\server\share\': r'\\server\share',
+        r'\\server\share\data\.': r'\\server\share\data',
+        r'\\?\C:\': r'\\?\C:\',
+        r'\\?\UNC\server\share\data': r'\\?\UNC\server\share\data',
+      };
+
+      for (final entry in cases.entries) {
+        final boundary = DatabaseReset.validatedRootBoundary(
+          entry.key,
+          style: p.Style.windows,
+        );
+
+        expect(
+          boundary.failure,
+          isNull,
+          reason: 'spelling "${entry.key}" was refused',
+        );
+        expect(
+          boundary.spelling,
+          entry.value,
+          reason: 'spelling "${entry.key}" was rewritten',
+        );
+      }
+    });
+
+    test('POSIX roots and literal backslashes are preserved', () {
+      const cases = <String, String>{
+        '/': '/',
+        '//': '//',
+        '/a/b/': '/a/b',
+        '/a/b/.': '/a/b',
+        '/a/./b': '/a/./b',
+        'appdata/': 'appdata',
+        'appdata/.': 'appdata',
+        r'a\..\b': r'a\..\b',
+        r'/a/b\..': r'/a/b\..',
+        r'C:..': r'C:..',
+      };
+
+      for (final entry in cases.entries) {
+        final boundary = DatabaseReset.validatedRootBoundary(
+          entry.key,
+          style: p.Style.posix,
+        );
+
+        expect(
+          boundary.failure,
+          isNull,
+          reason: 'spelling "${entry.key}" was refused',
+        );
+        expect(
+          boundary.spelling,
+          entry.value,
+          reason: 'spelling "${entry.key}" was rewritten',
+        );
+      }
+    });
+
+    test('POSIX parent components are refused', () {
+      const spellings = [
+        '..',
+        '../a',
+        'a/..',
+        '/..',
+        '/a/../b',
+        '/a/./../b',
+        'a/./..',
+      ];
+
+      for (final spelling in spellings) {
+        final boundary = DatabaseReset.validatedRootBoundary(
+          spelling,
+          style: p.Style.posix,
+        );
+
+        expect(
+          boundary.spelling,
+          isNull,
+          reason: 'spelling "$spelling" produced a boundary',
+        );
+        expect(
+          boundary.failure,
+          DatabaseOwnerResetFailure.rootTraversalComponent,
+          reason: 'spelling "$spelling" was not refused as a traversal',
+        );
+      }
+    });
+
+    test('the host default style names the same boundary as host style', () {
+      final defaultBoundary = DatabaseReset.validatedRootBoundary('appdata/');
+      final hostBoundary = DatabaseReset.validatedRootBoundary(
+        'appdata/',
+        style: p.Style.platform,
+      );
+
+      expect(defaultBoundary.failure, isNull);
+      expect(hostBoundary.failure, isNull);
+      expect(defaultBoundary.spelling, 'appdata');
+      expect(hostBoundary.spelling, defaultBoundary.spelling);
+    });
+  });
+
   group('failure, retry and repeatability', () {
     test(
       'an unremovable quarantine reports incomplete and a retry finishes',
@@ -1447,6 +1893,74 @@ void main() {
         if (!outcome.guarded) {
           expect(outcome.report!.status, DatabaseOwnerResetStatus.alreadyClean);
         }
+      },
+    );
+
+    test('a parent-component root spelling is not an ownership boundary', () {
+      const marker = 'NEGATIVE_CONTROL_FAILED:root_traversal';
+      final guarded =
+          Platform.environment[probeGuardVariable] == 'root_traversal';
+      final ({String? spelling, DatabaseOwnerResetFailure? failure}) boundary;
+      if (guarded) {
+        boundary = (
+          spelling: null,
+          failure: DatabaseOwnerResetFailure.rootMissing,
+        );
+      } else {
+        boundary = DatabaseReset.validatedRootBoundary(
+          r'C:..',
+          style: p.Style.windows,
+        );
+      }
+
+      expect(
+        boundary.failure,
+        DatabaseOwnerResetFailure.rootTraversalComponent,
+        reason:
+            '$marker: a raw parent component in the root spelling was '
+            'classified as ${boundary.failure} instead of a refused traversal '
+            'boundary',
+      );
+      expect(
+        boundary.spelling,
+        isNull,
+        reason: '$marker: the traversal spelling produced a boundary',
+      );
+    });
+
+    test('an ordinary spelling is accepted by the host style parser', () {
+      const marker = 'NEGATIVE_CONTROL_FAILED:root_traversal';
+      final boundary = DatabaseReset.validatedRootBoundary('appdata/');
+
+      expect(
+        boundary.failure,
+        isNull,
+        reason: '$marker: an ordinary spelling was refused',
+      );
+      expect(
+        boundary.spelling,
+        'appdata',
+        reason: '$marker: an ordinary spelling was rewritten',
+      );
+    });
+
+    test(
+      'an ordinary boundary is accepted beside a refused spelling',
+      () async {
+        final temp = await createTempDir();
+        final root = await createRoot(temp);
+        final path = databasePathIn(root);
+        await File(path).writeAsString('factory database');
+        await File('$path-wal').writeAsString('factory wal');
+
+        final report = await DatabaseReset.resetOwnedDatabase(
+          root: root,
+          databaseFileName: databaseFileName,
+        );
+
+        expect(report.status, DatabaseOwnerResetStatus.reset);
+        expect(report.failures, isEmpty);
+        expect(await listNames(root), isEmpty);
       },
     );
   });
