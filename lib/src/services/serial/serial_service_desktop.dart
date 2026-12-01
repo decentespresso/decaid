@@ -78,20 +78,22 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
   Future<void> dispose() async {
     _reconcileTimer?.cancel();
     _reconcileTimer = null;
-    for (final entry in _portPathToTransport.entries) {
+    for (final path in _portPathToTransport.keys.toList()) {
       try {
-        await entry.value.dispose();
+        await _disposeTransport(path);
       } catch (e, st) {
-        _log.warning("dispose failed for ${entry.key}", e, st);
+        _log.warning("dispose failed for $path", e, st);
       }
     }
-    _portPathToTransport.clear();
     _portPathToDevice.clear();
     _portPathToDeviceId.clear();
     _selfDisconnectedPaths.clear();
     _hdsPaths.clear();
     _nonDecentPorts.clear();
     if (!_machineSubject.isClosed) await _machineSubject.close();
+    if (_portPathToTransport.isNotEmpty) {
+      throw StateError('Serial transports still await disposal');
+    }
   }
 
   @override
@@ -141,10 +143,15 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
         try {
           await device?.disconnect();
         } catch (_) {}
-        final t = _portPathToTransport.remove(candidate.path);
         try {
-          await t?.dispose();
-        } catch (_) {}
+          await _disposeTransport(candidate.path);
+        } catch (e, st) {
+          _log.warning(
+            'Quick-connect disposal failed for ${candidate.path}',
+            e,
+            st,
+          );
+        }
         continue;
       }
       try {
@@ -173,10 +180,15 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
         try {
           await device.disconnect();
         } catch (_) {}
-        final t = _portPathToTransport.remove(candidate.path);
         try {
-          await t?.dispose();
-        } catch (_) {}
+          await _disposeTransport(candidate.path);
+        } catch (e, st) {
+          _log.warning(
+            'Quick-connect disposal failed for ${candidate.path}',
+            e,
+            st,
+          );
+        }
       }
     }
     return null;
@@ -345,16 +357,26 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
   Future<void> _dropAndDispose(String path, {required bool reap}) async {
     _portPathToDevice.remove(path);
     _portPathToDeviceId.remove(path);
-    final transport = _portPathToTransport.remove(path);
-    if (transport == null) return;
     try {
-      await transport.dispose();
+      await _disposeTransport(path);
     } catch (e, st) {
       if (reap) {
         _log.warning("dispose failed for $path", e, st);
       } else {
         _log.fine("liveness release: dispose failed for $path", e, st);
       }
+    }
+  }
+
+  Future<void> _disposeTransport(
+    String path, [
+    _DesktopSerialPort? owner,
+  ]) async {
+    final transport = owner ?? _portPathToTransport[path];
+    if (transport == null) return;
+    await transport.dispose();
+    if (identical(_portPathToTransport[path], transport)) {
+      _portPathToTransport.remove(path);
     }
   }
 
@@ -428,6 +450,9 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
       "detecting: ${candidate.name} ; ${candidate.productName} ; ${candidate.transport}",
     );
     if (candidate.transport == "Bluetooth") return null;
+    if (_portPathToTransport[id]?._disposed == true) {
+      await _disposeTransport(id);
+    }
     final port = SerialPort(candidate.path);
 
     final vid = candidate.vid;
@@ -590,25 +615,28 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
 
       _log.warning("Unknown device on port $id");
       _nonDecentPorts.add(candidate.path);
-      _portPathToTransport.remove(candidate.path);
-      await transport.dispose();
-      return null;
     } catch (e, st) {
       _log.warning("Port $id is probably not a device we want", e, st);
       _nonDecentPorts.add(candidate.path);
-      _portPathToTransport.remove(candidate.path);
-      await transport.dispose();
-      return null;
     }
+    await _disposeTransport(candidate.path, transport);
+    return null;
   }
 }
 
 @visibleForTesting
-SerialTransport createDesktopSerialPortForTest(SerialPort port) =>
-    _DesktopSerialPort(port: port, canonicalId: 'test-serial');
+SerialTransport createDesktopSerialPortForTest(
+  SerialPort port, {
+  Future<bool> Function(int) closePort = _DesktopSerialPort._closeNativePort,
+}) => _DesktopSerialPort(
+  port: port,
+  canonicalId: 'test-serial',
+  closePort: closePort,
+);
 
 class _DesktopSerialPort implements SerialTransport {
   final SerialPort _port;
+  final Future<bool> Function(int) _closePort;
   final bool _dtrOn;
   final bool _decodeUtf8Text;
   late Logger _log;
@@ -624,6 +652,7 @@ class _DesktopSerialPort implements SerialTransport {
 
   _DesktopSerialPort({
     required this._port,
+    this._closePort = _closeNativePort,
     required String canonicalId,
     this._dtrOn = false,
     this._decodeUtf8Text = true,
@@ -644,6 +673,7 @@ class _DesktopSerialPort implements SerialTransport {
   int _disconnectRequests = 0;
   Future<void> _lifecycle = Future<void>.value();
   Future<void>? _disposeFuture;
+  Future<void>? _joiningWorkers;
   SerialPortReader? _reader;
   SerialWriter? _writer;
 
@@ -661,7 +691,7 @@ class _DesktopSerialPort implements SerialTransport {
 
   @override
   Future<void> disconnect() {
-    if (_disposed) return _disposeFuture ?? Future<void>.value();
+    if (_disposed) return dispose();
     _disconnectRequests++;
     return _serialize(() async {
       try {
@@ -673,6 +703,22 @@ class _DesktopSerialPort implements SerialTransport {
   }
 
   Future<void> _disconnect() async {
+    await _stopWorkersAndClose();
+    if (!_open.isClosed) _open.add(ConnectionState.disconnected);
+  }
+
+  Future<void> _stopWorkersAndClose() async {
+    if (_open.value == ConnectionState.connected) {
+      _open.add(ConnectionState.disconnecting);
+    }
+    await (_joiningWorkers ??= _joinWorkers());
+    _joiningWorkers = null;
+    if (_port.isOpen && !await _closePort(_port.address)) {
+      throw StateError('Native serial close failed (id=$id)');
+    }
+  }
+
+  Future<void> _joinWorkers() async {
     final reader = _reader;
     final writer = _writer;
     final subscription = _portSubscription;
@@ -684,22 +730,24 @@ class _DesktopSerialPort implements SerialTransport {
       if (writer != null) writer.close(),
       if (subscription != null) subscription.cancel(),
     ]);
-    final address = _port.address;
-    await Isolate.run(() => _closePort(address));
-    if (!_open.isClosed) _open.add(ConnectionState.disconnected);
   }
 
-  static Future<void> _closePort(int address) async {
+  static Future<bool> _closeNativePort(int address) => Isolate.run(() {
     final port = SerialPort.fromAddress(address);
     port.flush(SerialPortBuffer.output);
-    await port.close();
-  }
+    return port.close();
+  });
 
   @override
   Future<void> dispose() {
     _disposed = true;
     return _disposeFuture ??= _serialize(() async {
-      await _disconnect();
+      try {
+        await _disconnect();
+      } catch (_) {
+        _disposeFuture = null;
+        rethrow;
+      }
       _port.dispose();
       await _rawStreamController.close();
       await _readController.close();
@@ -730,6 +778,13 @@ class _DesktopSerialPort implements SerialTransport {
       return Future.error(StateError('Serial transport is disposed'));
     }
     return _serialize(() async {
+      if (_disposed) throw StateError('Serial transport is disposed');
+      if (_joiningWorkers != null || _port.isOpen) {
+        if (_reader != null && _writer != null && _portSubscription != null) {
+          return;
+        }
+        await _stopWorkersAndClose();
+      }
       try {
         await _connect();
       } catch (_) {
@@ -740,9 +795,6 @@ class _DesktopSerialPort implements SerialTransport {
   }
 
   Future<void> _connect() async {
-    if (_disposed) {
-      throw StateError("serial transport disposed (id=$id) — cannot connect");
-    }
     final instanceTag = "instance=${identityHashCode(this).toRadixString(16)}";
     String? description;
     String? manufacturer;
@@ -757,12 +809,6 @@ class _DesktopSerialPort implements SerialTransport {
       "description=$description manufacturer=$manufacturer isOpen=${_port.isOpen}",
     );
 
-    if (_port.isOpen) {
-      _log.warning(
-        "already open (id=$id $instanceTag) — bailing out of connect()",
-      );
-      return;
-    }
     await Future.microtask(() async {
       if (_disposed) {
         throw StateError("serial transport disposed (id=$id) during open");
@@ -822,7 +868,7 @@ class _DesktopSerialPort implements SerialTransport {
           }
           _log.severe("port error (id=$id $instanceTag $readerTag): $error");
           _readController.addError(error);
-          disconnect();
+          _disconnectAfterReaderExit();
         },
         onDone: () {
           if (!identical(_reader, reader) ||
@@ -834,12 +880,24 @@ class _DesktopSerialPort implements SerialTransport {
             "serial stream closed (onDone) — cable unplug or reader isolate "
             "death. id=$id $instanceTag $readerTag",
           );
-          disconnect();
+          _disconnectAfterReaderExit();
         },
       );
       _log.fine("port subscribed: $_portSubscription ($readerTag)");
     });
     _open.add(ConnectionState.connected);
+  }
+
+  void _disconnectAfterReaderExit() {
+    unawaited(
+      disconnect().catchError((Object error, StackTrace stack) {
+        _log.warning(
+          'Serial disconnect after reader exit failed',
+          error,
+          stack,
+        );
+      }),
+    );
   }
 
   final StreamController<String> _readController =
