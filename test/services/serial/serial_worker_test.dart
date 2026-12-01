@@ -77,8 +77,10 @@ void main() {
 
       test('reader closes while its subscription is paused', () async {
         final reader = SerialPortReader(rx);
-        final subscription = reader.stream.listen((_) {});
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        final firstRead = Completer<void>();
+        final subscription = reader.stream.listen((_) => firstRead.complete());
+        await tx.write(Uint8List.fromList([1]), timeout: 500);
+        await firstRead.future.timeout(const Duration(seconds: 2));
         subscription.pause();
         await reader.close().timeout(const Duration(seconds: 2));
         await subscription.cancel();
