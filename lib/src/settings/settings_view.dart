@@ -74,182 +74,188 @@ class SettingsView extends StatelessWidget {
           final isMobile = Platform.isAndroid || Platform.isIOS;
           final managedContentOnly =
               updateCheckService?.externallyManaged ?? BuildInfo.appStore;
-          return ListView(
-            children: [
-              const SettingsSectionHeader('General'),
-              SettingsTile(
-                icon: Icons.devices_outlined,
-                label: 'Devices',
-                trailing: const Icon(Icons.chevron_right, size: 20),
-                onTap: () =>
-                    Navigator.of(context)
-                        .pushNamed(DeviceManagementPage.routeName),
-              ),
-              const SettingsDivider(),
-              SettingsTile(
-                icon: Icons.palette_outlined,
-                label: 'Appearance',
-                trailing: Text(_themeModeLabel(controller.themeMode)),
-                onTap: () => _showThemePicker(context),
-              ),
-              const SettingsDivider(),
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 12,
-                ),
-                child: ShadSwitch(
-                  value: controller.showSkinExitInstructions,
-                  onChanged: (value) async {
-                    await controller.setShowSkinExitInstructions(value);
-                  },
-                  label: const Text('Skin navigation guide'),
-                  sublabel: const Text(
-                    'Show how to return to the dashboard when opening a skin',
-                  ),
-                ),
-              ),
-
-              const SettingsSectionHeader('Updates'),
-              if (!Platform.isIOS && !managedContentOnly) ...[
+          return SafeArea(
+            child: ListView(
+              children: [
+                const SettingsSectionHeader('General'),
                 SettingsTile(
-                  icon: Icons.science_outlined,
-                  label: 'Update channel',
-                  trailing: Text(_updateChannelLabel(controller.updateChannel)),
-                  onTap: () => _showUpdateChannelPicker(context),
+                  icon: Icons.devices_outlined,
+                  label: 'Devices',
+                  trailing: const Icon(Icons.chevron_right, size: 20),
+                  onTap: () =>
+                      Navigator.of(context)
+                          .pushNamed(DeviceManagementPage.routeName),
                 ),
                 const SettingsDivider(),
-              ],
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 12,
+                SettingsTile(
+                  icon: Icons.palette_outlined,
+                  label: 'Appearance',
+                  trailing: Text(_themeModeLabel(controller.themeMode)),
+                  onTap: () => _showThemePicker(context),
                 ),
-                child: ShadSwitch(
-                  value: controller.automaticUpdateCheck,
-                  onChanged: (v) async {
-                    await controller.setAutomaticUpdateCheck(v);
-                    if (v) {
-                      await updateCheckService?.enableAutomaticChecks();
-                    } else {
-                      await updateCheckService?.disableAutomaticChecks();
-                    }
-                    if (!managedContentOnly &&
-                        macosUpdater?.isAvailable == true) {
-                      try {
-                        await macosUpdater?.setAutomaticChecks(v);
-                      } catch (e, st) {
-                        Logger('Settings View').warning(
-                          'Sparkle automatic-check toggle failed',
-                          e,
-                          st,
-                        );
+                const SettingsDivider(),
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 12,
+                  ),
+                  child: ShadSwitch(
+                    value: controller.showSkinExitInstructions,
+                    onChanged: (value) async {
+                      await controller.setShowSkinExitInstructions(value);
+                    },
+                    label: const Text('Skin navigation guide'),
+                    sublabel: const Text(
+                      'Show how to return to the dashboard when opening a skin',
+                    ),
+                  ),
+                ),
+
+                const SettingsSectionHeader('Updates'),
+                if (!Platform.isIOS && !managedContentOnly) ...[
+                  SettingsTile(
+                    icon: Icons.science_outlined,
+                    label: 'Update channel',
+                    trailing: Text(
+                      _updateChannelLabel(controller.updateChannel),
+                    ),
+                    onTap: () => _showUpdateChannelPicker(context),
+                  ),
+                  const SettingsDivider(),
+                ],
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 12,
+                  ),
+                  child: ShadSwitch(
+                    value: controller.automaticUpdateCheck,
+                    onChanged: (v) async {
+                      await controller.setAutomaticUpdateCheck(v);
+                      if (v) {
+                        await updateCheckService?.enableAutomaticChecks();
+                      } else {
+                        await updateCheckService?.disableAutomaticChecks();
                       }
-                    }
-                  },
-                  label: Text(
-                    managedContentOnly
-                        ? 'Automatic skin and plugin updates'
-                        : 'Automatic update checks',
-                  ),
-                  sublabel: Text(
-                    managedContentOnly
-                        ? 'Check for skin and plugin updates every 12 hours'
-                        : 'Check for updates every 12 hours',
+                      if (!managedContentOnly &&
+                          macosUpdater?.isAvailable == true) {
+                        try {
+                          await macosUpdater?.setAutomaticChecks(v);
+                        } catch (e, st) {
+                          Logger('Settings View').warning(
+                            'Sparkle automatic-check toggle failed',
+                            e,
+                            st,
+                          );
+                        }
+                      }
+                    },
+                    label: Text(
+                      managedContentOnly
+                          ? 'Automatic skin and plugin updates'
+                          : 'Automatic update checks',
+                    ),
+                    sublabel: Text(
+                      managedContentOnly
+                          ? 'Check for skin and plugin updates every 12 hours'
+                          : 'Check for updates every 12 hours',
+                    ),
                   ),
                 ),
-              ),
-              if (!managedContentOnly) ...[
-                const SettingsDivider(),
-                ListTile(
-                  leading: const Icon(LucideIcons.refreshCcwDot),
-                  title: const Text('Check for updates'),
-                  trailing: updateCheckService?.hasAvailableUpdate == true
-                      ? Chip(
-                          label: Text(
-                            updateCheckService?.availableUpdate?.version ?? '',
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                          backgroundColor: Theme.of(context)
-                              .colorScheme
-                              .primary,
-                        )
-                      : null,
-                  onTap: () => _checkForUpdates(context),
-                ),
-              ],
+                if (!managedContentOnly) ...[
+                  const SettingsDivider(),
+                  ListTile(
+                    leading: const Icon(LucideIcons.refreshCcwDot),
+                    title: const Text('Check for updates'),
+                    trailing: updateCheckService?.hasAvailableUpdate == true
+                        ? Chip(
+                            label: Text(
+                              updateCheckService?.availableUpdate?.version ??
+                                  '',
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                            backgroundColor: Theme.of(context)
+                                .colorScheme
+                                .primary,
+                          )
+                        : null,
+                    onTap: () => _checkForUpdates(context),
+                  ),
+                ],
 
-              const SettingsSectionHeader('Power'),
-              if (isMobile) ...[
+                const SettingsSectionHeader('Power'),
+                if (isMobile) ...[
+                  SettingsTile(
+                    icon: Icons.battery_charging_full_outlined,
+                    label: 'Battery & Charging',
+                    trailing: Text(_chargingModeLabel(controller.chargingMode)),
+                    onTap: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => BatteryChargingSettingsPage(
+                            controller: controller,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                  const SettingsDivider(),
+                ],
                 SettingsTile(
-                  icon: Icons.battery_charging_full_outlined,
-                  label: 'Battery & Charging',
-                  trailing: Text(_chargingModeLabel(controller.chargingMode)),
+                  icon: Icons.schedule_outlined,
+                  label: 'Sleep & Wake',
+                  trailing: Text(_presenceSubtitle()),
                   onTap: () {
                     Navigator.of(context).push(
                       MaterialPageRoute(
-                        builder: (_) =>
-                            BatteryChargingSettingsPage(controller: controller),
+                        builder: (_) => PresenceSettingsPage(
+                          controller: controller,
+                          keepAwakeUntil: presenceController.keepAwakeUntil,
+                        ),
                       ),
                     );
                   },
                 ),
                 const SettingsDivider(),
-              ],
-              SettingsTile(
-                icon: Icons.schedule_outlined,
-                label: 'Sleep & Wake',
-                trailing: Text(_presenceSubtitle()),
-                onTap: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => PresenceSettingsPage(
-                        controller: controller,
-                        keepAwakeUntil: presenceController.keepAwakeUntil,
-                      ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 12,
+                  ),
+                  child: ShadSwitch(
+                    value: controller.keepAwake,
+                    onChanged: (value) async {
+                      await controller.setKeepAwake(value);
+                    },
+                    label: const Text('Keep screen awake'),
+                    sublabel: const Text(
+                      'Prevent the tablet screen from turning off while the app is running',
                     ),
-                  );
-                },
-              ),
-              const SettingsDivider(),
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 12,
-                ),
-                child: ShadSwitch(
-                  value: controller.keepAwake,
-                  onChanged: (value) async {
-                    await controller.setKeepAwake(value);
-                  },
-                  label: const Text('Keep screen awake'),
-                  sublabel: const Text(
-                    'Prevent the tablet screen from turning off while the app is running',
                   ),
                 ),
-              ),
 
-              const SettingsSectionHeader('Security'),
-              SettingsTile(
-                icon: Icons.shield_outlined,
-                label: 'Security',
-                onTap: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => SecurityPage(controller: controller),
-                    ),
-                  );
-                },
-              ),
+                const SettingsSectionHeader('Security'),
+                SettingsTile(
+                  icon: Icons.shield_outlined,
+                  label: 'Security',
+                  onTap: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => SecurityPage(controller: controller),
+                      ),
+                    );
+                  },
+                ),
 
-              const SettingsSectionHeader('About'),
-              SettingsTile(
-                icon: Icons.info_outline,
-                label: 'About',
-                trailing: const Icon(Icons.chevron_right, size: 20),
-                onTap: () => _showAboutSection(context),
-              ),
-            ],
+                const SettingsSectionHeader('About'),
+                SettingsTile(
+                  icon: Icons.info_outline,
+                  label: 'About',
+                  trailing: const Icon(Icons.chevron_right, size: 20),
+                  onTap: () => _showAboutSection(context),
+                ),
+              ],
+            ),
           );
         },
       ),

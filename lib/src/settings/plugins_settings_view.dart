@@ -256,14 +256,16 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
       );
     }
 
-    return ListView.builder(
-      padding: const EdgeInsets.all(16),
-      itemCount: _plugins.length,
-      itemBuilder: (context, index) {
-        final plugin = _plugins[index];
-        final isLoaded = widget.pluginLoaderService.isPluginLoaded(plugin.id);
-        return _buildPluginCard(context, plugin, isLoaded);
-      },
+    return SafeArea(
+      child: ListView.builder(
+        padding: const EdgeInsets.all(16),
+        itemCount: _plugins.length,
+        itemBuilder: (context, index) {
+          final plugin = _plugins[index];
+          final isLoaded = widget.pluginLoaderService.isPluginLoaded(plugin.id);
+          return _buildPluginCard(context, plugin, isLoaded);
+        },
+      ),
     );
   }
 
