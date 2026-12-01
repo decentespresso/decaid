@@ -550,6 +550,25 @@ explicit recovery policy exists; no automatic cleanup is provided. Destructive
 reset remains disabled. See the
 [Slice 7 design](plans/archive/1259-new-owner-reset/slice-7-retained-package-snapshot.md).
 
+### Journal-bound Retained Package Readback
+
+The existing recovery file-store owner can opt in to a distinct strict v3
+`retentionPrepared` envelope in the fixed journal slot. It records the complete
+v2 retained selection and acquisition-derived package length/SHA-256, with
+matching skin ID and bundled asset key. A new reader supplied only the owned
+recovery root reconstructs that evidence and bounded-verifies the snapshot;
+it does not need a carried handle or the old bundle. Synthetic integration
+uses the normal installer and managed selected-skin resolver on returned bytes.
+
+This path has no production caller. Ordinary v1/v2 readers reject the envelope,
+so existing admission is uncertain; no startup code or reset state changes.
+Package bytes precede the envelope, so a slot-only interruption has no marker
+and does not block ordinary startup. Exact retries are read-only and refuse
+missing/changed bytes or either staging name; no cleanup or fallback occurs.
+Consistency is not authenticity, authority, cross-upgrade trust, native durability
+or destructive-reset readiness. See the
+[Slice 8 design](plans/archive/1259-new-owner-reset/slice-8-journal-bound-snapshot.md).
+
 ### Offline Operation
 
 Decaid serves installed skins from `localhost`, so Wi-Fi and internet access

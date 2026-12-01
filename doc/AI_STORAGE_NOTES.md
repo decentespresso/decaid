@@ -205,6 +205,32 @@ Windows classifies the actual `FindFirstFile` entry name and does not follow
 reparse points here; the
 sync listing propagates an error instead of returning its partial names.
 
+## Opt-in Prepared Retention Envelope
+
+`NewOwnerResetJournalFileStore.prepareRetainedRecovery` and
+`readPreparedRetainedRecovery` use a distinct strict v3 `retentionPrepared`
+envelope in the fixed journal slot under the supplied owned recovery root.
+The ordinary v1/v2 parser and transitions remain unchanged and reject this
+format, making existing admission uncertain; no production caller is added.
+The envelope carries the unchanged complete v2 selection plus matching package
+skin ID/asset key and writer-acquisition-derived length/SHA-256. Envelope reads
+are capped at 64 KiB before decoding; package reads use the recorded length,
+capped at 32 MiB. No expected digest is guessed from later slot bytes.
+
+Both journal names use the same conservative absence rule described above;
+the older ordinary journal writer's absence checks are not substituted for it.
+Package publication and exact readback precede envelope publication. Final
+success verifies both contents and absence of both staging names. Exact
+retries are read-only; stale, conflicting or unreadable evidence is preserved,
+not cleaned up, upgraded or repaired. Slot-only interruption leaves no marker
+and therefore no startup guard. Only an explicit identical validated acquisition
+can complete that preparation. No automatic fallback/reacquisition occurs.
+
+This is synthetic root-only reconstruction and byte-consistency evidence, not
+authenticity, execution authority, directory sync, power-loss survival,
+cross-version trust or live-reset readiness. See
+[Slice 8 design](plans/archive/1259-new-owner-reset/slice-8-journal-bound-snapshot.md).
+
 ## Account Auth State (gh#696)
 
 `DecentAccountService` stores `email` + encrypted password (`cryptpw`, returned by `login_test`) in the secure store. Stored credentials mean **linked**, not **authenticated**: `hasLinkedAccount()` is the presence check; `isLoggedIn()` is auth-aware and returns a cached in-memory state, validated against `/support/api/login_test` (memoized while in flight; only definitive results are sticky — an indeterminate network/5xx outcome sets a 30s cooldown (`retryInterval`) so widget rebuilds and status polls cannot hammer `login_test`, and the next check after the cooldown retries). `login_test` accepts `pw` or `cryptpw` and returns `0` (body `"0\n"`, status 200 — always trim before comparing) on rejection, otherwise the cryptpw. A definitive rejection (401 or `"0"`) marks the account not authenticated; 5xx/network errors are indeterminate and leave the cached state untouched. `DecentProxyService` reports upstream 401s via `onAuthFailure` -> `reportAuthenticationFailure()`. Credentials are kept on 401 — a transient backend failure must not destroy the link; the next session re-validates. Auth state carries a generation counter: login success, logout, and reported auth failures bump it, and an in-flight validation only writes its result if its generation is still current, so a stale validation of old credentials cannot clobber a newer successful login (or resurrect auth after a 401). Failed `login()` attempts never touch stored credentials (a bad replacement login cannot erase a working link).

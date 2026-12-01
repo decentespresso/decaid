@@ -17,6 +17,15 @@ const int newOwnerResetJournalLegacySchemaVersion = 1;
 
 const String newOwnerResetJournalFileName = 'new-owner-reset-journal.json';
 
+const String newOwnerResetJournalStagingFileName =
+    '$newOwnerResetJournalFileName.tmp';
+
+const int newOwnerRetainedPreparedSchemaVersion = 3;
+
+const String newOwnerRetainedPreparedStateName = 'retentionPrepared';
+
+const int newOwnerRetainedPreparedEnvelopeMaxBytes = 64 * 1024;
+
 const String newOwnerRetainedSkinPackageFileName = 'retained-skin-package.zip';
 
 const String newOwnerRetainedSkinPackageStagingFileName =
@@ -894,6 +903,469 @@ final class NewOwnerResetJournalFileStore implements NewOwnerResetJournalStore {
     }
   }
 
+  NewOwnerPreparedRetentionSnapshot prepareRetainedRecovery({
+    required Directory recoveryRoot,
+    required NewOwnerResetRetainedConfiguration retained,
+    required CleanSkinSourceAcquisition acquisition,
+  }) {
+    try {
+      return _prepareRetainedRecovery(
+        recoveryRoot: recoveryRoot,
+        retained: retained,
+        acquisition: acquisition,
+      );
+    } on NewOwnerRetainedSkinPackageException catch (error) {
+      throw _preparedException(error);
+    } on _TrustedRootListingException catch (error) {
+      throw NewOwnerPreparedRetentionException(
+        NewOwnerPreparedRetentionRejection.directoryEnumerationFailed,
+        error.message,
+      );
+    }
+  }
+
+  NewOwnerPreparedRetentionReadResult readPreparedRetainedRecovery({
+    required Directory recoveryRoot,
+  }) {
+    try {
+      return _readPreparedRetainedRecovery(recoveryRoot);
+    } on NewOwnerPreparedRetentionException catch (error) {
+      return NewOwnerPreparedRetentionRejected(
+        error.reason,
+        error.message,
+        packageRejection: error.packageRejection,
+      );
+    } on NewOwnerRetainedSkinPackageException catch (error) {
+      final translated = _preparedException(error);
+      return NewOwnerPreparedRetentionRejected(
+        translated.reason,
+        translated.message,
+        packageRejection: translated.packageRejection,
+      );
+    } on _TrustedRootListingException catch (error) {
+      return NewOwnerPreparedRetentionRejected(
+        NewOwnerPreparedRetentionRejection.directoryEnumerationFailed,
+        error.message,
+      );
+    }
+  }
+
+  NewOwnerPreparedRetentionSnapshot _prepareRetainedRecovery({
+    required Directory recoveryRoot,
+    required NewOwnerResetRetainedConfiguration retained,
+    required CleanSkinSourceAcquisition acquisition,
+  }) {
+    final journalPath = _requirePreparedSlotPath(recoveryRoot);
+    final prepared = _preparedEnvelopeFor(retained, acquisition);
+    final payload = utf8.encode(_encodePreparedEnvelope(prepared.envelope));
+    if (payload.length > newOwnerRetainedPreparedEnvelopeMaxBytes) {
+      throw NewOwnerPreparedRetentionException(
+        NewOwnerPreparedRetentionRejection.envelopeExceedsBound,
+        'the prepared envelope would be ${payload.length} bytes, beyond the '
+        '$newOwnerRetainedPreparedEnvelopeMaxBytes byte read bound',
+      );
+    }
+    final bounded = _requireBoundedReads();
+    final observation = _requireDirectoryObservation();
+    final paths = _retainedSkinPackagePaths(recoveryRoot);
+    final journalStagingPath = '$journalPath.tmp';
+
+    _requireNoRetainedSkinPackageStaging(observation, paths);
+    _requirePreparedNameAbsent(
+      observation,
+      paths.rootPath,
+      newOwnerResetJournalStagingFileName,
+      journalStagingPath,
+      const NewOwnerPreparedRetentionException(
+        NewOwnerPreparedRetentionRejection.journalStagingOccupied,
+        'a journal staging entity is already present; refusing to overwrite or '
+        'discard it',
+      ),
+    );
+
+    switch (_observeTrustedEntry(
+      observation,
+      paths.rootPath,
+      newOwnerResetJournalFileName,
+      journalPath,
+    )) {
+      case _RetainedEntryAbsent():
+        break;
+      case _RetainedEntryPresent(type: final type)
+          when type == FileSystemEntityType.file:
+        final existing = _readPreparedEnvelope(bounded, journalPath);
+        if (_encodePreparedEnvelope(existing) !=
+            _encodePreparedEnvelope(prepared.envelope)) {
+          throw const NewOwnerPreparedRetentionException(
+            NewOwnerPreparedRetentionRejection.envelopeConflict,
+            'a different recovery record is already persisted; refusing to '
+            'overwrite it',
+          );
+        }
+        _requireVerifiedRetainedPackage(
+          recoveryRoot,
+          prepared.envelope.package,
+          exactBytes: prepared.sourceBytes,
+        );
+        return NewOwnerPreparedRetentionSnapshot(
+          retained: existing.retained,
+          package: existing.package,
+          published: false,
+        );
+      case _RetainedEntryPresent(:final type):
+        throw NewOwnerPreparedRetentionException(
+          NewOwnerPreparedRetentionRejection.envelopeNotRegularEntity,
+          'the recovery marker path is a $type, not a regular file',
+        );
+      case _RetainedEntryUnresolved(:final detail):
+        throw NewOwnerPreparedRetentionException(
+          NewOwnerPreparedRetentionRejection.envelopePresenceUnresolved,
+          'the recovery marker is not corroborated as absent in the owned root '
+          '($detail); refusing to write',
+        );
+    }
+
+    preserveRetainedSkinPackage(
+      recoveryRoot: recoveryRoot,
+      acquisition: acquisition,
+    );
+    _publishPreparedEnvelope(
+      payload,
+      prepared.envelope,
+      prepared.sourceBytes,
+      bounded,
+      observation,
+      recoveryRoot,
+      paths,
+      journalPath,
+    );
+    return NewOwnerPreparedRetentionSnapshot(
+      retained: prepared.envelope.retained,
+      package: prepared.envelope.package,
+      published: true,
+    );
+  }
+
+  NewOwnerPreparedRetentionReadResult _readPreparedRetainedRecovery(
+    Directory recoveryRoot,
+  ) {
+    final journalPath = _requirePreparedSlotPath(recoveryRoot);
+    final bounded = _requireBoundedReads();
+    final observation = _requireDirectoryObservation();
+    final paths = _retainedSkinPackagePaths(recoveryRoot);
+    final journalStagingPath = '$journalPath.tmp';
+
+    _requireNoRetainedSkinPackageStaging(observation, paths);
+    _requirePreparedNameAbsent(
+      observation,
+      paths.rootPath,
+      newOwnerResetJournalStagingFileName,
+      journalStagingPath,
+      const NewOwnerPreparedRetentionException(
+        NewOwnerPreparedRetentionRejection.journalStagingOccupied,
+        'a journal staging entity is present, so the recorded envelope is not '
+        'the only recovery evidence',
+      ),
+    );
+    switch (_observeTrustedEntry(
+      observation,
+      paths.rootPath,
+      newOwnerResetJournalFileName,
+      journalPath,
+    )) {
+      case _RetainedEntryAbsent():
+        throw const NewOwnerPreparedRetentionException(
+          NewOwnerPreparedRetentionRejection.envelopeAbsent,
+          'no prepared retention envelope is recorded in the owned recovery root',
+        );
+      case _RetainedEntryPresent(type: final type)
+          when type == FileSystemEntityType.file:
+        break;
+      case _RetainedEntryPresent(:final type):
+        throw NewOwnerPreparedRetentionException(
+          NewOwnerPreparedRetentionRejection.envelopeNotRegularEntity,
+          'the recovery marker path is a $type, not a regular file',
+        );
+      case _RetainedEntryUnresolved(:final detail):
+        throw NewOwnerPreparedRetentionException(
+          NewOwnerPreparedRetentionRejection.envelopePresenceUnresolved,
+          'the recovery marker is not corroborated as present in the owned root '
+          '($detail); refusing to read it',
+        );
+    }
+    final envelope = _readPreparedEnvelope(bounded, journalPath);
+    final bytes = _requireVerifiedRetainedPackage(
+      recoveryRoot,
+      envelope.package,
+    );
+    return NewOwnerPreparedRetentionRetained(
+      envelope: envelope,
+      archiveBytes: bytes,
+    );
+  }
+
+  ({NewOwnerRetainedPreparedEnvelope envelope, Uint8List sourceBytes})
+  _preparedEnvelopeFor(
+    NewOwnerResetRetainedConfiguration retained,
+    CleanSkinSourceAcquisition acquisition,
+  ) {
+    if (!retained.isComplete) {
+      throw const NewOwnerPreparedRetentionException(
+        NewOwnerPreparedRetentionRejection.invalidSelection,
+        'a prepared envelope requires the complete v2 retained selection',
+      );
+    }
+    final source = _acquiredRetainedSkinPackage(acquisition);
+    final handle = NewOwnerRetainedSkinPackageHandle(
+      skinId: source.skinId,
+      bundledAssetKey: source.bundledAssetKey,
+      byteLength: source.bytes.length,
+      sha256Hex: _sha256Hex(source.bytes),
+    );
+    final skin = retained.skin!;
+    if (handle.skinId != skin.skinId ||
+        handle.bundledAssetKey != skin.packageId) {
+      throw const NewOwnerPreparedRetentionException(
+        NewOwnerPreparedRetentionRejection.invalidSelection,
+        'the acquired clean source identity does not match the recorded '
+        'retained selection',
+      );
+    }
+    return (
+      envelope: NewOwnerRetainedPreparedEnvelope(
+        retained: retained,
+        package: handle,
+      ),
+      sourceBytes: source.bytes,
+    );
+  }
+
+  Uint8List _requireVerifiedRetainedPackage(
+    Directory recoveryRoot,
+    NewOwnerRetainedSkinPackageHandle expected, {
+    Uint8List? exactBytes,
+  }) {
+    switch (readRetainedSkinPackage(
+      recoveryRoot: recoveryRoot,
+      expected: expected,
+    )) {
+      case NewOwnerRetainedSkinPackageBytes(:final archiveBytes):
+        if (exactBytes != null && !_sameBytes(exactBytes, archiveBytes)) {
+          throw const NewOwnerPreparedRetentionException(
+            NewOwnerPreparedRetentionRejection.packageRejected,
+            'the retained package bytes do not equal the acquired source bytes',
+          );
+        }
+        return archiveBytes;
+      case NewOwnerRetainedSkinPackageRejected(:final reason, :final message):
+        throw NewOwnerPreparedRetentionException(
+          NewOwnerPreparedRetentionRejection.packageRejected,
+          message,
+          packageRejection: reason,
+        );
+    }
+  }
+
+  NewOwnerRetainedPreparedEnvelope _readPreparedEnvelope(
+    NewOwnerResetJournalBoundedFileRead bounded,
+    String path,
+  ) {
+    final Uint8List bytes;
+    try {
+      bytes = bounded.readBytesBoundedSync(
+        path,
+        maxBytes: newOwnerRetainedPreparedEnvelopeMaxBytes,
+      );
+    } on NewOwnerResetJournalReadBoundExceeded {
+      throw const NewOwnerPreparedRetentionException(
+        NewOwnerPreparedRetentionRejection.envelopeExceedsBound,
+        'the recovery marker is longer than the '
+        '$newOwnerRetainedPreparedEnvelopeMaxBytes byte read bound',
+      );
+    } on FileSystemException catch (error) {
+      throw NewOwnerPreparedRetentionException(
+        NewOwnerPreparedRetentionRejection.envelopeUnreadable,
+        'the recovery marker could not be read: ${error.message}',
+      );
+    }
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(utf8.decode(bytes));
+    } on FormatException catch (error) {
+      throw NewOwnerPreparedRetentionException(
+        NewOwnerPreparedRetentionRejection.envelopeUnreadable,
+        'the recovery marker is not a decodable prepared envelope: '
+        '${error.message}',
+      );
+    }
+    try {
+      return NewOwnerRetainedPreparedEnvelope.fromJson(decoded);
+    } on FormatException catch (error) {
+      throw NewOwnerPreparedRetentionException(
+        NewOwnerPreparedRetentionRejection.envelopeUnreadable,
+        error.message,
+      );
+    }
+  }
+
+  void _requirePreparedNameAbsent(
+    NewOwnerResetJournalDirectoryObservation observation,
+    String rootPath,
+    String name,
+    String path,
+    NewOwnerPreparedRetentionException occupied,
+  ) {
+    switch (_observeTrustedEntry(observation, rootPath, name, path)) {
+      case _RetainedEntryAbsent():
+        return;
+      case _RetainedEntryPresent(:final type):
+        throw NewOwnerPreparedRetentionException(
+          occupied.reason,
+          '${occupied.message} ($type)',
+        );
+      case _RetainedEntryUnresolved(:final detail):
+        throw NewOwnerPreparedRetentionException(
+          occupied.reason,
+          '${occupied.message} ($detail)',
+        );
+    }
+  }
+
+  String _requirePreparedSlotPath(Directory recoveryRoot) {
+    final journalPath = p.join(recoveryRoot.path, newOwnerResetJournalFileName);
+    if (!p.equals(file.path, journalPath)) {
+      throw const NewOwnerPreparedRetentionException(
+        NewOwnerPreparedRetentionRejection.journalSlotMismatch,
+        'the store file is not the fixed journal slot inside the supplied owned '
+        'recovery root',
+      );
+    }
+    return journalPath;
+  }
+
+  void _publishPreparedEnvelope(
+    List<int> payload,
+    NewOwnerRetainedPreparedEnvelope envelope,
+    Uint8List sourceBytes,
+    NewOwnerResetJournalBoundedFileRead bounded,
+    NewOwnerResetJournalDirectoryObservation observation,
+    Directory recoveryRoot,
+    _RetainedSkinPackagePaths paths,
+    String journalPath,
+  ) {
+    final journalStagingPath = '$journalPath.tmp';
+    FileSystemException? failure;
+    NewOwnerResetJournalStagedWrite? open;
+    var publishing = false;
+    try {
+      open = operations.openStaged(journalStagingPath);
+      open.writeBytes(payload);
+      open.flush();
+      open.close();
+      open = null;
+      publishing = true;
+      operations.renameSync(journalStagingPath, journalPath);
+    } on FileSystemException catch (error) {
+      failure = error;
+    } finally {
+      if (open != null) {
+        try {
+          open.close();
+        } on FileSystemException {
+          failure ??= const FileSystemException(
+            'prepared envelope staging file could not be closed',
+          );
+        }
+      }
+    }
+    if (_preparedPublicationVerified(
+      bounded,
+      observation,
+      recoveryRoot,
+      paths,
+      journalPath,
+      payload,
+      envelope,
+      sourceBytes,
+    )) {
+      return;
+    }
+    if (failure == null) {
+      throw const NewOwnerPreparedRetentionException(
+        NewOwnerPreparedRetentionRejection.publicationUnverified,
+        'the prepared envelope and package could not be verified as exactly '
+        'published with no staging evidence left behind',
+      );
+    }
+    throw NewOwnerPreparedRetentionException(
+      publishing
+          ? NewOwnerPreparedRetentionRejection.publicationUnverified
+          : NewOwnerPreparedRetentionRejection.writeFailed,
+      'prepared envelope ${publishing ? 'publication' : 'staging write'} failed '
+      '(${failure.message}) and the prepared envelope and package could not be '
+      'verified as exactly published with no staging evidence left behind',
+    );
+  }
+
+  bool _preparedPublicationVerified(
+    NewOwnerResetJournalBoundedFileRead bounded,
+    NewOwnerResetJournalDirectoryObservation observation,
+    Directory recoveryRoot,
+    _RetainedSkinPackagePaths paths,
+    String journalPath,
+    List<int> payload,
+    NewOwnerRetainedPreparedEnvelope envelope,
+    Uint8List sourceBytes,
+  ) {
+    if (!_preparedEnvelopeBytesMatch(bounded, journalPath, payload)) {
+      return false;
+    }
+    if (!_observedAbsentAfterPublication(
+      observation,
+      paths.rootPath,
+      newOwnerResetJournalStagingFileName,
+      '$journalPath.tmp',
+    )) {
+      return false;
+    }
+    if (!_observedAbsentAfterPublication(
+      observation,
+      paths.rootPath,
+      newOwnerRetainedSkinPackageStagingFileName,
+      paths.stagingPath,
+    )) {
+      return false;
+    }
+    switch (readRetainedSkinPackage(
+      recoveryRoot: recoveryRoot,
+      expected: envelope.package,
+    )) {
+      case NewOwnerRetainedSkinPackageBytes(:final archiveBytes):
+        return _sameBytes(sourceBytes, archiveBytes);
+      case NewOwnerRetainedSkinPackageRejected():
+        return false;
+    }
+  }
+
+  bool _preparedEnvelopeBytesMatch(
+    NewOwnerResetJournalBoundedFileRead bounded,
+    String path,
+    List<int> expected,
+  ) {
+    if (operations.typeSync(path) != FileSystemEntityType.file) {
+      return false;
+    }
+    try {
+      final bytes = bounded.readBytesBoundedSync(
+        path,
+        maxBytes: newOwnerRetainedPreparedEnvelopeMaxBytes,
+      );
+      return _sameBytes(expected, bytes);
+    } on FileSystemException {
+      return false;
+    }
+  }
+
   _AcquiredRetainedSkinPackage _acquiredRetainedSkinPackage(
     CleanSkinSourceAcquisition acquisition,
   ) {
@@ -962,37 +1434,47 @@ final class NewOwnerResetJournalFileStore implements NewOwnerResetJournalStore {
     String name,
     String path,
   ) {
+    try {
+      return _observeTrustedEntry(observation, paths.rootPath, name, path);
+    } on _TrustedRootListingException catch (error) {
+      throw NewOwnerRetainedSkinPackageException(
+        NewOwnerRetainedSkinPackageRejection.directoryEnumerationFailed,
+        error.message,
+      );
+    }
+  }
+
+  _RetainedEntryObservation _observeTrustedEntry(
+    NewOwnerResetJournalDirectoryObservation observation,
+    String rootPath,
+    String name,
+    String path,
+  ) {
     final type = operations.typeSync(path);
     if (type != FileSystemEntityType.notFound) {
       return _RetainedEntryPresent(type);
     }
-    if (_retainedRootEntryNamesLeaveAbsenceUnresolved(
-      observation,
-      paths,
-      name,
-    )) {
+    if (_rootEntryNamesLeaveAbsenceUnresolved(observation, rootPath, name)) {
       return const _RetainedEntryUnresolved(
-        'the trusted recovery root lists an entry whose name equals the fixed '
-        'name up to ASCII case or is not plain ASCII, so the name equivalence a '
-        'required absence needs is not established',
+        'the trusted root lists an entry whose name equals the fixed name up to '
+        'ASCII case or is not plain ASCII, so the name equivalence a required '
+        'absence needs is not established',
       );
     }
     return const _RetainedEntryAbsent();
   }
 
-  bool _retainedRootEntryNamesLeaveAbsenceUnresolved(
+  bool _rootEntryNamesLeaveAbsenceUnresolved(
     NewOwnerResetJournalDirectoryObservation observation,
-    _RetainedSkinPackagePaths paths,
+    String rootPath,
     String name,
   ) {
     final List<String> names;
     try {
-      names = observation.listEntryNamesSync(paths.rootPath);
+      names = observation.listEntryNamesSync(rootPath);
     } on FileSystemException catch (error) {
-      throw NewOwnerRetainedSkinPackageException(
-        NewOwnerRetainedSkinPackageRejection.directoryEnumerationFailed,
-        'the trusted recovery root entries could not be observed: '
-        '${error.message}',
+      throw _TrustedRootListingException(
+        'the trusted root entries could not be observed: ${error.message}',
       );
     }
     final target = _asciiFolded(name);
@@ -1018,16 +1500,14 @@ final class NewOwnerResetJournalFileStore implements NewOwnerResetJournalStore {
 
   bool _observedAbsentAfterPublication(
     NewOwnerResetJournalDirectoryObservation observation,
-    _RetainedSkinPackagePaths paths,
+    String rootPath,
+    String name,
+    String path,
   ) {
     try {
-      return _observeRetainedEntry(
-        observation,
-        paths,
-        newOwnerRetainedSkinPackageStagingFileName,
-        paths.stagingPath,
-      ) is _RetainedEntryAbsent;
-    } on NewOwnerRetainedSkinPackageException {
+      return _observeTrustedEntry(observation, rootPath, name, path)
+          is _RetainedEntryAbsent;
+    } on _TrustedRootListingException {
       return false;
     }
   }
@@ -1158,7 +1638,12 @@ final class NewOwnerResetJournalFileStore implements NewOwnerResetJournalStore {
       }
     }
     if (_slotMatches(bounded, paths, handle) &&
-        _observedAbsentAfterPublication(observation, paths)) {
+        _observedAbsentAfterPublication(
+          observation,
+          paths.rootPath,
+          newOwnerRetainedSkinPackageStagingFileName,
+          paths.stagingPath,
+        )) {
       return;
     }
     if (failure == null) {
@@ -1355,6 +1840,264 @@ final class _AcquiredRetainedSkinPackage {
   final String skinId;
   final String bundledAssetKey;
   final Uint8List bytes;
+}
+
+final class _TrustedRootListingException implements Exception {
+  const _TrustedRootListingException(this.message);
+
+  final String message;
+}
+
+final class NewOwnerRetainedPreparedEnvelope {
+  const NewOwnerRetainedPreparedEnvelope._({
+    required this.retained,
+    required this.package,
+  });
+
+  factory NewOwnerRetainedPreparedEnvelope({
+    required NewOwnerResetRetainedConfiguration retained,
+    required NewOwnerRetainedSkinPackageHandle package,
+  }) {
+    try {
+      return fromJson(
+        jsonDecode(
+          jsonEncode(
+            NewOwnerRetainedPreparedEnvelope._(
+              retained: retained,
+              package: package,
+            ).toJson(),
+          ),
+        ),
+      );
+    } on FormatException catch (error) {
+      throw NewOwnerPreparedRetentionException(
+        NewOwnerPreparedRetentionRejection.invalidSelection,
+        error.message,
+      );
+    }
+  }
+
+  static const Set<String> _keys = {
+    'schemaVersion',
+    'state',
+    'retained',
+    'package',
+  };
+
+  static const Set<String> _packageKeys = {
+    'skinId',
+    'bundledAssetKey',
+    'byteLength',
+    'sha256Hex',
+  };
+
+  final NewOwnerResetRetainedConfiguration retained;
+  final NewOwnerRetainedSkinPackageHandle package;
+
+  Map<String, Object?> toJson() => {
+    'schemaVersion': newOwnerRetainedPreparedSchemaVersion,
+    'state': newOwnerRetainedPreparedStateName,
+    'retained': retained.toJson(),
+    'package': {
+      'skinId': package.skinId,
+      'bundledAssetKey': package.bundledAssetKey,
+      'byteLength': package.byteLength,
+      'sha256Hex': package.sha256Hex,
+    },
+  };
+
+  static NewOwnerRetainedPreparedEnvelope fromJson(Object? json) {
+    if (json is! Map<String, dynamic>) {
+      throw const FormatException('prepared envelope must be a JSON object');
+    }
+    _rejectUnknownKeys(json, _keys, 'prepared envelope');
+    _requireKeys(json, _keys, 'prepared envelope');
+    final version = json['schemaVersion'];
+    if (version is! int || version != newOwnerRetainedPreparedSchemaVersion) {
+      throw FormatException(
+        'unsupported prepared envelope schema version "$version"',
+      );
+    }
+    if (json['state'] != newOwnerRetainedPreparedStateName) {
+      throw FormatException(
+        'unsupported prepared envelope state "${json['state']}"',
+      );
+    }
+    final NewOwnerResetRetainedConfiguration retained;
+    try {
+      retained = NewOwnerResetRetainedConfiguration.fromJson(
+        json['retained'],
+        schemaVersion: newOwnerResetJournalSchemaVersion,
+      );
+    } on FormatException catch (error) {
+      throw FormatException(
+        'prepared envelope retained payload: ${error.message}',
+      );
+    }
+    final rawPackage = json['package'];
+    if (rawPackage is! Map<String, dynamic>) {
+      throw const FormatException(
+        'prepared envelope package must be a JSON object',
+      );
+    }
+    _rejectUnknownKeys(rawPackage, _packageKeys, 'prepared envelope package');
+    _requireKeys(rawPackage, _packageKeys, 'prepared envelope package');
+    final byteLength = rawPackage['byteLength'];
+    if (byteLength is! int) {
+      throw const FormatException(
+        'prepared envelope package "byteLength" must be an integer',
+      );
+    }
+    final NewOwnerRetainedSkinPackageHandle package;
+    try {
+      package = NewOwnerRetainedSkinPackageHandle(
+        skinId: _requireNonEmptyString(rawPackage['skinId'], 'skinId'),
+        bundledAssetKey: _requireNonEmptyString(
+          rawPackage['bundledAssetKey'],
+          'bundledAssetKey',
+        ),
+        byteLength: byteLength,
+        sha256Hex: _requireNonEmptyString(rawPackage['sha256Hex'], 'sha256Hex'),
+      );
+    } on NewOwnerRetainedSkinPackageException catch (error) {
+      throw FormatException('prepared envelope package: ${error.message}');
+    }
+    final skin = retained.skin!;
+    if (package.skinId != skin.skinId) {
+      throw const FormatException(
+        'prepared envelope package skin does not match the recorded retained '
+        'skin',
+      );
+    }
+    if (package.bundledAssetKey != skin.packageId) {
+      throw const FormatException(
+        'prepared envelope package identity does not match the recorded retained '
+        'package',
+      );
+    }
+    return NewOwnerRetainedPreparedEnvelope._(
+      retained: retained,
+      package: package,
+    );
+  }
+}
+
+enum NewOwnerPreparedRetentionRejection {
+  invalidSelection,
+  recoveryRootUnavailable,
+  journalSlotMismatch,
+  boundedReadUnavailable,
+  directoryObservationUnavailable,
+  directoryEnumerationFailed,
+  journalStagingOccupied,
+  envelopeAbsent,
+  envelopeNotRegularEntity,
+  envelopePresenceUnresolved,
+  envelopeUnreadable,
+  envelopeExceedsBound,
+  envelopeConflict,
+  packageRejected,
+  writeFailed,
+  publicationUnverified,
+}
+
+final class NewOwnerPreparedRetentionException implements Exception {
+  const NewOwnerPreparedRetentionException(
+    this.reason,
+    this.message, {
+    this.packageRejection,
+  });
+
+  final NewOwnerPreparedRetentionRejection reason;
+  final String message;
+  final NewOwnerRetainedSkinPackageRejection? packageRejection;
+
+  @override
+  String toString() =>
+      'NewOwnerPreparedRetentionException: ${reason.name}: $message';
+}
+
+final class NewOwnerPreparedRetentionSnapshot {
+  const NewOwnerPreparedRetentionSnapshot({
+    required this.retained,
+    required this.package,
+    required this.published,
+  });
+
+  final NewOwnerResetRetainedConfiguration retained;
+  final NewOwnerRetainedSkinPackageHandle package;
+
+  final bool published;
+}
+
+sealed class NewOwnerPreparedRetentionReadResult {
+  const NewOwnerPreparedRetentionReadResult();
+}
+
+final class NewOwnerPreparedRetentionRetained
+    extends NewOwnerPreparedRetentionReadResult {
+  NewOwnerPreparedRetentionRetained({
+    required this.envelope,
+    required Uint8List archiveBytes,
+  }) : _archiveBytes = Uint8List.fromList(archiveBytes);
+
+  final NewOwnerRetainedPreparedEnvelope envelope;
+  final Uint8List _archiveBytes;
+
+  NewOwnerResetRetainedConfiguration get retained => envelope.retained;
+
+  NewOwnerRetainedSkinPackageHandle get package => envelope.package;
+
+  Uint8List get archiveBytes => Uint8List.fromList(_archiveBytes);
+}
+
+final class NewOwnerPreparedRetentionRejected
+    extends NewOwnerPreparedRetentionReadResult {
+  const NewOwnerPreparedRetentionRejected(
+    this.reason,
+    this.message, {
+    this.packageRejection,
+  });
+
+  final NewOwnerPreparedRetentionRejection reason;
+  final String message;
+  final NewOwnerRetainedSkinPackageRejection? packageRejection;
+}
+
+NewOwnerPreparedRetentionException _preparedException(
+  NewOwnerRetainedSkinPackageException error,
+) {
+  final reason = switch (error.reason) {
+    NewOwnerRetainedSkinPackageRejection.recoveryRootUnavailable =>
+      NewOwnerPreparedRetentionRejection.recoveryRootUnavailable,
+    NewOwnerRetainedSkinPackageRejection.boundedReadUnavailable =>
+      NewOwnerPreparedRetentionRejection.boundedReadUnavailable,
+    NewOwnerRetainedSkinPackageRejection.directoryObservationUnavailable =>
+      NewOwnerPreparedRetentionRejection.directoryObservationUnavailable,
+    NewOwnerRetainedSkinPackageRejection.directoryEnumerationFailed =>
+      NewOwnerPreparedRetentionRejection.directoryEnumerationFailed,
+    NewOwnerRetainedSkinPackageRejection.sourceNotAcquired ||
+    NewOwnerRetainedSkinPackageRejection.invalidSourceIdentity ||
+    NewOwnerRetainedSkinPackageRejection.invalidSourceBytes =>
+      NewOwnerPreparedRetentionRejection.invalidSelection,
+    _ => NewOwnerPreparedRetentionRejection.packageRejected,
+  };
+  return NewOwnerPreparedRetentionException(
+    reason,
+    error.message,
+    packageRejection: error.reason,
+  );
+}
+
+String _encodePreparedEnvelope(NewOwnerRetainedPreparedEnvelope envelope) =>
+    jsonEncode(envelope.toJson());
+
+bool _sameBytes(List<int> left, List<int> right) {
+  if (left.length != right.length) return false;
+  for (var index = 0; index < left.length; index++) {
+    if (left[index] != right[index]) return false;
+  }
+  return true;
 }
 
 final class NewOwnerResetJournal {

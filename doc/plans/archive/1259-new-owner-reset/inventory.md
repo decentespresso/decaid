@@ -55,6 +55,28 @@ Stale staging blocks retries until an explicit future recovery policy exists.
 See [Slice 7 design](slice-7-retained-package-snapshot.md). All reset blockers
 below remain outstanding; destructive reset stays disabled and #1259 stays open.
 
+## Journal-bound package readback (Slice 8)
+
+The existing file-store owner also offers opt-in preparation and root-only
+readback of a distinct strict v3 `retentionPrepared` envelope in the fixed
+journal slot. It binds the unchanged complete v2 selection to the package's
+skin ID, bundled asset key, bounded byte length and SHA-256, derived from the
+validated acquisition before publication. Package publication/readback precedes
+envelope publication; success verifies the final pair and both staging names.
+Envelope reads are bounded before decoding. Exact retries are read-only;
+conflicts, missing bytes and unresolved evidence are never repaired or deleted.
+
+Ordinary journal v1/v2 parsing, transitions and production admission are
+unchanged: a prepared v3 envelope is unreadable to them and yields uncertain
+admission. No v1/v2 migration or backfill exists. A slot-only interruption has
+no journal and does **not** guard startup; only an explicit identical validated
+acquisition may finish preparation. The fresh reader no longer needs a carried
+handle or old bundle, but this proves byte consistency in synthetic fixtures,
+not authenticity, install authority, cross-upgrade trust, directory durability
+or a restart-safe destructive operation. No production caller is wired. See
+[Slice 8 design](slice-8-journal-bound-snapshot.md). All live-reset blockers
+remain outstanding; reset remains disabled and #1259 open.
+
 ## Owners and required fresh-install verification
 
 Every verification below remains required before a live reset can report success. Seed factory
