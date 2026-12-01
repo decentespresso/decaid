@@ -62,7 +62,7 @@ class AccountConsentGate {
 
     final resetGeneration = _store.resetGeneration;
     final pending = _pendingDecision(subject.key, resetGeneration);
-    if (pending != null) return pending;
+    if (pending != null) return _delivered(await pending, resetGeneration);
 
     final AccountConsentDecision? known;
     try {
@@ -79,19 +79,26 @@ class AccountConsentGate {
     if (known != null) return known == AccountConsentDecision.allowed;
 
     final pendingAfterRead = _pendingDecision(subject.key, resetGeneration);
-    if (pendingAfterRead != null) return pendingAfterRead;
+    if (pendingAfterRead != null) {
+      return _delivered(await pendingAfterRead, resetGeneration);
+    }
 
     final request = _promptAndPersist(subject, resetGeneration);
     final entry = _PendingConsentRequest(resetGeneration, request);
     _pending[subject.key] = entry;
+    final bool decision;
     try {
-      return await request;
+      decision = await request;
     } finally {
       if (identical(_pending[subject.key], entry)) {
         _pending.remove(subject.key);
       }
     }
+    return _delivered(decision, resetGeneration);
   }
+
+  bool _delivered(bool allowed, int resetGeneration) =>
+      allowed && resetGeneration == _store.resetGeneration;
 
   Future<bool>? _pendingDecision(String key, int resetGeneration) {
     final entry = _pending[key];
