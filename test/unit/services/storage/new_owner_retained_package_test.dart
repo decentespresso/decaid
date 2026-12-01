@@ -19,6 +19,10 @@ const String _manifestAssetKey = 'assets/bundled_skins/manifest.json';
 const String _skinId = 'studio.skin';
 const String _sourceId = 'vendor-bundle';
 const String _assetKey = 'assets/bundled_skins/vendor-bundle.zip';
+const String _longSUnicodeSlotName = 'retained-\u017Fkin-package.zip';
+const String _longSUnicodeStagingName =
+    'retained-\u017Fkin-package.zip.staging';
+const String _unrelatedNonAsciiName = 'caf\u00E9-note.txt';
 
 class _MapAssetBundle extends AssetBundle {
   _MapAssetBundle(this.assets);
@@ -71,7 +75,8 @@ bool _mayRestrictPermissions() {
 final class _RecordingFileOperations
     implements
         NewOwnerResetJournalFileOperations,
-        NewOwnerResetJournalBoundedFileRead {
+        NewOwnerResetJournalBoundedFileRead,
+        NewOwnerResetJournalDirectoryObservation {
   static const NewOwnerResetJournalFileOperations _inner =
       IoNewOwnerResetJournalFileOperations();
 
@@ -93,6 +98,12 @@ final class _RecordingFileOperations
 
   @override
   FileSystemEntityType typeSync(String path) => _inner.typeSync(path);
+
+  @override
+  List<String> listEntryNamesSync(String path) =>
+      (_inner as NewOwnerResetJournalDirectoryObservation).listEntryNamesSync(
+        path,
+      );
 
   @override
   List<int> readBytesSync(String path) => _inner.readBytesSync(path);
@@ -204,6 +215,169 @@ final class _JournalOnlyFileOperations
 
   @override
   void deleteSync(String path) => _inner.deleteSync(path);
+}
+
+final class _ObservingFileOperations
+    implements
+        NewOwnerResetJournalFileOperations,
+        NewOwnerResetJournalBoundedFileRead,
+        NewOwnerResetJournalDirectoryObservation {
+  static const NewOwnerResetJournalFileOperations _inner =
+      IoNewOwnerResetJournalFileOperations();
+
+  final Set<String> notFoundTypePaths = {};
+  int? failListingsFromCall;
+  bool renameCopiesWithoutRemoving = false;
+  String? renameReplacesStagingWith;
+
+  final List<String> listingPaths = [];
+  final List<String> stagedOpens = [];
+  final List<String> renames = [];
+  final List<String> deletes = [];
+  final List<int> writtenLengths = [];
+  int flushCalls = 0;
+  int closeCalls = 0;
+
+  int get listingCalls => listingPaths.length;
+
+  @override
+  FileSystemEntityType typeSync(String path) => notFoundTypePaths.contains(path)
+      ? FileSystemEntityType.notFound
+      : _inner.typeSync(path);
+
+  @override
+  List<String> listEntryNamesSync(String path) {
+    listingPaths.add(path);
+    final threshold = failListingsFromCall;
+    if (threshold != null && listingPaths.length >= threshold) {
+      throw FileSystemException('injected trusted root listing failure', path);
+    }
+    return (_inner as NewOwnerResetJournalDirectoryObservation)
+        .listEntryNamesSync(path);
+  }
+
+  @override
+  List<int> readBytesSync(String path) => _inner.readBytesSync(path);
+
+  @override
+  int lengthSync(String path) => _inner.lengthSync(path);
+
+  @override
+  Uint8List readBytesBoundedSync(String path, {required int maxBytes}) =>
+      (_inner as NewOwnerResetJournalBoundedFileRead).readBytesBoundedSync(
+        path,
+        maxBytes: maxBytes,
+      );
+
+  @override
+  NewOwnerResetJournalStagedWrite openStaged(String path) {
+    stagedOpens.add(path);
+    return _ObservingStagedWrite(this, _inner.openStaged(path));
+  }
+
+  @override
+  void renameSync(String from, String to) {
+    renames.add(to);
+    if (renameCopiesWithoutRemoving) {
+      File(to).writeAsBytesSync(File(from).readAsBytesSync());
+      return;
+    }
+    final replacement = renameReplacesStagingWith;
+    if (replacement != null) {
+      final bytes = File(from).readAsBytesSync();
+      File(to).writeAsBytesSync(bytes);
+      File(from).deleteSync();
+      File(p.join(p.dirname(from), replacement)).writeAsBytesSync(bytes);
+      return;
+    }
+    _inner.renameSync(from, to);
+  }
+
+  @override
+  void deleteSync(String path) {
+    deletes.add(path);
+    _inner.deleteSync(path);
+  }
+}
+
+final class _ObservingStagedWrite implements NewOwnerResetJournalStagedWrite {
+  _ObservingStagedWrite(this._owner, this._inner);
+
+  final _ObservingFileOperations _owner;
+  final NewOwnerResetJournalStagedWrite _inner;
+
+  @override
+  void writeBytes(List<int> bytes) {
+    _owner.writtenLengths.add(bytes.length);
+    _inner.writeBytes(bytes);
+  }
+
+  @override
+  void flush() {
+    _owner.flushCalls++;
+    _inner.flush();
+  }
+
+  @override
+  void close() {
+    _owner.closeCalls++;
+    _inner.close();
+  }
+}
+
+final class _UnobservableFileOperations
+    implements
+        NewOwnerResetJournalFileOperations,
+        NewOwnerResetJournalBoundedFileRead {
+  static const NewOwnerResetJournalFileOperations _inner =
+      IoNewOwnerResetJournalFileOperations();
+
+  final List<String> stagedOpens = [];
+  final List<String> renames = [];
+  final List<String> deletes = [];
+
+  @override
+  FileSystemEntityType typeSync(String path) => _inner.typeSync(path);
+
+  @override
+  List<int> readBytesSync(String path) => _inner.readBytesSync(path);
+
+  @override
+  int lengthSync(String path) => _inner.lengthSync(path);
+
+  @override
+  Uint8List readBytesBoundedSync(String path, {required int maxBytes}) =>
+      (_inner as NewOwnerResetJournalBoundedFileRead).readBytesBoundedSync(
+        path,
+        maxBytes: maxBytes,
+      );
+
+  @override
+  NewOwnerResetJournalStagedWrite openStaged(String path) {
+    stagedOpens.add(path);
+    return _inner.openStaged(path);
+  }
+
+  @override
+  void renameSync(String from, String to) {
+    renames.add(to);
+    _inner.renameSync(from, to);
+  }
+
+  @override
+  void deleteSync(String path) {
+    deletes.add(path);
+    _inner.deleteSync(path);
+  }
+}
+
+bool _isCaseInsensitiveDirectory(Directory directory) {
+  final probe = File(p.join(directory.path, 'case-sensitivity-probe'))
+    ..writeAsStringSync('probe');
+  final folded = File(p.join(directory.path, 'CASE-SENSITIVITY-PROBE'))
+      .existsSync();
+  probe.deleteSync();
+  return folded;
 }
 
 void main() {
@@ -930,5 +1104,621 @@ void main() {
       expect(File(slotPath()).readAsBytesSync(), zip);
       expectCanariesIntact();
     });
+  });
+
+  group('absence corroboration', () {
+    test(
+      'refuses an ambiguous final slot observed only as a parent entry',
+      () async {
+        final zip = _skinZip(id: _skinId);
+        final acquisition = await acquire(zip);
+        const canaryBytes = 'unclassified-slot-canary';
+        File(slotPath()).writeAsStringSync(canaryBytes);
+        final operations = _ObservingFileOperations()
+          ..notFoundTypePaths.add(slotPath());
+
+        expect(
+          () => preserve(acquisition, operations: operations),
+          throwsRejection(
+            NewOwnerRetainedSkinPackageRejection.slotPresenceUnresolved,
+          ),
+        );
+        expect(
+          File(slotPath()).readAsStringSync(),
+          canaryBytes,
+          reason: 'the ambiguous slot entry was overwritten',
+        );
+        expect(operations.stagedOpens, isEmpty, reason: 'staging was opened');
+        expect(
+          operations.writtenLengths,
+          isEmpty,
+          reason: 'bytes were written',
+        );
+        expect(operations.renames, isEmpty, reason: 'a rename was attempted');
+        expect(operations.deletes, isEmpty, reason: 'deletion was attempted');
+        expect(operations.listingPaths, [recoveryRoot.path, recoveryRoot.path]);
+        expect(File(stagingPath()).existsSync(), isFalse);
+        expectCanariesIntact();
+      },
+    );
+
+    test(
+      'never reports slotAbsent for an ambiguous final slot on readback',
+      () async {
+        final zip = _skinZip(id: _skinId);
+        final acquisition = await acquire(zip);
+        expect(preserve(acquisition).bytesPublished, isTrue);
+        final operations = _ObservingFileOperations()
+          ..notFoundTypePaths.add(slotPath());
+
+        final result = read(handleFor(zip), operations: operations);
+
+        expect(
+          rejectionOf(result),
+          NewOwnerRetainedSkinPackageRejection.slotPresenceUnresolved.name,
+        );
+        expect(operations.listingPaths, [recoveryRoot.path, recoveryRoot.path]);
+        expect(operations.stagedOpens, isEmpty);
+        expect(File(slotPath()).readAsBytesSync(), zip);
+        expectCanariesIntact();
+      },
+    );
+
+    test(
+      'refuses an ambiguous staging entry observed only as a parent entry',
+      () async {
+        final zip = _skinZip(id: _skinId);
+        final acquisition = await acquire(zip);
+        const stagedBytes = 'unclassified-staging-canary';
+        File(stagingPath()).writeAsStringSync(stagedBytes);
+        final operations = _ObservingFileOperations()
+          ..notFoundTypePaths.add(stagingPath());
+
+        expect(
+          () => preserve(acquisition, operations: operations),
+          throwsRejection(NewOwnerRetainedSkinPackageRejection.stagingOccupied),
+        );
+        expect(
+          File(stagingPath()).readAsStringSync(),
+          stagedBytes,
+          reason: 'the ambiguous staging evidence was overwritten',
+        );
+        expect(operations.stagedOpens, isEmpty, reason: 'staging was opened');
+        expect(operations.renames, isEmpty);
+        expect(operations.deletes, isEmpty);
+        expect(File(slotPath()).existsSync(), isFalse);
+
+        final reader = _ObservingFileOperations()
+          ..notFoundTypePaths.add(stagingPath());
+        final result = read(handleFor(zip), operations: reader);
+
+        expect(
+          rejectionOf(result),
+          NewOwnerRetainedSkinPackageRejection.stagingOccupied.name,
+        );
+        expect(File(stagingPath()).readAsStringSync(), stagedBytes);
+        expect(reader.stagedOpens, isEmpty);
+        expectCanariesIntact();
+      },
+    );
+
+    test(
+      'fails closed when the trusted recovery root cannot be enumerated',
+      () async {
+        final zip = _skinZip(id: _skinId);
+        final acquisition = await acquire(zip);
+        final operations = _ObservingFileOperations()..failListingsFromCall = 1;
+
+        expect(
+          () => preserve(acquisition, operations: operations),
+          throwsRejection(
+            NewOwnerRetainedSkinPackageRejection.directoryEnumerationFailed,
+          ),
+        );
+        expect(operations.stagedOpens, isEmpty, reason: 'staging was opened');
+        expect(operations.renames, isEmpty);
+        expect(operations.deletes, isEmpty);
+        expect(recoveryRoot.listSync(), isEmpty);
+        expectCanariesIntact();
+      },
+    );
+
+    test(
+      'throws when a later enumeration fails after a real listing',
+      () async {
+        final zip = _skinZip(id: _skinId);
+        final acquisition = await acquire(zip);
+        const unrelatedName = 'unrelated-canary.txt';
+        final unrelated = File(p.join(recoveryRoot.path, unrelatedName))
+          ..writeAsStringSync('unrelated');
+        final operations = _ObservingFileOperations()..failListingsFromCall = 2;
+
+        expect(
+          () => preserve(acquisition, operations: operations),
+          throwsRejection(
+            NewOwnerRetainedSkinPackageRejection.directoryEnumerationFailed,
+          ),
+        );
+        expect(operations.listingCalls, 2);
+        expect(operations.stagedOpens, isEmpty, reason: 'staging was opened');
+        expect(operations.renames, isEmpty);
+        expect(operations.deletes, isEmpty);
+        expect(unrelated.readAsStringSync(), 'unrelated');
+        expect(recoveryRootNames(), [unrelatedName]);
+        expectCanariesIntact();
+      },
+    );
+
+    test('never reports slotAbsent when the trusted recovery root cannot be '
+        'enumerated', () async {
+      final zip = _skinZip(id: _skinId);
+      final acquisition = await acquire(zip);
+      preserve(acquisition);
+      final operations = _ObservingFileOperations()..failListingsFromCall = 1;
+
+      final result = read(handleFor(zip), operations: operations);
+
+      expect(
+        rejectionOf(result),
+        NewOwnerRetainedSkinPackageRejection.directoryEnumerationFailed.name,
+      );
+      expect(operations.stagedOpens, isEmpty);
+      expect(File(slotPath()).readAsBytesSync(), zip);
+      expectCanariesIntact();
+    });
+
+    test('never reports slotAbsent when the trusted recovery root cannot be '
+        'searched', () async {
+      final zip = _skinZip(id: _skinId);
+      final acquisition = await acquire(zip);
+      expect(preserve(acquisition).bytesPublished, isTrue);
+      Process.runSync('chmod', ['000', recoveryRoot.path]);
+      addTearDown(() {
+        if (recoveryRoot.existsSync()) {
+          Process.runSync('chmod', ['700', recoveryRoot.path]);
+        }
+      });
+
+      expect(
+        FileSystemEntity.typeSync(slotPath(), followLinks: false),
+        FileSystemEntityType.notFound,
+        reason:
+            'the type lookup did not reproduce its lossy notFound for a '
+            'present entry',
+      );
+      final result = read(handleFor(zip));
+
+      expect(
+        rejectionOf(result),
+        NewOwnerRetainedSkinPackageRejection.directoryEnumerationFailed.name,
+      );
+      Process.runSync('chmod', ['700', recoveryRoot.path]);
+      expect(File(slotPath()).readAsBytesSync(), zip);
+      expectCanariesIntact();
+    }, skip: _mayRestrictPermissions() ? null : 'needs non-root filesystem');
+
+    test(
+      'refuses to publish when the trusted recovery root cannot be searched',
+      () async {
+        final zip = _skinZip(id: _skinId);
+        final acquisition = await acquire(zip);
+        Process.runSync('chmod', ['000', recoveryRoot.path]);
+        addTearDown(() {
+          if (recoveryRoot.existsSync()) {
+            Process.runSync('chmod', ['700', recoveryRoot.path]);
+          }
+        });
+        final operations = _ObservingFileOperations();
+
+        expect(
+          () => preserve(acquisition, operations: operations),
+          throwsRejection(
+            NewOwnerRetainedSkinPackageRejection.directoryEnumerationFailed,
+          ),
+        );
+        expect(operations.stagedOpens, isEmpty, reason: 'staging was opened');
+        expect(operations.renames, isEmpty);
+        expect(operations.deletes, isEmpty);
+        Process.runSync('chmod', ['700', recoveryRoot.path]);
+        expect(recoveryRoot.listSync(), isEmpty);
+        expectCanariesIntact();
+      },
+      skip: _mayRestrictPermissions() ? null : 'needs non-root filesystem',
+    );
+
+    test('fails closed when the injected operations cannot observe directory '
+        'entries', () async {
+      final zip = _skinZip(id: _skinId);
+      final acquisition = await acquire(zip);
+      final operations = _UnobservableFileOperations();
+
+      expect(
+        () => preserve(acquisition, operations: operations),
+        throwsRejection(
+          NewOwnerRetainedSkinPackageRejection.directoryObservationUnavailable,
+        ),
+      );
+      expect(operations.stagedOpens, isEmpty, reason: 'staging was opened');
+      expect(operations.renames, isEmpty);
+      expect(operations.deletes, isEmpty);
+      expect(recoveryRoot.listSync(), isEmpty);
+
+      final result = read(handleFor(zip), operations: operations);
+
+      expect(
+        rejectionOf(result),
+        NewOwnerRetainedSkinPackageRejection
+            .directoryObservationUnavailable
+            .name,
+      );
+      expect(operations.stagedOpens, isEmpty);
+      expectCanariesIntact();
+    });
+
+    test('does not report success when the trusted recovery root cannot be '
+        're-observed after publication', () async {
+      final zip = _skinZip(id: _skinId);
+      final acquisition = await acquire(zip);
+      final operations = _ObservingFileOperations()..failListingsFromCall = 3;
+
+      expect(
+        () => preserve(acquisition, operations: operations),
+        throwsRejection(
+          NewOwnerRetainedSkinPackageRejection.publicationUnverified,
+        ),
+      );
+      expect(operations.listingCalls, 3);
+      expect(File(slotPath()).readAsBytesSync(), zip);
+      expect(File(stagingPath()).existsSync(), isFalse);
+      expectCanariesIntact();
+    });
+
+    test(
+      'does not report success when staging survives an apparently successful '
+      'publication',
+      () async {
+        final zip = _skinZip(id: _skinId);
+        final acquisition = await acquire(zip);
+        final operations = _ObservingFileOperations()
+          ..renameCopiesWithoutRemoving = true
+          ..notFoundTypePaths.add(stagingPath());
+
+        expect(
+          () => preserve(acquisition, operations: operations),
+          throwsRejection(
+            NewOwnerRetainedSkinPackageRejection.publicationUnverified,
+          ),
+        );
+        expect(operations.listingCalls, 3);
+        expect(File(slotPath()).readAsBytesSync(), zip);
+        expect(
+          File(stagingPath()).readAsBytesSync(),
+          zip,
+          reason: 'the staging evidence was discarded',
+        );
+        expectCanariesIntact();
+      },
+    );
+
+    test(
+      'refuses a case-variant slot name the type lookup reports as absent',
+      () async {
+        final zip = _skinZip(id: _skinId);
+        final acquisition = await acquire(zip);
+        final canaryBytes = Uint8List.fromList(
+          List<int>.filled(zip.length, 0x5a),
+        );
+        final canary = File(
+          p.join(recoveryRoot.path, 'Retained-Skin-Package.zip'),
+        )..writeAsBytesSync(canaryBytes);
+        final operations = _ObservingFileOperations()
+          ..notFoundTypePaths.add(slotPath());
+
+        expect(
+          () => preserve(acquisition, operations: operations),
+          throwsRejection(
+            NewOwnerRetainedSkinPackageRejection.slotPresenceUnresolved,
+          ),
+        );
+        expect(canary.readAsBytesSync(), canaryBytes);
+        expect(operations.stagedOpens, isEmpty, reason: 'staging was opened');
+        expect(operations.renames, isEmpty);
+        expect(operations.deletes, isEmpty);
+        expect(operations.listingPaths, [recoveryRoot.path, recoveryRoot.path]);
+        expectCanariesIntact();
+      },
+    );
+
+    test(
+      'refuses a case-variant final slot name instead of publishing',
+      () async {
+        final zip = _skinZip(id: _skinId);
+        final acquisition = await acquire(zip);
+        final caseInsensitive = _isCaseInsensitiveDirectory(recoveryRoot);
+        final canary =
+            File(p.join(recoveryRoot.path, 'Retained-Skin-Package.zip'))
+              ..writeAsBytesSync(
+                Uint8List.fromList(List<int>.filled(zip.length, 0x5a)),
+              );
+        final operations = _ObservingFileOperations();
+
+        expect(
+          () => preserve(acquisition, operations: operations),
+          throwsRejection(
+            caseInsensitive
+                ? NewOwnerRetainedSkinPackageRejection.slotConflict
+                : NewOwnerRetainedSkinPackageRejection.slotPresenceUnresolved,
+          ),
+        );
+        expect(
+          canary.readAsBytesSync(),
+          Uint8List.fromList(List<int>.filled(zip.length, 0x5a)),
+          reason: 'the case-variant slot entry was overwritten',
+        );
+        expect(operations.stagedOpens, isEmpty, reason: 'staging was opened');
+        expect(operations.renames, isEmpty);
+        expect(operations.deletes, isEmpty);
+        expectCanariesIntact();
+      },
+    );
+
+    test(
+      'never treats a case-variant slot name as absent on readback',
+      () async {
+        final zip = _skinZip(id: _skinId);
+        final caseInsensitive = _isCaseInsensitiveDirectory(recoveryRoot);
+        final canaryBytes = Uint8List.fromList(
+          List<int>.filled(zip.length, 0x5a),
+        );
+        final canary = File(
+          p.join(recoveryRoot.path, 'Retained-Skin-Package.zip'),
+        )..writeAsBytesSync(canaryBytes);
+
+        final result = read(handleFor(zip));
+
+        expect(
+          rejectionOf(result),
+          caseInsensitive
+              ? NewOwnerRetainedSkinPackageRejection.slotDigestMismatch.name
+              : NewOwnerRetainedSkinPackageRejection
+                    .slotPresenceUnresolved
+                    .name,
+        );
+        expect(canary.readAsBytesSync(), canaryBytes);
+        expectCanariesIntact();
+      },
+    );
+
+    test('refuses to publish beside a long-s slot alias the type lookup reports as '
+        'absent', () async {
+      final zip = _skinZip(id: _skinId);
+      final acquisition = await acquire(zip);
+      const canaryBytes = 'unclassified-long-s-slot-canary';
+      final canary = File(p.join(recoveryRoot.path, _longSUnicodeSlotName))
+        ..writeAsStringSync(canaryBytes);
+      final operations = _ObservingFileOperations()
+        ..notFoundTypePaths.add(slotPath());
+
+      expect(
+        () => preserve(acquisition, operations: operations),
+        throwsRejection(NewOwnerRetainedSkinPackageRejection.stagingOccupied),
+      );
+      expect(
+        canary.readAsStringSync(),
+        canaryBytes,
+        reason: 'the long-s slot alias was overwritten',
+      );
+      expect(operations.stagedOpens, isEmpty, reason: 'staging was opened');
+      expect(operations.writtenLengths, isEmpty, reason: 'bytes were written');
+      expect(operations.renames, isEmpty, reason: 'a rename was attempted');
+      expect(operations.deletes, isEmpty, reason: 'deletion was attempted');
+      expect(operations.listingPaths, [recoveryRoot.path]);
+      expect(recoveryRootNames(), [_longSUnicodeSlotName]);
+      expectCanariesIntact();
+    });
+
+    test(
+      'never reports slotAbsent for a long-s slot alias on readback',
+      () async {
+        final zip = _skinZip(id: _skinId);
+        const canaryBytes = 'unclassified-long-s-readback-canary';
+        final canary = File(p.join(recoveryRoot.path, _longSUnicodeSlotName))
+          ..writeAsStringSync(canaryBytes);
+        final operations = _ObservingFileOperations()
+          ..notFoundTypePaths.add(slotPath());
+
+        final result = read(handleFor(zip), operations: operations);
+
+        expect(
+          rejectionOf(result),
+          NewOwnerRetainedSkinPackageRejection.stagingOccupied.name,
+        );
+        expect(canary.readAsStringSync(), canaryBytes);
+        expect(operations.stagedOpens, isEmpty);
+        expect(operations.listingPaths, [recoveryRoot.path]);
+        expectCanariesIntact();
+      },
+    );
+
+    test('refuses to publish beside a long-s staging alias the type lookup reports '
+        'as absent', () async {
+      final zip = _skinZip(id: _skinId);
+      final acquisition = await acquire(zip);
+      const canaryBytes = 'unclassified-long-s-staging-canary';
+      final canary = File(p.join(recoveryRoot.path, _longSUnicodeStagingName))
+        ..writeAsStringSync(canaryBytes);
+      final operations = _ObservingFileOperations()
+        ..notFoundTypePaths.add(stagingPath());
+
+      expect(
+        () => preserve(acquisition, operations: operations),
+        throwsRejection(NewOwnerRetainedSkinPackageRejection.stagingOccupied),
+      );
+      expect(
+        canary.readAsStringSync(),
+        canaryBytes,
+        reason: 'the long-s staging alias was overwritten',
+      );
+      expect(operations.stagedOpens, isEmpty, reason: 'staging was opened');
+      expect(operations.writtenLengths, isEmpty, reason: 'bytes were written');
+      expect(operations.renames, isEmpty, reason: 'a rename was attempted');
+      expect(operations.deletes, isEmpty, reason: 'deletion was attempted');
+      expect(operations.listingPaths, [recoveryRoot.path]);
+      expect(recoveryRootNames(), [_longSUnicodeStagingName]);
+      expectCanariesIntact();
+
+      final reader = _ObservingFileOperations()
+        ..notFoundTypePaths.add(stagingPath());
+      expect(
+        rejectionOf(read(handleFor(zip), operations: reader)),
+        NewOwnerRetainedSkinPackageRejection.stagingOccupied.name,
+      );
+      expect(canary.readAsStringSync(), canaryBytes);
+      expect(reader.stagedOpens, isEmpty);
+      expectCanariesIntact();
+    });
+
+    test('does not report success when a long-s staging alias survives '
+        'publication', () async {
+      final zip = _skinZip(id: _skinId);
+      final acquisition = await acquire(zip);
+      final operations = _ObservingFileOperations()
+        ..renameReplacesStagingWith = _longSUnicodeStagingName
+        ..notFoundTypePaths.add(stagingPath());
+
+      expect(
+        () => preserve(acquisition, operations: operations),
+        throwsRejection(
+          NewOwnerRetainedSkinPackageRejection.publicationUnverified,
+        ),
+      );
+      expect(
+        File(slotPath()).readAsBytesSync(),
+        zip,
+        reason: 'the published bytes did not match the intended package',
+      );
+      expect(
+        File(p.join(recoveryRoot.path, _longSUnicodeStagingName))
+            .readAsBytesSync(),
+        zip,
+        reason: 'the long-s staging alias was discarded',
+      );
+      expect(operations.listingCalls, 3);
+      expectCanariesIntact();
+    });
+
+    test(
+      'fails closed for an unrelated non-ASCII entry name in the trusted root',
+      () async {
+        final zip = _skinZip(id: _skinId);
+        final acquisition = await acquire(zip);
+        const canaryBytes = 'unrelated-non-ascii-canary';
+        final canary = File(p.join(recoveryRoot.path, _unrelatedNonAsciiName))
+          ..writeAsStringSync(canaryBytes);
+        final operations = _ObservingFileOperations();
+
+        expect(
+          () => preserve(acquisition, operations: operations),
+          throwsRejection(NewOwnerRetainedSkinPackageRejection.stagingOccupied),
+        );
+        expect(
+          canary.readAsStringSync(),
+          canaryBytes,
+          reason: 'the unrelated non-ASCII entry was deleted or overwritten',
+        );
+        expect(operations.stagedOpens, isEmpty, reason: 'staging was opened');
+        expect(
+          operations.writtenLengths,
+          isEmpty,
+          reason: 'bytes were written',
+        );
+        expect(operations.renames, isEmpty);
+        expect(operations.deletes, isEmpty);
+        expect(File(slotPath()).existsSync(), isFalse);
+        expect(recoveryRootNames(), [_unrelatedNonAsciiName]);
+        expectCanariesIntact();
+      },
+    );
+
+    test('observes the trusted root entries for a genuine absence', () async {
+      final zip = _skinZip(id: _skinId);
+      final acquisition = await acquire(zip);
+      final operations = _ObservingFileOperations();
+
+      final snapshot = preserve(acquisition, operations: operations);
+
+      expect(snapshot.bytesPublished, isTrue);
+      expect(operations.listingPaths, [
+        recoveryRoot.path,
+        recoveryRoot.path,
+        recoveryRoot.path,
+      ]);
+      expect(operations.renames, [slotPath()]);
+      expect(operations.deletes, isEmpty);
+      expect(File(slotPath()).readAsBytesSync(), zip);
+      expectCanariesIntact();
+    });
+
+    test(
+      'observes the trusted root entries for an identical verified retry',
+      () async {
+        final zip = _skinZip(id: _skinId);
+        final acquisition = await acquire(zip);
+        expect(preserve(acquisition).bytesPublished, isTrue);
+        final operations = _ObservingFileOperations();
+
+        final retry = preserve(acquisition, operations: operations);
+
+        expect(retry.bytesPublished, isFalse);
+        expect(operations.stagedOpens, isEmpty, reason: 'bytes were restaged');
+        expect(operations.renames, isEmpty);
+        expect(operations.deletes, isEmpty);
+        expect(operations.listingPaths, [recoveryRoot.path]);
+        expect(File(slotPath()).readAsBytesSync(), zip);
+        expectCanariesIntact();
+      },
+    );
+
+    test(
+      'publishes and retries identically beside an unrelated ASCII entry',
+      () async {
+        final zip = _skinZip(id: _skinId);
+        final acquisition = await acquire(zip);
+        const unrelatedName = 'unrelated-ascii-note.txt';
+        final unrelated = File(p.join(recoveryRoot.path, unrelatedName))
+          ..writeAsStringSync('unrelated-ascii');
+        final operations = _ObservingFileOperations();
+
+        final snapshot = preserve(acquisition, operations: operations);
+
+        expect(snapshot.bytesPublished, isTrue);
+        expect(operations.listingPaths, [
+          recoveryRoot.path,
+          recoveryRoot.path,
+          recoveryRoot.path,
+        ]);
+        expect(operations.renames, [slotPath()]);
+        expect(File(slotPath()).readAsBytesSync(), zip);
+        expect(unrelated.readAsStringSync(), 'unrelated-ascii');
+
+        final retryOperations = _ObservingFileOperations();
+        final retry = preserve(acquisition, operations: retryOperations);
+
+        expect(retry.bytesPublished, isFalse);
+        expect(
+          retryOperations.stagedOpens,
+          isEmpty,
+          reason: 'bytes were restaged',
+        );
+        expect(retryOperations.renames, isEmpty);
+        expect(retryOperations.listingPaths, [recoveryRoot.path]);
+        expect(unrelated.readAsStringSync(), 'unrelated-ascii');
+        expect(recoveryRootNames(), [
+          newOwnerRetainedSkinPackageFileName,
+          unrelatedName,
+        ]);
+        expectCanariesIntact();
+      },
+    );
   });
 }

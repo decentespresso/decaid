@@ -148,6 +148,63 @@ selected URL (see `AI_BUILD_NOTES.md` Footgun #6).
 earlier attempt before it touches the live targets, so a retry cannot report
 `isClean` while quarantined data from the previous attempt is still on disk.
 
+## Retained Package Absence Observation
+
+`NewOwnerResetJournalFileStore` publishes and reads `retained-skin-package.zip`
+and its `.staging` sibling inside the trusted new-owner recovery root. Its
+`FileSystemEntity.typeSync(..., followLinks: false)` result is never authority
+for absence: the pinned SDK returns `notFound` for a lookup that failed and for
+a present entry whose type it cannot represent (a block or character device).
+An unsearchable recovery root reproduces the first case with ordinary regular
+files only - every child reports `notFound` while the root itself still reports
+`directory`.
+
+Every required absence is therefore corroborated by one successful
+nonrecursive, non-following listing of the trusted root. The fixed target names
+are ASCII, so a listing corroborates an absence only when its direct entry names
+hold no name equal to the target name after ASCII case folding and no name
+outside ASCII at all. An ASCII case-only difference counts as present because a
+case-insensitive filesystem resolves it. Any non-ASCII direct entry name leaves
+the required absence unresolved, whether or not it looks like the target: a
+portable Unicode name equivalence is not established here, and simple
+lowercasing misses real filesystem equivalence - macOS resolves
+`retained-ſkin-package.zip` to `retained-skin-package.zip` while
+`toLowerCase()` still leaves the long s distinct. A failed
+enumeration never becomes an empty listing, `slotAbsent` or a success: it raises
+`directoryEnumerationFailed`, injected operations that cannot list raise
+`directoryObservationUnavailable`, and a target name that is a direct entry
+whose type is unresolved raises `slotPresenceUnresolved` for the slot and
+`stagingOccupied` for staging. None of those paths reads, renames, deletes or
+overwrites the observed entry, and post-publication success still requires a
+corroborated staging absence in addition to the exact readback.
+
+Availability tradeoff: because the staging check runs first, an unrelated
+non-ASCII entry in the recovery root makes publication and readback reject as
+`stagingOccupied` and post-publication verification reject as
+`publicationUnverified` until that name is gone. Over-rejecting is deliberate:
+the alternative claims an equivalence this code cannot establish. Nothing is
+deleted to restore availability;
+removing such an entry stays an explicit future recovery decision. Because the
+fixed names are ASCII, ASCII-only recovery roots keep the supported genuine
+absence, case-variant and identical-retry paths.
+
+Limit: absence stays an agreement of two sources, so a positive type lookup
+still refuses on its own. The name rule is conservative, not a proof of what a
+filesystem considers equal: it covers ASCII case equivalence and refuses every
+name it cannot reason about. The listing side is source inspection, not native
+execution on each platform, and the recovery root is assumed to have no
+concurrent writer between the type lookup, the listing and the write. The pinned
+listing sources (Dart 3.13.7, revision `416e33b0`; `runtime/bin/directory{.cc,
+_macos.cc,_linux.cc,_win.cc}` and `file_{macos,linux,win}.cc`, byte-identical at
+tag and revision) neither omit nor truncate those names: POSIX
+`DirectoryListingEntry::Next` reports block, character, fifo, socket and regular
+entries as files; `DT_UNKNOWN` uses non-following `lstat`/`fstatat`, emitting a
+file entry for a successful non-directory/non-link observation and failing the
+whole listing on lookup failure. An unexpected `d_type` is fatal, not skipped.
+Windows classifies the actual `FindFirstFile` entry name and does not follow
+reparse points here; the
+sync listing propagates an error instead of returning its partial names.
+
 ## Account Auth State (gh#696)
 
 `DecentAccountService` stores `email` + encrypted password (`cryptpw`, returned by `login_test`) in the secure store. Stored credentials mean **linked**, not **authenticated**: `hasLinkedAccount()` is the presence check; `isLoggedIn()` is auth-aware and returns a cached in-memory state, validated against `/support/api/login_test` (memoized while in flight; only definitive results are sticky — an indeterminate network/5xx outcome sets a 30s cooldown (`retryInterval`) so widget rebuilds and status polls cannot hammer `login_test`, and the next check after the cooldown retries). `login_test` accepts `pw` or `cryptpw` and returns `0` (body `"0\n"`, status 200 — always trim before comparing) on rejection, otherwise the cryptpw. A definitive rejection (401 or `"0"`) marks the account not authenticated; 5xx/network errors are indeterminate and leave the cached state untouched. `DecentProxyService` reports upstream 401s via `onAuthFailure` -> `reportAuthenticationFailure()`. Credentials are kept on 401 — a transient backend failure must not destroy the link; the next session re-validates. Auth state carries a generation counter: login success, logout, and reported auth failures bump it, and an in-flight validation only writes its result if its generation is still current, so a stale validation of old credentials cannot clobber a newer successful login (or resurrect auth after a 401). Failed `login()` attempts never touch stored credentials (a bad replacement login cannot erase a working link).
