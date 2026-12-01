@@ -56,6 +56,7 @@ void main() {
       }
 
       await exchange(List.filled(255, 0x55), deadlineMs: 2000);
+      // real-time-test: keep the PTY idle past the native 500 ms read timeout.
       await Future<void>.delayed(const Duration(milliseconds: 600));
       expect(received, hasLength(255));
       final timings = <int>[];
