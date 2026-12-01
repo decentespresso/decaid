@@ -59,7 +59,18 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
   final Duration _reconcileInterval;
   Timer? _reconcileTimer;
 
-  SerialServiceDesktop({this._reconcileInterval = const Duration(seconds: 8)});
+  final Future<List<String>> Function() _listPorts;
+  final SerialPort Function(String) _createPort;
+  final Future<bool> Function(int) _closePort;
+
+  SerialServiceDesktop({
+    this._reconcileInterval = const Duration(seconds: 8),
+    this._listPorts = _nativePorts,
+    this._createPort = SerialPort.new,
+    this._closePort = _DesktopSerialPort._closeNativePort,
+  });
+
+  static Future<List<String>> _nativePorts() => SerialPort.availablePorts;
 
   final BehaviorSubject<List<Device>> _machineSubject = BehaviorSubject.seeded(
     <Device>[],
@@ -69,7 +80,7 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
 
   @override
   Future<void> initialize() async {
-    final list = SerialPort.availablePorts;
+    final list = await _listPorts();
     _log.info("Initializing");
     _log.info("found ports: $list");
     _reconcileTimer ??= Timer.periodic(_reconcileInterval, (_) => _runScan());
@@ -107,10 +118,10 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
       return null;
     }
 
-    final ports = (await SerialPort.availablePorts).toSet();
+    final ports = (await _listPorts()).toSet();
     final metadata = <SerialPortMetadata>[];
     for (final path in ports) {
-      final port = SerialPort(path);
+      final port = _createPort(path);
       try {
         metadata.add(_readPortMetadata(path, port));
       } finally {
@@ -218,7 +229,8 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
     final explicitScan = _forceEmitOnNextScan;
     if (explicitScan) _selfDisconnectedPaths.clear();
 
-    final ports = (await SerialPort.availablePorts).toSet();
+    await _retryOrphanedDisposals();
+    final ports = (await _listPorts()).toSet();
     _log.fine("Found ports: $ports");
 
     _nonDecentPorts.removeWhere((p) => !ports.contains(p));
@@ -269,7 +281,7 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
 
     final metadataByPath = <String, SerialPortMetadata>{};
     for (final path in ports) {
-      final port = SerialPort(path);
+      final port = _createPort(path);
       try {
         metadataByPath[path] = _readPortMetadata(path, port);
       } finally {
@@ -368,6 +380,19 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
     }
   }
 
+  Future<void> _retryOrphanedDisposals() async {
+    for (final entry in _portPathToTransport.entries.toList()) {
+      if (!entry.value._disposed || _portPathToDevice.containsKey(entry.key)) {
+        continue;
+      }
+      try {
+        await _disposeTransport(entry.key, entry.value);
+      } catch (e, st) {
+        _log.warning('Disposal retry failed for ${entry.key}', e, st);
+      }
+    }
+  }
+
   Future<void> _disposeTransport(
     String path, [
     _DesktopSerialPort? owner,
@@ -430,6 +455,7 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
     try {
       final transport = _DesktopSerialPort(
         port: port,
+        closePort: _closePort,
         canonicalId: candidate.canonicalId,
         dtrOn: dtrOn,
         decodeUtf8Text: decodeUtf8Text,
@@ -450,10 +476,8 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
       "detecting: ${candidate.name} ; ${candidate.productName} ; ${candidate.transport}",
     );
     if (candidate.transport == "Bluetooth") return null;
-    if (_portPathToTransport[id]?._disposed == true) {
-      await _disposeTransport(id);
-    }
-    final port = SerialPort(candidate.path);
+    if (_portPathToTransport[id]?._disposed == true) return null;
+    final port = _createPort(candidate.path);
 
     final vid = candidate.vid;
     final pid = candidate.pid;
