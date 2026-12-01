@@ -1,6 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
+import 'package:path/path.dart' as p;
 import 'package:reaprime/src/models/device/device_implementation.dart';
 import 'package:reaprime/src/models/device/scale_preference.dart';
 import 'package:reaprime/src/models/device/transport/data_transport.dart';
@@ -13,6 +16,13 @@ const int newOwnerResetJournalSchemaVersion = 2;
 const int newOwnerResetJournalLegacySchemaVersion = 1;
 
 const String newOwnerResetJournalFileName = 'new-owner-reset-journal.json';
+
+const String newOwnerRetainedSkinPackageFileName = 'retained-skin-package.zip';
+
+const String newOwnerRetainedSkinPackageStagingFileName =
+    'retained-skin-package.zip.staging';
+
+const int newOwnerRetainedSkinPackageMaxBytes = 32 * 1024 * 1024;
 
 const String _bundledSkinAssetPrefix = 'assets/bundled_skins/';
 
@@ -456,6 +466,21 @@ abstract interface class NewOwnerResetJournalFileOperations {
   void deleteSync(String path);
 }
 
+abstract interface class NewOwnerResetJournalBoundedFileRead {
+  Uint8List readBytesBoundedSync(String path, {required int maxBytes});
+}
+
+abstract interface class NewOwnerResetJournalDirectoryObservation {
+  List<String> listEntryNamesSync(String path);
+}
+
+final class NewOwnerResetJournalReadBoundExceeded extends FileSystemException {
+  NewOwnerResetJournalReadBoundExceeded(String path, this.maxBytes)
+    : super('file exceeds the $maxBytes byte read bound', path);
+
+  final int maxBytes;
+}
+
 abstract interface class NewOwnerResetJournalStagedWrite {
   void writeBytes(List<int> bytes);
   void flush();
@@ -463,7 +488,10 @@ abstract interface class NewOwnerResetJournalStagedWrite {
 }
 
 final class IoNewOwnerResetJournalFileOperations
-    implements NewOwnerResetJournalFileOperations {
+    implements
+        NewOwnerResetJournalFileOperations,
+        NewOwnerResetJournalBoundedFileRead,
+        NewOwnerResetJournalDirectoryObservation {
   const IoNewOwnerResetJournalFileOperations();
 
   @override
@@ -471,10 +499,40 @@ final class IoNewOwnerResetJournalFileOperations
       FileSystemEntity.typeSync(path, followLinks: false);
 
   @override
+  List<String> listEntryNamesSync(String path) =>
+      Directory(path)
+          .listSync(recursive: false, followLinks: false)
+          .map((entity) => p.basename(entity.path))
+          .toList(growable: false);
+
+  @override
   List<int> readBytesSync(String path) => File(path).readAsBytesSync();
 
   @override
   int lengthSync(String path) => File(path).lengthSync();
+
+  @override
+  Uint8List readBytesBoundedSync(String path, {required int maxBytes}) {
+    final handle = File(path).openSync();
+    try {
+      final available = handle.lengthSync();
+      if (available > maxBytes) {
+        throw NewOwnerResetJournalReadBoundExceeded(path, maxBytes);
+      }
+      final bytes = Uint8List(available);
+      var offset = 0;
+      while (offset < available) {
+        final read = handle.readIntoSync(bytes, offset, available);
+        if (read <= 0) {
+          throw FileSystemException('file shrank while being read', path);
+        }
+        offset += read;
+      }
+      return bytes;
+    } finally {
+      handle.closeSync();
+    }
+  }
 
   @override
   NewOwnerResetJournalStagedWrite openStaged(String path) =>
@@ -703,6 +761,423 @@ final class NewOwnerResetJournalFileStore implements NewOwnerResetJournalStore {
     }
     return _JournalPresence.present;
   }
+
+  NewOwnerRetainedSkinPackageSnapshot preserveRetainedSkinPackage({
+    required Directory recoveryRoot,
+    required CleanSkinSourceAcquisition acquisition,
+  }) {
+    final source = _acquiredRetainedSkinPackage(acquisition);
+    final handle = NewOwnerRetainedSkinPackageHandle(
+      skinId: source.skinId,
+      bundledAssetKey: source.bundledAssetKey,
+      byteLength: source.bytes.length,
+      sha256Hex: _sha256Hex(source.bytes),
+    );
+    final bounded = _requireBoundedReads();
+    final observation = _requireDirectoryObservation();
+    final paths = _retainedSkinPackagePaths(recoveryRoot);
+    _requireNoRetainedSkinPackageStaging(observation, paths);
+    switch (_observeRetainedEntry(
+      observation,
+      paths,
+      newOwnerRetainedSkinPackageFileName,
+      paths.slotPath,
+    )) {
+      case _RetainedEntryAbsent():
+        break;
+      case _RetainedEntryPresent(type: final type)
+          when type == FileSystemEntityType.file:
+        final existing = _readRetainedSkinPackageSlot(
+          bounded,
+          paths.slotPath,
+          newOwnerRetainedSkinPackageMaxBytes,
+        );
+        if (_isRetainedSkinPackage(handle, existing)) {
+          return NewOwnerRetainedSkinPackageSnapshot(
+            handle: handle,
+            bytesPublished: false,
+          );
+        }
+        throw const NewOwnerRetainedSkinPackageException(
+          NewOwnerRetainedSkinPackageRejection.slotConflict,
+          'the fixed retained skin package slot already holds different bytes; '
+          'refusing to overwrite them',
+        );
+      case _RetainedEntryPresent(:final type):
+        throw NewOwnerRetainedSkinPackageException(
+          NewOwnerRetainedSkinPackageRejection.slotNotRegularEntity,
+          'the fixed retained skin package slot is a $type, not a regular file',
+        );
+      case _RetainedEntryUnresolved(:final detail):
+        throw NewOwnerRetainedSkinPackageException(
+          NewOwnerRetainedSkinPackageRejection.slotPresenceUnresolved,
+          'the fixed retained skin package slot is not corroborated as absent '
+          'in the trusted recovery root ($detail); refusing to classify, read '
+          'or overwrite it',
+        );
+    }
+    _publishRetainedSkinPackage(
+      paths,
+      source.bytes,
+      handle,
+      bounded,
+      observation,
+    );
+    return NewOwnerRetainedSkinPackageSnapshot(
+      handle: handle,
+      bytesPublished: true,
+    );
+  }
+
+  NewOwnerRetainedSkinPackageReadResult readRetainedSkinPackage({
+    required Directory recoveryRoot,
+    required NewOwnerRetainedSkinPackageHandle expected,
+  }) {
+    try {
+      final bounded = _requireBoundedReads();
+      final observation = _requireDirectoryObservation();
+      final paths = _retainedSkinPackagePaths(recoveryRoot);
+      _requireNoRetainedSkinPackageStaging(observation, paths);
+      switch (_observeRetainedEntry(
+        observation,
+        paths,
+        newOwnerRetainedSkinPackageFileName,
+        paths.slotPath,
+      )) {
+        case _RetainedEntryAbsent():
+          throw const NewOwnerRetainedSkinPackageException(
+            NewOwnerRetainedSkinPackageRejection.slotAbsent,
+            'no retained skin package is stored in the fixed slot',
+          );
+        case _RetainedEntryPresent(type: final type)
+            when type == FileSystemEntityType.file:
+          break;
+        case _RetainedEntryPresent(:final type):
+          throw NewOwnerRetainedSkinPackageException(
+            NewOwnerRetainedSkinPackageRejection.slotNotRegularEntity,
+            'the fixed retained skin package slot is a $type, not a regular '
+            'file',
+          );
+        case _RetainedEntryUnresolved(:final detail):
+          throw NewOwnerRetainedSkinPackageException(
+            NewOwnerRetainedSkinPackageRejection.slotPresenceUnresolved,
+            'the fixed retained skin package slot is not corroborated as absent '
+            'in the trusted recovery root ($detail); refusing to classify or '
+            'read it',
+          );
+      }
+      final bytes = _readRetainedSkinPackageSlot(
+        bounded,
+        paths.slotPath,
+        expected.byteLength,
+      );
+      if (bytes.length != expected.byteLength) {
+        throw NewOwnerRetainedSkinPackageException(
+          NewOwnerRetainedSkinPackageRejection.slotLengthMismatch,
+          'the retained skin package slot holds ${bytes.length} bytes, not the '
+          'expected ${expected.byteLength}',
+        );
+      }
+      if (_sha256Hex(bytes) != expected.sha256Hex) {
+        throw const NewOwnerRetainedSkinPackageException(
+          NewOwnerRetainedSkinPackageRejection.slotDigestMismatch,
+          'the retained skin package slot bytes do not match the expected '
+          'SHA-256 digest',
+        );
+      }
+      return NewOwnerRetainedSkinPackageBytes(
+        handle: expected,
+        archiveBytes: bytes,
+      );
+    } on NewOwnerRetainedSkinPackageException catch (error) {
+      return NewOwnerRetainedSkinPackageRejected(error.reason, error.message);
+    }
+  }
+
+  _AcquiredRetainedSkinPackage _acquiredRetainedSkinPackage(
+    CleanSkinSourceAcquisition acquisition,
+  ) {
+    final skinId = acquisition.skinId;
+    final bundledAssetKey = acquisition.bundledAssetKey;
+    final bytes = acquisition.archiveBytes;
+    if (!acquisition.isAcquired ||
+        skinId == null ||
+        bundledAssetKey == null ||
+        bytes == null) {
+      throw const NewOwnerRetainedSkinPackageException(
+        NewOwnerRetainedSkinPackageRejection.sourceNotAcquired,
+        'only a successful clean skin source acquisition can be preserved',
+      );
+    }
+    if (!isManagedSkinIdentifier(skinId) ||
+        !_isBundledAssetKey(bundledAssetKey)) {
+      throw const NewOwnerRetainedSkinPackageException(
+        NewOwnerRetainedSkinPackageRejection.invalidSourceIdentity,
+        'the acquired source does not carry a managed skin identifier and a '
+        'bundled asset key',
+      );
+    }
+    if (bytes.isEmpty || bytes.length > newOwnerRetainedSkinPackageMaxBytes) {
+      throw NewOwnerRetainedSkinPackageException(
+        NewOwnerRetainedSkinPackageRejection.invalidSourceBytes,
+        'the acquired package is ${bytes.length} bytes, outside the supported '
+        '1..$newOwnerRetainedSkinPackageMaxBytes range',
+      );
+    }
+    return _AcquiredRetainedSkinPackage(
+      skinId: skinId,
+      bundledAssetKey: bundledAssetKey,
+      bytes: bytes,
+    );
+  }
+
+  NewOwnerResetJournalBoundedFileRead _requireBoundedReads() {
+    final operations = this.operations;
+    if (operations is! NewOwnerResetJournalBoundedFileRead) {
+      throw const NewOwnerRetainedSkinPackageException(
+        NewOwnerRetainedSkinPackageRejection.boundedReadUnavailable,
+        'the injected file operations cannot bound a read, so retained skin '
+        'package bytes cannot be verified',
+      );
+    }
+    return operations as NewOwnerResetJournalBoundedFileRead;
+  }
+
+  NewOwnerResetJournalDirectoryObservation _requireDirectoryObservation() {
+    final operations = this.operations;
+    if (operations is! NewOwnerResetJournalDirectoryObservation) {
+      throw const NewOwnerRetainedSkinPackageException(
+        NewOwnerRetainedSkinPackageRejection.directoryObservationUnavailable,
+        'the injected file operations cannot observe trusted recovery root '
+        'directory entries, so a retained skin package name can be corroborated '
+        'neither as present nor as absent',
+      );
+    }
+    return operations as NewOwnerResetJournalDirectoryObservation;
+  }
+
+  _RetainedEntryObservation _observeRetainedEntry(
+    NewOwnerResetJournalDirectoryObservation observation,
+    _RetainedSkinPackagePaths paths,
+    String name,
+    String path,
+  ) {
+    final type = operations.typeSync(path);
+    if (type != FileSystemEntityType.notFound) {
+      return _RetainedEntryPresent(type);
+    }
+    if (_retainedRootEntryNamesLeaveAbsenceUnresolved(
+      observation,
+      paths,
+      name,
+    )) {
+      return const _RetainedEntryUnresolved(
+        'the trusted recovery root lists an entry whose name equals the fixed '
+        'name up to ASCII case or is not plain ASCII, so the name equivalence a '
+        'required absence needs is not established',
+      );
+    }
+    return const _RetainedEntryAbsent();
+  }
+
+  bool _retainedRootEntryNamesLeaveAbsenceUnresolved(
+    NewOwnerResetJournalDirectoryObservation observation,
+    _RetainedSkinPackagePaths paths,
+    String name,
+  ) {
+    final List<String> names;
+    try {
+      names = observation.listEntryNamesSync(paths.rootPath);
+    } on FileSystemException catch (error) {
+      throw NewOwnerRetainedSkinPackageException(
+        NewOwnerRetainedSkinPackageRejection.directoryEnumerationFailed,
+        'the trusted recovery root entries could not be observed: '
+        '${error.message}',
+      );
+    }
+    final target = _asciiFolded(name);
+    if (target == null) {
+      return true;
+    }
+    return names.any((observed) {
+      final folded = _asciiFolded(observed);
+      return folded == null || folded == target;
+    });
+  }
+
+  static String? _asciiFolded(String name) {
+    final folded = StringBuffer();
+    for (final unit in name.codeUnits) {
+      if (unit > 0x7f) {
+        return null;
+      }
+      folded.writeCharCode(unit >= 0x41 && unit <= 0x5a ? unit + 0x20 : unit);
+    }
+    return folded.toString();
+  }
+
+  bool _observedAbsentAfterPublication(
+    NewOwnerResetJournalDirectoryObservation observation,
+    _RetainedSkinPackagePaths paths,
+  ) {
+    try {
+      return _observeRetainedEntry(
+        observation,
+        paths,
+        newOwnerRetainedSkinPackageStagingFileName,
+        paths.stagingPath,
+      ) is _RetainedEntryAbsent;
+    } on NewOwnerRetainedSkinPackageException {
+      return false;
+    }
+  }
+
+  _RetainedSkinPackagePaths _retainedSkinPackagePaths(Directory recoveryRoot) {
+    final type = operations.typeSync(recoveryRoot.path);
+    if (type != FileSystemEntityType.directory) {
+      throw NewOwnerRetainedSkinPackageException(
+        NewOwnerRetainedSkinPackageRejection.recoveryRootUnavailable,
+        'the supplied recovery root is a $type rather than an existing '
+        'directory',
+      );
+    }
+    return _RetainedSkinPackagePaths(
+      rootPath: recoveryRoot.path,
+      slotPath: p.join(recoveryRoot.path, newOwnerRetainedSkinPackageFileName),
+      stagingPath: p.join(
+        recoveryRoot.path,
+        newOwnerRetainedSkinPackageStagingFileName,
+      ),
+    );
+  }
+
+  void _requireNoRetainedSkinPackageStaging(
+    NewOwnerResetJournalDirectoryObservation observation,
+    _RetainedSkinPackagePaths paths,
+  ) {
+    switch (_observeRetainedEntry(
+      observation,
+      paths,
+      newOwnerRetainedSkinPackageStagingFileName,
+      paths.stagingPath,
+    )) {
+      case _RetainedEntryAbsent():
+        return;
+      case _RetainedEntryPresent(:final type):
+        throw NewOwnerRetainedSkinPackageException(
+          NewOwnerRetainedSkinPackageRejection.stagingOccupied,
+          'a retained skin package staging entity ($type) is already present; '
+          'refusing to overwrite or discard it',
+        );
+      case _RetainedEntryUnresolved(:final detail):
+        throw NewOwnerRetainedSkinPackageException(
+          NewOwnerRetainedSkinPackageRejection.stagingOccupied,
+          'a retained skin package staging entry is not corroborated as absent '
+          'in the trusted recovery root ($detail); refusing to overwrite or '
+          'discard it',
+        );
+    }
+  }
+
+  Uint8List _readRetainedSkinPackageSlot(
+    NewOwnerResetJournalBoundedFileRead bounded,
+    String path,
+    int maxBytes,
+  ) {
+    try {
+      return bounded.readBytesBoundedSync(path, maxBytes: maxBytes);
+    } on NewOwnerResetJournalReadBoundExceeded {
+      throw NewOwnerRetainedSkinPackageException(
+        NewOwnerRetainedSkinPackageRejection.slotExceedsBound,
+        'the retained skin package slot is longer than the $maxBytes byte '
+        'read bound',
+      );
+    } on FileSystemException catch (error) {
+      throw NewOwnerRetainedSkinPackageException(
+        NewOwnerRetainedSkinPackageRejection.slotUnreadable,
+        'the retained skin package slot could not be read: ${error.message}',
+      );
+    }
+  }
+
+  bool _isRetainedSkinPackage(
+    NewOwnerRetainedSkinPackageHandle handle,
+    Uint8List bytes,
+  ) =>
+      bytes.length == handle.byteLength &&
+      _sha256Hex(bytes) == handle.sha256Hex;
+
+  bool _slotMatches(
+    NewOwnerResetJournalBoundedFileRead bounded,
+    _RetainedSkinPackagePaths paths,
+    NewOwnerRetainedSkinPackageHandle handle,
+  ) {
+    if (operations.typeSync(paths.slotPath) != FileSystemEntityType.file) {
+      return false;
+    }
+    try {
+      final bytes = bounded.readBytesBoundedSync(
+        paths.slotPath,
+        maxBytes: newOwnerRetainedSkinPackageMaxBytes,
+      );
+      return _isRetainedSkinPackage(handle, bytes);
+    } on FileSystemException {
+      return false;
+    }
+  }
+
+  void _publishRetainedSkinPackage(
+    _RetainedSkinPackagePaths paths,
+    Uint8List bytes,
+    NewOwnerRetainedSkinPackageHandle handle,
+    NewOwnerResetJournalBoundedFileRead bounded,
+    NewOwnerResetJournalDirectoryObservation observation,
+  ) {
+    FileSystemException? failure;
+    NewOwnerResetJournalStagedWrite? open;
+    var publishing = false;
+    try {
+      open = operations.openStaged(paths.stagingPath);
+      open.writeBytes(bytes);
+      open.flush();
+      open.close();
+      open = null;
+      publishing = true;
+      operations.renameSync(paths.stagingPath, paths.slotPath);
+    } on FileSystemException catch (error) {
+      failure = error;
+    } finally {
+      if (open != null) {
+        try {
+          open.close();
+        } on FileSystemException {
+          failure ??= const FileSystemException(
+            'retained skin package staging file could not be closed',
+          );
+        }
+      }
+    }
+    if (_slotMatches(bounded, paths, handle) &&
+        _observedAbsentAfterPublication(observation, paths)) {
+      return;
+    }
+    if (failure == null) {
+      throw const NewOwnerRetainedSkinPackageException(
+        NewOwnerRetainedSkinPackageRejection.publicationUnverified,
+        'the retained skin package could not be verified as exactly published '
+        'with no staging evidence left behind',
+      );
+    }
+    throw NewOwnerRetainedSkinPackageException(
+      publishing
+          ? NewOwnerRetainedSkinPackageRejection.publicationUnverified
+          : NewOwnerRetainedSkinPackageRejection.writeFailed,
+      'retained skin package '
+      '${publishing ? 'publication' : 'staging write'} failed '
+      '(${failure.message}) and the retained package could not be verified as '
+      'exactly published with no staging evidence left behind',
+    );
+  }
 }
 
 enum _JournalWriteOutcome { committed, rejected, indeterminate }
@@ -711,6 +1186,176 @@ enum _JournalPresence { absent, present, unknown }
 
 String _describe(FileSystemException? error) =>
     error?.message ?? 'no filesystem error was reported';
+
+final class NewOwnerRetainedSkinPackageHandle {
+  const NewOwnerRetainedSkinPackageHandle._({
+    required this.skinId,
+    required this.bundledAssetKey,
+    required this.byteLength,
+    required this.sha256Hex,
+  });
+
+  factory NewOwnerRetainedSkinPackageHandle({
+    required String skinId,
+    required String bundledAssetKey,
+    required int byteLength,
+    required String sha256Hex,
+  }) {
+    if (!isManagedSkinIdentifier(skinId)) {
+      throw const NewOwnerRetainedSkinPackageException(
+        NewOwnerRetainedSkinPackageRejection.invalidHandle,
+        'the retained package handle does not carry a managed skin identifier',
+      );
+    }
+    if (!_isBundledAssetKey(bundledAssetKey)) {
+      throw const NewOwnerRetainedSkinPackageException(
+        NewOwnerRetainedSkinPackageRejection.invalidHandle,
+        'the retained package handle does not carry a bundled asset key',
+      );
+    }
+    if (byteLength <= 0 || byteLength > newOwnerRetainedSkinPackageMaxBytes) {
+      throw NewOwnerRetainedSkinPackageException(
+        NewOwnerRetainedSkinPackageRejection.invalidHandle,
+        'the retained package handle byte length is outside 1..'
+        '$newOwnerRetainedSkinPackageMaxBytes',
+      );
+    }
+    if (!_sha256HexPattern.hasMatch(sha256Hex)) {
+      throw const NewOwnerRetainedSkinPackageException(
+        NewOwnerRetainedSkinPackageRejection.invalidHandle,
+        'the retained package handle digest is not a lowercase SHA-256 hex '
+        'string',
+      );
+    }
+    return NewOwnerRetainedSkinPackageHandle._(
+      skinId: skinId,
+      bundledAssetKey: bundledAssetKey,
+      byteLength: byteLength,
+      sha256Hex: sha256Hex,
+    );
+  }
+
+  final String skinId;
+  final String bundledAssetKey;
+  final int byteLength;
+  final String sha256Hex;
+}
+
+enum NewOwnerRetainedSkinPackageRejection {
+  sourceNotAcquired,
+  invalidSourceIdentity,
+  invalidSourceBytes,
+  invalidHandle,
+  recoveryRootUnavailable,
+  stagingOccupied,
+  slotNotRegularEntity,
+  slotConflict,
+  slotAbsent,
+  slotUnreadable,
+  slotExceedsBound,
+  slotLengthMismatch,
+  slotDigestMismatch,
+  boundedReadUnavailable,
+  writeFailed,
+  publicationUnverified,
+  directoryObservationUnavailable,
+  directoryEnumerationFailed,
+  slotPresenceUnresolved,
+}
+
+final class NewOwnerRetainedSkinPackageException implements Exception {
+  const NewOwnerRetainedSkinPackageException(this.reason, this.message);
+
+  final NewOwnerRetainedSkinPackageRejection reason;
+  final String message;
+
+  @override
+  String toString() =>
+      'NewOwnerRetainedSkinPackageException: ${reason.name}: $message';
+}
+
+final class NewOwnerRetainedSkinPackageSnapshot {
+  const NewOwnerRetainedSkinPackageSnapshot({
+    required this.handle,
+    required this.bytesPublished,
+  });
+
+  final NewOwnerRetainedSkinPackageHandle handle;
+  final bool bytesPublished;
+}
+
+sealed class NewOwnerRetainedSkinPackageReadResult {
+  const NewOwnerRetainedSkinPackageReadResult();
+}
+
+final class NewOwnerRetainedSkinPackageBytes
+    extends NewOwnerRetainedSkinPackageReadResult {
+  NewOwnerRetainedSkinPackageBytes({
+    required this.handle,
+    required Uint8List archiveBytes,
+  }) : _archiveBytes = Uint8List.fromList(archiveBytes);
+
+  final NewOwnerRetainedSkinPackageHandle handle;
+  final Uint8List _archiveBytes;
+
+  Uint8List get archiveBytes => Uint8List.fromList(_archiveBytes);
+}
+
+final class NewOwnerRetainedSkinPackageRejected
+    extends NewOwnerRetainedSkinPackageReadResult {
+  const NewOwnerRetainedSkinPackageRejected(this.reason, this.message);
+
+  final NewOwnerRetainedSkinPackageRejection reason;
+  final String message;
+}
+
+final _sha256HexPattern = RegExp(r'^[0-9a-f]{64}$');
+
+String _sha256Hex(List<int> bytes) => sha256.convert(bytes).toString();
+
+final class _RetainedSkinPackagePaths {
+  const _RetainedSkinPackagePaths({
+    required this.rootPath,
+    required this.slotPath,
+    required this.stagingPath,
+  });
+
+  final String rootPath;
+  final String slotPath;
+  final String stagingPath;
+}
+
+sealed class _RetainedEntryObservation {
+  const _RetainedEntryObservation();
+}
+
+final class _RetainedEntryAbsent extends _RetainedEntryObservation {
+  const _RetainedEntryAbsent();
+}
+
+final class _RetainedEntryPresent extends _RetainedEntryObservation {
+  const _RetainedEntryPresent(this.type);
+
+  final FileSystemEntityType type;
+}
+
+final class _RetainedEntryUnresolved extends _RetainedEntryObservation {
+  const _RetainedEntryUnresolved(this.detail);
+
+  final String detail;
+}
+
+final class _AcquiredRetainedSkinPackage {
+  const _AcquiredRetainedSkinPackage({
+    required this.skinId,
+    required this.bundledAssetKey,
+    required this.bytes,
+  });
+
+  final String skinId;
+  final String bundledAssetKey;
+  final Uint8List bytes;
+}
 
 final class NewOwnerResetJournal {
   NewOwnerResetJournal(

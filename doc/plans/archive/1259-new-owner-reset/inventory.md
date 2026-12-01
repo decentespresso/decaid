@@ -33,6 +33,28 @@ The pure conversion reuses retention observations without adding a production ca
 reconnect implementation or guarded package revalidation. Retained choices do not complete onboarding steps; future steps
 must preselect real restored choices and still request fresh customer consent.
 
+## Isolated package snapshot prerequisite (Slice 7)
+
+The existing `NewOwnerResetJournalFileStore` can now preserve one successful
+clean-source acquisition, up to 32 MiB, into a fixed selected-package slot under
+an explicitly supplied owned recovery directory and read it with a supplied
+expected handle. Actual reads are bounded; exact length/SHA-256 and staging
+absence are checked. Conflicts, missing/changed/non-regular bytes, interrupted
+writes and unverified publication fail closed without clobbering evidence;
+identical retries verify existing bytes. No new store service or sidecar exists.
+
+Fresh-reader fixtures independently carry the original expected handle, then
+install and resolve returned bytes without the old bundle. This is observable
+filesystem persistence/readback only, not autonomous restart recovery, final
+escrow, authenticated labels/provenance, directory durability, power-loss proof
+or cross-upgrade trust. The handle is NOT in the v1/v2 journal: `packageId`
+remains a bundled asset key, not a byte pin. No production caller, arming,
+cleanup or executor is added. A serialized caller must already own the root;
+concurrent/adversarial swaps and native-platform persistence remain unverified.
+Stale staging blocks retries until an explicit future recovery policy exists.
+See [Slice 7 design](slice-7-retained-package-snapshot.md). All reset blockers
+below remain outstanding; destructive reset stays disabled and #1259 stays open.
+
 ## Owners and required fresh-install verification
 
 Every verification below remains required before a live reset can report success. Seed factory
