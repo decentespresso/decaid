@@ -593,10 +593,44 @@ The app selects the format based on the connected device implementation.
 | Flow/pressure scale | 1/16 | 1/10 (U8D1) |
 | Header max flow byte | 12 × 16 = 192 (`0xC0`) | 12 × 10 = 120 (`0x78`) |
 
-Affected fields: header minimum pressure, header maximum flow, frame
-target, frame trigger, extension limiter value, extension limiter range.
-All other fields (temperature, duration, volume, flags, tail) are
-identical across formats.
+Affected fields: header minimum pressure, header maximum flow, frame target,
+frame trigger, extension limiter value, extension limiter range. All other
+fields (temperature, duration, volume, flags, tail) are identical across
+formats.
+
+#### Default flow limit on pressure steps
+
+A pressure-controlled step whose limiter is missing, `null`, or has a value of
+`0` is uploaded with a requested wire flow limiter of **8.0 mL/s** and a
+limiter range of **1.0 mL/s**. This applies to both DE1 and Bengle and to every
+upload path — workflow synchronization, reconnect and profile re-upload, and
+`POST /api/v1/machine/profile`. Bundled profiles were written against the DE1's
+natural pump ceiling; the default changes only the limiter the machine is
+asked to honour. It is not a global flow cap, and the resulting hydraulic
+behaviour (flow, pressure, shot time) has not been verified.
+
+- An authored positive limiter range is preserved — the shared Adaptive v2
+  profile keeps its `0.6` mL/s range. A missing, zero, negative, non-finite or
+  protocol-unrepresentable range becomes `1.0 mL/s`.
+- An explicit nonzero limiter value and range are sent unchanged, including an
+  explicit range of `0`. To request a different flow limit, author an explicit
+  limiter within the machine's supported limits (for example `20.0` mL/s on
+  Bengle). Explicit malformed limiters keep their existing encoding behaviour.
+- Flow-controlled steps are never defaulted: a flow step with no limiter stays
+  unlimited, and a flow step with a `0` limiter still sends no limiter frame.
+- Beverage type does not exempt a user-selectable profile: cleaning,
+  calibration, manual, pourover and test profiles are defaulted like espresso
+  profiles.
+- Authored and stored profiles are not modified. Profile JSON from
+  `GET /api/v1/profiles/{id}`, stored workflow records and profile content
+  hashes keep showing the unset limiter; only the generated extension frames
+  carry the default.
+
+Internally generated maintenance profiles (`onestep_cold`, used by the cold
+maintenance workaround) are uploaded through a private maintenance path that is
+exempt and keeps its pre-existing wire frames. The exemption follows that
+internal upload path, not a profile title or beverage type: a user profile
+named `onestep_cold` is defaulted.
 
 ### Profile Synchronization with Hardware
 

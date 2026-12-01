@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/controllers/connection_error.dart';
@@ -34,6 +35,46 @@ Profile _profile(String title) => Profile(
   tankTemperature: 0,
 );
 
+Profile _limiterProfile(String title) => Profile(
+  version: '2',
+  title: title,
+  notes: '',
+  author: 'test',
+  beverageType: BeverageType.espresso,
+  steps: const [
+    ProfileStepPressure(
+      name: 'unlimited',
+      pressure: 8.6,
+      seconds: 3,
+      temperature: 92,
+      sensor: TemperatureSensor.coffee,
+      transition: TransitionType.fast,
+      volume: 0,
+    ),
+    ProfileStepPressure(
+      name: 'authored-zero',
+      pressure: 6.0,
+      seconds: 3,
+      temperature: 92,
+      sensor: TemperatureSensor.coffee,
+      transition: TransitionType.fast,
+      volume: 0,
+      limiter: StepLimiter(value: 0, range: 0.6),
+    ),
+    ProfileStepFlow(
+      name: 'flow-unlimited',
+      flow: 3.5,
+      seconds: 10,
+      temperature: 92,
+      sensor: TemperatureSensor.coffee,
+      transition: TransitionType.fast,
+      volume: 0,
+    ),
+  ],
+  targetVolumeCountStart: 0,
+  tankTemperature: 0,
+);
+
 class _RecordingDe1 extends TestDe1 {
   _RecordingDe1({super.deviceId});
   final List<Profile> setProfileCalls = [];
@@ -49,6 +90,7 @@ class _FlakyDe1 extends TestDe1 {
   int failures;
   int totalCalls = 0;
   final List<Profile> setProfileCalls = [];
+  final Completer<void> landed = Completer<void>();
 
   @override
   Future<void> setProfile(Profile profile) async {
@@ -58,6 +100,7 @@ class _FlakyDe1 extends TestDe1 {
       throw Exception('simulated BLE write timeout');
     }
     setProfileCalls.add(profile);
+    if (!landed.isCompleted) landed.complete();
   }
 }
 
@@ -729,6 +772,42 @@ void main() {
         await settleInit(controller, flaky);
         await Future<void>.delayed(const Duration(milliseconds: 60));
         expect(flaky.setProfileCalls.map((p) => p.title), ['Persisted']);
+      },
+    );
+
+    test(
+      'a retried upload hands over the authored profile unmodified',
+      () async {
+        final authored = _limiterProfile('Retried');
+        final jsonBefore = jsonEncode(authored.toJson());
+        final limitersBefore = [
+          for (final step in authored.steps) step.limiter,
+        ];
+        wf.setWorkflow(wf.currentWorkflow.copyWith(profile: authored));
+
+        final controller = await freshController();
+        buildSync(controller);
+        final flaky = _FlakyDe1(failures: 1);
+
+        await controller.connectToDe1(flaky);
+        await settleInit(controller, flaky);
+        await flaky.landed.future;
+
+        expect(flaky.setProfileCalls, hasLength(1));
+        expect(
+          identical(flaky.setProfileCalls.single, authored),
+          isTrue,
+          reason: 'the sync must not substitute a defaulted profile',
+        );
+        expect(jsonEncode(authored.toJson()), jsonBefore);
+        expect([
+          for (final step in authored.steps) step.limiter,
+        ], limitersBefore);
+        expect(identical(authored.steps[0].limiter, null), isTrue);
+        expect(
+          authored.steps[1].limiter,
+          const StepLimiter(value: 0, range: 0.6),
+        );
       },
     );
 
