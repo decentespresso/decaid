@@ -30,7 +30,7 @@ class AccountConsentGate {
   final Set<String> _trustedConsentKeys;
   final bool _trustAllConsent;
   final Logger _log;
-  final Map<String, Future<bool>> _pending = {};
+  final Map<String, _PendingConsentRequest> _pending = {};
   final Map<String, String> _callerLabels = {};
 
   AccountConsentGate({
@@ -60,7 +60,8 @@ class AccountConsentGate {
       return true;
     }
 
-    final pending = _pending[subject.key];
+    final resetGeneration = _store.resetGeneration;
+    final pending = _pendingDecision(subject.key, resetGeneration);
     if (pending != null) return pending;
 
     final AccountConsentDecision? known;
@@ -74,23 +75,36 @@ class AccountConsentGate {
       );
       return false;
     }
+    if (resetGeneration != _store.resetGeneration) return false;
     if (known != null) return known == AccountConsentDecision.allowed;
 
-    final pendingAfterRead = _pending[subject.key];
+    final pendingAfterRead = _pendingDecision(subject.key, resetGeneration);
     if (pendingAfterRead != null) return pendingAfterRead;
 
-    final request = _promptAndPersist(subject);
-    _pending[subject.key] = request;
+    final request = _promptAndPersist(subject, resetGeneration);
+    final entry = _PendingConsentRequest(resetGeneration, request);
+    _pending[subject.key] = entry;
     try {
       return await request;
     } finally {
-      if (identical(_pending[subject.key], request)) {
+      if (identical(_pending[subject.key], entry)) {
         _pending.remove(subject.key);
       }
     }
   }
 
-  Future<bool> _promptAndPersist(_ConsentSubject subject) async {
+  Future<bool>? _pendingDecision(String key, int resetGeneration) {
+    final entry = _pending[key];
+    if (entry == null) return null;
+    if (entry.resetGeneration == resetGeneration) return entry.decision;
+    _pending.remove(key);
+    return null;
+  }
+
+  Future<bool> _promptAndPersist(
+    _ConsentSubject subject,
+    int resetGeneration,
+  ) async {
     final AccountConsentDecision? decision;
     try {
       decision = await _prompt(subject.label);
@@ -104,8 +118,13 @@ class AccountConsentGate {
     }
     if (decision == null) return false;
 
+    final bool persisted;
     try {
-      await _store.write(subject.key, decision);
+      persisted = await _store.writeIfCurrent(
+        subject.key,
+        decision,
+        resetGeneration: resetGeneration,
+      );
     } catch (error, stackTrace) {
       _log.warning(
         'Failed to persist consent for ${subject.key}',
@@ -114,6 +133,8 @@ class AccountConsentGate {
       );
       return false;
     }
+    if (!persisted) return false;
+    if (resetGeneration != _store.resetGeneration) return false;
     return decision == AccountConsentDecision.allowed;
   }
 
@@ -150,4 +171,11 @@ class _ConsentSubject {
   final String label;
 
   const _ConsentSubject(this.key, this.label);
+}
+
+class _PendingConsentRequest {
+  final int resetGeneration;
+  final Future<bool> decision;
+
+  const _PendingConsentRequest(this.resetGeneration, this.decision);
 }
