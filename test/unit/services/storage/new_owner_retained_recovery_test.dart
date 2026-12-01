@@ -577,14 +577,44 @@ void main() {
       expectCanariesIntact();
     });
 
-    test('accepts the fixed slot addressed through a redundant relative '
-        'segment', () async {
+    test('refuses the fixed slot addressed through a raw parent segment '
+        'without writing', () async {
       final zip = _skinZip(id: _skinId);
       final acquisition = await acquire(zip);
       final indirect = p.join(
         recoveryRoot.path,
         '..',
         p.basename(recoveryRoot.path),
+        newOwnerResetJournalFileName,
+      );
+      final store = NewOwnerResetJournalFileStore(File(indirect));
+
+      expect(
+        () => store.prepareRetainedRecovery(
+          recoveryRoot: recoveryRoot,
+          retained: retainedSelection(),
+          acquisition: acquisition,
+        ),
+        throwsPrepared(NewOwnerPreparedRetentionRejection.journalSlotMismatch),
+      );
+      expect(
+        reasonOf(
+          store.readPreparedRetainedRecovery(recoveryRoot: recoveryRoot),
+        ),
+        NewOwnerPreparedRetentionRejection.journalSlotMismatch,
+      );
+      expect(File(indirect).existsSync(), isFalse);
+      expect(recoveryRoot.listSync(), isEmpty);
+      expectCanariesIntact();
+    });
+
+    test('accepts the fixed slot addressed through a redundant dot '
+        'segment', () async {
+      final zip = _skinZip(id: _skinId);
+      final acquisition = await acquire(zip);
+      final indirect = p.join(
+        recoveryRoot.path,
+        '.',
         newOwnerResetJournalFileName,
       );
 
@@ -598,6 +628,147 @@ void main() {
       expect(snapshot.published, isTrue);
       expect(journalJson(), envelopeJson(zip));
     });
+  });
+
+  group('owned root boundary', () {
+    NewOwnerResetJournalFileStore storeFor(String spelling) =>
+        NewOwnerResetJournalFileStore(
+          File(p.join(spelling, newOwnerResetJournalFileName)),
+        );
+
+    test('refuses separator and terminal dot spellings of a linked owned root '
+        'for both prepared entrypoints', () async {
+      final zip = _skinZip(id: _skinId);
+      final acquisition = await acquire(zip);
+      final link = Link(p.join(workspace.path, 'linked-owned-spellings'))
+        ..createSync(recoveryRoot.path);
+      final targetCanary = File(p.join(recoveryRoot.path, 'target-canary.txt'))
+        ..writeAsStringSync('target');
+
+      expect(prepare(acquisition).published, isTrue);
+      final envelopeBytes = File(journalPath()).readAsBytesSync();
+      final slotBytes = File(slotPath()).readAsBytesSync();
+      final targetCanaryBytes = targetCanary.readAsBytesSync();
+      final names = recoveryRootNames();
+
+      for (final spelling in [
+        link.path,
+        '${link.path}/',
+        '${link.path}/.',
+        '${link.path}/./',
+        '${link.path}//',
+        '${link.path}/./.',
+      ]) {
+        expect(
+          () => storeFor(spelling).prepareRetainedRecovery(
+            recoveryRoot: Directory(spelling),
+            retained: retainedSelection(),
+            acquisition: acquisition,
+          ),
+          throwsPrepared(
+            NewOwnerPreparedRetentionRejection.recoveryRootUnavailable,
+          ),
+          reason: spelling,
+        );
+        expect(
+          reasonOf(
+            storeFor(
+              spelling,
+            ).readPreparedRetainedRecovery(recoveryRoot: Directory(spelling)),
+          ),
+          NewOwnerPreparedRetentionRejection.recoveryRootUnavailable,
+          reason: spelling,
+        );
+      }
+
+      expect(File(journalPath()).readAsBytesSync(), envelopeBytes);
+      expect(File(slotPath()).readAsBytesSync(), slotBytes);
+      expect(targetCanary.readAsBytesSync(), targetCanaryBytes);
+      expect(recoveryRootNames(), names);
+      expectCanariesIntact();
+    }, skip: Platform.isWindows ? 'symlinks need privileges on Windows' : null);
+
+    test('refuses raw parent components in an owned root spelling without '
+        'touching either directory', () async {
+      final zip = _skinZip(id: _skinId);
+      final acquisition = await acquire(zip);
+      final link = Link(p.join(workspace.path, 'linked-owned-parent'))
+        ..createSync(recoveryRoot.path);
+      final targetCanary = File(p.join(recoveryRoot.path, 'target-canary.txt'))
+        ..writeAsStringSync('target');
+
+      expect(prepare(acquisition).published, isTrue);
+      final envelopeBytes = File(journalPath()).readAsBytesSync();
+      final slotBytes = File(slotPath()).readAsBytesSync();
+      final targetCanaryBytes = targetCanary.readAsBytesSync();
+      final names = recoveryRootNames();
+
+      for (final spelling in [
+        p.join(recoveryRoot.path, '..', p.basename(recoveryRoot.path)),
+        p.join(link.path, '..', p.basename(recoveryRoot.path)),
+        p.join(recoveryRoot.path, '.', '..', p.basename(recoveryRoot.path)),
+      ]) {
+        expect(
+          () => storeFor(spelling).prepareRetainedRecovery(
+            recoveryRoot: Directory(spelling),
+            retained: retainedSelection(),
+            acquisition: acquisition,
+          ),
+          throwsPrepared(
+            NewOwnerPreparedRetentionRejection.recoveryRootUnavailable,
+          ),
+          reason: spelling,
+        );
+        expect(
+          reasonOf(
+            storeFor(
+              spelling,
+            ).readPreparedRetainedRecovery(recoveryRoot: Directory(spelling)),
+          ),
+          NewOwnerPreparedRetentionRejection.recoveryRootUnavailable,
+          reason: spelling,
+        );
+      }
+
+      expect(File(journalPath()).readAsBytesSync(), envelopeBytes);
+      expect(File(slotPath()).readAsBytesSync(), slotBytes);
+      expect(targetCanary.readAsBytesSync(), targetCanaryBytes);
+      expect(recoveryRootNames(), names);
+      expectCanariesIntact();
+    }, skip: Platform.isWindows ? 'symlinks need privileges on Windows' : null);
+
+    test(
+      'accepts harmless suffix spellings of an ordinary owned root',
+      () async {
+        final zip = _skinZip(id: _skinId);
+        final acquisition = await acquire(zip);
+
+        final snapshot = NewOwnerResetJournalFileStore(File(journalPath()))
+            .prepareRetainedRecovery(
+              recoveryRoot: Directory('${recoveryRoot.path}/./'),
+              retained: retainedSelection(),
+              acquisition: acquisition,
+            );
+
+        expect(snapshot.published, isTrue);
+        expect(File(slotPath()).readAsBytesSync(), zip);
+        expect(journalJson(), envelopeJson(zip));
+        for (final spelling in [
+          '${recoveryRoot.path}/',
+          '${recoveryRoot.path}/.',
+          '${recoveryRoot.path}/./',
+        ]) {
+          final result = readFromRootOnly(root: Directory(spelling));
+          expect(reasonOf(result), isNull, reason: spelling);
+          expect(
+            (result as NewOwnerPreparedRetentionRetained).archiveBytes,
+            zip,
+            reason: spelling,
+          );
+        }
+        expectCanariesIntact();
+      },
+    );
   });
 
   group('fresh reader', () {

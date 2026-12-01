@@ -784,7 +784,9 @@ final class NewOwnerResetJournalFileStore implements NewOwnerResetJournalStore {
     );
     final bounded = _requireBoundedReads();
     final observation = _requireDirectoryObservation();
-    final paths = _retainedSkinPackagePaths(recoveryRoot);
+    final paths = _retainedSkinPackagePaths(
+      _requireRecoveryRootPath(recoveryRoot),
+    );
     _requireNoRetainedSkinPackageStaging(observation, paths);
     switch (_observeRetainedEntry(
       observation,
@@ -845,7 +847,9 @@ final class NewOwnerResetJournalFileStore implements NewOwnerResetJournalStore {
     try {
       final bounded = _requireBoundedReads();
       final observation = _requireDirectoryObservation();
-      final paths = _retainedSkinPackagePaths(recoveryRoot);
+      final paths = _retainedSkinPackagePaths(
+        _requireRecoveryRootPath(recoveryRoot),
+      );
       _requireNoRetainedSkinPackageStaging(observation, paths);
       switch (_observeRetainedEntry(
         observation,
@@ -955,7 +959,10 @@ final class NewOwnerResetJournalFileStore implements NewOwnerResetJournalStore {
     required NewOwnerResetRetainedConfiguration retained,
     required CleanSkinSourceAcquisition acquisition,
   }) {
-    final journalPath = _requirePreparedSlotPath(recoveryRoot);
+    final paths = _retainedSkinPackagePaths(
+      _requireRecoveryRootPath(recoveryRoot),
+    );
+    final journalPath = _requirePreparedSlotPath(paths.rootPath);
     final prepared = _preparedEnvelopeFor(retained, acquisition);
     final payload = utf8.encode(_encodePreparedEnvelope(prepared.envelope));
     if (payload.length > newOwnerRetainedPreparedEnvelopeMaxBytes) {
@@ -967,7 +974,6 @@ final class NewOwnerResetJournalFileStore implements NewOwnerResetJournalStore {
     }
     final bounded = _requireBoundedReads();
     final observation = _requireDirectoryObservation();
-    final paths = _retainedSkinPackagePaths(recoveryRoot);
     final journalStagingPath = '$journalPath.tmp';
 
     _requireNoRetainedSkinPackageStaging(observation, paths);
@@ -1049,10 +1055,12 @@ final class NewOwnerResetJournalFileStore implements NewOwnerResetJournalStore {
   NewOwnerPreparedRetentionReadResult _readPreparedRetainedRecovery(
     Directory recoveryRoot,
   ) {
-    final journalPath = _requirePreparedSlotPath(recoveryRoot);
+    final paths = _retainedSkinPackagePaths(
+      _requireRecoveryRootPath(recoveryRoot),
+    );
+    final journalPath = _requirePreparedSlotPath(paths.rootPath);
     final bounded = _requireBoundedReads();
     final observation = _requireDirectoryObservation();
-    final paths = _retainedSkinPackagePaths(recoveryRoot);
     final journalStagingPath = '$journalPath.tmp';
 
     _requireNoRetainedSkinPackageStaging(observation, paths);
@@ -1231,9 +1239,10 @@ final class NewOwnerResetJournalFileStore implements NewOwnerResetJournalStore {
     }
   }
 
-  String _requirePreparedSlotPath(Directory recoveryRoot) {
-    final journalPath = p.join(recoveryRoot.path, newOwnerResetJournalFileName);
-    if (!p.equals(file.path, journalPath)) {
+  String _requirePreparedSlotPath(String rootPath) {
+    final journalPath = p.join(rootPath, newOwnerResetJournalFileName);
+    if (_containsRawParentComponent(file.path) ||
+        !p.equals(file.path, journalPath)) {
       throw const NewOwnerPreparedRetentionException(
         NewOwnerPreparedRetentionRejection.journalSlotMismatch,
         'the store file is not the fixed journal slot inside the supplied owned '
@@ -1512,22 +1521,31 @@ final class NewOwnerResetJournalFileStore implements NewOwnerResetJournalStore {
     }
   }
 
-  _RetainedSkinPackagePaths _retainedSkinPackagePaths(Directory recoveryRoot) {
-    final type = operations.typeSync(recoveryRoot.path);
+  String _requireRecoveryRootPath(Directory recoveryRoot) {
+    final boundary = _recoveryRootBoundary(recoveryRoot.path);
+    if (boundary == null) {
+      throw NewOwnerRetainedSkinPackageException(
+        NewOwnerRetainedSkinPackageRejection.recoveryRootUnavailable,
+        'the supplied recovery root "${recoveryRoot.path}" does not name one '
+        'unambiguous directory boundary',
+      );
+    }
+    final type = operations.typeSync(boundary);
     if (type != FileSystemEntityType.directory) {
       throw NewOwnerRetainedSkinPackageException(
         NewOwnerRetainedSkinPackageRejection.recoveryRootUnavailable,
-        'the supplied recovery root is a $type rather than an existing '
-        'directory',
+        'the supplied recovery root "$boundary" is a $type rather than an '
+        'existing directory',
       );
     }
+    return boundary;
+  }
+
+  _RetainedSkinPackagePaths _retainedSkinPackagePaths(String rootPath) {
     return _RetainedSkinPackagePaths(
-      rootPath: recoveryRoot.path,
-      slotPath: p.join(recoveryRoot.path, newOwnerRetainedSkinPackageFileName),
-      stagingPath: p.join(
-        recoveryRoot.path,
-        newOwnerRetainedSkinPackageStagingFileName,
-      ),
+      rootPath: rootPath,
+      slotPath: p.join(rootPath, newOwnerRetainedSkinPackageFileName),
+      stagingPath: p.join(rootPath, newOwnerRetainedSkinPackageStagingFileName),
     );
   }
 
@@ -1808,6 +1826,13 @@ final class _RetainedSkinPackagePaths {
   final String rootPath;
   final String slotPath;
   final String stagingPath;
+}
+
+final class _RawPathComponent {
+  const _RawPathComponent(this.end, this.text);
+
+  final int end;
+  final String text;
 }
 
 sealed class _RetainedEntryObservation {
@@ -2325,6 +2350,78 @@ bool _matchesRecord(
   NewOwnerResetJournalRecord candidate,
   NewOwnerResetJournalRecord expected,
 ) => _encodeRecord(candidate) == _encodeRecord(expected);
+
+const int _pathSeparatorUnit = 0x2f;
+const int _windowsPathSeparatorUnit = 0x5c;
+const int _nulUnit = 0x00;
+const int _colonUnit = 0x3a;
+
+bool _isRawPathSeparator(int unit) =>
+    unit == _pathSeparatorUnit ||
+    (Platform.isWindows && unit == _windowsPathSeparatorUnit);
+
+bool _isAsciiLetterUnit(int unit) =>
+    (unit >= 0x41 && unit <= 0x5a) || (unit >= 0x61 && unit <= 0x7a);
+
+int _rawPathPrefixEnd(String path) {
+  var index = 0;
+  if (Platform.isWindows &&
+      path.length >= 2 &&
+      path.codeUnitAt(1) == _colonUnit &&
+      _isAsciiLetterUnit(path.codeUnitAt(0))) {
+    index = 2;
+  }
+  while (index < path.length && _isRawPathSeparator(path.codeUnitAt(index))) {
+    index++;
+  }
+  return index;
+}
+
+List<_RawPathComponent> _rawPathComponents(String path, {int from = 0}) {
+  final components = <_RawPathComponent>[];
+  var start = -1;
+  for (var index = from; index <= path.length; index++) {
+    final isSeparator =
+        index < path.length && _isRawPathSeparator(path.codeUnitAt(index));
+    if (!isSeparator && index < path.length) {
+      if (start < 0) start = index;
+      continue;
+    }
+    if (start >= 0) {
+      components.add(_RawPathComponent(index, path.substring(start, index)));
+      start = -1;
+    }
+  }
+  return components;
+}
+
+String? _recoveryRootBoundary(String rawPath) {
+  if (rawPath.isEmpty || rawPath.codeUnits.contains(_nulUnit)) return null;
+  final prefixEnd = _rawPathPrefixEnd(rawPath);
+  final components = _rawPathComponents(rawPath, from: prefixEnd);
+  for (final component in components) {
+    if (component.text == '..') return null;
+  }
+  var kept = components.length;
+  while (kept > 0 && components[kept - 1].text == '.') {
+    kept--;
+  }
+  if (kept == 0) {
+    final prefix = rawPath.substring(0, prefixEnd);
+    return prefix.isEmpty ? '.' : prefix;
+  }
+  return rawPath.substring(0, components[kept - 1].end);
+}
+
+bool _containsRawParentComponent(String path) {
+  for (final component in _rawPathComponents(
+    path,
+    from: _rawPathPrefixEnd(path),
+  )) {
+    if (component.text == '..') return true;
+  }
+  return false;
+}
 
 FileSystemEntityType _requireReplaceablePath(File target, String label) {
   final type = FileSystemEntity.typeSync(target.path, followLinks: false);

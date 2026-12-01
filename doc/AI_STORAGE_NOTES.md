@@ -151,8 +151,20 @@ earlier attempt before it touches the live targets, so a retry cannot report
 ## Retained Package Absence Observation
 
 `NewOwnerResetJournalFileStore` publishes and reads `retained-skin-package.zip`
-and its `.staging` sibling inside the trusted new-owner recovery root. Its
-`FileSystemEntity.typeSync(..., followLinks: false)` result is never authority
+and its `.staging` sibling inside the trusted new-owner recovery root. All four
+retained-package and prepared-envelope entrypoints select the terminal directory
+boundary from the raw platform spelling before root lookup or child derivation.
+They reject raw `..` components, peel only trailing separators and terminal `.`
+components while preserving filesystem/volume roots, then inspect the terminal
+entity without following links. A linked, missing/unresolved or non-directory
+root is refused. Enumeration and subsequent I/O use the validated spelling;
+prepared journal binding runs afterward and also refuses raw `..` in the store
+path rather than normalizing it into authorization. Ordinary relative roots,
+including `.`, remain supported. Ancestors are trusted and callers serialized;
+this is not protection against concurrent replacement. See the
+[corrective boundary design](plans/archive/1259-new-owner-reset/g4-p2-1296-root-boundary.md).
+
+Its `FileSystemEntity.typeSync(..., followLinks: false)` result is never authority
 for absence: the pinned SDK returns `notFound` for a lookup that failed and for
 a present entry whose type it cannot represent (a block or character device).
 An unsearchable recovery root reproduces the first case with ordinary regular
