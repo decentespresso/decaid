@@ -835,6 +835,11 @@ final class _SkinDistributionSource {
   }
 }
 
+typedef _ConfiguredSkinSources = ({
+  Set<String> keys,
+  Map<String, String> canonicalSkinIds,
+});
+
 class WebUIStorage {
   final _log = Logger('WebUIStorage');
   static const _stagingDirName = '.webui-install-staging';
@@ -854,6 +859,7 @@ class WebUIStorage {
   Future<List<RemoteUpdateItemResult>>? _remoteDownload;
   Future<void>? _downloadRemoteSkinsCheck;
   final Map<String, Future<void>> _distributionSourceLocks = {};
+  _ConfiguredSkinSources? _configuredSkinSourcesCache;
 
   final GithubRateLimit _rateLimit;
   final GithubCredentialProvider? credentials;
@@ -896,7 +902,7 @@ class WebUIStorage {
   static List<String> get _bundledAssetPaths =>
       diagnosticsSkinEnabled ? ['assets/ble-reconnect-diagnostics/'] : [];
 
-  static List<Map<String, dynamic>>? _remoteWebUISourcesCache;
+  List<Map<String, dynamic>>? _remoteWebUISourcesCache;
 
   Future<List<Map<String, dynamic>>> _getRemoteWebUISources() async {
     if (_remoteWebUISourcesCache != null) return _remoteWebUISourcesCache!;
@@ -929,6 +935,8 @@ class WebUIStorage {
     await _loadRemoteBundledSkinIds();
 
     await _loadSkinMetadata();
+
+    await _detachLegacyConfiguredSourceBindings();
 
     await _copyBundledSkins();
 
@@ -2025,6 +2033,11 @@ class WebUIStorage {
       );
       await _saveSkinMetadata();
 
+      await _reconcileRemoteBundledClassification(
+        installedSkinId,
+        sourceIdentifier ?? url,
+      );
+
       await _scanInstalledSkins();
 
       _log.info('Successfully installed WebUI from URL: $url');
@@ -2596,6 +2609,20 @@ class WebUIStorage {
     String? expectedSkinId,
   }) async {
     final boundSkinIds = await _skinDistributionBindings(source);
+    final canonicalSkinId =
+        (await _configuredSkinSources()).canonicalSkinIds[source.key];
+    if (canonicalSkinId != null) {
+      if (boundSkinIds.any((skinId) => skinId != canonicalSkinId) ||
+          (expectedSkinId != null && expectedSkinId != canonicalSkinId)) {
+        final conflictingSkinIds = <String>{canonicalSkinId, ...boundSkinIds};
+        if (expectedSkinId != null) conflictingSkinIds.add(expectedSkinId);
+        throw _skinDistributionConflict(
+          source,
+          conflictingSkinIds.toList()..sort(),
+        );
+      }
+      return canonicalSkinId;
+    }
     if (expectedSkinId != null) {
       if (boundSkinIds.any((skinId) => skinId != expectedSkinId)) {
         throw _skinDistributionConflict(source, boundSkinIds);
@@ -2606,6 +2633,85 @@ class WebUIStorage {
       throw _skinDistributionConflict(source, boundSkinIds);
     }
     return boundSkinIds.isEmpty ? null : boundSkinIds.single;
+  }
+
+  String? _sourceConfigIdentifier(Map<String, dynamic> config) {
+    switch (config['type']) {
+      case 'github_release':
+        final repo = config['repo'];
+        return repo is String ? 'github_release:$repo' : null;
+      case 'github_branch':
+        final repo = config['repo'];
+        if (repo is! String) return null;
+        final branch = config['branch'];
+        return 'github_branch:$repo@${branch is String ? branch : 'main'}';
+    }
+    final url = config['url'];
+    return url is String ? url : null;
+  }
+
+  Future<_ConfiguredSkinSources> _configuredSkinSources() async {
+    final cached = _configuredSkinSourcesCache;
+    if (cached != null) return cached;
+    final keys = <String>{};
+    final canonicalSkinIds = <String, String>{};
+    for (final config in await _getRemoteWebUISources()) {
+      final source = _SkinDistributionSource.parse(
+        _sourceConfigIdentifier(config),
+      );
+      if (source == null) continue;
+      keys.add(source.key);
+      final skinId = config['skinId'];
+      if (skinId is String && isManagedSkinIdentifier(skinId)) {
+        canonicalSkinIds[source.key] = skinId;
+      }
+    }
+    return _configuredSkinSourcesCache = (
+      keys: keys,
+      canonicalSkinIds: canonicalSkinIds,
+    );
+  }
+
+  Future<void> _detachLegacyConfiguredSourceBindings() async {
+    final canonicalSkinIds = (await _configuredSkinSources()).canonicalSkinIds;
+    if (canonicalSkinIds.isEmpty) return;
+    final detachedSkinIds = <String>[];
+    for (final entry in _skinMetadata.entries.toList()) {
+      final canonicalSkinId =
+          canonicalSkinIds[_SkinDistributionSource.parse(entry.value.sourceUrl)
+              ?.key];
+      if (canonicalSkinId == null || entry.key == canonicalSkinId) continue;
+      _skinMetadata.remove(entry.key);
+      detachedSkinIds.add(entry.key);
+    }
+    if (detachedSkinIds.isEmpty) return;
+    detachedSkinIds.sort();
+    final clearedRemoteBundled = [
+      for (final skinId in detachedSkinIds)
+        if (_remoteBundledSkinIds.remove(skinId)) skinId,
+    ];
+    if (clearedRemoteBundled.isNotEmpty) await _saveRemoteBundledSkinIds();
+    await _saveSkinMetadata();
+    _log.info(
+      'Detached legacy source bindings $detachedSkinIds; their files stay as '
+      'locally installed skins',
+    );
+  }
+
+  Future<void> _reconcileRemoteBundledClassification(
+    String skinId,
+    String sourceUrl,
+  ) async {
+    if (!_remoteBundledSkinIds.contains(skinId)) return;
+    final sourceKey = _SkinDistributionSource.parse(sourceUrl)?.key;
+    final configuredKeys = (await _configuredSkinSources()).keys;
+    if (sourceKey != null && configuredKeys.contains(sourceKey)) return;
+    _remoteBundledSkinIds.remove(skinId);
+    await _saveRemoteBundledSkinIds();
+    _log.info(
+      'Skin "$skinId" installed from $sourceUrl is no longer remotely '
+      'bundled',
+    );
   }
 
   UserFacingFormatException _skinDistributionConflict(
@@ -2772,6 +2878,13 @@ class WebUIStorage {
         lastChecked: DateTime.now(),
       );
       await _saveSkinMetadata();
+
+      if (!markAsRemoteBundled) {
+        await _reconcileRemoteBundledClassification(
+          installedSkinId,
+          trackedSource,
+        );
+      }
 
       _log.info('Installed/updated remote bundled skin: $installedSkinId');
 

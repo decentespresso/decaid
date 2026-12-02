@@ -17,7 +17,8 @@
   },
   {
     "type": "github_release",
-    "repo": "NilsBruch/NSX"
+    "repo": "NilsBruch/NSX",
+    "skinId": "NSX-skin"
   },
   {
     "type": "github_release",

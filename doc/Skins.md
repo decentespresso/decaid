@@ -3580,6 +3580,62 @@ skin id, the received skin id and how to recover: remove the extra skin and
 install it again from its own repository or branch. Multiple release streams in
 one repository are not supported.
 
+#### Configured skin identity
+
+A remote source in `skin_sources.json` may declare the skin it provides:
+
+```json
+{ "type": "github_release", "repo": "NilsBruch/NSX", "skinId": "NSX-skin" }
+```
+
+The configured id is the identity of that source regardless of which release is
+latest, of the release tag or asset name, of repository casing and of the order
+in which skins were installed. A package from that source that declares any
+other skin id is rejected before installed files are replaced, including when
+the configured skin is not installed at all yet.
+
+#### Legacy Nova installations of `NilsBruch/NSX`
+
+`NilsBruch/NSX` published two independent skins from one release repository:
+
+| Skin id | Release | Asset | SHA256 |
+| --- | --- | --- | --- |
+| `NSX-skin` | <https://github.com/NilsBruch/NSX/releases/tag/v0.4.4> | `NSX-v0.4.4.zip` | `51e0f33207d8a43344d746aa42ee8b7dbc5bb86d7423900abf532926f03e36b5` |
+| `Nova-skin` | <https://github.com/NilsBruch/NSX/releases/tag/nova-v0.2.2> | `Nova-v0.2.2.zip` | `1e59dfc390f12e4920f977ac0b96114159aeb828d01dc5c028273a678f20b2ef` |
+
+Earlier Decaid releases recorded both skins against that one release source, so
+every check downloaded an `NSX-skin` package for an installed `Nova-skin` (and
+the reverse) and the source could not update either of them. `skin_sources.json`
+now declares `NSX-skin` as the identity of that source.
+
+At startup, before any update check and without needing the network, Decaid
+detaches an installed skin that is recorded against a source whose configured
+`skinId` is a different skin. Only the source association and the
+remote-bundled marker are removed. The folder, its manifest, the default-skin
+setting and the installed skin itself are untouched, so it stays usable and
+becomes a normally removable local skin, and the source is free to provide its
+configured skin again. The correction is idempotent, applies only to sources
+that configure `skinId`, and never touches a skin that is already recorded
+against its own source, including a `Nova-skin` installed from a different
+repository.
+
+| | Before | After |
+| --- | --- | --- |
+| Installed Nova from `NilsBruch/NSX` | recorded against the NSX release source, every NSX package rejected, Nova never updates | installed locally, selectable and removable, no longer part of that source |
+| Installed NSX from `NilsBruch/NSX` | update check blocked by the extra Nova binding | installs and updates from the repository |
+| Recovering Nova | impossible without deleting it | reinstall Nova from its own repository; it updates again and no longer blocks NSX |
+
+Reinstalling a detached skin from another source clears its remote-bundled
+marker only after the installation succeeds, so a failed reinstall keeps the
+files, the recorded source and the removal protection it had. A manual
+reinstall that stays on a configured remote source keeps the marker.
+
+Limitations: Decaid cannot publish Nova anywhere. Until Nova has its own
+distribution source the detached copy can only be updated by installing it from
+that new source, and the NSX repository must stop shipping `Nova-skin` for the
+old source to check successfully. The correction above does not depend on
+that upstream change.
+
 ### Cross-Skin Asset Sharing
 
 A skin can fetch files from any other installed skin via:
@@ -4188,6 +4244,9 @@ branch is one source for its exact `owner/repository@branch`. A source that
 resolves to a second skin id is rejected with an actionable error instead of
 replacing the installed skin — see
 [One skin per distribution source](#one-skin-per-distribution-source).
+A skin that the startup correction detached from its source has no entry here
+until it is installed again; see
+[Legacy Nova installations of `NilsBruch/NSX`](#legacy-nova-installations-of-nilsbruchnsx).
 
 ### Installed version versus remote version
 
