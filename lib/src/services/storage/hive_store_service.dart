@@ -72,11 +72,10 @@ class HiveStoreService implements KeyValueStoreService {
     return result;
   }
 
-  Future<Box> _getOrCreateNamespace(String namespace) async {
-    if (_boxes.containsKey(namespace)) {
-      return _boxes[namespace]!;
-    }
-    _boxes[namespace] = await Hive.openBox(namespace);
-    return _boxes[namespace]!;
-  }
+  @override
+  String namespaceIdentity(String namespace) =>
+      (namespace == 'default' ? defaultNamespace : namespace).toLowerCase();
+
+  Future<Box> _getOrCreateNamespace(String namespace) async =>
+      _boxes[namespace] ??= await Hive.openBox(namespaceIdentity(namespace));
 }

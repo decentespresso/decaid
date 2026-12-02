@@ -53,7 +53,6 @@ class StorageOperationException implements Exception {
 class StorageOperationCoordinator {
   StorageOperationCoordinator({this.limits = const StorageOperationLimits()});
 
-  static const defaultNamespace = 'kvStore';
   static final _log = Logger('StorageOperationCoordinator');
 
   final StorageOperationLimits limits;
@@ -64,30 +63,26 @@ class StorageOperationCoordinator {
   final Set<(String, String)> _quarantined = {};
   final Set<String> _guarded = {};
 
-  static String _namespace(String namespace) =>
-      (namespace == 'default' ? defaultNamespace : namespace).toLowerCase();
-
   /// Whether [key] fits Hive's one-byte UTF-8 key length. Hive only asserts
   /// the UTF-16 length, so a longer key writes a frame the box cannot reopen.
   static bool isValidKey(String key) => utf8.encode(key).length <= 255;
 
-  int outstanding(String namespace) => _outstanding[_namespace(namespace)] ?? 0;
+  int outstanding(String namespace) => _outstanding[namespace] ?? 0;
 
   bool isQuarantined(String namespace, String key) =>
-      _quarantined.contains((_namespace(namespace), key));
+      _quarantined.contains((namespace, key));
 
   Future<Object?> read(
     String namespace,
-    String key,
+    String? key,
     Future<Object?> Function() backend, {
     bool waitForCapacity = false,
   }) {
-    final ns = _namespace(namespace);
-    final rejection = _admissionError(ns, key, waitForCapacity);
+    final rejection = _admissionError(namespace, key, waitForCapacity);
     if (rejection != null) {
       return Future.error(StorageOperationException(rejection));
     }
-    final waiter = _acquire(ns);
+    final waiter = _acquire(namespace);
     var cancelled = false;
     Future<Object?> run() async {
       if (waiter != null) await waiter.future;
@@ -98,11 +93,11 @@ class StorageOperationCoordinator {
     final operation = run();
     unawaited(
       _settled(operation).whenComplete(() {
-        if (!cancelled) _release(ns);
+        if (!cancelled) _release(namespace);
       }),
     );
     return _bounded(operation, () {
-      cancelled = _cancelWait(ns, waiter);
+      cancelled = _cancelWait(namespace, waiter);
       return cancelled ? StorageErrorCode.capacity : StorageErrorCode.timeout;
     });
   }
@@ -113,17 +108,16 @@ class StorageOperationCoordinator {
     Future<void> Function() backend, {
     bool waitForCapacity = false,
   }) {
-    final ns = _namespace(namespace);
-    final slot = (ns, key);
+    final slot = (namespace, key);
     final rejection =
-        _admissionError(ns, key, waitForCapacity) ??
+        _admissionError(namespace, key, waitForCapacity) ??
         (_quarantined.contains(slot) ? StorageErrorCode.quarantined : null);
     if (rejection != null) {
       return Future.error(StorageOperationException(rejection));
     }
 
     final previous = _writeTails[slot];
-    final waiter = _acquire(ns);
+    final waiter = _acquire(namespace);
     var started = false;
     var abandoned = false;
     var cancelled = false;
@@ -139,15 +133,16 @@ class StorageOperationCoordinator {
     final operation = run();
     final settled = _settled(operation);
     _writeTails[slot] = settled;
-    final writes = _pendingWrites.putIfAbsent(ns, () => {})..add(settled);
+    final writes = _pendingWrites.putIfAbsent(namespace, () => {})
+      ..add(settled);
     var released = false;
     void release() {
       if (released) return;
       released = true;
-      if (!cancelled) _release(ns);
+      if (!cancelled) _release(namespace);
       writes.remove(settled);
-      if (writes.isEmpty && identical(_pendingWrites[ns], writes)) {
-        _pendingWrites.remove(ns);
+      if (writes.isEmpty && identical(_pendingWrites[namespace], writes)) {
+        _pendingWrites.remove(namespace);
       }
     }
 
@@ -162,7 +157,7 @@ class StorageOperationCoordinator {
     return _bounded(operation, () {
       if (!started) {
         abandoned = true;
-        cancelled = _cancelWait(ns, waiter);
+        cancelled = _cancelWait(namespace, waiter);
         release();
         return cancelled ? StorageErrorCode.capacity : StorageErrorCode.timeout;
       }
@@ -176,7 +171,7 @@ class StorageOperationCoordinator {
     Set<String> namespaces,
     Future<T> Function() action,
   ) async {
-    final guarded = namespaces.map(_namespace).toSet();
+    final guarded = namespaces.toSet();
     if (guarded.any(_guarded.contains)) {
       throw const StorageOperationException(StorageErrorCode.maintenance);
     }
@@ -199,10 +194,10 @@ class StorageOperationCoordinator {
 
   StorageErrorCode? _admissionError(
     String namespace,
-    String key,
+    String? key,
     bool waitForCapacity,
   ) {
-    if (!isValidKey(key)) return StorageErrorCode.invalidKey;
+    if (key != null && !isValidKey(key)) return StorageErrorCode.invalidKey;
     if (_guarded.contains(namespace)) return StorageErrorCode.maintenance;
     if ((_outstanding[namespace] ?? 0) < limits.maxOutstandingPerNamespace) {
       return null;

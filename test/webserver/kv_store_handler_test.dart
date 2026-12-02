@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive_ce_flutter/hive_flutter.dart';
+import 'package:reaprime/src/services/storage/hive_store_service.dart';
 import 'package:reaprime/src/services/storage/storage_operation_coordinator.dart';
 import 'package:reaprime/src/services/webserver_service.dart';
 import 'package:shelf_plus/shelf_plus.dart';
@@ -56,6 +59,20 @@ void main() {
         Request(method, Uri.parse('http://localhost$path'), body: body),
       );
 
+  Future<List<Object?>> sendJson(
+    String method,
+    String path, [
+    String? body,
+  ]) async {
+    final response = await send(method, path, body);
+    return [response.statusCode, jsonDecode(await response.readAsString())];
+  }
+
+  Map<String, String> error(StorageErrorCode code) => {
+    'error': code.wireName,
+    'message': code.message,
+  };
+
   test('writes and deletes succeed outside maintenance', () async {
     expect((await send('POST', '/api/v1/store/ns/k', '"v"')).statusCode, 200);
     expect(await store.get(namespace: 'ns', key: 'k'), 'v');
@@ -67,19 +84,29 @@ void main() {
     expect(jsonDecode(await missing.readAsString()), <String, dynamic>{});
   });
 
-  test('writes and deletes are refused while restore holds the namespace '
-      '(case-insensitively)', () async {
+  test('reads, writes and deletes are refused while restore holds the '
+      'namespace and served again afterwards', () async {
+    await store.set(namespace: 'plugin.a', key: 'k', value: 'before');
+    store.log.clear();
     final hold = Completer<void>();
     final maintenance = coordinator.runMaintenance({
-      'Plugin.A',
+      'plugin.a',
     }, () => hold.future);
     await Future<void>.delayed(Duration.zero);
 
-    for (final response in [
-      await send('POST', '/api/v1/store/plugin.a/k', '"v"'),
-      await send('DELETE', '/api/v1/store/plugin.a/k'),
+    for (final (method, path) in [
+      ('GET', '/api/v1/store/plugin.a/k'),
+      ('GET', '/api/v1/store/plugin.a'),
+      ('GET', '/api/v1/store/plugin.a?full=1'),
+      ('POST', '/api/v1/store/plugin.a/k'),
+      ('DELETE', '/api/v1/store/plugin.a/k'),
     ]) {
-      expect(response.statusCode, 503);
+      final response = await send(
+        method,
+        path,
+        method == 'POST' ? '"v"' : null,
+      );
+      expect(response.statusCode, 503, reason: '$method $path');
       expect(jsonDecode(await response.readAsString()), {
         'error': 'maintenance',
         'message': StorageErrorCode.maintenance.message,
@@ -93,6 +120,15 @@ void main() {
 
     hold.complete();
     await maintenance;
+    expect(await sendJson('GET', '/api/v1/store/plugin.a/k'), [200, 'before']);
+    expect(await sendJson('GET', '/api/v1/store/plugin.a'), [
+      200,
+      ['k'],
+    ]);
+    expect(await sendJson('GET', '/api/v1/store/plugin.a?full=1'), [
+      200,
+      {'k': 'before'},
+    ]);
     expect(
       (await send('POST', '/api/v1/store/plugin.a/k', '"v"')).statusCode,
       200,
@@ -117,20 +153,6 @@ void main() {
     expect(store.log, ['set plugin', 'set rest']);
     expect(await store.get(namespace: 'plugin.a', key: 'k'), 'rest');
   });
-
-  Future<List<Object?>> sendJson(
-    String method,
-    String path, [
-    String? body,
-  ]) async {
-    final response = await send(method, path, body);
-    return [response.statusCode, jsonDecode(await response.readAsString())];
-  }
-
-  Map<String, String> error(StorageErrorCode code) => {
-    'error': code.wireName,
-    'message': code.message,
-  };
 
   test('timed-out writes return 504 and a quarantined key 503', () async {
     coordinator = StorageOperationCoordinator(
@@ -164,22 +186,6 @@ void main() {
     expect(store.log, isEmpty);
   });
 
-  test('the default alias is held by a restore of kvStore', () async {
-    final hold = Completer<void>();
-    final maintenance = coordinator.runMaintenance({
-      'kvStore',
-    }, () => hold.future);
-    await Future<void>.delayed(Duration.zero);
-
-    expect(await sendJson('POST', '/api/v1/store/default/k', '"v"'), [
-      503,
-      error(StorageErrorCode.maintenance),
-    ]);
-    expect(store.log, isEmpty);
-    hold.complete();
-    await maintenance;
-  });
-
   test('keys Hive cannot store return 400 invalid_key', () async {
     final key = Uri.encodeComponent('é' * 128);
     expect(await sendJson('POST', '/api/v1/store/ns/$key', '"v"'), [
@@ -203,6 +209,150 @@ void main() {
     final body = await response.readAsString();
     expect(jsonDecode(body)['error'], 'storage_error');
     expect(body, isNot(contains('secret')));
+  });
+
+  group('against Hive boxes', () {
+    late Directory dir;
+    late HiveStoreService restStore;
+    late HiveStoreService pluginStore;
+
+    setUp(() async {
+      dir = await Directory.systemTemp.createTemp('kv_store_identity');
+      Hive.init(dir.path);
+      restStore = HiveStoreService(defaultNamespace: 'kvStore');
+      pluginStore = HiveStoreService(defaultNamespace: 'plugins');
+      await restStore.initialize();
+      await pluginStore.initialize();
+      coordinator = StorageOperationCoordinator(
+        limits: const StorageOperationLimits(
+          operationTimeout: Duration(milliseconds: 200),
+        ),
+      );
+      app = Router().plus;
+      KvStoreHandler(coordinator: coordinator, store: restStore).addRoutes(app);
+    });
+
+    tearDown(() async {
+      await Hive.close();
+      await dir.delete(recursive: true);
+    });
+
+    test(
+      'names share an identity exactly when they open the same box',
+      () async {
+        final names = [
+          (restStore, 'default'),
+          (restStore, 'kvStore'),
+          (restStore, 'KVSTORE'),
+          (pluginStore, 'kvStore'),
+          (restStore, 'Default'),
+          (pluginStore, 'DEFAULT'),
+          (pluginStore, 'default'),
+          (pluginStore, 'Plugins'),
+          (restStore, 'plugins'),
+        ];
+        for (final (i, (store, namespace)) in names.indexed) {
+          await store.set(namespace: namespace, key: 'k$i', value: i);
+        }
+        for (final (a, nameA) in names) {
+          for (final (b, nameB) in names) {
+            final sameIdentity =
+                a.namespaceIdentity(nameA) == b.namespaceIdentity(nameB);
+            final sameBox = (await a.keys(namespace: nameA))
+                .toSet()
+                .containsAll(await b.keys(namespace: nameB));
+            expect(sameBox, sameIdentity, reason: '$nameA vs $nameB');
+          }
+        }
+        expect(
+          {for (final (store, name) in names) store.namespaceIdentity(name)},
+          {'kvstore', 'default', 'plugins'},
+        );
+      },
+    );
+
+    test(
+      'maintenance cannot be bypassed through another name for the box',
+      () async {
+        await restStore.set(namespace: 'default', key: 'k', value: 'v');
+        final hold = Completer<void>();
+        final maintenance = coordinator.runMaintenance({
+          restStore.namespaceIdentity('kvStore'),
+        }, () => hold.future);
+        await Future<void>.delayed(Duration.zero);
+
+        for (final (method, path) in [
+          ('GET', '/api/v1/store/default/k'),
+          ('GET', '/api/v1/store/KVSTORE'),
+          ('GET', '/api/v1/store/kvstore?full=1'),
+          ('POST', '/api/v1/store/KvStore/k'),
+          ('DELETE', '/api/v1/store/default/k'),
+        ]) {
+          expect(
+            await sendJson(method, path, method == 'POST' ? '"x"' : null),
+            [503, error(StorageErrorCode.maintenance)],
+            reason: '$method $path',
+          );
+        }
+        await expectLater(
+          coordinator.write(
+            pluginStore.namespaceIdentity('kvStore'),
+            'k',
+            () => pluginStore.set(namespace: 'kvStore', key: 'k', value: 'x'),
+          ),
+          throwsA(
+            isA<StorageOperationException>().having(
+              (e) => e.code,
+              'code',
+              StorageErrorCode.maintenance,
+            ),
+          ),
+        );
+        expect(await sendJson('GET', '/api/v1/store/Default/k'), [200, null]);
+
+        hold.complete();
+        await maintenance;
+        expect(await sendJson('GET', '/api/v1/store/KVSTORE/k'), [200, 'v']);
+      },
+    );
+
+    test('quarantine from the plugin store default box holds REST writes to '
+        'that box', () async {
+      final gate = Completer<void>();
+      await expectLater(
+        coordinator.write(
+          pluginStore.namespaceIdentity('default'),
+          'k',
+          () async {
+            await gate.future;
+            await pluginStore.set(namespace: 'default', key: 'k', value: 'old');
+          },
+        ),
+        throwsA(isA<StorageOperationException>()),
+      );
+
+      for (final namespace in ['plugins', 'PLUGINS']) {
+        expect(await sendJson('POST', '/api/v1/store/$namespace/k', '"new"'), [
+          503,
+          error(StorageErrorCode.quarantined),
+        ]);
+      }
+      expect(
+        (await send('POST', '/api/v1/store/default/k', '"other"')).statusCode,
+        200,
+      );
+
+      gate.complete();
+      while (coordinator.isQuarantined('plugins', 'k')) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(
+        (await send('POST', '/api/v1/store/Plugins/k', '"new"')).statusCode,
+        200,
+      );
+      expect(await pluginStore.get(namespace: 'default', key: 'k'), 'new');
+      expect(await restStore.get(namespace: 'default', key: 'k'), 'other');
+    });
   });
 }
 

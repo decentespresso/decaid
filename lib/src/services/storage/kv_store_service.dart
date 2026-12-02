@@ -13,4 +13,6 @@ abstract class KeyValueStoreService {
   List<String> get namespaces;
 
   Future<Map<String, Object>> getAll({String namespace = "default"});
+
+  String namespaceIdentity(String namespace);
 }

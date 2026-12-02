@@ -2,23 +2,33 @@ part of '../webserver_service.dart';
 
 final class KvStoreHandler {
   KvStoreHandler({required this.coordinator, KeyValueStoreService? store})
-    : store =
-          store ??
-          HiveStoreService(
-            defaultNamespace: StorageOperationCoordinator.defaultNamespace,
-          );
+    : store = store ?? HiveStoreService(defaultNamespace: "kvStore");
 
   final StorageOperationCoordinator coordinator;
   final KeyValueStoreService store;
+
+  Future<Response> _coordinatedRead(
+    String namespace,
+    String? key,
+    Future<Object?> Function() backend,
+    Response Function(Object? value) respond,
+  ) => _coordinated(() async {
+    final identity = store.namespaceIdentity(namespace);
+    return respond(await coordinator.read(identity, key, backend));
+  });
 
   Future<Response> _coordinatedWrite(
     String namespace,
     String key,
     Future<void> Function() backend,
-  ) async {
+  ) => _coordinated(() async {
+    await coordinator.write(store.namespaceIdentity(namespace), key, backend);
+    return jsonOk({});
+  });
+
+  Future<Response> _coordinated(Future<Response> Function() operation) async {
     try {
-      await coordinator.write(namespace, key, backend);
-      return jsonOk({});
+      return await operation();
     } on StorageOperationException catch (e) {
       final body = {'error': e.code.wireName, 'message': e.code.message};
       return switch (e.code) {
@@ -38,9 +48,19 @@ final class KvStoreHandler {
         return jsonBadRequest({'error': 'Missing namespace'});
       }
       if (req.url.queryParameters['full'] == '1') {
-        return jsonOkConditional(req, await store.getAll(namespace: namespace));
+        return _coordinatedRead(
+          namespace,
+          null,
+          () => store.getAll(namespace: namespace),
+          (all) => jsonOkConditional(req, all),
+        );
       }
-      return jsonOk(await store.keys(namespace: namespace));
+      return _coordinatedRead(
+        namespace,
+        null,
+        () => store.keys(namespace: namespace),
+        jsonOk,
+      );
     });
 
     app.get('/api/v1/store/<namespace>/<key>', (Request req) async {
@@ -49,7 +69,12 @@ final class KvStoreHandler {
       if (namespace == null || key == null) {
         return jsonBadRequest({'error': 'Missing namespace or key'});
       }
-      return jsonOk(await store.get(namespace: namespace, key: key));
+      return _coordinatedRead(
+        namespace,
+        key,
+        () => store.get(namespace: namespace, key: key),
+        jsonOk,
+      );
     });
 
     app.delete('/api/v1/store/<namespace>/<key>', (Request req) async {

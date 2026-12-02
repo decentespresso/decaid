@@ -73,7 +73,7 @@ class KvStoreExportSection implements DataExportSection {
   ) async {
     final namespaces = await validateJson(input);
     return _coordinator.runMaintenance(
-      namespaces,
+      namespaces.map(_store.namespaceIdentity).toSet(),
       () => _restore(input, strategy),
     );
   }

@@ -16,6 +16,11 @@ const _pluginId = 'storage.v2';
 class _ControlledStore extends FakeKeyValueStoreService {
   Future<Object?> Function(String namespace, String key)? onGet;
   Future<void> Function(String namespace, String key, Object value)? onSet;
+  String Function(String namespace)? identity;
+
+  @override
+  String namespaceIdentity(String namespace) =>
+      identity?.call(namespace) ?? super.namespaceIdentity(namespace);
 
   @override
   Future<Object?> get({String namespace = 'default', required String key}) =>
@@ -583,6 +588,28 @@ void main() {
     release.complete();
     await maintenance;
     harness.command(_read(2, 'k'));
+    await harness.waitFor(() => harness.named('storageResult').length == 2);
+    expect(harness.named('storageResult').last['ok'], isTrue);
+  });
+
+  storageTest('admission uses the store identity of the namespace', () async {
+    harness.store.identity = (namespace) => 'box';
+    final release = Completer<void>();
+    final maintenance = harness.coordinator.runMaintenance({
+      'box',
+    }, () => release.future);
+    await harness.settle();
+
+    harness.command(_write(1, 'k', 'v'));
+    await harness.waitFor(() => harness.named('storageResult').isNotEmpty);
+    expect(
+      harness.named('storageResult').single['error']['code'],
+      'maintenance',
+    );
+
+    release.complete();
+    await maintenance;
+    harness.command(_write(2, 'k', 'v'));
     await harness.waitFor(() => harness.named('storageResult').length == 2);
     expect(harness.named('storageResult').last['ok'], isTrue);
   });

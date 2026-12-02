@@ -3362,6 +3362,28 @@ paths:
                     additionalProperties: true
         "304":
           description: Returned for a `?full=1` request whose `If-None-Match` matches the current namespace ETag.
+        "500":
+          description: >-
+            The storage backend failed (`error` is `storage_error`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoreError"
+        "503":
+          description: >-
+            The namespace is held by a backup restore (`maintenance`) or already
+            has 32 outstanding storage operations (`capacity`); retry later.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoreError"
+        "504":
+          description: >-
+            The read did not finish within 5 seconds (`timeout`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoreError"
 
   /api/v1/store/{namespace}/{key}:
     get:
@@ -3387,6 +3409,35 @@ paths:
               schema: {}
         "404":
           description: Key not found
+        "400":
+          description: >-
+            The key is longer than 255 bytes of UTF-8 (`invalid_key`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoreError"
+        "500":
+          description: >-
+            The storage backend failed (`error` is `storage_error`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoreError"
+        "503":
+          description: >-
+            The namespace is held by a backup restore (`maintenance`) or already
+            has 32 outstanding storage operations (`capacity`); retry later.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoreError"
+        "504":
+          description: >-
+            The read did not finish within 5 seconds (`timeout`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoreError"
 
     post:
       summary: Set value for a key
@@ -3423,13 +3474,13 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/StoreWriteError"
+                $ref: "#/components/schemas/StoreError"
         "500":
           description: The storage backend failed (`error` is `storage_error`).
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/StoreWriteError"
+                $ref: "#/components/schemas/StoreError"
         "503":
           description: >-
             The namespace is held by a backup restore (`maintenance`), the key has
@@ -3439,7 +3490,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/StoreWriteError"
+                $ref: "#/components/schemas/StoreError"
         "504":
           description: >-
             The write did not settle within 5 seconds. `timeout` means it never
@@ -3448,7 +3499,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/StoreWriteError"
+                $ref: "#/components/schemas/StoreError"
 
     delete:
       summary: Delete key
@@ -3482,13 +3533,13 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/StoreWriteError"
+                $ref: "#/components/schemas/StoreError"
         "500":
           description: The storage backend failed (`error` is `storage_error`).
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/StoreWriteError"
+                $ref: "#/components/schemas/StoreError"
         "503":
           description: >-
             The namespace is held by a backup restore (`maintenance`), the key has
@@ -3498,7 +3549,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/StoreWriteError"
+                $ref: "#/components/schemas/StoreError"
         "504":
           description: >-
             The write did not settle within 5 seconds. `timeout` means it never
@@ -3507,7 +3558,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/StoreWriteError"
+                $ref: "#/components/schemas/StoreError"
 
   /api/v1/plugins:
     get:
@@ -6815,7 +6866,7 @@ components:
         token is not confidential on the local network: HTTPS is proposed in
         #925 and separate full API authentication in #1135.
   schemas:
-    StoreWriteError:
+    StoreError:
       type: object
       description: >-
         Bounded storage coordination error. `message` is a fixed host string and
