@@ -117,6 +117,7 @@ class _Harness {
   ];
 
   Future<void> settle([Duration duration = const Duration(milliseconds: 20)]) =>
+      // real-time-test: virtual time; storageTest drives fakeAsync elapse
       Future<void>.delayed(duration);
 
   Future<void> waitFor(bool Function() condition) async {
@@ -513,10 +514,12 @@ void main() {
   storageTest('legacy bursts over the budget wait instead of being '
       'dropped', () async {
     harness.store.onSet = (namespace, key, value) async {
+      // real-time-test: virtual time; storageTest drives fakeAsync elapse
       await Future<void>.delayed(const Duration(milliseconds: 5));
       await harness.store.setDirect(namespace, key, value);
     };
     harness.store.onGet = (_, key) async {
+      // real-time-test: virtual time; storageTest drives fakeAsync elapse
       await Future<void>.delayed(const Duration(milliseconds: 5));
       return 'value-$key';
     };

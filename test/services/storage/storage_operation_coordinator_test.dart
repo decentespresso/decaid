@@ -262,6 +262,7 @@ void main() {
       final calls = <int>[];
       for (var i = 0; i < 5; i++) {
         coordinator.write('p', 'k', () async {
+          // real-time-test: virtual time; runs inside this test's fakeAsync
           await Future<void>.delayed(const Duration(milliseconds: 5));
           calls.add(i);
         }, waitForCapacity: true);
@@ -473,10 +474,12 @@ void main() {
 
     test('a late old write cannot overwrite a newer accepted write', () async {
       final gate = Completer<void>();
+      final settled = Completer<void>();
       await expectLater(
         coordinator.write('p', 'k', () async {
           await gate.future;
           await store.set(namespace: 'p', key: 'k', value: 'old');
+          settled.complete();
         }),
         throwsA(_storageError(StorageErrorCode.writeIndeterminate)),
       );
@@ -491,9 +494,9 @@ void main() {
       );
 
       gate.complete();
-      while (coordinator.isQuarantined('p', 'k')) {
-        await Future<void>.delayed(const Duration(milliseconds: 5));
-      }
+      await settled.future;
+      await pumpEventQueue();
+      expect(coordinator.isQuarantined('p', 'k'), isFalse);
       expect(await store.get(namespace: 'p', key: 'k'), 'old');
 
       await coordinator.write(

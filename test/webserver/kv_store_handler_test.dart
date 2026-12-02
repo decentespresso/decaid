@@ -144,7 +144,7 @@ void main() {
       () => store.set(namespace: 'plugin.a', key: 'k', value: 'plugin'),
     );
     final rest = send('POST', '/api/v1/store/plugin.a/k', '"rest"');
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await pumpEventQueue();
     expect(store.log, isEmpty);
 
     gate.complete();
@@ -319,6 +319,7 @@ void main() {
     test('quarantine from the plugin store default box holds REST writes to '
         'that box', () async {
       final gate = Completer<void>();
+      final settled = Completer<void>();
       await expectLater(
         coordinator.write(
           pluginStore.namespaceIdentity('default'),
@@ -326,6 +327,7 @@ void main() {
           () async {
             await gate.future;
             await pluginStore.set(namespace: 'default', key: 'k', value: 'old');
+            settled.complete();
           },
         ),
         throwsA(isA<StorageOperationException>()),
@@ -343,9 +345,9 @@ void main() {
       );
 
       gate.complete();
-      while (coordinator.isQuarantined('plugins', 'k')) {
-        await Future<void>.delayed(const Duration(milliseconds: 5));
-      }
+      await settled.future;
+      await pumpEventQueue();
+      expect(coordinator.isQuarantined('plugins', 'k'), isFalse);
       expect(
         (await send('POST', '/api/v1/store/Plugins/k', '"new"')).statusCode,
         200,
