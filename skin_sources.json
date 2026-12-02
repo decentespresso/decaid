@@ -1,19 +1,23 @@
 [
   {
     "type": "github_release",
-    "repo": "decentespresso/streamline-js"
+    "repo": "decentespresso/streamline-js",
+    "skinId": "streamline.js"
   },
   {
     "type": "github_release",
-    "repo": "tadelv/passione"
+    "repo": "tadelv/passione",
+    "skinId": "passione"
   },
   {
     "type": "github_release",
-    "repo": "rotium/OverDose"
+    "repo": "rotium/OverDose",
+    "skinId": "overdose"
   },
   {
     "type": "github_release",
-    "repo": "giladger/Beanie"
+    "repo": "giladger/Beanie",
+    "skinId": "beanie"
   },
   {
     "type": "github_release",
@@ -22,10 +26,12 @@
   },
   {
     "type": "github_release",
-    "repo": "Sabotage1/WorkFlow-Skin"
+    "repo": "Sabotage1/WorkFlow-Skin",
+    "skinId": "workflow-skin"
   },
   {
     "type": "github_release",
-    "repo": "decentespresso/insight-js"
+    "repo": "decentespresso/insight-js",
+    "skinId": "insight"
   }
 ]

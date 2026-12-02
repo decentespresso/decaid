@@ -30,6 +30,7 @@ class WebUIReaMetadata {
   final String? commitHash;
   final String? releaseAssetName;
   final bool? includePrerelease;
+  final String? installedVersion;
   final DateTime installedAt;
   final DateTime? lastChecked;
 
@@ -41,6 +42,7 @@ class WebUIReaMetadata {
     this.commitHash,
     this.releaseAssetName,
     this.includePrerelease,
+    this.installedVersion,
     required this.installedAt,
     this.lastChecked,
   });
@@ -54,6 +56,7 @@ class WebUIReaMetadata {
       commitHash: json['commitHash'] as String?,
       releaseAssetName: json['releaseAssetName'] as String?,
       includePrerelease: json['includePrerelease'] as bool?,
+      installedVersion: json['installedVersion'] as String?,
       installedAt: DateTime.parse(json['installedAt'] as String),
       lastChecked: json['lastChecked'] != null
           ? DateTime.parse(json['lastChecked'] as String)
@@ -70,6 +73,7 @@ class WebUIReaMetadata {
       'commitHash': commitHash,
       'releaseAssetName': releaseAssetName,
       'includePrerelease': includePrerelease,
+      'installedVersion': installedVersion,
       'installedAt': installedAt.toIso8601String(),
       'lastChecked': lastChecked?.toIso8601String(),
     };
@@ -82,6 +86,7 @@ class WebUIReaMetadata {
     String? commitHash,
     String? releaseAssetName,
     bool? includePrerelease,
+    String? installedVersion,
     DateTime? installedAt,
     DateTime? lastChecked,
   }) {
@@ -93,6 +98,7 @@ class WebUIReaMetadata {
       commitHash: commitHash ?? this.commitHash,
       releaseAssetName: releaseAssetName ?? this.releaseAssetName,
       includePrerelease: includePrerelease ?? this.includePrerelease,
+      installedVersion: installedVersion ?? this.installedVersion,
       installedAt: installedAt ?? this.installedAt,
       lastChecked: lastChecked ?? this.lastChecked,
     );
@@ -2032,6 +2038,7 @@ class WebUIStorage {
         includePrerelease: includePrerelease,
         etag: etag,
         lastModified: lastModified,
+        installedVersion: await _installedPackageVersion(installedSkinId),
         installedAt: DateTime.now(),
         lastChecked: DateTime.now(),
       );
@@ -2477,13 +2484,19 @@ class WebUIStorage {
 
       if (existingMetadata != null &&
           existingMetadata.sourceUrl == sourceIdentifier) {
-        _log.info('Release $releaseTag already installed, skipping download');
+        if (await _installedPackageConfirmsSource(existingMetadata)) {
+          _log.info('Release $releaseTag already installed, skipping download');
 
-        _skinMetadata[existingMetadata.skinId] = existingMetadata.copyWith(
-          lastChecked: DateTime.now(),
+          _skinMetadata[existingMetadata.skinId] = existingMetadata.copyWith(
+            lastChecked: DateTime.now(),
+          );
+          await _saveSkinMetadata();
+          return RemoteUpdateStatus.alreadyCurrent;
+        }
+        _log.info(
+          'Installed package for "${existingMetadata.skinId}" is missing, '
+          'incomplete or does not match $sourceIdentifier; reinstalling',
         );
-        await _saveSkinMetadata();
-        return RemoteUpdateStatus.alreadyCurrent;
       }
 
       final assetResponse = await releaseGet(downloadUrl);
@@ -2520,6 +2533,7 @@ class WebUIStorage {
         includePrerelease: includePrerelease,
         etag: null,
         lastModified: publishedAt,
+        installedVersion: await _installedPackageVersion(installedSkinId),
         installedAt: DateTime.now(),
         lastChecked: DateTime.now(),
       );
@@ -2607,6 +2621,76 @@ class WebUIStorage {
       return skinIds.toSet();
     }
   }
+
+  Future<_ManagedSkinPackage?> _installedPackage(String skinId) async {
+    if (!isManagedSkinIdentifier(skinId)) return null;
+    final rootPath = p.normalize(_webUIDir.path);
+    try {
+      if (await _skinFileAccess.entityType(rootPath) !=
+          FileSystemEntityType.directory) {
+        return null;
+      }
+      final canonicalRoot = await _skinFileAccess.canonicalPath(rootPath);
+      final snapshot = await _readManagedSkinSelectionSnapshot(
+        rootPath,
+        canonicalRoot,
+        followLinks: true,
+      );
+      final package = _selectCanonicalPackage(
+        snapshot.packages[skinId] ?? const [],
+      );
+      if (package == null || package.skinId != skinId) return null;
+      final entryPointStatus = await _entryPointStatus(
+        package.canonicalPath,
+        package.path,
+        followLinks: true,
+      );
+      if (entryPointStatus != null) return null;
+      return package;
+    } on FileSystemException catch (e, st) {
+      _log.warning('Failed to inspect installed package "$skinId"', e, st);
+      return null;
+    } on FormatException catch (e, st) {
+      _log.warning('Failed to decode installed package "$skinId"', e, st);
+      return null;
+    }
+  }
+
+  Future<bool> _installedPackageConfirmsSource(
+    WebUIReaMetadata metadata,
+  ) async {
+    final installedVersion = metadata.installedVersion;
+    if (installedVersion == null) return false;
+    final package = await _installedPackage(metadata.skinId);
+    if (package == null) return false;
+    try {
+      final manifest = await _readSelectionSkinManifest(
+        package.canonicalPath,
+        package.path,
+        followLinks: true,
+      );
+      if (manifest == null) return false;
+      return manifest['id'] == metadata.skinId &&
+          manifest['version'] == installedVersion;
+    } on FileSystemException catch (e, st) {
+      _log.warning(
+        'Failed to read the manifest of installed package "${metadata.skinId}"',
+        e,
+        st,
+      );
+      return false;
+    } on FormatException catch (e, st) {
+      _log.warning(
+        'Failed to decode the manifest of installed package "${metadata.skinId}"',
+        e,
+        st,
+      );
+      return false;
+    }
+  }
+
+  Future<String?> _installedPackageVersion(String skinId) async =>
+      (await _installedPackage(skinId))?.version;
 
   Future<String?> _resolveDistributionSkinId(
     _SkinDistributionSource source, {
@@ -2840,11 +2924,17 @@ class WebUIStorage {
       }
 
       if (existingMetadata != null && !needsUpdate) {
-        _skinMetadata[existingMetadata.skinId] = existingMetadata.copyWith(
-          lastChecked: DateTime.now(),
+        if (await _installedPackageConfirmsSource(existingMetadata)) {
+          _skinMetadata[existingMetadata.skinId] = existingMetadata.copyWith(
+            lastChecked: DateTime.now(),
+          );
+          await _saveSkinMetadata();
+          return RemoteUpdateStatus.alreadyCurrent;
+        }
+        _log.info(
+          'Installed package for "${existingMetadata.skinId}" is missing, '
+          'incomplete or does not match $url; reinstalling',
         );
-        await _saveSkinMetadata();
-        return RemoteUpdateStatus.alreadyCurrent;
       }
 
       _log.info('Downloading WebUI from URL: $url');
@@ -2887,6 +2977,7 @@ class WebUIStorage {
         etag: etag,
         lastModified: lastModified,
         commitHash: commitHash,
+        installedVersion: await _installedPackageVersion(installedSkinId),
         installedAt: DateTime.now(),
         lastChecked: DateTime.now(),
       );

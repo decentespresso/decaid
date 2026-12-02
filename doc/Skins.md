@@ -3582,7 +3582,7 @@ one repository are not supported.
 
 #### Configured skin identity
 
-A remote source in `skin_sources.json` may declare the skin it provides:
+Every remote source in `skin_sources.json` declares the skin it provides:
 
 ```json
 { "type": "github_release", "repo": "NilsBruch/NSX", "skinId": "NSX-skin" }
@@ -3593,6 +3593,30 @@ latest, of the release tag or asset name, of repository casing and of the order
 in which skins were installed. A package from that source that declares any
 other skin id is rejected before installed files are replaced, including when
 the configured skin is not installed at all yet.
+
+Each configured id is the `id` the skin declares in the root manifest of its
+published release asset, read from the asset itself (`unzip -p <asset>
+manifest.json` or `skin-manifest.json`), not from the repository name, the asset
+file name, the release tag or the display name. Release tags and asset names
+are shown only to identify the inspected asset; Decaid never derives an
+identity from them, and a tag is not assumed to equal the manifest version.
+
+| Repository | Release | Asset | SHA256 | Manifest id |
+| --- | --- | --- | --- | --- |
+| `decentespresso/streamline-js` | <https://github.com/decentespresso/streamline-js/releases/tag/v0.2.35> | `streamline.js-v0.2.35.zip` | `a120fbbdec3551db959b40a8ccd441c1f2c2b19d65536fa7e2206659e07ee544` | `streamline.js` |
+| `tadelv/passione` | <https://github.com/tadelv/passione/releases/tag/v0.9.7> | `passione-v0.9.7.zip` | `33a5eca875e69a265ad61c6501b12c3fdbfdcc25463bc670db719182080db8c8` | `passione` |
+| `rotium/OverDose` | <https://github.com/rotium/OverDose/releases/tag/v0.0.13> | `overdose-v0.0.13.zip` | `c713362e78b9744dfaef493b7f1d751d0daefb992b8dacaf61ecac465df92f21` | `overdose` |
+| `giladger/Beanie` | <https://github.com/giladger/Beanie/releases/tag/v0.3.13> | `beanie-v0.3.13.zip` | `a23bb43b5f91d9e7f0bbf8a36783b6dd36646f9443d3ea0f6ae49a69575b0a1d` | `beanie` |
+| `NilsBruch/NSX` | <https://github.com/NilsBruch/NSX/releases/tag/v0.4.4> | `NSX-v0.4.4.zip` | `51e0f33207d8a43344d746aa42ee8b7dbc5bb86d7423900abf532926f03e36b5` | `NSX-skin` |
+| `Sabotage1/WorkFlow-Skin` | <https://github.com/Sabotage1/WorkFlow-Skin/releases/tag/v0.6.12> | `workflow-skin.zip` | `0bfdc5946aa95ebedc5d877a0d648bd76580e5a43513f3dff18fc38b29f288b0` | `workflow-skin` |
+| `decentespresso/insight-js` | <https://github.com/decentespresso/insight-js/releases/tag/v0.2.7> | `insight-v0.2.7.zip` | `31d49bde0a3152643b3a4aa44cb35a64a92c1e82a926b8f328d7dde058ff2dba` | `insight` |
+
+Retrieval: `GET https://api.github.com/repos/<repo>/releases/latest` selected
+each asset, the `.zip` asset was downloaded once and hashed with `sha256sum`,
+and its root manifest was printed with `unzip -p`. Observed on 2026-12-03. The
+asset contents were inspected only for that root manifest; nothing was
+extracted or executed. `skin_sources.json` stays the single definition of a
+configured source; no second identity catalog exists.
 
 #### Legacy Nova installations of `NilsBruch/NSX`
 
@@ -4237,6 +4261,7 @@ Decaid tracks skin metadata in `.rea_metadata.json`:
     "etag": "\"abc123def456\"",
     "lastModified": "Wed, 01 Feb 2026 12:00:00 GMT",
     "commitHash": "branch:dist",
+    "installedVersion": "1.4.0",
     "installedAt": "2026-02-01T12:00:00Z",
     "lastChecked": "2026-02-09T10:30:00Z"
   }
@@ -4251,6 +4276,11 @@ Decaid tracks skin metadata in `.rea_metadata.json`:
   tracking) are stored alongside and re-applied on every update.
 - A plain `http(s)://` URL — raw URL installs, tracked via `etag` /
   `lastModified` headers
+
+`installedVersion` records the `version` the installed package's manifest
+declared when Decaid installed it. It is a copy of the installed manifest value,
+not a remote answer, and it is never taken from a release tag, `commitHash`, an
+`etag` / `lastModified` header or the asset file name.
 
 `sourceUrl` records the distribution source identity, not the exact release: a
 release repository is one source for every tag, asset and prerelease, and a
@@ -4311,12 +4341,53 @@ rejected as an invalid package and the installed skin is left alone.
   `releaseAssetName` and `includePrerelease`). The comparison uses that recorded
   source identity, not the installed manifest `version`.
 - The package download is skipped only when the recorded source still
-  matches: the resolved release tag is the recorded one, or the source
-  returns the recorded HTTP `ETag` / `Last-Modified` validator. When neither
-  matches, including when the source supplies no validator, the package may be
-  downloaded and reinstalled even if its URL and content are unchanged.
+  matches and the installed package is verified: the resolved release tag is
+  the recorded one, or the source returns the recorded HTTP `ETag` /
+  `Last-Modified` validator, and the installed package passes the inspection
+  below. When neither matches, including when the source supplies no validator,
+  the package may be downloaded and reinstalled even if its URL and content are
+  unchanged. See [Cache-hit verification](#cache-hit-verification).
 - Updates are automatic for remote bundled skins and all user-installed skins
   (GitHub branch, GitHub release, or raw URL)
+
+### Cache-hit verification
+
+An unchanged validator is not proof that the installed package is intact, so
+Decaid inspects the installed canonical package before it reports
+`alreadyCurrent` for a cache hit. The inspected conditions are the same for a
+release whose recorded tag still matches and for a branch or URL whose `etag` or
+`lastModified` still matches:
+
+- the skin directory exists inside the managed root and resolves to it, or to
+a package whose manifest declares the bound skin id when the directory was
+renamed;
+- `index.html` is a readable regular file inside the package;
+- `skin-manifest.json` (or `manifest.json`) is readable JSON whose `id` is the
+bound skin id;
+- the manifest `version` equals the recorded `installedVersion`.
+
+A missing directory, a package without `index.html`, an unreadable manifest, a
+manifest that declares another skin id, or a version that differs from the
+recorded one all fall back to the conservative path: the source is downloaded
+and the package is reinstalled, and the result is reported as `updated`. Files,
+the recorded source and the remote-bundled marker are only replaced by a
+successful reinstall, so a failed download reports `failed` and leaves the
+installed state as it was.
+
+A healthy, unchanged package still reports `alreadyCurrent` without downloading
+anything, for a matching release tag, a matching branch `etag` and a matching
+URL `etag` or `Last-Modified`.
+
+Limits, by design: Decaid compares identity, entry point and the recorded
+manifest version, not package content. A restored or hand-edited copy that
+declares the same skin id and the same version as the recorded one cannot be
+distinguished from the copy that was downloaded. The check reads only the
+installed manifest, so an asset replaced upstream under an unchanged tag stays
+invisible to it until a download is triggered for another reason. A record
+written by an older Decaid version has no `installedVersion`, so its first
+check after the upgrade re-downloads the source once and records it. No content
+digest or other unbounded hash is stored, and no persisted schema was
+redesigned for this check.
 
 ---
 
