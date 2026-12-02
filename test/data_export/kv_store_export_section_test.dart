@@ -315,7 +315,7 @@ void main() {
           backup,
           ConflictStrategy.overwrite,
         );
-        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await pumpEventQueue();
         gate.complete();
         await write;
         final result = await restore;
@@ -329,10 +329,12 @@ void main() {
         final store = MockKvStore();
         final coordinator = StorageOperationCoordinator(limits: limits);
         final gate = Completer<void>();
+        final settled = Completer<void>();
         await expectLater(
           coordinator.write('plugin.a', 'k', () async {
             await gate.future;
             await store.set(namespace: 'plugin.a', key: 'k', value: 'late');
+            settled.complete();
           }),
           throwsA(isA<StorageOperationException>()),
         );
@@ -350,9 +352,9 @@ void main() {
         expect(coordinator.isQuarantined('plugin.a', 'k'), isTrue);
 
         gate.complete();
-        while (coordinator.isQuarantined('plugin.a', 'k')) {
-          await Future<void>.delayed(const Duration(milliseconds: 5));
-        }
+        await settled.future;
+        await pumpEventQueue();
+        expect(coordinator.isQuarantined('plugin.a', 'k'), isFalse);
         final retry = await importSectionJson(
           section,
           backup,
