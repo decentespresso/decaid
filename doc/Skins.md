@@ -660,7 +660,9 @@ Diagnostic builds (`--dart-define=diagnostics=true`) bundle the temporary
 to `/ws/v1/devices` and `/ws/v1/machine/snapshot`, guides the sleep and
 scale-power sequence, and exports a timestamped JSON report. The diagnostics
 endpoint is read-only; discovery probes are explicit calls to
-`/api/v1/devices/scan?connect=false` or `connect=true`.
+`/api/v1/devices/scan?connect=false` or `connect=true`. The harness folder is
+only seeded when no recorded source reserves that skin id, so a diagnostic
+build cannot fill or claim an installation it does not own.
 
 ## Core API Endpoints
 
@@ -3542,7 +3544,9 @@ ApplicationDocuments/
     │   ├── _next/            # Next.js example
     │   └── ...
     ├── another-skin/
-    └── .rea_metadata.json    # Version tracking (managed by REA)
+    ├── .rea_metadata.json    # Version tracking (managed by REA)
+    ├── .bundled_asset_registry.json  # Skins installed from the bundled assets
+    └── .detached_recovery.json       # Manual recovery proof for a detached legacy skin
 ```
 
 > **Skin id restrictions:** A skin's id (from `skin-manifest.json`, `manifest.json`, or the install folder name) becomes a directory name under `web-ui/`, so it must be a single safe filesystem path component: no `/` or `\` separators, no `.` or `..`, no leading drive letter or NUL byte, and no Windows-reserved characters. Unsafe ids are rejected with a clear error and the skin is not installed.
@@ -3617,6 +3621,133 @@ and its root manifest was printed with `unzip -p`. Observed on 2026-12-03. The
 asset contents were inspected only for that root manifest; nothing was
 extracted or executed. `skin_sources.json` stays the single definition of a
 configured source; no second identity catalog exists.
+
+#### The same skin id from a different source
+
+Two distribution sources can publish skins that declare the same manifest id. A
+fork may legitimately retain that id, but in this release Decaid keeps
+one installation per skin id: a fork and the original cannot be installed side
+by side, and no source replaces an installation that came from another source.
+Source-qualified installation identities and coexistence belong to #1016.
+
+A package from a different distribution source is rejected before any file,
+source record, bundled classification, cached validator or default selection is
+changed:
+
+- The existing skin keeps its files, its recorded source, its bundled or
+  removable status and its selection, and its own source still updates it.
+- The error names the skin id and both sources, for example
+  `Skin "alpha" is already installed from GitHub release repository
+  "acme/release-skin", so GitHub release repository "acme/fork-skin" was
+  rejected instead of replacing it.` The REST install endpoints report it as a
+  failed install; a bundled source reports it as a failed entry of the update
+  check, so unrelated skins still install and update.
+- Same-source updates, reinstalls, and the repair of a missing or incomplete
+  same-source package are unaffected, as are release tags, asset names,
+  repository casing and branch names. The check runs before a cached ETag or
+  Last-Modified match may refresh the record, so a matching validator cannot
+  make a fork package look like the configured source's current release.
+- Distribution URLs that are not GitHub release repositories or branches are
+  their own source: the exact URL identifies it, and a different URL with the
+  same skin id is rejected. Reinstalling from the same URL still works.
+
+Which installation is protected:
+
+- A skin installed from a configured remote source keeps its recorded source.
+  If its files are missing or incomplete, the record still reserves the skin
+  id: the same source can repair it, and another source cannot take it over.
+- A skin installed from the app's bundled asset archives keeps its protection.
+  An asset installation records its origin in `.bundled_asset_registry.json`
+  when it is installed; an installation installed by an older build without
+  that record is recognised when its files still match the bundled archive.
+  Matching the archive is fallback evidence for an unrecorded installation, so
+  a recorded independent source wins: a tracked fork whose files happen to
+  match a bundled archive byte for byte stays unbundled, removable, selected
+  and updating from its own source. A package that merely declares the id of a
+  bundled skin is not bundled either. A stale bundled classification on a
+  package with a different recorded source is not authorisation to overwrite
+  it.
+- Startup asset seeding never fills a skin id that a recorded source reserves.
+  When the package directory is missing but `.rea_metadata.json` still records
+  a source, the bundled asset for that id is not copied, the id is not recorded
+  as an asset installation and the record is left as it is: only that source
+  can repair or replace the installation. The same applies when a local
+  installation in another directory declares that id without a recorded
+  source: startup adds no canonical copy beside it, so the local installation
+  keeps its selection and stays unbundled and removable. An unreserved bundled
+  asset still seeds at startup, and the configured publisher of a recorded
+  asset seed still repairs it.
+- An installation with no recorded source and no bundled classification is
+  never claimed as bundled, and no distribution source adopts it
+  automatically. The configured publisher of that skin id reports a conflict
+  and the local package stays; the message asks the user to remove it first.
+  This also covers a local package in a renamed directory whose manifest
+  declares the id: the canonical package is not added beside it, so the local
+  selection is not superseded by a second copy of the same id.
+- A bundled classification without a recorded source (for example after the
+  metadata file was lost) is not permission to install from any source. The one
+  exception is the packaged original itself: when startup recorded its asset
+  installation, or its files match a bundled asset archive exactly, the source
+  that `skin_sources.json` configures for that skin id installs and repairs it,
+  including missing files before its first remote update, because that is how a
+  factory-seeded skin receives its first update. Every other source for that id
+  reports a conflict, and a package that merely declares the id keeps no such
+  permission.
+- A local file install cannot replace a bundled skin, and it cannot replace a
+  skin installed from a distribution source either: a local path carries no
+  source identity, so accepting it would leave the recorded source describing a
+  package it did not install. Remove the installed skin first. A skin installed
+  from a local file can still be replaced by a later local install. Declining to
+  overwrite is not a way around these checks: a local package is also refused
+  when it would fill the missing directory of a recorded or bundled
+  installation, so the recorded source keeps describing the skin id and repairs
+  it itself.
+
+Detached legacy bindings are recovered by an explicit manual install from the
+skin's own source, not by a startup or update check. The startup migration
+records a fingerprint of the exact installation it detaches, and that proof
+survives restarts and failed attempts until the skin is recovered or removed.
+The proof belongs to one installation, not to a skin id: it combines the
+package directory, that directory's own change timestamps and a bounded hash of
+its files. Different content in the same directory, a fresh directory holding
+identical bytes, or the same id reused anywhere else does not inherit it, and
+the successful recovery or the removal of the skin clears it. A legacy binding
+that the migration does not detach stays refused rather than being reassigned
+to another source.
+
+A replacement that fails after the installer moved the installation aside
+restores the original directory, and the proof is then rebound to that
+restored installation, because a directory rename changes its change timestamp
+without changing a single file. The proof is rebound only when the
+installation about to be replaced matched it before the replacement started,
+so a failed reinstall cannot refresh a stale proof for a directory that was
+recreated outside the app. The failed install still reports its error and
+leaves the files and the source record unchanged, and the same manual recovery
+can be retried after the failure and after a restart. Replacing the directory
+with a copy that merely carries identical bytes is not a restore: it does not
+inherit the proof and the recovery is refused.
+
+Older builds can already have removed the source association and the bundled
+marker without leaving any recovery proof. That disk state is indistinguishable
+from an unrelated local package, so Decaid keeps the installation instead of
+adopting it: the files, the selection, ordinary use and ordinary removal all
+stay, the configured source reports the conflict described above, and nothing
+is removed automatically. A user who wants the other source removes the local
+copy through normal skin management and installs from that source, which then
+records the new association. This accepted compatibility behaviour is what an
+affected installation sees until source-qualified installation identities
+arrive with #1016.
+
+Concurrent install and update attempts for one skin id are committed one at a
+time: the collision check, the installed files and the published source record
+are one critical section per destination. Two sources cannot both pass the
+check, and the loser reports the same conflict. Downloads are not serialized
+with each other, so unrelated sources keep installing in parallel.
+
+Removing the installed skin and installing the other source is the supported
+way to switch a skin id between sources. Bundled skins cannot be removed, so a
+fork of a bundled skin id cannot replace the bundled copy until #1016 supports
+two installations of one id.
 
 #### Legacy Nova installations of `NilsBruch/NSX`
 

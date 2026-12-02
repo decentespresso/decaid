@@ -12,6 +12,7 @@ import 'package:reaprime/src/util/remote_update_exception.dart';
 import 'package:reaprime/src/util/remote_update_report.dart';
 import 'package:reaprime/src/util/user_facing_exception.dart';
 import 'package:archive/archive_io.dart';
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:reaprime/src/services/github_credentials.dart';
 import 'package:reaprime/src/services/github_rate_limit.dart';
@@ -812,6 +813,9 @@ final _githubBranchArchiveUrl = RegExp(
 
 const _legacyConfiguredSecondarySkinId = 'Nova-skin';
 
+const String _detachedRecoveryFileName = '.detached_recovery.json';
+const int _maxDetachedRecoveryFingerprintBytes = 32 * 1024 * 1024;
+
 final class _SkinDistributionSource {
   const _SkinDistributionSource._({required this.key, required this.label});
 
@@ -838,6 +842,14 @@ final class _SkinDistributionSource {
       key: 'branch:${owner.toLowerCase()}/${name.toLowerCase()}@$branch',
       label: 'GitHub branch "$owner/$name@$branch"',
     );
+  }
+
+  static _SkinDistributionSource forUrl(String url) =>
+      _SkinDistributionSource._(key: 'url:$url', label: 'URL "$url"');
+
+  static _SkinDistributionSource? identityOf(String? sourceUrl) {
+    if (sourceUrl == null || sourceUrl.isEmpty) return null;
+    return parse(sourceUrl) ?? forUrl(sourceUrl);
   }
 
   static _SkinDistributionSource? parse(String? sourceUrl) {
@@ -881,6 +893,10 @@ class WebUIStorage {
   Future<List<RemoteUpdateItemResult>>? _remoteDownload;
   Future<void>? _downloadRemoteSkinsCheck;
   final Map<String, Future<void>> _distributionSourceLocks = {};
+  final Map<String, Future<void>> _skinDestinationLocks = {};
+
+  @visibleForTesting
+  void Function(String skinId, bool queued)? skinDestinationQueueObserver;
   _ConfiguredSkinSources? _configuredSkinSourcesCache;
 
   final GithubRateLimit _rateLimit;
@@ -941,6 +957,12 @@ class WebUIStorage {
 
   final Set<String> _remoteBundledSkinIds = {};
 
+  final Set<String> _assetSeededSkinIds = {};
+
+  final Set<String> _assetBundledProbeMisses = {};
+
+  final Map<String, String> _detachedRecoveryFingerprints = {};
+
   Future<void> initialize({bool downloadRemote = true}) async {
     if (_initialized) {
       _log.fine('WebUIStorage already initialized');
@@ -956,13 +978,23 @@ class WebUIStorage {
 
     await _loadRemoteBundledSkinIds();
 
+    await _loadAssetSeededSkinIds();
+
     await _loadSkinMetadata();
+
+    await _loadDetachedRecoveryFingerprints();
+
+    await _pruneDetachedRecoveryFingerprints();
 
     await _detachLegacyConfiguredSourceBindings();
 
     await _reconcileLegacyConfiguredSecondaryRemoteBundledMarker();
 
+    await _scanInstalledSkins();
+
     await _copyBundledSkins();
+
+    await _refreshAssetBundledSkinIds();
 
     await _scanInstalledSkins();
 
@@ -1961,11 +1993,13 @@ class WebUIStorage {
       skinId = await _installFromZip(
         sourcePath,
         overwriteIfExists: overwriteIfExists,
+        manualInstall: true,
       );
     } else if (sourceDir.existsSync()) {
       skinId = await _installFromDirectory(
         sourceDir,
         overwriteIfExists: overwriteIfExists,
+        manualInstall: true,
       );
     } else {
       throw Exception('Source does not exist: $sourcePath');
@@ -1985,6 +2019,7 @@ class WebUIStorage {
     sourceIdentifier: sourceIdentifier,
     releaseAssetName: releaseAssetName,
     includePrerelease: includePrerelease,
+    manualInstall: true,
   );
 
   Future<void> _installFromUrl(
@@ -1993,6 +2028,7 @@ class WebUIStorage {
     String? releaseAssetName,
     bool? includePrerelease,
     bool isReleaseDownload = false,
+    bool manualInstall = false,
   }) => _serializeDistributionSource(
     _SkinDistributionSource.parse(sourceIdentifier ?? url),
     () => _downloadAndInstallFromUrl(
@@ -2001,6 +2037,7 @@ class WebUIStorage {
       releaseAssetName: releaseAssetName,
       includePrerelease: includePrerelease,
       isReleaseDownload: isReleaseDownload,
+      manualInstall: manualInstall,
     ),
   );
 
@@ -2010,6 +2047,7 @@ class WebUIStorage {
     String? releaseAssetName,
     bool? includePrerelease,
     bool isReleaseDownload = false,
+    bool manualInstall = false,
   }) async {
     _log.info('Downloading WebUI from URL: $url');
 
@@ -2039,24 +2077,26 @@ class WebUIStorage {
         installedSkinId = await _installFromZip(
           tempFile.path,
           expectedSkinId: expectedSkinId,
-          distributionSource: distributionSource,
+          trackedSource: trackedSource,
+          manualInstall: manualInstall,
+          publishMetadata: (skinId) async {
+            _skinMetadata[skinId] = WebUIReaMetadata(
+              skinId: skinId,
+              sourceUrl: sourceIdentifier ?? url,
+              releaseAssetName: releaseAssetName,
+              includePrerelease: includePrerelease,
+              etag: etag,
+              lastModified: lastModified,
+              installedVersion: await _installedPackageVersion(skinId),
+              installedAt: DateTime.now(),
+              lastChecked: DateTime.now(),
+            );
+            await _saveSkinMetadata();
+          },
         );
       } finally {
         await tempDir.delete(recursive: true);
       }
-
-      _skinMetadata[installedSkinId] = WebUIReaMetadata(
-        skinId: installedSkinId,
-        sourceUrl: sourceIdentifier ?? url,
-        releaseAssetName: releaseAssetName,
-        includePrerelease: includePrerelease,
-        etag: etag,
-        lastModified: lastModified,
-        installedVersion: await _installedPackageVersion(installedSkinId),
-        installedAt: DateTime.now(),
-        lastChecked: DateTime.now(),
-      );
-      await _saveSkinMetadata();
 
       await _reconcileRemoteBundledClassification(
         installedSkinId,
@@ -2092,6 +2132,7 @@ class WebUIStorage {
       url,
       markAsRemoteBundled: false,
       sourceIdentifier: sourceIdentifier,
+      manualInstall: true,
     );
   }
 
@@ -2152,6 +2193,7 @@ class WebUIStorage {
         releaseAssetName: assetName,
         includePrerelease: includePrerelease,
         isReleaseDownload: true,
+        manualInstall: true,
       );
 
       _log.info(
@@ -2498,13 +2540,11 @@ class WebUIStorage {
 
       if (existingMetadata != null &&
           existingMetadata.sourceUrl == sourceIdentifier) {
-        if (await _installedPackageConfirmsSource(existingMetadata)) {
+        if (await _confirmSameSourceCacheHit(
+          existingMetadata,
+          sourceIdentifier,
+        )) {
           _log.info('Release $releaseTag already installed, skipping download');
-
-          _skinMetadata[existingMetadata.skinId] = existingMetadata.copyWith(
-            lastChecked: DateTime.now(),
-          );
-          await _saveSkinMetadata();
           return RemoteUpdateStatus.alreadyCurrent;
         }
         _log.info(
@@ -2528,30 +2568,31 @@ class WebUIStorage {
         installedSkinId = await _installFromZip(
           tempFile.path,
           expectedSkinId: boundSkinId,
-          distributionSource: distributionSource,
+          trackedSource: sourceIdentifier,
+          publishMetadata: (skinId) async {
+            if (markAsRemoteBundled) {
+              _remoteBundledSkinIds.add(skinId);
+              await _saveRemoteBundledSkinIds();
+            }
+
+            _skinMetadata[skinId] = WebUIReaMetadata(
+              skinId: skinId,
+              sourceUrl: sourceIdentifier,
+              commitHash: releaseTag,
+              releaseAssetName: assetName,
+              includePrerelease: includePrerelease,
+              etag: null,
+              lastModified: publishedAt,
+              installedVersion: await _installedPackageVersion(skinId),
+              installedAt: DateTime.now(),
+              lastChecked: DateTime.now(),
+            );
+            await _saveSkinMetadata();
+          },
         );
       } finally {
         await tempDir.delete(recursive: true);
       }
-
-      if (markAsRemoteBundled) {
-        _remoteBundledSkinIds.add(installedSkinId);
-        await _saveRemoteBundledSkinIds();
-      }
-
-      _skinMetadata[installedSkinId] = WebUIReaMetadata(
-        skinId: installedSkinId,
-        sourceUrl: sourceIdentifier,
-        commitHash: releaseTag,
-        releaseAssetName: assetName,
-        includePrerelease: includePrerelease,
-        etag: null,
-        lastModified: publishedAt,
-        installedVersion: await _installedPackageVersion(installedSkinId),
-        installedAt: DateTime.now(),
-        lastChecked: DateTime.now(),
-      );
-      await _saveSkinMetadata();
 
       _log.info(
         'Successfully installed skin from GitHub release: $installedSkinId ($releaseTag)',
@@ -2783,6 +2824,7 @@ class WebUIStorage {
           canonicalSkinIds[_SkinDistributionSource.parse(entry.value.sourceUrl)
               ?.key];
       if (canonicalSkinId == null || entry.key == canonicalSkinId) continue;
+      await _recordDetachedRecovery(entry.key);
       _skinMetadata.remove(entry.key);
       detachedSkinIds.add(entry.key);
     }
@@ -2861,6 +2903,169 @@ class WebUIStorage {
     return _awaitDistributionSource(key, previous, released, action);
   }
 
+  Future<T> _serializeSkinDestination<T>(
+    String skinId,
+    Future<T> Function() action,
+  ) {
+    final previous = _skinDestinationLocks[skinId];
+    final released = Completer<void>();
+    _skinDestinationLocks[skinId] = released.future;
+    skinDestinationQueueObserver?.call(skinId, previous != null);
+    return _awaitSkinDestination(skinId, previous, released, action);
+  }
+
+  Future<T> _awaitSkinDestination<T>(
+    String skinId,
+    Future<void>? previous,
+    Completer<void> released,
+    Future<T> Function() action,
+  ) async {
+    try {
+      if (previous != null) await previous;
+      return await action();
+    } finally {
+      released.complete();
+      if (identical(_skinDestinationLocks[skinId], released.future)) {
+        _skinDestinationLocks.remove(skinId);
+      }
+    }
+  }
+
+  Future<void> _assertNoCrossSourceReplacement(
+    String skinId, {
+    required String? trackedSource,
+    required bool manualInstall,
+  }) async {
+    final incoming = _SkinDistributionSource.identityOf(trackedSource);
+    final recorded = _skinMetadata[skinId];
+    final installed = _SkinDistributionSource.identityOf(recorded?.sourceUrl);
+
+    if (await _isBundledSkinWithAssetEvidence(skinId)) {
+      final canonicalAsset =
+          recorded == null &&
+          await _isConfiguredPublisherOfBundledAsset(skinId, incoming);
+      if (incoming != null &&
+          (installed?.key == incoming.key || canonicalAsset)) {
+        return;
+      }
+      throw _skinCrossSourceConflict(
+        skinId,
+        incoming,
+        existing: installed?.label ?? 'the bundled skins shipped with the app',
+        advice: incoming == null
+            ? 'the bundled skin cannot be replaced by a local package.'
+            : 'bundled skins cannot be replaced by another source.',
+      );
+    }
+
+    if (recorded != null) {
+      if (incoming == null) {
+        if (installed == null) return;
+        throw _skinCrossSourceConflict(
+          skinId,
+          null,
+          existing: installed.label,
+          advice: 'remove the installed skin to install a local package.',
+        );
+      }
+      if (installed?.key == incoming.key) return;
+      throw _skinCrossSourceConflict(
+        skinId,
+        incoming,
+        existing: installed?.label ?? 'another source',
+        advice: 'remove the installed skin to install the other source.',
+      );
+    }
+
+    if (incoming == null || !_skinHasInstalledPackage(skinId)) return;
+
+    if (manualInstall && await _matchesDetachedRecovery(skinId)) return;
+
+    throw _skinCrossSourceConflict(
+      skinId,
+      incoming,
+      existing: 'a local package that this app does not track',
+      advice: 'remove the local package to install this source.',
+    );
+  }
+
+  Future<bool> _isConfiguredPublisherOfBundledAsset(
+    String skinId,
+    _SkinDistributionSource? source,
+  ) async {
+    if (source == null) return false;
+    final canonicalSkinIds = (await _configuredSkinSources()).canonicalSkinIds;
+    if (canonicalSkinIds[source.key] != skinId) return false;
+    return _assetSeededSkinIds.contains(skinId) ||
+        await _bundledAssetMatchesInstalledPackage(skinId);
+  }
+
+  bool _skinHasInstalledPackage(String skinId) {
+    if (!isManagedSkinIdentifier(skinId)) return false;
+    final directory = Directory('${_webUIDir.path}/$skinId');
+    if (directory.existsSync() && directory.listSync().isNotEmpty) return true;
+    final installedPath = _installedSkins[skinId]?.path;
+    if (installedPath == null) return false;
+    if (p.normalize(installedPath) == p.normalize(directory.path)) return false;
+    final installedDirectory = Directory(installedPath);
+    return installedDirectory.existsSync() &&
+        installedDirectory.listSync().isNotEmpty;
+  }
+
+  bool _skinDirectoryHasInstalledFiles(String skinId) {
+    if (!isManagedSkinIdentifier(skinId)) return false;
+    final directory = Directory('${_webUIDir.path}/$skinId');
+    return directory.existsSync() && directory.listSync().isNotEmpty;
+  }
+
+  bool _skinIdOccupiedOutsideCanonicalDirectory(String skinId) {
+    if (!isManagedSkinIdentifier(skinId)) return false;
+    final skinPaths = _skinPaths[skinId];
+    if (skinPaths != null &&
+        skinPaths.any((path) => p.basename(path) != skinId)) {
+      return true;
+    }
+    final installedPath = _installedSkins[skinId]?.path;
+    return installedPath != null && p.basename(installedPath) != skinId;
+  }
+
+  Future<bool> _confirmSameSourceCacheHit(
+    WebUIReaMetadata metadata,
+    String trackedSource,
+  ) => _serializeSkinDestination(metadata.skinId, () async {
+    final current = _skinMetadata[metadata.skinId];
+    if (current == null || current.sourceUrl != metadata.sourceUrl) {
+      return false;
+    }
+    await _assertNoCrossSourceReplacement(
+      current.skinId,
+      trackedSource: trackedSource,
+      manualInstall: false,
+    );
+    if (!await _installedPackageConfirmsSource(current)) return false;
+    _skinMetadata[current.skinId] = current.copyWith(
+      lastChecked: DateTime.now(),
+    );
+    await _saveSkinMetadata();
+    return true;
+  });
+
+  UserFacingFormatException _skinCrossSourceConflict(
+    String skinId,
+    _SkinDistributionSource? incoming, {
+    required String existing,
+    required String advice,
+  }) {
+    final rejected = incoming == null
+        ? 'the local skin package was rejected'
+        : '${incoming.label} was rejected';
+    return UserFacingFormatException(
+      'Skin "$skinId" is already installed from $existing, so $rejected '
+      'instead of replacing it. Two sources cannot provide the same skin id: '
+      '$advice',
+    );
+  }
+
   Future<T> _awaitDistributionSource<T>(
     String key,
     Future<void>? previous,
@@ -2883,6 +3088,7 @@ class WebUIStorage {
     bool markAsRemoteBundled = true,
     String? sourceIdentifier,
     String? expectedSkinId,
+    bool manualInstall = false,
   }) => _serializeDistributionSource(
     _SkinDistributionSource.parse(sourceIdentifier ?? url),
     () => _downloadAndInstallFromUrlAsRemoteBundled(
@@ -2890,6 +3096,7 @@ class WebUIStorage {
       markAsRemoteBundled: markAsRemoteBundled,
       sourceIdentifier: sourceIdentifier,
       expectedSkinId: expectedSkinId,
+      manualInstall: manualInstall,
     ),
   );
 
@@ -2898,6 +3105,7 @@ class WebUIStorage {
     bool markAsRemoteBundled = true,
     String? sourceIdentifier,
     String? expectedSkinId,
+    bool manualInstall = false,
   }) async {
     try {
       final trackedSource = sourceIdentifier ?? url;
@@ -2938,11 +3146,7 @@ class WebUIStorage {
       }
 
       if (existingMetadata != null && !needsUpdate) {
-        if (await _installedPackageConfirmsSource(existingMetadata)) {
-          _skinMetadata[existingMetadata.skinId] = existingMetadata.copyWith(
-            lastChecked: DateTime.now(),
-          );
-          await _saveSkinMetadata();
+        if (await _confirmSameSourceCacheHit(existingMetadata, trackedSource)) {
           return RemoteUpdateStatus.alreadyCurrent;
         }
         _log.info(
@@ -2974,28 +3178,30 @@ class WebUIStorage {
         installedSkinId = await _installFromZip(
           tempFile.path,
           expectedSkinId: installSkinId,
-          distributionSource: distributionSource,
+          trackedSource: trackedSource,
+          manualInstall: manualInstall,
+          publishMetadata: (skinId) async {
+            if (markAsRemoteBundled) {
+              _remoteBundledSkinIds.add(skinId);
+              await _saveRemoteBundledSkinIds();
+            }
+
+            _skinMetadata[skinId] = WebUIReaMetadata(
+              skinId: skinId,
+              sourceUrl: trackedSource,
+              etag: etag,
+              lastModified: lastModified,
+              commitHash: commitHash,
+              installedVersion: await _installedPackageVersion(skinId),
+              installedAt: DateTime.now(),
+              lastChecked: DateTime.now(),
+            );
+            await _saveSkinMetadata();
+          },
         );
       } finally {
         await tempDir.delete(recursive: true);
       }
-
-      if (markAsRemoteBundled) {
-        _remoteBundledSkinIds.add(installedSkinId);
-        await _saveRemoteBundledSkinIds();
-      }
-
-      _skinMetadata[installedSkinId] = WebUIReaMetadata(
-        skinId: installedSkinId,
-        sourceUrl: trackedSource,
-        etag: etag,
-        lastModified: lastModified,
-        commitHash: commitHash,
-        installedVersion: await _installedPackageVersion(installedSkinId),
-        installedAt: DateTime.now(),
-        lastChecked: DateTime.now(),
-      );
-      await _saveSkinMetadata();
 
       if (!markAsRemoteBundled) {
         await _reconcileRemoteBundledClassification(
@@ -3052,6 +3258,8 @@ class WebUIStorage {
     }
 
     _installedSkins.remove(skinId);
+    _assetBundledProbeMisses.remove(skinId);
+    await _clearDetachedRecovery(skinId);
 
     if (_skinMetadata.containsKey(skinId)) {
       _skinMetadata.remove(skinId);
@@ -3069,6 +3277,209 @@ class WebUIStorage {
       throw Exception('Skin not found: $skinId');
     }
     return skin.path;
+  }
+
+  Future<void> _loadAssetSeededSkinIds() async {
+    try {
+      final registryFile = File(
+        '${_webUIDir.path}/.bundled_asset_registry.json',
+      );
+      if (!registryFile.existsSync()) return;
+      final contents = await registryFile.readAsString();
+      final List<dynamic> skinIds = jsonDecode(contents);
+      _assetSeededSkinIds.addAll(skinIds.cast<String>());
+    } catch (e) {
+      _log.warning('Failed to load bundled asset registry', e);
+    }
+  }
+
+  Future<void> _recordAssetSeededSkin(String skinId) async {
+    if (!isManagedSkinIdentifier(skinId)) return;
+    if (!_assetSeededSkinIds.add(skinId)) return;
+    try {
+      final registryFile = File(
+        '${_webUIDir.path}/.bundled_asset_registry.json',
+      );
+      await registryFile.writeAsString(
+        jsonEncode(_assetSeededSkinIds.toList()),
+      );
+    } catch (e) {
+      _log.warning('Failed to save bundled asset registry', e);
+    }
+  }
+
+  Future<bool> _isBundledSkinWithAssetEvidence(String skinId) async {
+    if (_isBundledSkin(skinId)) return true;
+    if (!_skinDirectoryHasInstalledFiles(skinId)) return false;
+    if (!_assetBundledProbeMisses.add(skinId)) return false;
+    if (await _hasRecordedIndependentSource(skinId)) return false;
+    if (!await _bundledAssetMatchesInstalledPackage(skinId)) return false;
+    await _recordAssetSeededSkin(skinId);
+    return true;
+  }
+
+  Future<bool> _hasRecordedIndependentSource(String skinId) async {
+    final recorded = _SkinDistributionSource.identityOf(
+      _skinMetadata[skinId]?.sourceUrl,
+    );
+    if (recorded == null) return false;
+    return !await _isConfiguredPublisherOfBundledAsset(skinId, recorded);
+  }
+
+  Future<bool> _bundledAssetMatchesInstalledPackage(String skinId) async {
+    final sourceIds = await _readBundledSkinSourceIds();
+    if (sourceIds == null || !sourceIds.contains(skinId)) return false;
+    final assetKey = '$_bundledSkinAssetPrefix$skinId.zip';
+    final bytes = await _loadBundledSkinAsset(assetKey);
+    if (bytes == null || bytes.length > _maxBundledSkinArchiveBytes) {
+      return false;
+    }
+    final layout = _readCleanSkinArchiveLayout(bytes);
+    if (layout == null || _readCleanSkinArchiveDeclaration(layout) != skinId) {
+      return false;
+    }
+    final packagePath = '${_webUIDir.path}/$skinId';
+    try {
+      if (await FileSystemEntity.type(packagePath, followLinks: false) !=
+          FileSystemEntityType.directory) {
+        return false;
+      }
+      final installed = await _readCleanSkinInstalledLayout(packagePath);
+      final mismatch = await _compareCleanSkinPackageContent(
+        packagePath,
+        installed,
+        _CleanSkinBundledSource(
+          assetKey: assetKey,
+          headers: layout.headers,
+          sizes: layout.sizes,
+        ),
+      );
+      return mismatch == null;
+    } on _CleanSkinRejected {
+      return false;
+    } on FileSystemException {
+      return false;
+    }
+  }
+
+  Future<void> _refreshAssetBundledSkinIds() async {
+    for (final skinId
+        in await _readBundledSkinSourceIds() ?? const <String>[]) {
+      await _isBundledSkinWithAssetEvidence(skinId);
+    }
+  }
+
+  Future<void> _loadDetachedRecoveryFingerprints() async {
+    try {
+      final recordFile = File('${_webUIDir.path}/$_detachedRecoveryFileName');
+      if (!recordFile.existsSync()) return;
+      final decoded = jsonDecode(await recordFile.readAsString());
+      if (decoded is! Map) return;
+      for (final entry in decoded.entries) {
+        final skinId = entry.key;
+        final fingerprint = entry.value;
+        if (skinId is! String || fingerprint is! String) continue;
+        if (!isManagedSkinIdentifier(skinId)) continue;
+        _detachedRecoveryFingerprints[skinId] = fingerprint;
+      }
+    } catch (e) {
+      _log.warning('Failed to load detached skin recovery records', e);
+    }
+  }
+
+  Future<void> _saveDetachedRecoveryFingerprints() async {
+    try {
+      final recordFile = File('${_webUIDir.path}/$_detachedRecoveryFileName');
+      if (_detachedRecoveryFingerprints.isEmpty) {
+        if (recordFile.existsSync()) await recordFile.delete();
+        return;
+      }
+      await recordFile.writeAsString(jsonEncode(_detachedRecoveryFingerprints));
+    } catch (e) {
+      _log.warning('Failed to save detached skin recovery records', e);
+    }
+  }
+
+  Future<void> _pruneDetachedRecoveryFingerprints() async {
+    final stale = <String>[];
+    for (final entry in _detachedRecoveryFingerprints.entries) {
+      if (_skinMetadata.containsKey(entry.key) ||
+          await _installedPackageFingerprint(entry.key) != entry.value) {
+        stale.add(entry.key);
+      }
+    }
+    if (stale.isEmpty) return;
+    for (final skinId in stale) {
+      _detachedRecoveryFingerprints.remove(skinId);
+    }
+    await _saveDetachedRecoveryFingerprints();
+  }
+
+  Future<void> _recordDetachedRecovery(String skinId) async {
+    final fingerprint = await _installedPackageFingerprint(skinId);
+    if (fingerprint == null) return;
+    _detachedRecoveryFingerprints[skinId] = fingerprint;
+    await _saveDetachedRecoveryFingerprints();
+  }
+
+  Future<bool> _matchesDetachedRecovery(String skinId) async {
+    final expected = _detachedRecoveryFingerprints[skinId];
+    if (expected == null) return false;
+    return await _installedPackageFingerprint(skinId) == expected;
+  }
+
+  Future<void> _rebindDetachedRecoveryAfterRestore(String skinId) async {
+    if (!_detachedRecoveryFingerprints.containsKey(skinId)) return;
+    final fingerprint = await _installedPackageFingerprint(skinId);
+    if (fingerprint == null) {
+      await _clearDetachedRecovery(skinId);
+      return;
+    }
+    if (_detachedRecoveryFingerprints[skinId] == fingerprint) return;
+    _detachedRecoveryFingerprints[skinId] = fingerprint;
+    await _saveDetachedRecoveryFingerprints();
+  }
+
+  Future<void> _clearDetachedRecovery(String skinId) async {
+    if (_detachedRecoveryFingerprints.remove(skinId) == null) return;
+    await _saveDetachedRecoveryFingerprints();
+  }
+
+  Future<String?> _installedPackageFingerprint(String skinId) async {
+    if (!isManagedSkinIdentifier(skinId)) return null;
+    final directory = Directory('${_webUIDir.path}/$skinId');
+    try {
+      if (await FileSystemEntity.type(directory.path, followLinks: false) !=
+          FileSystemEntityType.directory) {
+        return null;
+      }
+      final stat = await directory.stat();
+      final entries = <String>[
+        '${p.normalize(directory.path)}|'
+            '${stat.changed.microsecondsSinceEpoch}|'
+            '${stat.modified.microsecondsSinceEpoch}',
+      ];
+      var totalBytes = 0;
+      await for (final entity in directory.list(
+        recursive: true,
+        followLinks: false,
+      )) {
+        if (entity is! File) continue;
+        final length = await entity.length();
+        totalBytes += length;
+        if (totalBytes > _maxDetachedRecoveryFingerprintBytes) return null;
+        final bytes = await entity.readAsBytes();
+        entries.add(
+          '${p.relative(entity.path, from: directory.path)}|'
+          '$length|${sha256.convert(bytes)}',
+        );
+      }
+      if (entries.length == 1) return null;
+      entries.sort();
+      return sha256.convert(utf8.encode(entries.join('\n'))).toString();
+    } on FileSystemException {
+      return null;
+    }
   }
 
   Future<void> _loadRemoteBundledSkinIds() async {
@@ -3154,6 +3565,22 @@ class WebUIStorage {
           continue;
         }
 
+        if (await _hasRecordedIndependentSource(skinId)) {
+          _log.warning(
+            'Skipping bundled asset seeding for "$skinId": the skin id is '
+            'reserved by another source',
+          );
+          continue;
+        }
+
+        if (_skinIdOccupiedOutsideCanonicalDirectory(skinId)) {
+          _log.warning(
+            'Skipping bundled asset seeding for "$skinId": the skin id is '
+            'provided by another local directory',
+          );
+          continue;
+        }
+
         destDir.createSync(recursive: true);
 
         await _copyAssetFolder(assetPath, destDir.path);
@@ -3182,12 +3609,25 @@ class WebUIStorage {
         return;
       }
 
+      if (_skinIdOccupiedOutsideCanonicalDirectory(skinId)) {
+        _log.warning(
+          'Skipping bundled asset seeding for "$skinId": the skin id is '
+          'provided by another local directory',
+        );
+        return;
+      }
+
       final zipData = await rootBundle.load('assets/bundled_skins/$skinId.zip');
       final tempFile = File('${_webUIDir.path}/$skinId.zip');
       await tempFile.writeAsBytes(zipData.buffer.asUint8List());
 
       try {
-        await _installFromZip(tempFile.path, overwriteIfExists: false);
+        await _installFromZip(
+          tempFile.path,
+          overwriteIfExists: false,
+          seedBundledAsset: true,
+          publishMetadata: _recordAssetSeededSkin,
+        );
         _log.info('Installed bundled skin from asset: $skinId');
       } finally {
         if (tempFile.existsSync()) await tempFile.delete();
@@ -3314,6 +3754,8 @@ class WebUIStorage {
 
     if (isAssetBundled) return true;
 
+    if (_assetSeededSkinIds.contains(skinId)) return true;
+
     return _remoteBundledSkinIds.contains(skinId);
   }
 
@@ -3321,7 +3763,10 @@ class WebUIStorage {
     String zipPath, {
     bool overwriteIfExists = true,
     String? expectedSkinId,
-    _SkinDistributionSource? distributionSource,
+    String? trackedSource,
+    bool manualInstall = false,
+    bool seedBundledAsset = false,
+    Future<void> Function(String skinId)? publishMetadata,
   }) async {
     _log.info('Installing WebUI from zip: $zipPath');
 
@@ -3372,7 +3817,10 @@ class WebUIStorage {
         _selectCandidateRoot(tempDir),
         overwriteIfExists: overwriteIfExists,
         expectedSkinId: expectedSkinId,
-        distributionSource: distributionSource,
+        trackedSource: trackedSource,
+        manualInstall: manualInstall,
+        seedBundledAsset: seedBundledAsset,
+        publishMetadata: publishMetadata,
       );
     } finally {
       if (tempDir.existsSync()) {
@@ -3393,11 +3841,15 @@ class WebUIStorage {
     Directory sourceDir, {
     bool overwriteIfExists = true,
     String? expectedSkinId,
-    _SkinDistributionSource? distributionSource,
+    String? trackedSource,
+    bool manualInstall = false,
+    bool seedBundledAsset = false,
+    Future<void> Function(String skinId)? publishMetadata,
   }) async {
     final declaredSkinId = await _readCandidateSkinId(sourceDir);
     final skinId =
         expectedSkinId ?? declaredSkinId ?? p.basename(sourceDir.path);
+    final source = _SkinDistributionSource.identityOf(trackedSource);
 
     if (!isSafePathComponent(skinId)) {
       throw const UserFacingFormatException(
@@ -3414,7 +3866,6 @@ class WebUIStorage {
     if (expectedSkinId != null &&
         declaredSkinId != null &&
         declaredSkinId != expectedSkinId) {
-      final source = distributionSource;
       if (source != null) {
         throw _skinDistributionSkinIdMismatch(
           source,
@@ -3435,24 +3886,55 @@ class WebUIStorage {
     }
 
     final destDir = Directory('${_webUIDir.path}/$skinId');
-    final destExists = destDir.existsSync();
-    final destHasFiles = destExists && destDir.listSync().isNotEmpty;
-    if (destHasFiles && !overwriteIfExists) {
-      _log.info(
-        'Skin "$skinId" already installed; skipping to avoid clobbering existing copy',
+
+    return _serializeSkinDestination(skinId, () async {
+      final destExists = destDir.existsSync();
+      final destHasFiles = destExists && destDir.listSync().isNotEmpty;
+      if (!seedBundledAsset || overwriteIfExists) {
+        await _assertNoCrossSourceReplacement(
+          skinId,
+          trackedSource: trackedSource,
+          manualInstall: manualInstall,
+        );
+      }
+      if (!overwriteIfExists && !destHasFiles) {
+        if (await _hasRecordedIndependentSource(skinId) ||
+            (seedBundledAsset &&
+                _skinIdOccupiedOutsideCanonicalDirectory(skinId))) {
+          _log.warning(
+            'Skipping bundled asset seeding for "$skinId": the skin id is '
+            'reserved by another source',
+          );
+          return skinId;
+        }
+      }
+      if (destHasFiles && !overwriteIfExists) {
+        _log.info(
+          'Skin "$skinId" already installed; skipping to avoid clobbering existing copy',
+        );
+        return skinId;
+      }
+
+      _assetBundledProbeMisses.remove(skinId);
+
+      final restoresDetachedRecovery = await _matchesDetachedRecovery(skinId);
+
+      await _replaceInstalledSkin(
+        sourceDir,
+        destDir,
+        skinId: skinId,
+        replaceExisting: destExists,
+        restoreDetachedRecovery: restoresDetachedRecovery,
       );
+
+      _log.info('Installed WebUI skin: $skinId at ${destDir.path}');
+
+      await publishMetadata?.call(skinId);
+
+      await _clearDetachedRecovery(skinId);
+
       return skinId;
-    }
-
-    await _replaceInstalledSkin(
-      sourceDir,
-      destDir,
-      replaceExisting: destExists,
-    );
-
-    _log.info('Installed WebUI skin: $skinId at ${destDir.path}');
-
-    return skinId;
+    });
   }
 
   Future<String?> _readCandidateSkinId(Directory sourceDir) async {
@@ -3496,7 +3978,9 @@ class WebUIStorage {
   Future<void> _replaceInstalledSkin(
     Directory sourceDir,
     Directory destDir, {
+    required String skinId,
     required bool replaceExisting,
+    required bool restoreDetachedRecovery,
   }) async {
     final stagingRoot = Directory('${_webUIDir.path}/$_stagingDirName')
       ..createSync(recursive: true);
@@ -3532,6 +4016,9 @@ class WebUIStorage {
           try {
             await moveSkinDirectory(movedAside, destDir);
             previous = null;
+            if (restoreDetachedRecovery) {
+              await _rebindDetachedRecoveryAfterRestore(skinId);
+            }
           } catch (restoreError, restoreStack) {
             keepPrevious = true;
             _log.severe(
