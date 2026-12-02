@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 import 'package:http/testing.dart';
+import 'package:path/path.dart' as p;
 import 'package:reaprime/src/services/webserver_service.dart';
 import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:reaprime/src/webui_support/webui_service.dart';
@@ -37,6 +38,32 @@ Uint8List _skinZip({
     )
     ..addFile(ArchiveFile.string('$id/index.html', '<html>$html</html>'));
   return Uint8List.fromList(ZipEncoder().encode(archive));
+}
+
+void _seedArchivePackage(Directory root, String skinId, Uint8List bytes) {
+  final prefix = '$skinId/';
+  for (final entry in ZipDecoder().decodeBytes(bytes).files) {
+    if (!entry.isFile) continue;
+    final relative = entry.name.startsWith(prefix)
+        ? entry.name.substring(prefix.length)
+        : entry.name;
+    final file = File(p.joinAll([root.path, skinId, ...relative.split('/')]));
+    file.parent.createSync(recursive: true);
+    file.writeAsBytesSync(entry.content as List<int>);
+  }
+}
+
+Map<String, String> _snapshot(Directory directory) {
+  if (!directory.existsSync()) return const {};
+  final entries = <String, String>{};
+  for (final entity in directory.listSync(recursive: true)) {
+    if (entity is! File) continue;
+    final stat = entity.statSync();
+    entries[p.relative(entity.path, from: directory.path)] =
+        '${stat.size}|${stat.modified.microsecondsSinceEpoch}|'
+        '${base64Encode(entity.readAsBytesSync())}';
+  }
+  return entries;
 }
 
 final class _Package {
@@ -764,6 +791,213 @@ void main() {
         (installedDefault.body! as Map<String, dynamic>)['id'],
         'alpha',
         reason: 'the reinstalled skin is selected again',
+      );
+      expect(tempRoot.listSync(), isEmpty);
+    }, () => remote.client);
+
+    printTrace(trace);
+  });
+
+  test('REST recognises a genuinely installed package whose bundled archive is '
+      'named after its repository, protects it at offline startup, serves the '
+      'canonical update, refuses the same-id fork and keeps selection and '
+      'removal protection', () async {
+    configuredSources = [
+      {
+        'type': 'github_release',
+        'repo': 'acme/streamline-release',
+        'skinId': 'streamline.js',
+      },
+    ];
+    bundledAssetSkinIds = ['streamline-js'];
+    final assetArchive = _skinZip(
+      id: 'streamline.js',
+      version: '0.9.0',
+      html: 'asset-0.9',
+    );
+    bundledAssetArchives['assets/bundled_skins/streamline-js.zip'] =
+        assetArchive;
+    _seedArchivePackage(webUIDir, 'streamline.js', assetArchive);
+    final installedFiles = _snapshot(
+      Directory('${webUIDir.path}/streamline.js'),
+    );
+    final remote = _RemotePackages();
+    remote.releases['acme/streamline-release'] = _Package(
+      tag: 'v1.0.0',
+      id: 'streamline.js',
+      version: '1.0.0',
+      html: 'canonical-1',
+    );
+    remote.releases['acme/streamline-fork'] = _Package(
+      tag: 'v9.0.0',
+      id: 'streamline.js',
+      version: '9.0.0',
+      html: 'fork-9',
+    );
+    final trace = <Map<String, dynamic>>[];
+    final restClient = IOClient(HttpClient());
+    final settings = SettingsController(MockSettingsService());
+    await settings.setDefaultSkinId('streamline.js');
+
+    await http.runWithClient(() async {
+      final storage = WebUIStorage(settings, webUIDir: webUIDir);
+      await storage.initialize(downloadRemote: false);
+      final stack = await startStack(storage: storage, root: webUIDir);
+      addTearDown(() async {
+        await stack.close();
+        restClient.close();
+      });
+
+      final protectedSkin = await request(
+        restClient,
+        'GET',
+        '${stack.base}/api/v1/webui/skins/streamline.js',
+        trace: trace,
+      );
+      expect(protectedSkin.statusCode, 200);
+      final protectedBody = protectedSkin.body! as Map<String, dynamic>;
+      expect(
+        protectedBody['isBundled'],
+        isTrue,
+        reason:
+            'P2-ARCHIVE-STARTUP: offline startup recognises the installed '
+            'package whose bundled archive is named after its repository',
+      );
+      expect(
+        protectedBody['reaMetadata'],
+        isNull,
+        reason: 'the recognised original has no recorded source yet',
+      );
+      expect(protectedBody['version'], '0.9.0');
+      expect(
+        _snapshot(Directory('${webUIDir.path}/streamline.js')),
+        installedFiles,
+        reason: 'startup leaves the recognised installation unchanged',
+      );
+      expect(
+        Directory('${webUIDir.path}/streamline-js').existsSync(),
+        isFalse,
+        reason: 'the repository name of the archive is not a skin id',
+      );
+      final defaultBefore = await request(
+        restClient,
+        'GET',
+        '${stack.base}/api/v1/webui/skins/default',
+        trace: trace,
+      );
+      expect(defaultBefore.statusCode, 200);
+      expect(
+        (defaultBefore.body! as Map<String, dynamic>)['id'],
+        'streamline.js',
+      );
+      final protectedRemoval = await request(
+        restClient,
+        'DELETE',
+        '${stack.base}/api/v1/webui/skins/streamline.js',
+        trace: trace,
+      );
+      expect(
+        protectedRemoval.statusCode,
+        403,
+        reason:
+            'the recognised original is removal protected before any '
+            'canonical request',
+      );
+
+      final update = await request(
+        restClient,
+        'POST',
+        '${stack.base}/api/v1/webui/skins/update',
+        trace: trace,
+      );
+      expect(update.statusCode, 200);
+      final results = (update.body! as Map<String, dynamic>)['results'] as List;
+      final canonical = results.cast<Map<String, dynamic>>().singleWhere(
+        (result) => result['item'] == 'acme/streamline-release',
+      );
+      expect(
+        canonical['status'],
+        'updated',
+        reason:
+            'the configured publisher updates the installation recognised '
+            'from its repository-named archive',
+      );
+      expect(
+        File('${webUIDir.path}/streamline.js/index.html').readAsStringSync(),
+        '<html>canonical-1</html>',
+      );
+      final canonicalFiles = _snapshot(
+        Directory('${webUIDir.path}/streamline.js'),
+      );
+      final canonicalSkin = await request(
+        restClient,
+        'GET',
+        '${stack.base}/api/v1/webui/skins/streamline.js',
+        trace: trace,
+      );
+      expect(canonicalSkin.statusCode, 200);
+      final canonicalBody = canonicalSkin.body! as Map<String, dynamic>;
+      expect(canonicalBody['version'], '1.0.0');
+      expect(canonicalBody['isBundled'], isTrue);
+      expect(
+        (canonicalBody['reaMetadata'] as Map<String, dynamic>)['sourceUrl'],
+        'github_release:acme/streamline-release@v1.0.0',
+      );
+
+      final fork = await request(
+        restClient,
+        'POST',
+        '${stack.base}/api/v1/webui/skins/install/github-release',
+        body: {'repo': 'acme/streamline-fork'},
+        trace: trace,
+      );
+      expect(
+        fork.statusCode,
+        isNot(200),
+        reason:
+            'the same-id fork is rejected instead of replacing the original',
+      );
+      expect(
+        fork.errorText,
+        allOf(
+          contains('streamline.js'),
+          contains('acme/streamline-release'),
+          contains('acme/streamline-fork'),
+        ),
+        reason: 'the conflict names the skin id and both sources',
+      );
+      expect(
+        _snapshot(Directory('${webUIDir.path}/streamline.js')),
+        canonicalFiles,
+        reason: 'the rejected fork leaves the original files unchanged',
+      );
+
+      final defaultAfter = await request(
+        restClient,
+        'GET',
+        '${stack.base}/api/v1/webui/skins/default',
+        trace: trace,
+      );
+      expect(defaultAfter.statusCode, 200);
+      expect(
+        (defaultAfter.body! as Map<String, dynamic>)['id'],
+        'streamline.js',
+        reason: 'the rejected fork keeps the selection',
+      );
+      final removal = await request(
+        restClient,
+        'DELETE',
+        '${stack.base}/api/v1/webui/skins/streamline.js',
+        trace: trace,
+      );
+      expect(
+        removal.statusCode,
+        403,
+        reason: 'the original stays removal protected after the rejection',
+      );
+      expect(
+        File('${webUIDir.path}/streamline.js/index.html').readAsStringSync(),
+        '<html>canonical-1</html>',
       );
       expect(tempRoot.listSync(), isEmpty);
     }, () => remote.client);

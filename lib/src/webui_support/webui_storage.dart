@@ -3327,17 +3327,9 @@ class WebUIStorage {
   }
 
   Future<bool> _bundledAssetMatchesInstalledPackage(String skinId) async {
-    final sourceIds = await _readBundledSkinSourceIds();
-    if (sourceIds == null || !sourceIds.contains(skinId)) return false;
-    final assetKey = '$_bundledSkinAssetPrefix$skinId.zip';
-    final bytes = await _loadBundledSkinAsset(assetKey);
-    if (bytes == null || bytes.length > _maxBundledSkinArchiveBytes) {
-      return false;
-    }
-    final layout = _readCleanSkinArchiveLayout(bytes);
-    if (layout == null || _readCleanSkinArchiveDeclaration(layout) != skinId) {
-      return false;
-    }
+    final declarations = await _readBundledSkinDeclarations();
+    final candidates = declarations?[skinId];
+    if (candidates == null || candidates.length != 1) return false;
     final packagePath = '${_webUIDir.path}/$skinId';
     try {
       if (await FileSystemEntity.type(packagePath, followLinks: false) !=
@@ -3348,11 +3340,7 @@ class WebUIStorage {
       final mismatch = await _compareCleanSkinPackageContent(
         packagePath,
         installed,
-        _CleanSkinBundledSource(
-          assetKey: assetKey,
-          headers: layout.headers,
-          sizes: layout.sizes,
-        ),
+        candidates.single,
       );
       return mismatch == null;
     } on _CleanSkinRejected {
@@ -3362,10 +3350,48 @@ class WebUIStorage {
     }
   }
 
+  Future<Map<String, List<_CleanSkinBundledSource>>?>
+  _readBundledSkinDeclarations() async {
+    final sourceIds = await _readBundledSkinSourceIds();
+    if (sourceIds == null) return null;
+    final declarations = <String, List<_CleanSkinBundledSource>>{};
+    var inspectedBytes = 0;
+    for (final sourceId in sourceIds) {
+      final assetKey = '$_bundledSkinAssetPrefix$sourceId.zip';
+      final bytes = await _loadBundledSkinAsset(assetKey);
+      if (bytes == null) return null;
+      inspectedBytes += bytes.length;
+      if (inspectedBytes > _maxCleanSkinSourcesBytes) return null;
+      if (bytes.length > _maxBundledSkinArchiveBytes) return null;
+      final layout = _readCleanSkinArchiveLayout(bytes);
+      if (layout == null) return null;
+      final declaredSkinId = _declaredBundledSkinId(layout);
+      if (declaredSkinId == null) return null;
+      (declarations[declaredSkinId] ??= []).add(
+        _CleanSkinBundledSource(
+          assetKey: assetKey,
+          headers: layout.headers,
+          sizes: layout.sizes,
+        ),
+      );
+    }
+    return declarations;
+  }
+
+  String? _declaredBundledSkinId(_CleanSkinArchiveLayout layout) {
+    final declaration = _readCleanSkinArchiveDeclaration(layout);
+    if (declaration == null || !isManagedSkinIdentifier(declaration)) {
+      return null;
+    }
+    return declaration;
+  }
+
   Future<void> _refreshAssetBundledSkinIds() async {
-    for (final skinId
-        in await _readBundledSkinSourceIds() ?? const <String>[]) {
-      await _isBundledSkinWithAssetEvidence(skinId);
+    final declarations = await _readBundledSkinDeclarations();
+    if (declarations == null) return;
+    for (final entry in declarations.entries) {
+      if (entry.value.length != 1) continue;
+      await _isBundledSkinWithAssetEvidence(entry.key);
     }
   }
 
@@ -3591,18 +3617,17 @@ class WebUIStorage {
       }
     }
 
-    List<String> skinIds;
-    try {
-      final manifestString = await rootBundle.loadString(
-        'assets/bundled_skins/manifest.json',
-      );
-      skinIds = (jsonDecode(manifestString) as List).cast<String>();
-    } catch (e, st) {
-      _log.warning('Failed to load bundled skins manifest', e, st);
+    final declarations = await _readBundledSkinDeclarations();
+    if (declarations == null) {
+      _log.warning('Failed to load bundled skins manifest');
       return;
     }
+    final seeds = <String, String>{
+      for (final entry in declarations.entries)
+        if (entry.value.length == 1) entry.key: entry.value.single.assetKey,
+    };
 
-    await installBundledSkinList(skinIds, (skinId) async {
+    await installBundledSkinList(seeds.keys.toList(), (skinId) async {
       final destDir = Directory('${_webUIDir.path}/$skinId');
       if (destDir.existsSync() && destDir.listSync().isNotEmpty) {
         _log.fine('Bundled skin already exists: $skinId');
@@ -3617,9 +3642,16 @@ class WebUIStorage {
         return;
       }
 
-      final zipData = await rootBundle.load('assets/bundled_skins/$skinId.zip');
-      final tempFile = File('${_webUIDir.path}/$skinId.zip');
-      await tempFile.writeAsBytes(zipData.buffer.asUint8List());
+      final assetKey = seeds[skinId]!;
+      final sourceId = _cleanSkinSourceIdFromAssetKey(assetKey)!;
+      final zipData = await rootBundle.load(assetKey);
+      final tempFile = File('${_webUIDir.path}/$sourceId.zip');
+      await tempFile.writeAsBytes(
+        zipData.buffer.asUint8List(
+          zipData.offsetInBytes,
+          zipData.lengthInBytes,
+        ),
+      );
 
       try {
         await _installFromZip(
