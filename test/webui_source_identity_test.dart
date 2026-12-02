@@ -1,0 +1,1263 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:archive/archive.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:path/path.dart' as p;
+import 'package:reaprime/src/settings/settings_controller.dart';
+import 'package:reaprime/src/util/remote_error.dart';
+import 'package:reaprime/src/util/remote_update_exception.dart';
+import 'package:reaprime/src/util/remote_update_report.dart';
+import 'package:reaprime/src/util/user_facing_exception.dart';
+import 'package:reaprime/src/webui_support/webui_storage.dart';
+
+import 'helpers/mock_settings_service.dart';
+
+const _sourcesAsset = 'skin_sources.json';
+const _bundledManifestAsset = 'assets/bundled_skins/manifest.json';
+
+const _configuredSources = [
+  {'type': 'github_release', 'repo': 'acme/release-skin'},
+];
+
+const _advice =
+    'A GitHub release repository can provide one skin, and a GitHub branch '
+    'one skin per branch. Remove the extra skin and install it again from '
+    'its own repository or branch.';
+
+Uint8List _skinZip({
+  required String id,
+  String version = '1.0.0',
+  String? root,
+  String html = 'skin',
+}) {
+  final directory = root ?? id;
+  final archive = Archive()
+    ..addFile(
+      ArchiveFile.string(
+        '$directory/skin-manifest.json',
+        jsonEncode({'id': id, 'name': id, 'version': version}),
+      ),
+    )
+    ..addFile(
+      ArchiveFile.string('$directory/index.html', '<html>$html</html>'),
+    );
+  return Uint8List.fromList(ZipEncoder().encode(archive));
+}
+
+class _Asset {
+  _Asset({required this.name, required this.id, this.version = '1.0.0'});
+
+  final String name;
+  final String id;
+  final String version;
+}
+
+class _Release {
+  _Release({
+    required this.tag,
+    required this.id,
+    this.version = '1.0.0',
+    List<_Asset>? assets,
+  }) : assets = assets ?? [_Asset(name: 'skin.zip', id: id, version: version)];
+
+  final String tag;
+  final String id;
+  final String version;
+  final List<_Asset> assets;
+}
+
+class _Branch {
+  _Branch({required this.id, this.etag = 'branch-etag-1'});
+
+  String id;
+  String etag;
+}
+
+class _GitHub {
+  final Map<String, _Release> releases = {};
+  final Map<String, _Branch> branches = {};
+  final List<String> requests = [];
+  final Map<String, Completer<void>> downloadGates = {};
+  final Map<String, void Function()> downloadStartHooks = {};
+  final Map<String, void Function()> downloadFinishHooks = {};
+  final Map<String, int> downloadFailures = {};
+
+  int get downloadRequests => requests
+      .where((request) => request.contains('/releases/download/'))
+      .length;
+
+  MockClient get client => MockClient(_handle);
+
+  Future<void> _awaitDownload(String url) async {
+    downloadStartHooks[url]?.call();
+    final gate = downloadGates[url];
+    if (gate != null) await gate.future;
+  }
+
+  Future<http.Response> _handle(http.Request request) async {
+    final url = request.url.toString();
+    requests.add('${request.method} $url');
+
+    final releaseApi = RegExp(
+      r'^https://api\.github\.com/repos/([^/]+)/([^/]+)/releases/latest$',
+    ).firstMatch(url);
+    if (releaseApi != null) {
+      final release =
+          releases[_repoKey(releaseApi.group(1)!, releaseApi.group(2)!)];
+      if (release == null) return http.Response('not found', 404);
+      final repo = '${releaseApi.group(1)}/${releaseApi.group(2)}';
+      return http.Response(
+        jsonEncode({
+          'tag_name': release.tag,
+          'name': '${release.id} ${release.tag}',
+          'published_at': '2026-01-01T00:00:00Z',
+          'assets': [
+            for (final asset in release.assets)
+              {
+                'name': asset.name,
+                'browser_download_url':
+                    'https://github.com/$repo/releases/download/${release.tag}/'
+                    '${asset.name}',
+                'size': 1234,
+              },
+          ],
+        }),
+        200,
+      );
+    }
+
+    final asset = RegExp(
+      r'^https://github\.com/([^/]+)/([^/]+)/releases/download/([^/]+)/(.+)$',
+    ).firstMatch(url);
+    if (asset != null) {
+      final release = releases[_repoKey(asset.group(1)!, asset.group(2)!)];
+      final name = asset.group(4)!;
+      final download = release?.assets
+          .where((candidate) => candidate.name == name)
+          .firstOrNull;
+      if (download == null) return http.Response('not found', 404);
+      await _awaitDownload(url);
+      final failure = downloadFailures[url];
+      if (failure != null) return http.Response('failed', failure);
+      final response = http.Response.bytes(
+        _skinZip(id: download.id, version: download.version),
+        200,
+      );
+      downloadFinishHooks[url]?.call();
+      return response;
+    }
+
+    final archiveUrl = RegExp(
+      r'^https://github\.com/([^/]+)/([^/]+)/archive/refs/heads/(.+)\.zip$',
+    ).firstMatch(url);
+    if (archiveUrl != null) {
+      final branch =
+          branches['${_repoKey(archiveUrl.group(1)!, archiveUrl.group(2)!)}'
+              '@${archiveUrl.group(3)!}'];
+      if (branch == null) return http.Response('not found', 404);
+      if (request.method == 'HEAD') {
+        return http.Response('', 200, headers: {'etag': branch.etag});
+      }
+      await _awaitDownload(url);
+      final failure = downloadFailures[url];
+      if (failure != null) return http.Response('failed', failure);
+      final response = http.Response.bytes(
+        _skinZip(id: branch.id),
+        200,
+        headers: {'etag': branch.etag},
+      );
+      downloadFinishHooks[url]?.call();
+      return response;
+    }
+
+    return http.Response('not found: $url', 404);
+  }
+
+  static String _repoKey(String owner, String repo) =>
+      '${owner.toLowerCase()}/${repo.toLowerCase()}';
+}
+
+class _UserSkinStorage extends WebUIStorage {
+  _UserSkinStorage(super.settingsController, {super.webUIDir});
+
+  @override
+  Future<List<RemoteUpdateItemResult>> checkRemoteBundledSkins() async =>
+      const [];
+}
+
+Map<String, String> _snapshot(Directory directory) {
+  if (!directory.existsSync()) return const {};
+  final entries = <String, String>{};
+  for (final entity in directory.listSync(recursive: true)) {
+    if (entity is! File) continue;
+    final stat = entity.statSync();
+    entries[p.relative(entity.path, from: directory.path)] =
+        '${stat.size}|${stat.modified.microsecondsSinceEpoch}|'
+        '${base64Encode(entity.readAsBytesSync())}';
+  }
+  return entries;
+}
+
+void _installSkin(
+  Directory root,
+  String id, {
+  String version = '1.0.0',
+  String? directory,
+}) {
+  final directoryPath = '${root.path}/${directory ?? id}';
+  final skinDirectory = Directory(directoryPath)..createSync(recursive: true);
+  File(
+    '${skinDirectory.path}/skin-manifest.json',
+  ).writeAsStringSync(jsonEncode({'id': id, 'name': id, 'version': version}));
+  File('${skinDirectory.path}/index.html')
+      .writeAsStringSync('<html>$id</html>');
+}
+
+Map<String, Object?> _metadata(String skinId, String sourceUrl) => {
+  'skinId': skinId,
+  'sourceUrl': sourceUrl,
+  'installedAt': '2026-01-01T00:00:00.000',
+  'lastChecked': '2026-01-02T00:00:00.000',
+};
+
+void _writeMetadata(Directory root, Map<String, Object?> metadata) {
+  File('${root.path}/.rea_metadata.json')
+      .writeAsStringSync(const JsonEncoder.withIndent('  ').convert(metadata));
+}
+
+String _readMetadataFile(Directory root) =>
+    File('${root.path}/.rea_metadata.json').readAsStringSync();
+
+String _assetUrl(String repo, String tag, String asset) =>
+    'https://github.com/$repo/releases/download/$tag/$asset';
+
+String _archiveUrl(String repo, String branch) =>
+    'https://github.com/$repo/archive/refs/heads/$branch.zip';
+
+void _completeOnce(Completer<void> completer) {
+  if (!completer.isCompleted) completer.complete();
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  late Directory root;
+  late Directory tempRoot;
+  late _GitHub github;
+
+  Future<WebUIStorage> openStorage({SettingsController? settings}) async {
+    final storage = _UserSkinStorage(
+      settings ?? SettingsController(MockSettingsService()),
+      webUIDir: root,
+    );
+    await storage.initialize(downloadRemote: false);
+    return storage;
+  }
+
+  Future<WebUIStorage> openBundledStorage() async {
+    final storage = WebUIStorage(
+      SettingsController(MockSettingsService()),
+      webUIDir: root,
+    );
+    await storage.initialize(downloadRemote: false);
+    return storage;
+  }
+
+  setUp(() {
+    root = Directory.systemTemp.createTempSync('decaid_skin_source');
+    tempRoot = Directory.systemTemp.createTempSync('decaid_skin_source_tmp');
+    github = _GitHub();
+    rootBundle.evict(_sourcesAsset);
+    rootBundle.evict(_bundledManifestAsset);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMessageHandler('flutter/assets', (message) async {
+          final key = const StringCodec().decodeMessage(message);
+          final Object? payload;
+          switch (key) {
+            case _sourcesAsset:
+              payload = _configuredSources;
+            case _bundledManifestAsset:
+              payload = const <String>[];
+            default:
+              payload = null;
+          }
+          if (payload == null) return null;
+          return ByteData.sublistView(
+            Uint8List.fromList(utf8.encode(jsonEncode(payload))),
+          );
+        });
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          (_) async => tempRoot.path,
+        );
+  });
+
+  tearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMessageHandler('flutter/assets', null);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          null,
+        );
+    rootBundle.evict(_sourcesAsset);
+    rootBundle.evict(_bundledManifestAsset);
+    if (root.existsSync()) root.deleteSync(recursive: true);
+    if (tempRoot.existsSync()) tempRoot.deleteSync(recursive: true);
+  });
+
+  test('a GitHub release repository cannot provide a second skin id and the '
+      'rejection keeps the installed skin intact', () async {
+    final settings = SettingsController(MockSettingsService());
+    await settings.loadSettings();
+    final storage = await openStorage(settings: settings);
+    github.releases['acme/release-skin'] = _Release(tag: 'v1.0.0', id: 'alpha');
+
+    await http.runWithClient(
+      () => storage.installFromGitHubRelease('acme/release-skin'),
+      () => github.client,
+    );
+    expect(storage.getSkin('alpha'), isNotNull);
+    await storage.setDefaultSkin('alpha');
+
+    final alphaFiles = _snapshot(Directory('${root.path}/alpha'));
+    final metadataBefore = _readMetadataFile(root);
+
+    github.releases['acme/release-skin'] = _Release(
+      tag: 'v2.0.0',
+      id: 'beta',
+      version: '2.0.0',
+    );
+
+    Object? error;
+    await http.runWithClient(() async {
+      try {
+        await storage.installFromGitHubRelease('acme/release-skin');
+      } catch (e) {
+        error = e;
+      }
+    }, () => github.client);
+
+    final expectedMessage =
+        'GitHub release repository "acme/release-skin" provides the '
+        'installed skin "alpha", but the downloaded package declares a '
+        'different skin id ("beta"). $_advice';
+    expect(error, isA<UserFacingFormatException>());
+    expect((error! as UserFacingFormatException).message, expectedMessage);
+    expect(
+      remoteErrorMessage(error!, action: 'install the skin'),
+      "Couldn't install the skin. $expectedMessage",
+    );
+
+    expect(storage.getSkin('beta'), isNull);
+    expect(_snapshot(Directory('${root.path}/beta')), isEmpty);
+    expect(_snapshot(Directory('${root.path}/alpha')), alphaFiles);
+    expect(_readMetadataFile(root), metadataBefore);
+    expect(
+      root.listSync().map((entity) => p.basename(entity.path)).toList()..sort(),
+      ['.rea_metadata.json', 'alpha'],
+    );
+    expect(tempRoot.listSync(), isEmpty);
+    expect(settings.defaultSkinId, 'alpha');
+    expect(storage.defaultSkin?.id, 'alpha');
+  });
+
+  test(
+    'a GitHub branch cannot provide a second skin id through its archive URL',
+    () async {
+      final storage = await openStorage();
+      github.branches['acme/branch-skin@dist'] = _Branch(id: 'alpha');
+
+      await http.runWithClient(
+        () => storage.installFromGitHub('acme/branch-skin', branch: 'dist'),
+        () => github.client,
+      );
+      expect(storage.getSkin('alpha'), isNotNull);
+
+      final alphaFiles = _snapshot(Directory('${root.path}/alpha'));
+      final metadataBefore = _readMetadataFile(root);
+
+      github.branches['acme/branch-skin@dist'] = _Branch(
+        id: 'beta',
+        etag: 'branch-etag-2',
+      );
+
+      Object? error;
+      await http.runWithClient(() async {
+        try {
+          await storage.installFromUrl(
+            'https://github.com/acme/branch-skin/archive/refs/heads/dist.zip',
+          );
+        } catch (e) {
+          error = e;
+        }
+      }, () => github.client);
+
+      expect(error, isA<UserFacingFormatException>());
+      expect(
+        (error! as UserFacingFormatException).message,
+        'GitHub branch "acme/branch-skin@dist" provides the installed skin '
+        '"alpha", but the downloaded package declares a different skin id '
+        '("beta"). $_advice',
+      );
+      expect(storage.getSkin('beta'), isNull);
+      expect(_snapshot(Directory('${root.path}/alpha')), alphaFiles);
+      expect(_readMetadataFile(root), metadataBefore);
+    },
+  );
+
+  test('different branches of one repository provide different skins while a '
+      'branch name stays case sensitive', () async {
+    final storage = await openStorage();
+    github.branches['acme/multi-skin@dist'] = _Branch(id: 'alpha');
+    github.branches['acme/multi-skin@beta'] = _Branch(id: 'beta');
+    github.branches['acme/multi-skin@Dist'] = _Branch(id: 'gamma');
+
+    await http.runWithClient(() async {
+      await storage.installFromGitHub('Acme/Multi-Skin', branch: 'dist');
+      await storage.installFromGitHub('acme/multi-skin', branch: 'beta');
+      await storage.installFromGitHub('acme/multi-skin', branch: 'Dist');
+    }, () => github.client);
+
+    expect(storage.installedSkins.map((skin) => skin.id).toList()..sort(), [
+      'alpha',
+      'beta',
+      'gamma',
+    ]);
+    expect(
+      storage.getSkin('gamma')!.reaMetadata!.sourceUrl,
+      'github_branch:acme/multi-skin@Dist',
+    );
+  });
+
+  test(
+    'reinstalling and updating the same skin from its existing release source '
+    'still works across a restart and a differently cased repository',
+    () async {
+      var storage = await openStorage();
+      github.releases['acme/release-skin'] = _Release(
+        tag: 'v1.0.0',
+        id: 'alpha',
+      );
+
+      await http.runWithClient(() async {
+        await storage.installFromGitHubRelease('Acme/Release-Skin');
+        await storage.installFromGitHubRelease('acme/release-skin');
+      }, () => github.client);
+      expect(storage.installedSkins.map((skin) => skin.id), ['alpha']);
+
+      github.releases['acme/release-skin'] = _Release(
+        tag: 'v1.1.0',
+        id: 'alpha',
+        version: '1.1.0',
+      );
+
+      storage = await openStorage();
+      await http.runWithClient(
+        () => storage.updateAllSkins(),
+        () => github.client,
+      );
+
+      expect(storage.installedSkins.map((skin) => skin.id), ['alpha']);
+      expect(storage.getSkin('alpha')!.version, '1.1.0');
+      expect(
+        storage.getSkin('alpha')!.reaMetadata!.sourceUrl,
+        'github_release:acme/release-skin@v1.1.0',
+      );
+    },
+  );
+
+  test('a remotely bundled release source keeps its installed identity and '
+      'rejects a package that declares another skin id', () async {
+    final storage = await openBundledStorage();
+    github.releases['acme/release-skin'] = _Release(tag: 'v1.0.0', id: 'alpha');
+
+    await http.runWithClient(
+      () => storage.updateAllSkins(),
+      () => github.client,
+    );
+    expect(storage.installedSkins.map((skin) => skin.id), ['alpha']);
+
+    final alphaFiles = _snapshot(Directory('${root.path}/alpha'));
+    final metadataBefore = _readMetadataFile(root);
+    github.releases['acme/release-skin'] = _Release(tag: 'v2.0.0', id: 'beta');
+
+    Object? error;
+    await http.runWithClient(() async {
+      try {
+        await storage.updateAllSkins();
+      } catch (e) {
+        error = e;
+      }
+    }, () => github.client);
+
+    expect(error, isA<RemoteUpdateException>());
+    final message = remoteErrorMessage(
+      error!,
+      action: 'check for skin updates',
+    );
+    expect(
+      message,
+      "Couldn't check for skin updates. GitHub release repository "
+      '"acme/release-skin" provides the installed skin "alpha", but the '
+      'downloaded package declares a different skin id ("beta"). $_advice',
+    );
+    expect(storage.getSkin('beta'), isNull);
+    expect(_snapshot(Directory('${root.path}/alpha')), alphaFiles);
+    expect(_readMetadataFile(root), metadataBefore);
+  });
+
+  test('legacy ambiguous source associations are reported as conflicts before '
+      'and after a restart without touching cache or files', () async {
+    _installSkin(root, 'alpha');
+    _installSkin(root, 'beta');
+    _writeMetadata(root, {
+      'alpha': _metadata('alpha', 'github_release:Acme/Release-Skin@v1.0.0'),
+      'beta': _metadata('beta', 'github_release:Acme/Release-Skin@v1.0.0'),
+    });
+    final alphaFiles = _snapshot(Directory('${root.path}/alpha'));
+    final betaFiles = _snapshot(Directory('${root.path}/beta'));
+    final metadataBefore = _readMetadataFile(root);
+    github.releases['acme/release-skin'] = _Release(tag: 'v1.0.0', id: 'alpha');
+
+    const conflict =
+        'GitHub release repository "Acme/Release-Skin" is already the '
+        'source of more than one installed skin ("alpha", "beta"), so an '
+        'update cannot be matched to one skin. $_advice';
+
+    for (final attempt in [1, 2]) {
+      final storage = await openStorage();
+      Object? error;
+      await http.runWithClient(() async {
+        try {
+          await storage.updateAllSkins();
+        } catch (e) {
+          error = e;
+        }
+      }, () => github.client);
+
+      expect(error, isA<RemoteUpdateException>(), reason: 'attempt $attempt');
+      expect(
+        github.requests,
+        isEmpty,
+        reason: 'attempt $attempt must not download before reporting',
+      );
+      expect(
+        (error! as RemoteUpdateException).failures
+            .map((failure) => remoteErrorReason(failure.error))
+            .toSet(),
+        {conflict},
+        reason: 'attempt $attempt',
+      );
+      expect(_readMetadataFile(root), metadataBefore);
+      expect(
+        _snapshot(Directory('${root.path}/alpha')),
+        alphaFiles,
+        reason: 'attempt $attempt',
+      );
+      expect(_snapshot(Directory('${root.path}/beta')), betaFiles);
+      expect(storage.getSkin('alpha'), isNotNull);
+    }
+  });
+
+  test(
+    'a conflicting source does not stop an unrelated skin from updating',
+    () async {
+      final storage = await openStorage();
+      github.releases['acme/good-skin'] = _Release(
+        tag: 'v1.0.0',
+        id: 'good-skin',
+      );
+      github.releases['acme/release-skin'] = _Release(
+        tag: 'v1.0.0',
+        id: 'alpha',
+      );
+
+      await http.runWithClient(() async {
+        await storage.installFromGitHubRelease('acme/good-skin');
+        await storage.installFromGitHubRelease('acme/release-skin');
+      }, () => github.client);
+
+      github.releases['acme/good-skin'] = _Release(
+        tag: 'v1.1.0',
+        id: 'good-skin',
+        version: '1.1.0',
+      );
+      github.releases['acme/release-skin'] = _Release(
+        tag: 'v2.0.0',
+        id: 'beta',
+      );
+
+      final alphaFiles = _snapshot(Directory('${root.path}/alpha'));
+
+      await http.runWithClient(() async {
+        final report = await storage.checkForSkinUpdates();
+        expect(report.results.map((result) => result.item).toList(), [
+          'good-skin',
+          'alpha',
+        ]);
+        final good = report.results.firstWhere(
+          (result) => result.item == 'good-skin',
+        );
+        expect(good.status, RemoteUpdateStatus.updated);
+        final failed = report.results.firstWhere(
+          (result) => result.item == 'alpha',
+        );
+        expect(failed.status, RemoteUpdateStatus.failed);
+        expect(
+          remoteErrorReason(failed.error!),
+          contains('declares a different skin id ("beta")'),
+        );
+
+        await expectLater(
+          storage.updateAllSkins(),
+          throwsA(isA<RemoteUpdateException>()),
+        );
+      }, () => github.client);
+
+      expect(storage.getSkin('good-skin')!.version, '1.1.0');
+      expect(storage.getSkin('beta'), isNull);
+      expect(_snapshot(Directory('${root.path}/alpha')), alphaFiles);
+    },
+  );
+
+  test('legacy release source metadata without a release tag is the same '
+      'source as its tagged representation', () async {
+    _installSkin(root, 'alpha');
+    _installSkin(root, 'beta');
+    _writeMetadata(root, {
+      'alpha': _metadata('alpha', 'github_release:acme/release-skin'),
+      'beta': _metadata('beta', 'github_release:acme/release-skin@v1.0.0'),
+    });
+    final metadataBefore = _readMetadataFile(root);
+    github.releases['acme/release-skin'] = _Release(tag: 'v1.0.0', id: 'alpha');
+
+    final storage = await openStorage();
+    Object? error;
+    await http.runWithClient(() async {
+      try {
+        await storage.updateAllSkins();
+      } catch (e) {
+        error = e;
+      }
+    }, () => github.client);
+
+    expect(error, isA<RemoteUpdateException>());
+    expect(
+      (error! as RemoteUpdateException).failures
+          .map((failure) => remoteErrorReason(failure.error))
+          .toSet(),
+      {
+        'GitHub release repository "acme/release-skin" is already the source '
+            'of more than one installed skin ("alpha", "beta"), so an update '
+            'cannot be matched to one skin. $_advice',
+      },
+    );
+    expect(github.requests, isEmpty);
+    expect(_readMetadataFile(root), metadataBefore);
+  });
+
+  test('legacy branch source metadata without a branch is the same source as '
+      'its main branch representation', () async {
+    _installSkin(root, 'alpha');
+    _installSkin(root, 'beta');
+    _writeMetadata(root, {
+      'alpha': _metadata('alpha', 'github_branch:acme/branch-skin'),
+      'beta': _metadata('beta', 'github_branch:acme/branch-skin@main'),
+    });
+    final metadataBefore = _readMetadataFile(root);
+    github.branches['acme/branch-skin@main'] = _Branch(id: 'alpha');
+
+    final storage = await openStorage();
+    Object? error;
+    await http.runWithClient(() async {
+      try {
+        await storage.updateAllSkins();
+      } catch (e) {
+        error = e;
+      }
+    }, () => github.client);
+
+    expect(error, isA<RemoteUpdateException>());
+    expect(
+      (error! as RemoteUpdateException).failures
+          .map((failure) => remoteErrorReason(failure.error))
+          .toSet(),
+      {
+        'GitHub branch "acme/branch-skin@main" is already the source of more '
+            'than one installed skin ("alpha", "beta"), so an update cannot '
+            'be matched to one skin. $_advice',
+      },
+    );
+    expect(github.requests, isEmpty);
+    expect(_readMetadataFile(root), metadataBefore);
+  });
+
+  test('a single legacy source without a tag or branch still updates its '
+      'skin', () async {
+    _installSkin(root, 'alpha');
+    _installSkin(root, 'beta');
+    _writeMetadata(root, {
+      'alpha': _metadata('alpha', 'github_release:acme/release-skin'),
+      'beta': _metadata('beta', 'github_branch:acme/branch-skin'),
+    });
+    github.releases['acme/release-skin'] = _Release(
+      tag: 'v1.1.0',
+      id: 'alpha',
+      version: '1.1.0',
+    );
+    github.branches['acme/branch-skin@main'] = _Branch(id: 'beta');
+
+    final storage = await openStorage();
+    await http.runWithClient(
+      () => storage.updateAllSkins(),
+      () => github.client,
+    );
+
+    expect(storage.getSkin('alpha')!.version, '1.1.0');
+    expect(
+      storage.getSkin('alpha')!.reaMetadata!.sourceUrl,
+      'github_release:acme/release-skin@v1.1.0',
+    );
+    expect(
+      storage.getSkin('beta')!.reaMetadata!.sourceUrl,
+      'github_branch:acme/branch-skin@main',
+    );
+  });
+
+  test('default initialization rejects a remotely bundled release that '
+      'declares another skin id and keeps the installed skin', () async {
+    _installSkin(root, 'alpha');
+    _writeMetadata(root, {
+      'alpha': _metadata('alpha', 'github_release:acme/release-skin@v1.0.0'),
+    });
+    final settings = SettingsController(MockSettingsService());
+    await settings.setDefaultSkinId('alpha');
+    final alphaFiles = _snapshot(Directory('${root.path}/alpha'));
+    final metadataBefore = _readMetadataFile(root);
+    github.releases['acme/release-skin'] = _Release(tag: 'v2.0.0', id: 'beta');
+
+    final storage = WebUIStorage(settings, webUIDir: root);
+    await http.runWithClient(() => storage.initialize(), () => github.client);
+
+    expect(storage.installedSkins.map((skin) => skin.id), ['alpha']);
+    expect(storage.defaultSkin?.id, 'alpha');
+    expect(Directory('${root.path}/beta').existsSync(), isFalse);
+    expect(_snapshot(Directory('${root.path}/alpha')), alphaFiles);
+    expect(_readMetadataFile(root), metadataBefore);
+    expect(tempRoot.listSync(), isEmpty);
+  });
+
+  test('default initialization reports ambiguous legacy release associations '
+      'instead of installing a package', () async {
+    _installSkin(root, 'alpha');
+    _installSkin(root, 'beta');
+    _writeMetadata(root, {
+      'alpha': _metadata('alpha', 'github_release:Acme/Release-Skin@v1.0.0'),
+      'beta': _metadata('beta', 'github_release:Acme/Release-Skin@v1.0.0'),
+    });
+    final settings = SettingsController(MockSettingsService());
+    await settings.setDefaultSkinId('beta');
+    final alphaFiles = _snapshot(Directory('${root.path}/alpha'));
+    final betaFiles = _snapshot(Directory('${root.path}/beta'));
+    final metadataBefore = _readMetadataFile(root);
+    github.releases['acme/release-skin'] = _Release(tag: 'v2.0.0', id: 'gamma');
+
+    final storage = WebUIStorage(settings, webUIDir: root);
+    await http.runWithClient(() => storage.initialize(), () => github.client);
+
+    expect(github.requests, isEmpty);
+    expect(storage.installedSkins.map((skin) => skin.id).toList()..sort(), [
+      'alpha',
+      'beta',
+    ]);
+    expect(storage.defaultSkin?.id, 'beta');
+    expect(Directory('${root.path}/gamma').existsSync(), isFalse);
+    expect(_snapshot(Directory('${root.path}/alpha')), alphaFiles);
+    expect(_snapshot(Directory('${root.path}/beta')), betaFiles);
+    expect(_readMetadataFile(root), metadataBefore);
+  });
+
+  test('concurrent installations of two release assets from one repository '
+      'are serialized so only one skin id is installed', () async {
+    final storage = await openStorage();
+    github.releases['acme/release-skin'] = _Release(
+      tag: 'v1.0.0',
+      id: 'alpha',
+      assets: [
+        _Asset(name: 'alpha.zip', id: 'alpha'),
+        _Asset(name: 'beta.zip', id: 'beta'),
+      ],
+    );
+    final alphaUrl = _assetUrl('acme/release-skin', 'v1.0.0', 'alpha.zip');
+    final alphaStarted = Completer<void>();
+    final alphaGate = Completer<void>();
+    github.downloadStartHooks[alphaUrl] = () => _completeOnce(alphaStarted);
+    github.downloadGates[alphaUrl] = alphaGate;
+
+    Map<String, String> alphaFiles = const {};
+    String metadataAfterAlpha = '';
+
+    await http.runWithClient(() async {
+      final alphaInstall = storage.installFromGitHubRelease(
+        'acme/release-skin',
+        assetName: 'alpha.zip',
+      );
+      await alphaStarted.future;
+      final betaInstall = expectLater(
+        storage.installFromGitHubRelease(
+          'acme/release-skin',
+          assetName: 'beta.zip',
+        ),
+        throwsA(
+          isA<UserFacingFormatException>().having(
+            (error) => error.message,
+            'message',
+            'GitHub release repository "acme/release-skin" provides the '
+                'installed skin "alpha", but the downloaded package declares '
+                'a different skin id ("beta"). $_advice',
+          ),
+        ),
+      );
+
+      alphaGate.complete();
+      await alphaInstall;
+      alphaFiles = _snapshot(Directory('${root.path}/alpha'));
+      metadataAfterAlpha = _readMetadataFile(root);
+      await betaInstall;
+    }, () => github.client);
+
+    expect(
+      github.requests.where((request) => request.contains(alphaUrl)),
+      hasLength(1),
+    );
+    expect(storage.installedSkins.map((skin) => skin.id), ['alpha']);
+    expect(Directory('${root.path}/beta').existsSync(), isFalse);
+    expect(_snapshot(Directory('${root.path}/alpha')), alphaFiles);
+    expect(_readMetadataFile(root), metadataAfterAlpha);
+  });
+
+  test('a queued installation from the same release source reinstalls the '
+      'bound skin once the first installation finishes', () async {
+    final storage = await openStorage();
+    github.releases['acme/release-skin'] = _Release(tag: 'v1.0.0', id: 'alpha');
+    final skinUrl = _assetUrl('acme/release-skin', 'v1.0.0', 'skin.zip');
+    final started = Completer<void>();
+    final gate = Completer<void>();
+    github.downloadStartHooks[skinUrl] = () => _completeOnce(started);
+    github.downloadGates[skinUrl] = gate;
+
+    await http.runWithClient(() async {
+      final first = storage.installFromGitHubRelease('acme/release-skin');
+      await started.future;
+      final second = storage.installFromGitHubRelease('acme/release-skin');
+      gate.complete();
+      await Future.wait([first, second]);
+    }, () => github.client);
+
+    expect(storage.installedSkins.map((skin) => skin.id), ['alpha']);
+    expect(
+      storage.getSkin('alpha')!.reaMetadata!.sourceUrl,
+      'github_release:acme/release-skin@v1.0.0',
+    );
+  });
+
+  test('a failed installation releases its source so a queued installation '
+      'from the same source proceeds', () async {
+    final storage = await openStorage();
+    github.releases['acme/release-skin'] = _Release(
+      tag: 'v1.0.0',
+      id: 'alpha',
+      assets: [
+        _Asset(name: 'alpha.zip', id: 'alpha'),
+        _Asset(name: 'beta.zip', id: 'beta'),
+      ],
+    );
+    final alphaUrl = _assetUrl('acme/release-skin', 'v1.0.0', 'alpha.zip');
+    final started = Completer<void>();
+    final gate = Completer<void>();
+    github.downloadStartHooks[alphaUrl] = () => _completeOnce(started);
+    github.downloadGates[alphaUrl] = gate;
+    github.downloadFailures[alphaUrl] = 500;
+
+    await http.runWithClient(() async {
+      final failing = expectLater(
+        storage.installFromGitHubRelease(
+          'acme/release-skin',
+          assetName: 'alpha.zip',
+        ),
+        throwsA(isA<RemoteServiceException>()),
+      );
+      await started.future;
+      final queued = storage.installFromGitHubRelease(
+        'acme/release-skin',
+        assetName: 'beta.zip',
+      );
+      gate.complete();
+      await failing;
+      await queued;
+    }, () => github.client);
+
+    expect(storage.installedSkins.map((skin) => skin.id), ['beta']);
+    expect(Directory('${root.path}/alpha').existsSync(), isFalse);
+    expect(
+      storage.getSkin('beta')!.reaMetadata!.sourceUrl,
+      'github_release:acme/release-skin@v1.0.0',
+    );
+  });
+
+  test('concurrent installations from one branch source are serialized so '
+      'only one skin id is installed', () async {
+    final storage = await openStorage();
+    final branch = _Branch(id: 'alpha');
+    github.branches['acme/branch-skin@dist'] = branch;
+    final archiveUrl = _archiveUrl('acme/branch-skin', 'dist');
+    final started = Completer<void>();
+    final gate = Completer<void>();
+    github.downloadStartHooks[archiveUrl] = () => _completeOnce(started);
+    github.downloadGates[archiveUrl] = gate;
+    github.downloadFinishHooks[archiveUrl] = () {
+      branch.id = 'beta';
+      branch.etag = 'branch-etag-2';
+    };
+
+    await http.runWithClient(() async {
+      final first = storage.installFromGitHub(
+        'acme/branch-skin',
+        branch: 'dist',
+      );
+      await started.future;
+      final second = expectLater(
+        storage.installFromGitHub('acme/branch-skin', branch: 'dist'),
+        throwsA(
+          isA<UserFacingFormatException>().having(
+            (error) => error.message,
+            'message',
+            'GitHub branch "acme/branch-skin@dist" provides the installed '
+                'skin "alpha", but the downloaded package declares a '
+                'different skin id ("beta"). $_advice',
+          ),
+        ),
+      );
+      gate.complete();
+      await first;
+      await second;
+    }, () => github.client);
+
+    expect(Directory('${root.path}/beta').existsSync(), isFalse);
+    expect(storage.getSkin('alpha'), isNotNull);
+  });
+
+  test('concurrent installations from different branches of one repository '
+      'are not serialized against each other', () async {
+    final storage = await openStorage();
+    github.branches['acme/multi-skin@dist'] = _Branch(id: 'alpha');
+    github.branches['acme/multi-skin@beta'] = _Branch(id: 'beta');
+    final distUrl = _archiveUrl('acme/multi-skin', 'dist');
+    final betaUrl = _archiveUrl('acme/multi-skin', 'beta');
+    final distStarted = Completer<void>();
+    final betaStarted = Completer<void>();
+    final distGate = Completer<void>();
+    final betaGate = Completer<void>();
+    github.downloadStartHooks[distUrl] = () => _completeOnce(distStarted);
+    github.downloadStartHooks[betaUrl] = () => _completeOnce(betaStarted);
+    github.downloadGates[distUrl] = distGate;
+    github.downloadGates[betaUrl] = betaGate;
+
+    await http.runWithClient(() async {
+      final dist = storage.installFromGitHub('acme/multi-skin', branch: 'dist');
+      final beta = storage.installFromGitHub('acme/multi-skin', branch: 'beta');
+      await Future.wait([distStarted.future, betaStarted.future]);
+      distGate.complete();
+      betaGate.complete();
+      await Future.wait([dist, beta]);
+    }, () => github.client);
+
+    expect(
+      File('${root.path}/alpha/index.html').existsSync(),
+      isTrue,
+      reason: 'the dist branch install completes',
+    );
+    expect(
+      File('${root.path}/beta/index.html').existsSync(),
+      isTrue,
+      reason: 'the beta branch install completes',
+    );
+    expect(
+      tempRoot.listSync(),
+      isEmpty,
+      reason: 'temporary download directories are cleaned up',
+    );
+  });
+
+  test('a published release source keeps rejecting a second skin id while the '
+      'installed-skin cache is stale', () async {
+    final storage = await openStorage();
+    github.releases['acme/release-skin'] = _Release(tag: 'v1.0.0', id: 'alpha');
+
+    await http.runWithClient(
+      () => storage.installFromGitHubRelease('acme/release-skin'),
+      () => github.client,
+    );
+    expect(storage.getSkin('alpha'), isNotNull);
+
+    final alphaFiles = _snapshot(Directory('${root.path}/alpha'));
+    final metadataBefore = _readMetadataFile(root);
+
+    final parked = Directory('${root.path}/alpha')
+        .renameSync('${tempRoot.path}/alpha');
+    await storage.downloadRemoteSkinsAndRescan();
+    parked.renameSync('${root.path}/alpha');
+    expect(
+      storage.getSkin('alpha'),
+      isNull,
+      reason: 'the installed-skin cache predates the restored directory',
+    );
+
+    github.releases['acme/release-skin'] = _Release(tag: 'v2.0.0', id: 'beta');
+
+    Object? error;
+    await http.runWithClient(() async {
+      try {
+        await storage.installFromGitHubRelease('acme/release-skin');
+      } catch (e) {
+        error = e;
+      }
+    }, () => github.client);
+
+    final expectedMessage =
+        'GitHub release repository "acme/release-skin" provides the '
+        'installed skin "alpha", but the downloaded package declares a '
+        'different skin id ("beta"). $_advice';
+    expect(error, isA<UserFacingFormatException>());
+    expect((error! as UserFacingFormatException).message, expectedMessage);
+    expect(storage.getSkin('beta'), isNull);
+    expect(_snapshot(Directory('${root.path}/beta')), isEmpty);
+    expect(_snapshot(Directory('${root.path}/alpha')), alphaFiles);
+    expect(_readMetadataFile(root), metadataBefore);
+  });
+
+  test('metadata for a deleted skin does not block another skin id from its '
+      'source', () async {
+    _writeMetadata(root, {
+      'alpha': _metadata('alpha', 'github_release:acme/release-skin@v1.0.0'),
+    });
+    github.releases['acme/release-skin'] = _Release(tag: 'v1.0.0', id: 'beta');
+
+    final storage = await openStorage();
+    expect(storage.getSkin('alpha'), isNull);
+
+    await http.runWithClient(
+      () => storage.installFromGitHubRelease('acme/release-skin'),
+      () => github.client,
+    );
+
+    expect(storage.getSkin('beta'), isNotNull);
+    expect(Directory('${root.path}/alpha').existsSync(), isFalse);
+    expect(
+      storage.getSkin('beta')!.reaMetadata!.sourceUrl,
+      'github_release:acme/release-skin@v1.0.0',
+    );
+  });
+
+  test('reinstalling a branch source whose directory was deleted restores the '
+      'skin even when its ETag is unchanged', () async {
+    final storage = await openStorage();
+    github.branches['acme/branch-skin@dist'] = _Branch(id: 'alpha');
+
+    await http.runWithClient(
+      () => storage.installFromGitHub('acme/branch-skin', branch: 'dist'),
+      () => github.client,
+    );
+    final alphaIndex = File('${root.path}/alpha/index.html').readAsStringSync();
+    final alphaManifest = File('${root.path}/alpha/skin-manifest.json')
+        .readAsStringSync();
+
+    Directory('${root.path}/alpha').deleteSync(recursive: true);
+    final metadataBefore = _readMetadataFile(root);
+    expect(metadataBefore, contains('github_branch:acme/branch-skin@dist'));
+
+    final restarted = await openStorage();
+    expect(restarted.getSkin('alpha'), isNull);
+    expect(_readMetadataFile(root), metadataBefore);
+
+    await http.runWithClient(
+      () => restarted.installFromGitHub('acme/branch-skin', branch: 'dist'),
+      () => github.client,
+    );
+
+    expect(
+      File('${root.path}/alpha/index.html').readAsStringSync(),
+      alphaIndex,
+      reason: 'the deleted branch install is restored',
+    );
+    expect(
+      File('${root.path}/alpha/skin-manifest.json').readAsStringSync(),
+      alphaManifest,
+    );
+    expect(restarted.getSkin('alpha'), isNotNull);
+    expect(
+      restarted.getSkin('alpha')!.reaMetadata!.sourceUrl,
+      'github_branch:acme/branch-skin@dist',
+    );
+    expect(tempRoot.listSync(), isEmpty);
+  });
+
+  test('a deleted branch install does not block a changed package from '
+      'installing its new skin id', () async {
+    final storage = await openStorage();
+    github.branches['acme/branch-skin@dist'] = _Branch(id: 'alpha');
+
+    await http.runWithClient(
+      () => storage.installFromGitHub('acme/branch-skin', branch: 'dist'),
+      () => github.client,
+    );
+    expect(storage.getSkin('alpha'), isNotNull);
+    Directory('${root.path}/alpha').deleteSync(recursive: true);
+
+    github.branches['acme/branch-skin@dist'] = _Branch(
+      id: 'beta',
+      etag: 'branch-etag-2',
+    );
+
+    final restarted = await openStorage();
+    expect(restarted.getSkin('alpha'), isNull);
+
+    await http.runWithClient(
+      () => restarted.installFromGitHub('acme/branch-skin', branch: 'dist'),
+      () => github.client,
+    );
+
+    expect(
+      File('${root.path}/beta/index.html').readAsStringSync(),
+      '<html>skin</html>',
+    );
+    expect(Directory('${root.path}/alpha').existsSync(), isFalse);
+    expect(restarted.getSkin('beta'), isNotNull);
+    expect(
+      restarted.getSkin('beta')!.reaMetadata!.sourceUrl,
+      'github_branch:acme/branch-skin@dist',
+    );
+    expect(tempRoot.listSync(), isEmpty);
+  });
+
+  test('a renamed skin directory whose manifest declares the bound id still '
+      'blocks a conflicting package after a restart', () async {
+    _installSkin(root, 'alpha', directory: 'alpha-copy');
+    _writeMetadata(root, {
+      'alpha': _metadata('alpha', 'github_release:acme/release-skin@v1.0.0'),
+    });
+    final alphaFiles = _snapshot(Directory('${root.path}/alpha-copy'));
+    final metadataBefore = _readMetadataFile(root);
+    github.releases['acme/release-skin'] = _Release(tag: 'v2.0.0', id: 'beta');
+
+    final storage = await openStorage();
+    expect(p.basename(storage.getSkin('alpha')!.path), 'alpha-copy');
+
+    Object? error;
+    await http.runWithClient(() async {
+      try {
+        await storage.installFromGitHubRelease('acme/release-skin');
+      } catch (e) {
+        error = e;
+      }
+    }, () => github.client);
+
+    final expectedMessage =
+        'GitHub release repository "acme/release-skin" provides the '
+        'installed skin "alpha", but the downloaded package declares a '
+        'different skin id ("beta"). $_advice';
+    expect(error, isA<UserFacingFormatException>());
+    expect((error! as UserFacingFormatException).message, expectedMessage);
+    expect(storage.getSkin('beta'), isNull);
+    expect(_snapshot(Directory('${root.path}/beta')), isEmpty);
+    expect(_snapshot(Directory('${root.path}/alpha-copy')), alphaFiles);
+    expect(_readMetadataFile(root), metadataBefore);
+  });
+
+  test('a renamed installed package that cannot be inspected still blocks '
+      'another skin id from its source', () async {
+    _installSkin(root, 'alpha', directory: 'alpha-copy');
+    File('${root.path}/alpha-copy/skin-manifest.json')
+        .writeAsStringSync('{ not json');
+    _writeMetadata(root, {
+      'alpha': _metadata('alpha', 'github_release:acme/release-skin@v1.0.0'),
+    });
+    final alphaFiles = _snapshot(Directory('${root.path}/alpha-copy'));
+    final metadataBefore = _readMetadataFile(root);
+    github.releases['acme/release-skin'] = _Release(tag: 'v2.0.0', id: 'beta');
+
+    final storage = await openStorage();
+    expect(
+      storage.getSkin('alpha'),
+      isNull,
+      reason: 'the installed-skin cache cannot read the package',
+    );
+
+    Object? error;
+    await http.runWithClient(() async {
+      try {
+        await storage.installFromGitHubRelease('acme/release-skin');
+      } catch (e) {
+        error = e;
+      }
+    }, () => github.client);
+
+    final expectedMessage =
+        'GitHub release repository "acme/release-skin" provides the '
+        'installed skin "alpha", but the downloaded package declares a '
+        'different skin id ("beta"). $_advice';
+    expect(error, isA<UserFacingFormatException>());
+    expect((error! as UserFacingFormatException).message, expectedMessage);
+    expect(storage.getSkin('beta'), isNull);
+    expect(_snapshot(Directory('${root.path}/beta')), isEmpty);
+    expect(_snapshot(Directory('${root.path}/alpha-copy')), alphaFiles);
+    expect(_readMetadataFile(root), metadataBefore);
+  });
+
+  test('an installed package that cannot be inspected still blocks another '
+      'skin id from its source', () async {
+    _installSkin(root, 'alpha');
+    File('${root.path}/alpha/skin-manifest.json')
+        .writeAsStringSync('{ not json');
+    _writeMetadata(root, {
+      'alpha': _metadata('alpha', 'github_release:acme/release-skin@v1.0.0'),
+    });
+    final alphaFiles = _snapshot(Directory('${root.path}/alpha'));
+    final metadataBefore = _readMetadataFile(root);
+    github.releases['acme/release-skin'] = _Release(tag: 'v2.0.0', id: 'beta');
+
+    final storage = await openStorage();
+    expect(
+      storage.getSkin('alpha'),
+      isNull,
+      reason: 'the installed-skin cache cannot read the package',
+    );
+
+    Object? error;
+    await http.runWithClient(() async {
+      try {
+        await storage.installFromGitHubRelease('acme/release-skin');
+      } catch (e) {
+        error = e;
+      }
+    }, () => github.client);
+
+    final expectedMessage =
+        'GitHub release repository "acme/release-skin" provides the '
+        'installed skin "alpha", but the downloaded package declares a '
+        'different skin id ("beta"). $_advice';
+    expect(error, isA<UserFacingFormatException>());
+    expect((error! as UserFacingFormatException).message, expectedMessage);
+    expect(storage.getSkin('beta'), isNull);
+    expect(_snapshot(Directory('${root.path}/beta')), isEmpty);
+    expect(_snapshot(Directory('${root.path}/alpha')), alphaFiles);
+    expect(_readMetadataFile(root), metadataBefore);
+  });
+}

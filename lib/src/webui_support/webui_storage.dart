@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -777,6 +778,63 @@ final class SystemManagedSkinFileAccess implements ManagedSkinFileAccess {
 bool isManagedSkinIdentifier(String skinId) =>
     isSafePathComponent(skinId) && skinId != WebUIStorage._stagingDirName;
 
+final _githubReleaseSourceUrl = RegExp(
+  r'^github_release:([^/\s]+)/([^@/\s]+)(?:@(.+))?$',
+);
+
+final _githubBranchSourceUrl = RegExp(
+  r'^github_branch:([^/\s]+)/([^@/\s]+)(?:@(.+))?$',
+);
+
+final _githubBranchArchiveUrl = RegExp(
+  r'^https://github\.com/([^/\s]+)/([^/\s]+)/archive/refs/heads/(.+)\.zip$',
+);
+
+final class _SkinDistributionSource {
+  const _SkinDistributionSource._({required this.key, required this.label});
+
+  final String key;
+  final String label;
+
+  static _SkinDistributionSource forRepository(String repo) {
+    final separator = repo.indexOf('/');
+    final owner = separator < 0 ? repo : repo.substring(0, separator);
+    final name = separator < 0 ? '' : repo.substring(separator + 1);
+    return _SkinDistributionSource._(
+      key: 'release:${owner.toLowerCase()}/${name.toLowerCase()}',
+      label: 'GitHub release repository "$owner/$name"',
+    );
+  }
+
+  static _SkinDistributionSource? forBranch(String repo, String branch) {
+    final separator = repo.indexOf('/');
+    if (separator < 0 || branch.isEmpty) return null;
+    final owner = repo.substring(0, separator);
+    final name = repo.substring(separator + 1);
+    if (name.isEmpty) return null;
+    return _SkinDistributionSource._(
+      key: 'branch:${owner.toLowerCase()}/${name.toLowerCase()}@$branch',
+      label: 'GitHub branch "$owner/$name@$branch"',
+    );
+  }
+
+  static _SkinDistributionSource? parse(String? sourceUrl) {
+    if (sourceUrl == null) return null;
+    final release = _githubReleaseSourceUrl.firstMatch(sourceUrl);
+    if (release != null) {
+      return forRepository('${release.group(1)}/${release.group(2)}');
+    }
+    final branch =
+        _githubBranchSourceUrl.firstMatch(sourceUrl) ??
+        _githubBranchArchiveUrl.firstMatch(sourceUrl);
+    if (branch == null) return null;
+    return forBranch(
+      '${branch.group(1)}/${branch.group(2)}',
+      branch.group(3) ?? 'main',
+    );
+  }
+}
+
 class WebUIStorage {
   final _log = Logger('WebUIStorage');
   static const _stagingDirName = '.webui-install-staging';
@@ -795,6 +853,7 @@ class WebUIStorage {
   Future<RemoteUpdateReport>? _updateCheckReport;
   Future<List<RemoteUpdateItemResult>>? _remoteDownload;
   Future<void>? _downloadRemoteSkinsCheck;
+  final Map<String, Future<void>> _distributionSourceLocks = {};
 
   final GithubRateLimit _rateLimit;
   final GithubCredentialProvider? credentials;
@@ -872,6 +931,8 @@ class WebUIStorage {
     await _loadSkinMetadata();
 
     await _copyBundledSkins();
+
+    await _scanInstalledSkins();
 
     if (downloadRemote) {
       try {
@@ -1900,8 +1961,31 @@ class WebUIStorage {
     String? releaseAssetName,
     bool? includePrerelease,
     bool isReleaseDownload = false,
+  }) => _serializeDistributionSource(
+    _SkinDistributionSource.parse(sourceIdentifier ?? url),
+    () => _downloadAndInstallFromUrl(
+      url,
+      sourceIdentifier: sourceIdentifier,
+      releaseAssetName: releaseAssetName,
+      includePrerelease: includePrerelease,
+      isReleaseDownload: isReleaseDownload,
+    ),
+  );
+
+  Future<void> _downloadAndInstallFromUrl(
+    String url, {
+    String? sourceIdentifier,
+    String? releaseAssetName,
+    bool? includePrerelease,
+    bool isReleaseDownload = false,
   }) async {
     _log.info('Downloading WebUI from URL: $url');
+
+    final trackedSource = sourceIdentifier ?? url;
+    final distributionSource = _SkinDistributionSource.parse(trackedSource);
+    final expectedSkinId = distributionSource == null
+        ? null
+        : await _resolveDistributionSkinId(distributionSource);
 
     try {
       final response = isReleaseDownload
@@ -1920,7 +2004,11 @@ class WebUIStorage {
 
       String installedSkinId;
       try {
-        installedSkinId = await _installFromZip(tempFile.path);
+        installedSkinId = await _installFromZip(
+          tempFile.path,
+          expectedSkinId: expectedSkinId,
+          distributionSource: distributionSource,
+        );
       } finally {
         await tempDir.delete(recursive: true);
       }
@@ -2296,8 +2384,31 @@ class WebUIStorage {
     bool includePrerelease, {
     bool markAsRemoteBundled = true,
     String? expectedSkinId,
+  }) => _serializeDistributionSource(
+    _SkinDistributionSource.forRepository(repo),
+    () => _downloadAndInstallFromGitHubRelease(
+      repo,
+      assetName,
+      includePrerelease,
+      markAsRemoteBundled: markAsRemoteBundled,
+      expectedSkinId: expectedSkinId,
+    ),
+  );
+
+  Future<RemoteUpdateStatus> _downloadAndInstallFromGitHubRelease(
+    String repo,
+    String? assetName,
+    bool includePrerelease, {
+    bool markAsRemoteBundled = true,
+    String? expectedSkinId,
   }) async {
     try {
+      final distributionSource = _SkinDistributionSource.forRepository(repo);
+      final boundSkinId = await _resolveDistributionSkinId(
+        distributionSource,
+        expectedSkinId: expectedSkinId,
+      );
+
       final apiUrl = includePrerelease
           ? 'https://api.github.com/repos/$repo/releases'
           : 'https://api.github.com/repos/$repo/releases/latest';
@@ -2343,12 +2454,9 @@ class WebUIStorage {
       );
 
       final sourceIdentifier = 'github_release:$repo@$releaseTag';
-      final existingMetadata = expectedSkinId != null
-          ? _skinMetadata[expectedSkinId]
-          : _skinMetadata.values
-                .where((meta) => _tracksReleaseRepo(meta, repo))
-                .firstOrNull;
-      final boundSkinId = expectedSkinId ?? existingMetadata?.skinId;
+      final existingMetadata = boundSkinId == null
+          ? null
+          : _skinMetadata[boundSkinId];
 
       if (existingMetadata != null &&
           existingMetadata.sourceUrl == sourceIdentifier) {
@@ -2376,6 +2484,7 @@ class WebUIStorage {
         installedSkinId = await _installFromZip(
           tempFile.path,
           expectedSkinId: boundSkinId,
+          distributionSource: distributionSource,
         );
       } finally {
         await tempDir.delete(recursive: true);
@@ -2411,31 +2520,196 @@ class WebUIStorage {
     }
   }
 
-  bool _tracksReleaseRepo(WebUIReaMetadata metadata, String repo) =>
-      metadata.sourceUrl?.startsWith('github_release:$repo@') ?? false;
+  static const _skinDistributionAdvice =
+      'A GitHub release repository can provide one skin, and a GitHub branch '
+      'one skin per branch. Remove the extra skin and install it again from '
+      'its own repository or branch.';
+
+  Future<List<String>> _skinDistributionBindings(
+    _SkinDistributionSource source,
+  ) async {
+    final candidates = <String>[
+      for (final entry in _skinMetadata.entries)
+        if (isManagedSkinIdentifier(entry.key) &&
+            _SkinDistributionSource.parse(entry.value.sourceUrl)?.key ==
+                source.key)
+          entry.key,
+    ];
+    if (candidates.isEmpty) return const [];
+    final installed = await _installedDistributionSkinIds(candidates);
+    return [
+      for (final skinId in candidates)
+        if (installed.contains(skinId)) skinId,
+    ]..sort();
+  }
+
+  Future<Set<String>> _installedDistributionSkinIds(
+    List<String> skinIds,
+  ) async {
+    final root = _webUIDirOverride ?? (_initialized ? _webUIDir : null);
+    if (root == null) return skinIds.toSet();
+    final rootPath = p.normalize(root.path);
+    try {
+      if (await _skinFileAccess.entityType(rootPath) ==
+          FileSystemEntityType.notFound) {
+        return const {};
+      }
+      final canonicalRoot = await _skinFileAccess.canonicalPath(rootPath);
+      if (await _skinFileAccess.entityType(canonicalRoot) !=
+          FileSystemEntityType.directory) {
+        return const {};
+      }
+      final snapshot = await _readManagedSkinSelectionSnapshot(
+        rootPath,
+        canonicalRoot,
+        followLinks: true,
+      );
+      final unresolvedIdentity = snapshot.skipped.values.any(
+        (status) => status != ManagedSkinLookupStatus.missing,
+      );
+      return {
+        for (final skinId in skinIds)
+          if ((snapshot.packages[skinId]?.isNotEmpty ?? false) ||
+              snapshot.skipped.containsKey(skinId) ||
+              unresolvedIdentity)
+            skinId,
+      };
+    } on FileSystemException catch (e, st) {
+      _log.warning(
+        'Failed to inspect installed skins for source bindings',
+        e,
+        st,
+      );
+      return skinIds.toSet();
+    } on FormatException catch (e, st) {
+      _log.warning(
+        'Failed to decode installed skins for source bindings',
+        e,
+        st,
+      );
+      return skinIds.toSet();
+    }
+  }
+
+  Future<String?> _resolveDistributionSkinId(
+    _SkinDistributionSource source, {
+    String? expectedSkinId,
+  }) async {
+    final boundSkinIds = await _skinDistributionBindings(source);
+    if (expectedSkinId != null) {
+      if (boundSkinIds.any((skinId) => skinId != expectedSkinId)) {
+        throw _skinDistributionConflict(source, boundSkinIds);
+      }
+      return expectedSkinId;
+    }
+    if (boundSkinIds.length > 1) {
+      throw _skinDistributionConflict(source, boundSkinIds);
+    }
+    return boundSkinIds.isEmpty ? null : boundSkinIds.single;
+  }
+
+  UserFacingFormatException _skinDistributionConflict(
+    _SkinDistributionSource source,
+    List<String> skinIds,
+  ) {
+    final ids = skinIds.map((skinId) => '"$skinId"').join(', ');
+    return UserFacingFormatException(
+      '${source.label} is already the source of more than one installed skin '
+      '($ids), so an update cannot be matched to one skin. '
+      '$_skinDistributionAdvice',
+    );
+  }
+
+  UserFacingFormatException _skinDistributionSkinIdMismatch(
+    _SkinDistributionSource source,
+    String expectedSkinId,
+    String receivedSkinId,
+  ) {
+    return UserFacingFormatException(
+      '${source.label} provides the installed skin "$expectedSkinId", but '
+      'the downloaded package declares a different skin id '
+      '("$receivedSkinId"). $_skinDistributionAdvice',
+    );
+  }
+
+  Future<T> _serializeDistributionSource<T>(
+    _SkinDistributionSource? source,
+    Future<T> Function() action,
+  ) {
+    if (source == null) return action();
+    final key = source.key;
+    final previous = _distributionSourceLocks[key];
+    final released = Completer<void>();
+    _distributionSourceLocks[key] = released.future;
+    return _awaitDistributionSource(key, previous, released, action);
+  }
+
+  Future<T> _awaitDistributionSource<T>(
+    String key,
+    Future<void>? previous,
+    Completer<void> released,
+    Future<T> Function() action,
+  ) async {
+    try {
+      if (previous != null) await previous;
+      return await action();
+    } finally {
+      released.complete();
+      if (identical(_distributionSourceLocks[key], released.future)) {
+        _distributionSourceLocks.remove(key);
+      }
+    }
+  }
 
   Future<RemoteUpdateStatus> _installFromUrlAsRemoteBundled(
     String url, {
     bool markAsRemoteBundled = true,
     String? sourceIdentifier,
     String? expectedSkinId,
+  }) => _serializeDistributionSource(
+    _SkinDistributionSource.parse(sourceIdentifier ?? url),
+    () => _downloadAndInstallFromUrlAsRemoteBundled(
+      url,
+      markAsRemoteBundled: markAsRemoteBundled,
+      sourceIdentifier: sourceIdentifier,
+      expectedSkinId: expectedSkinId,
+    ),
+  );
+
+  Future<RemoteUpdateStatus> _downloadAndInstallFromUrlAsRemoteBundled(
+    String url, {
+    bool markAsRemoteBundled = true,
+    String? sourceIdentifier,
+    String? expectedSkinId,
   }) async {
     try {
+      final trackedSource = sourceIdentifier ?? url;
+      final distributionSource = _SkinDistributionSource.parse(trackedSource);
+      final boundSkinId = distributionSource == null
+          ? expectedSkinId
+          : await _resolveDistributionSkinId(
+              distributionSource,
+              expectedSkinId: expectedSkinId,
+            );
+
       final headResponse = await http.head(Uri.parse(url));
       final etag = headResponse.headers['etag'];
       final lastModified = headResponse.headers['last-modified'];
-      final trackedSource = sourceIdentifier ?? url;
 
-      final existingMetadata = _skinMetadata.values.firstWhere(
-        (meta) => meta.sourceUrl == trackedSource,
-        orElse: () => WebUIReaMetadata(skinId: '', installedAt: DateTime.now()),
-      );
-      final boundSkinId =
-          expectedSkinId ??
-          (existingMetadata.skinId.isNotEmpty ? existingMetadata.skinId : null);
+      final WebUIReaMetadata? existingMetadata;
+      if (boundSkinId != null) {
+        existingMetadata = _skinMetadata[boundSkinId];
+      } else if (distributionSource != null) {
+        existingMetadata = null;
+      } else {
+        existingMetadata = _skinMetadata.values
+            .where((meta) => meta.sourceUrl == trackedSource)
+            .firstOrNull;
+      }
+      final installSkinId = boundSkinId ?? existingMetadata?.skinId;
 
       bool needsUpdate = true;
-      if (existingMetadata.skinId.isNotEmpty) {
+      if (existingMetadata != null) {
         if (etag != null && etag == existingMetadata.etag) {
           needsUpdate = false;
           _log.info('Skin from $url is up to date (ETag match)');
@@ -2446,7 +2720,7 @@ class WebUIStorage {
         }
       }
 
-      if (!needsUpdate) {
+      if (existingMetadata != null && !needsUpdate) {
         _skinMetadata[existingMetadata.skinId] = existingMetadata.copyWith(
           lastChecked: DateTime.now(),
         );
@@ -2476,7 +2750,8 @@ class WebUIStorage {
       try {
         installedSkinId = await _installFromZip(
           tempFile.path,
-          expectedSkinId: boundSkinId,
+          expectedSkinId: installSkinId,
+          distributionSource: distributionSource,
         );
       } finally {
         await tempDir.delete(recursive: true);
@@ -2815,6 +3090,7 @@ class WebUIStorage {
     String zipPath, {
     bool overwriteIfExists = true,
     String? expectedSkinId,
+    _SkinDistributionSource? distributionSource,
   }) async {
     _log.info('Installing WebUI from zip: $zipPath');
 
@@ -2865,6 +3141,7 @@ class WebUIStorage {
         _selectCandidateRoot(tempDir),
         overwriteIfExists: overwriteIfExists,
         expectedSkinId: expectedSkinId,
+        distributionSource: distributionSource,
       );
     } finally {
       if (tempDir.existsSync()) {
@@ -2885,6 +3162,7 @@ class WebUIStorage {
     Directory sourceDir, {
     bool overwriteIfExists = true,
     String? expectedSkinId,
+    _SkinDistributionSource? distributionSource,
   }) async {
     final declaredSkinId = await _readCandidateSkinId(sourceDir);
     final skinId =
@@ -2905,6 +3183,14 @@ class WebUIStorage {
     if (expectedSkinId != null &&
         declaredSkinId != null &&
         declaredSkinId != expectedSkinId) {
+      final source = distributionSource;
+      if (source != null) {
+        throw _skinDistributionSkinIdMismatch(
+          source,
+          expectedSkinId,
+          declaredSkinId,
+        );
+      }
       throw const UserFacingFormatException(
         'The skin package declares a different skin id than the installed '
         'skin.',
