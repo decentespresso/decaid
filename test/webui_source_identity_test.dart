@@ -21,7 +21,7 @@ const _sourcesAsset = 'skin_sources.json';
 const _bundledManifestAsset = 'assets/bundled_skins/manifest.json';
 
 const _configuredSources = [
-  {'type': 'github_release', 'repo': 'acme/release-skin'},
+  {'type': 'github_release', 'repo': 'acme/release-skin', 'skinId': 'alpha'},
 ];
 
 const _advice =
@@ -50,11 +50,17 @@ Uint8List _skinZip({
 }
 
 class _Asset {
-  _Asset({required this.name, required this.id, this.version = '1.0.0'});
+  _Asset({
+    required this.name,
+    required this.id,
+    this.version = '1.0.0',
+    this.html = 'skin',
+  });
 
   final String name;
   final String id;
   final String version;
+  final String html;
 }
 
 class _Release {
@@ -62,12 +68,16 @@ class _Release {
     required this.tag,
     required this.id,
     this.version = '1.0.0',
+    this.html = 'skin',
     List<_Asset>? assets,
-  }) : assets = assets ?? [_Asset(name: 'skin.zip', id: id, version: version)];
+  }) : assets =
+           assets ??
+           [_Asset(name: 'skin.zip', id: id, version: version, html: html)];
 
   final String tag;
   final String id;
   final String version;
+  final String html;
   final List<_Asset> assets;
 }
 
@@ -145,7 +155,11 @@ class _GitHub {
       final failure = downloadFailures[url];
       if (failure != null) return http.Response('failed', failure);
       final response = http.Response.bytes(
-        _skinZip(id: download.id, version: download.version),
+        _skinZip(
+          id: download.id,
+          version: download.version,
+          html: download.html,
+        ),
         200,
       );
       downloadFinishHooks[url]?.call();
@@ -233,6 +247,21 @@ void _writeMetadata(Directory root, Map<String, Object?> metadata) {
 String _readMetadataFile(Directory root) =>
     File('${root.path}/.rea_metadata.json').readAsStringSync();
 
+Map<String, dynamic> _readMetadata(Directory root) =>
+    jsonDecode(_readMetadataFile(root)) as Map<String, dynamic>;
+
+void _writeRemoteBundledRegistry(Directory root, List<String> skinIds) {
+  File('${root.path}/.remote_bundled_registry.json')
+      .writeAsStringSync(jsonEncode(skinIds));
+}
+
+List<String> _readRemoteBundledRegistry(Directory root) => (jsonDecode(
+  File('${root.path}/.remote_bundled_registry.json').readAsStringSync(),
+) as List).cast<String>();
+
+String _skinFile(Directory root, String skinId, String name) =>
+    File('${root.path}/$skinId/$name').readAsStringSync();
+
 String _assetUrl(String repo, String tag, String asset) =>
     'https://github.com/$repo/releases/download/$tag/$asset';
 
@@ -249,6 +278,8 @@ void main() {
   late Directory root;
   late Directory tempRoot;
   late _GitHub github;
+  late List<String> bundledAssetSkinIds;
+  late Map<String, Uint8List> bundledAssetArchives;
 
   Future<WebUIStorage> openStorage({SettingsController? settings}) async {
     final storage = _UserSkinStorage(
@@ -272,17 +303,21 @@ void main() {
     root = Directory.systemTemp.createTempSync('decaid_skin_source');
     tempRoot = Directory.systemTemp.createTempSync('decaid_skin_source_tmp');
     github = _GitHub();
+    bundledAssetSkinIds = <String>[];
+    bundledAssetArchives = <String, Uint8List>{};
     rootBundle.evict(_sourcesAsset);
     rootBundle.evict(_bundledManifestAsset);
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMessageHandler('flutter/assets', (message) async {
           final key = const StringCodec().decodeMessage(message);
+          final archive = bundledAssetArchives[key];
+          if (archive != null) return ByteData.sublistView(archive);
           final Object? payload;
           switch (key) {
             case _sourcesAsset:
               payload = _configuredSources;
             case _bundledManifestAsset:
-              payload = const <String>[];
+              payload = bundledAssetSkinIds;
             default:
               payload = null;
           }
@@ -518,16 +553,19 @@ void main() {
     _installSkin(root, 'alpha');
     _installSkin(root, 'beta');
     _writeMetadata(root, {
-      'alpha': _metadata('alpha', 'github_release:Acme/Release-Skin@v1.0.0'),
-      'beta': _metadata('beta', 'github_release:Acme/Release-Skin@v1.0.0'),
+      'alpha': _metadata('alpha', 'github_release:Acme/Unmanaged-Skin@v1.0.0'),
+      'beta': _metadata('beta', 'github_release:Acme/Unmanaged-Skin@v1.0.0'),
     });
     final alphaFiles = _snapshot(Directory('${root.path}/alpha'));
     final betaFiles = _snapshot(Directory('${root.path}/beta'));
     final metadataBefore = _readMetadataFile(root);
-    github.releases['acme/release-skin'] = _Release(tag: 'v1.0.0', id: 'alpha');
+    github.releases['acme/unmanaged-skin'] = _Release(
+      tag: 'v1.0.0',
+      id: 'alpha',
+    );
 
     const conflict =
-        'GitHub release repository "Acme/Release-Skin" is already the '
+        'GitHub release repository "Acme/Unmanaged-Skin" is already the '
         'source of more than one installed skin ("alpha", "beta"), so an '
         'update cannot be matched to one skin. $_advice';
 
@@ -632,11 +670,14 @@ void main() {
     _installSkin(root, 'alpha');
     _installSkin(root, 'beta');
     _writeMetadata(root, {
-      'alpha': _metadata('alpha', 'github_release:acme/release-skin'),
-      'beta': _metadata('beta', 'github_release:acme/release-skin@v1.0.0'),
+      'alpha': _metadata('alpha', 'github_release:acme/unmanaged-skin'),
+      'beta': _metadata('beta', 'github_release:acme/unmanaged-skin@v1.0.0'),
     });
     final metadataBefore = _readMetadataFile(root);
-    github.releases['acme/release-skin'] = _Release(tag: 'v1.0.0', id: 'alpha');
+    github.releases['acme/unmanaged-skin'] = _Release(
+      tag: 'v1.0.0',
+      id: 'alpha',
+    );
 
     final storage = await openStorage();
     Object? error;
@@ -654,9 +695,9 @@ void main() {
           .map((failure) => remoteErrorReason(failure.error))
           .toSet(),
       {
-        'GitHub release repository "acme/release-skin" is already the source '
-            'of more than one installed skin ("alpha", "beta"), so an update '
-            'cannot be matched to one skin. $_advice',
+        'GitHub release repository "acme/unmanaged-skin" is already the '
+            'source of more than one installed skin ("alpha", "beta"), so an '
+            'update cannot be matched to one skin. $_advice',
       },
     );
     expect(github.requests, isEmpty);
@@ -759,20 +800,28 @@ void main() {
     _installSkin(root, 'alpha');
     _installSkin(root, 'beta');
     _writeMetadata(root, {
-      'alpha': _metadata('alpha', 'github_release:Acme/Release-Skin@v1.0.0'),
-      'beta': _metadata('beta', 'github_release:Acme/Release-Skin@v1.0.0'),
+      'alpha': _metadata('alpha', 'github_release:Acme/Unmanaged-Skin@v1.0.0'),
+      'beta': _metadata('beta', 'github_release:Acme/Unmanaged-Skin@v1.0.0'),
     });
     final settings = SettingsController(MockSettingsService());
     await settings.setDefaultSkinId('beta');
     final alphaFiles = _snapshot(Directory('${root.path}/alpha'));
     final betaFiles = _snapshot(Directory('${root.path}/beta'));
     final metadataBefore = _readMetadataFile(root);
-    github.releases['acme/release-skin'] = _Release(tag: 'v2.0.0', id: 'gamma');
+    github.releases['acme/unmanaged-skin'] = _Release(
+      tag: 'v2.0.0',
+      id: 'gamma',
+    );
 
     final storage = WebUIStorage(settings, webUIDir: root);
     await http.runWithClient(() => storage.initialize(), () => github.client);
 
-    expect(github.requests, isEmpty);
+    expect(
+      github.requests.where(
+        (request) => request.contains('acme/unmanaged-skin'),
+      ),
+      isEmpty,
+    );
     expect(storage.installedSkins.map((skin) => skin.id).toList()..sort(), [
       'alpha',
       'beta',
@@ -876,7 +925,7 @@ void main() {
       id: 'alpha',
       assets: [
         _Asset(name: 'alpha.zip', id: 'alpha'),
-        _Asset(name: 'beta.zip', id: 'beta'),
+        _Asset(name: 'alpha-next.zip', id: 'alpha', version: '2.0.0'),
       ],
     );
     final alphaUrl = _assetUrl('acme/release-skin', 'v1.0.0', 'alpha.zip');
@@ -897,17 +946,17 @@ void main() {
       await started.future;
       final queued = storage.installFromGitHubRelease(
         'acme/release-skin',
-        assetName: 'beta.zip',
+        assetName: 'alpha-next.zip',
       );
       gate.complete();
       await failing;
       await queued;
     }, () => github.client);
 
-    expect(storage.installedSkins.map((skin) => skin.id), ['beta']);
-    expect(Directory('${root.path}/alpha').existsSync(), isFalse);
+    expect(storage.installedSkins.map((skin) => skin.id), ['alpha']);
+    expect(storage.getSkin('alpha')!.version, '2.0.0');
     expect(
-      storage.getSkin('beta')!.reaMetadata!.sourceUrl,
+      storage.getSkin('alpha')!.reaMetadata!.sourceUrl,
       'github_release:acme/release-skin@v1.0.0',
     );
   });
@@ -1043,18 +1092,21 @@ void main() {
     expect(_readMetadataFile(root), metadataBefore);
   });
 
-  test('metadata for a deleted skin does not block another skin id from its '
-      'source', () async {
+  test('metadata for a deleted skin does not block another skin id from an '
+      'unconfigured source', () async {
     _writeMetadata(root, {
-      'alpha': _metadata('alpha', 'github_release:acme/release-skin@v1.0.0'),
+      'alpha': _metadata('alpha', 'github_release:acme/unmanaged-skin@v1.0.0'),
     });
-    github.releases['acme/release-skin'] = _Release(tag: 'v1.0.0', id: 'beta');
+    github.releases['acme/unmanaged-skin'] = _Release(
+      tag: 'v1.0.0',
+      id: 'beta',
+    );
 
     final storage = await openStorage();
     expect(storage.getSkin('alpha'), isNull);
 
     await http.runWithClient(
-      () => storage.installFromGitHubRelease('acme/release-skin'),
+      () => storage.installFromGitHubRelease('acme/unmanaged-skin'),
       () => github.client,
     );
 
@@ -1062,7 +1114,7 @@ void main() {
     expect(Directory('${root.path}/alpha').existsSync(), isFalse);
     expect(
       storage.getSkin('beta')!.reaMetadata!.sourceUrl,
-      'github_release:acme/release-skin@v1.0.0',
+      'github_release:acme/unmanaged-skin@v1.0.0',
     );
   });
 
@@ -1259,5 +1311,486 @@ void main() {
     expect(_snapshot(Directory('${root.path}/beta')), isEmpty);
     expect(_snapshot(Directory('${root.path}/alpha')), alphaFiles);
     expect(_readMetadataFile(root), metadataBefore);
+  });
+
+  test(
+    'legacy Nova and NSX bindings on the configured release source are '
+    'detached before startup updates and the NSX copy still advances',
+    () async {
+      _installSkin(root, 'alpha', version: '1.0.0');
+      _installSkin(root, 'beta', version: '0.2.2');
+      _writeMetadata(root, {
+        'beta': _metadata(
+          'beta',
+          'github_release:acme/release-skin@nova-v0.2.2',
+        ),
+        'alpha': _metadata('alpha', 'github_release:acme/release-skin@v1.0.0'),
+      });
+      _writeRemoteBundledRegistry(root, ['alpha', 'beta']);
+      final settings = SettingsController(MockSettingsService());
+      await settings.setDefaultSkinId('beta');
+      final betaFiles = _snapshot(Directory('${root.path}/beta'));
+      github.releases['acme/release-skin'] = _Release(
+        tag: 'v2.0.0',
+        id: 'alpha',
+        version: '2.0.0',
+        html: 'alpha-2',
+      );
+
+      final storage = WebUIStorage(settings, webUIDir: root);
+      await http.runWithClient(() => storage.initialize(), () => github.client);
+
+      expect(
+        _skinFile(root, 'alpha', 'skin-manifest.json'),
+        '{"id":"alpha","name":"alpha","version":"2.0.0"}',
+      );
+      expect(_skinFile(root, 'alpha', 'index.html'), '<html>alpha-2</html>');
+      expect(storage.getSkin('alpha')!.version, '2.0.0');
+      expect(storage.getSkin('alpha')!.isBundled, isTrue);
+
+      expect(_snapshot(Directory('${root.path}/beta')), betaFiles);
+      expect(
+        _skinFile(root, 'beta', 'skin-manifest.json'),
+        '{"id":"beta","name":"beta","version":"0.2.2"}',
+      );
+      expect(storage.getSkin('beta')!.version, '0.2.2');
+      expect(storage.getSkin('beta')!.reaMetadata, isNull);
+      expect(storage.getSkin('beta')!.isBundled, isFalse);
+      expect(storage.isSkinInstalled('beta'), isTrue);
+      expect(settings.defaultSkinId, 'beta');
+      expect(storage.defaultSkin!.id, 'beta');
+
+      final metadata = _readMetadata(root);
+      expect(metadata.keys.toList(), ['alpha']);
+      expect(
+        metadata['alpha']['sourceUrl'],
+        'github_release:acme/release-skin@v2.0.0',
+      );
+      expect(_readRemoteBundledRegistry(root), ['alpha']);
+      await expectLater(storage.removeSkin('alpha'), throwsA(isA<Exception>()));
+      expect(tempRoot.listSync(), isEmpty);
+    },
+  );
+
+  test('a legacy Nova-only binding becomes a local orphan while the missing '
+      'NSX copy installs from the configured release source', () async {
+    _installSkin(root, 'beta', version: '0.2.2');
+    _writeMetadata(root, {
+      'beta': _metadata('beta', 'github_release:acme/release-skin@nova-v0.2.2'),
+    });
+    _writeRemoteBundledRegistry(root, ['beta']);
+    final settings = SettingsController(MockSettingsService());
+    await settings.setDefaultSkinId('beta');
+    final betaFiles = _snapshot(Directory('${root.path}/beta'));
+    github.releases['acme/release-skin'] = _Release(
+      tag: 'v0.4.4',
+      id: 'alpha',
+      version: '0.4.4',
+      html: 'alpha-4',
+    );
+
+    final storage = WebUIStorage(settings, webUIDir: root);
+    await http.runWithClient(() => storage.initialize(), () => github.client);
+
+    expect(storage.getSkin('alpha')!.version, '0.4.4');
+    expect(_skinFile(root, 'alpha', 'index.html'), '<html>alpha-4</html>');
+    expect(_readMetadata(root).keys.toList(), ['alpha']);
+    expect(_readRemoteBundledRegistry(root), ['alpha']);
+    expect(_snapshot(Directory('${root.path}/beta')), betaFiles);
+    expect(storage.getSkin('beta')!.reaMetadata, isNull);
+    expect(storage.getSkin('beta')!.isBundled, isFalse);
+    expect(settings.defaultSkinId, 'beta');
+    expect(storage.defaultSkin!.id, 'beta');
+  });
+
+  test('an NSX-only binding on the configured release source is untouched and '
+      'keeps updating and removal protection', () async {
+    _installSkin(root, 'alpha', version: '1.0.0');
+    _writeMetadata(root, {
+      'alpha': _metadata('alpha', 'github_release:acme/release-skin@v1.0.0'),
+    });
+    _writeRemoteBundledRegistry(root, ['alpha']);
+    final settings = SettingsController(MockSettingsService());
+    await settings.setDefaultSkinId('alpha');
+    github.releases['acme/release-skin'] = _Release(
+      tag: 'v2.0.0',
+      id: 'alpha',
+      version: '2.0.0',
+      html: 'alpha-2',
+    );
+
+    final storage = WebUIStorage(settings, webUIDir: root);
+    await http.runWithClient(() => storage.initialize(), () => github.client);
+
+    expect(storage.getSkin('alpha')!.version, '2.0.0');
+    expect(_skinFile(root, 'alpha', 'index.html'), '<html>alpha-2</html>');
+    expect(
+      _readMetadata(root)['alpha']['sourceUrl'],
+      'github_release:acme/release-skin@v2.0.0',
+    );
+    expect(_readRemoteBundledRegistry(root), ['alpha']);
+    expect(storage.getSkin('alpha')!.isBundled, isTrue);
+    await expectLater(storage.removeSkin('alpha'), throwsA(isA<Exception>()));
+    expect(settings.defaultSkinId, 'alpha');
+  });
+
+  test('the detached legacy Nova copy can be removed through the normal '
+      'removal path', () async {
+    _installSkin(root, 'alpha', version: '1.0.0');
+    _installSkin(root, 'beta', version: '0.2.2');
+    _writeMetadata(root, {
+      'beta': _metadata('beta', 'github_release:acme/release-skin@nova-v0.2.2'),
+      'alpha': _metadata('alpha', 'github_release:acme/release-skin@v1.0.0'),
+    });
+    _writeRemoteBundledRegistry(root, ['alpha', 'beta']);
+
+    final storage = await openStorage();
+    expect(storage.getSkin('beta')!.isBundled, isFalse);
+
+    await storage.removeSkin('beta');
+
+    expect(storage.getSkin('beta'), isNull);
+    expect(Directory('${root.path}/beta').existsSync(), isFalse);
+    expect(_readMetadata(root).containsKey('beta'), isFalse);
+    expect(storage.getSkin('alpha'), isNotNull);
+    expect(_skinFile(root, 'alpha', 'index.html'), '<html>alpha</html>');
+  });
+
+  test('the legacy detachment runs at startup without a network and stays '
+      'idempotent across restarts', () async {
+    _installSkin(root, 'alpha', version: '1.0.0');
+    _installSkin(root, 'beta', version: '0.2.2');
+    _writeMetadata(root, {
+      'beta': _metadata('beta', 'github_release:acme/release-skin@nova-v0.2.2'),
+      'alpha': _metadata('alpha', 'github_release:acme/release-skin@v1.0.0'),
+    });
+    _writeRemoteBundledRegistry(root, ['alpha', 'beta']);
+    final settings = SettingsController(MockSettingsService());
+    await settings.setDefaultSkinId('beta');
+    final alphaFiles = _snapshot(Directory('${root.path}/alpha'));
+    final betaFiles = _snapshot(Directory('${root.path}/beta'));
+
+    final storage = WebUIStorage(settings, webUIDir: root);
+    await http.runWithClient(() => storage.initialize(), () => github.client);
+
+    final metadataAfterFirstStart = _readMetadataFile(root);
+    expect(_readMetadata(root).keys.toList(), ['alpha']);
+    expect(_readRemoteBundledRegistry(root), ['alpha']);
+    expect(storage.getSkin('alpha')!.version, '1.0.0');
+    expect(_snapshot(Directory('${root.path}/alpha')), alphaFiles);
+    expect(_snapshot(Directory('${root.path}/beta')), betaFiles);
+    expect(settings.defaultSkinId, 'beta');
+    expect(storage.getSkin('beta')!.reaMetadata, isNull);
+
+    final restarted = WebUIStorage(
+      SettingsController(MockSettingsService()),
+      webUIDir: root,
+    );
+    await http.runWithClient(() => restarted.initialize(), () => github.client);
+
+    expect(_readMetadataFile(root), metadataAfterFirstStart);
+    expect(_readRemoteBundledRegistry(root), ['alpha']);
+    expect(_snapshot(Directory('${root.path}/alpha')), alphaFiles);
+    expect(_snapshot(Directory('${root.path}/beta')), betaFiles);
+    expect(restarted.getSkin('beta')!.reaMetadata, isNull);
+  });
+
+  test(
+    'a failed Nova reinstall keeps its files, source and remote bundled '
+    'classification while a successful one reconciles the classification',
+    () async {
+      _installSkin(root, 'beta', version: '0.2.2');
+      _writeMetadata(root, {
+        'beta': _metadata(
+          'beta',
+          'github_release:acme/legacy-nova-skin@v1.0.0',
+        ),
+      });
+      _writeRemoteBundledRegistry(root, ['beta']);
+      final settings = SettingsController(MockSettingsService());
+      await settings.setDefaultSkinId('beta');
+      final storage = await openStorage(settings: settings);
+
+      final betaFiles = _snapshot(Directory('${root.path}/beta'));
+      final metadataBefore = _readMetadataFile(root);
+      final registryBefore = _readRemoteBundledRegistry(root);
+      expect(storage.getSkin('beta')!.isBundled, isTrue);
+
+      github.releases['acme/nova-skin'] = _Release(
+        tag: 'v3.0.0',
+        id: 'beta',
+        version: '3.0.0',
+        html: 'beta-3',
+      );
+      final failingUrl = _assetUrl('acme/nova-skin', 'v3.0.0', 'skin.zip');
+      github.downloadFailures[failingUrl] = 500;
+
+      Object? error;
+      await http.runWithClient(() async {
+        try {
+          await storage.installFromGitHubRelease('acme/nova-skin');
+        } catch (e) {
+          error = e;
+        }
+      }, () => github.client);
+
+      expect(error, isA<RemoteServiceException>());
+      expect(_snapshot(Directory('${root.path}/beta')), betaFiles);
+      expect(_readMetadataFile(root), metadataBefore);
+      expect(_readRemoteBundledRegistry(root), registryBefore);
+      expect(storage.getSkin('beta')!.isBundled, isTrue);
+      await expectLater(storage.removeSkin('beta'), throwsA(isA<Exception>()));
+      expect(_readRemoteBundledRegistry(root), registryBefore);
+
+      github.downloadFailures.remove(failingUrl);
+      await http.runWithClient(
+        () => storage.installFromGitHubRelease('acme/nova-skin'),
+        () => github.client,
+      );
+
+      expect(storage.getSkin('beta')!.version, '3.0.0');
+      expect(_skinFile(root, 'beta', 'index.html'), '<html>beta-3</html>');
+      expect(
+        _readMetadata(root)['beta']['sourceUrl'],
+        'github_release:acme/nova-skin@v3.0.0',
+      );
+      expect(_readRemoteBundledRegistry(root), isEmpty);
+      expect(storage.getSkin('beta')!.isBundled, isFalse);
+      expect(settings.defaultSkinId, 'beta');
+
+      github.releases['acme/nova-skin'] = _Release(
+        tag: 'v4.0.0',
+        id: 'beta',
+        version: '4.0.0',
+        html: 'beta-4',
+      );
+      final report = await http.runWithClient(
+        () => storage.checkForSkinUpdates(),
+        () => github.client,
+      );
+      final advanced = report.results.singleWhere((r) => r.item == 'beta');
+      expect(advanced.status, RemoteUpdateStatus.updated);
+      expect(storage.getSkin('beta')!.version, '4.0.0');
+      expect(_skinFile(root, 'beta', 'index.html'), '<html>beta-4</html>');
+
+      await storage.removeSkin('beta');
+      expect(Directory('${root.path}/beta').existsSync(), isFalse);
+    },
+  );
+
+  test('a direct Nova reinstall from a new repository replaces the detached '
+      'orphan without removing it first', () async {
+    _installSkin(root, 'alpha', version: '1.0.0');
+    _installSkin(root, 'beta', version: '0.2.2');
+    _writeMetadata(root, {
+      'beta': _metadata('beta', 'github_release:acme/release-skin@nova-v0.2.2'),
+      'alpha': _metadata('alpha', 'github_release:acme/release-skin@v1.0.0'),
+    });
+    _writeRemoteBundledRegistry(root, ['alpha', 'beta']);
+    final storage = await openStorage();
+    expect(storage.getSkin('beta')!.reaMetadata, isNull);
+
+    github.releases['acme/nova-skin'] = _Release(
+      tag: 'v3.0.0',
+      id: 'beta',
+      version: '3.0.0',
+      html: 'beta-3',
+    );
+    await http.runWithClient(
+      () => storage.installFromGitHubRelease('acme/nova-skin'),
+      () => github.client,
+    );
+
+    expect(storage.getSkin('beta')!.version, '3.0.0');
+    expect(_skinFile(root, 'beta', 'index.html'), '<html>beta-3</html>');
+    expect(
+      _readMetadata(root)['beta']['sourceUrl'],
+      'github_release:acme/nova-skin@v3.0.0',
+    );
+    expect(storage.getSkin('beta')!.isBundled, isFalse);
+    expect(storage.getSkin('alpha')!.isBundled, isTrue);
+    expect(
+      _readMetadata(root)['alpha']['sourceUrl'],
+      'github_release:acme/release-skin@v1.0.0',
+    );
+  });
+
+  test('the configured skin id wins over the latest release, install order, '
+      'release tag and repository case', () async {
+    final freshRoot = Directory.systemTemp.createTempSync('decaid_skin_fresh');
+    addTearDown(() {
+      if (freshRoot.existsSync()) freshRoot.deleteSync(recursive: true);
+    });
+    github.releases['acme/release-skin'] = _Release(
+      tag: 'nova-v0.2.2',
+      id: 'beta',
+      version: '0.2.2',
+      html: 'beta-2',
+    );
+
+    final fresh = WebUIStorage(
+      SettingsController(MockSettingsService()),
+      webUIDir: freshRoot,
+    );
+    await fresh.initialize(downloadRemote: false);
+
+    Object? error;
+    await http.runWithClient(() async {
+      try {
+        await fresh.installFromGitHubRelease('Acme/Release-Skin');
+      } catch (e) {
+        error = e;
+      }
+    }, () => github.client);
+
+    final expectedMessage =
+        'GitHub release repository "Acme/Release-Skin" provides the '
+        'installed skin "alpha", but the downloaded package declares a '
+        'different skin id ("beta"). $_advice';
+    expect(error, isA<UserFacingFormatException>());
+    expect((error! as UserFacingFormatException).message, expectedMessage);
+    expect(fresh.getSkin('beta'), isNull);
+    expect(freshRoot.listSync(), isEmpty);
+
+    _installSkin(root, 'beta', version: '0.2.2');
+    _writeMetadata(root, {
+      'beta': _metadata('beta', 'github_release:Acme/Release-Skin@Nova-V0.2.2'),
+    });
+    _writeRemoteBundledRegistry(root, ['beta']);
+    final betaFiles = _snapshot(Directory('${root.path}/beta'));
+
+    final storage = await openBundledStorage();
+    expect(storage.getSkin('beta')!.reaMetadata, isNull);
+    expect(storage.getSkin('beta')!.isBundled, isFalse);
+    expect(_readRemoteBundledRegistry(root), isEmpty);
+
+    final servingNova = await http.runWithClient(
+      () => storage.checkRemoteBundledSkins(),
+      () => github.client,
+    );
+    expect(servingNova.single.item, 'acme/release-skin');
+    expect(servingNova.single.status, RemoteUpdateStatus.failed);
+    expect(
+      remoteErrorReason(servingNova.single.error!),
+      'GitHub release repository "acme/release-skin" provides the installed '
+      'skin "alpha", but the downloaded package declares a different skin '
+      'id ("beta"). $_advice',
+    );
+    expect(_snapshot(Directory('${root.path}/beta')), betaFiles);
+    expect(Directory('${root.path}/alpha').existsSync(), isFalse);
+
+    github.releases['acme/release-skin'] = _Release(
+      tag: 'v0.4.4',
+      id: 'alpha',
+      version: '0.4.4',
+      html: 'alpha-4',
+    );
+    final servingNsx = await http.runWithClient(
+      () => storage.checkRemoteBundledSkins(),
+      () => github.client,
+    );
+    expect(servingNsx.single.status, RemoteUpdateStatus.updated);
+    expect(storage.getSkin('alpha')!.version, '0.4.4');
+    expect(_skinFile(root, 'alpha', 'index.html'), '<html>alpha-4</html>');
+    expect(_readMetadata(root).keys.toList(), ['alpha']);
+    expect(_snapshot(Directory('${root.path}/beta')), betaFiles);
+  });
+
+  test('an already valid alternate Nova source is left untouched and keeps '
+      'updating', () async {
+    _installSkin(root, 'alpha', version: '1.0.0');
+    _installSkin(root, 'beta', version: '1.0.0');
+    _writeMetadata(root, {
+      'alpha': _metadata('alpha', 'github_release:acme/release-skin@v1.0.0'),
+      'beta': _metadata('beta', 'github_release:acme/nova-skin@v1.0.0'),
+    });
+    final betaFiles = _snapshot(Directory('${root.path}/beta'));
+    github.releases['acme/release-skin'] = _Release(
+      tag: 'v2.0.0',
+      id: 'alpha',
+      version: '2.0.0',
+      html: 'alpha-2',
+    );
+    github.releases['acme/nova-skin'] = _Release(
+      tag: 'v2.0.0',
+      id: 'beta',
+      version: '2.0.0',
+      html: 'beta-2',
+    );
+
+    final storage = await openBundledStorage();
+    expect(_snapshot(Directory('${root.path}/beta')), betaFiles);
+    expect(
+      _readMetadata(root)['beta']['sourceUrl'],
+      'github_release:acme/nova-skin@v1.0.0',
+    );
+
+    final report = await http.runWithClient(
+      () => storage.checkForSkinUpdates(),
+      () => github.client,
+    );
+    expect(report.results.map((result) => result.item).toList(), [
+      'acme/release-skin',
+      'beta',
+    ]);
+    expect(report.results.map((result) => result.status).toList(), [
+      RemoteUpdateStatus.updated,
+      RemoteUpdateStatus.updated,
+    ]);
+    expect(storage.getSkin('alpha')!.version, '2.0.0');
+    expect(storage.getSkin('beta')!.version, '2.0.0');
+    expect(_skinFile(root, 'beta', 'index.html'), '<html>beta-2</html>');
+    expect(
+      _readMetadata(root)['beta']['sourceUrl'],
+      'github_release:acme/nova-skin@v2.0.0',
+    );
+  });
+
+  test('unrelated remote bundled and asset seeded skins keep their update and '
+      'removal protection', () async {
+    bundledAssetSkinIds = ['asset-skin'];
+    bundledAssetArchives['assets/bundled_skins/asset-skin.zip'] = _skinZip(
+      id: 'asset-skin',
+      version: '0.9.0',
+    );
+    _installSkin(root, 'alpha', version: '1.0.0');
+    _installSkin(root, 'gamma', version: '1.0.0');
+    _writeMetadata(root, {
+      'alpha': _metadata('alpha', 'github_release:acme/release-skin@v1.0.0'),
+      'gamma': _metadata('gamma', 'github_release:acme/other-skin@v1.0.0'),
+    });
+    _writeRemoteBundledRegistry(root, ['alpha', 'asset-skin', 'gamma']);
+    final gammaFiles = _snapshot(Directory('${root.path}/gamma'));
+    final gammaMetadata = _readMetadataFile(root);
+    github.releases['acme/release-skin'] = _Release(
+      tag: 'v2.0.0',
+      id: 'alpha',
+      version: '2.0.0',
+      html: 'alpha-2',
+    );
+
+    final storage = await openBundledStorage();
+
+    expect(_skinFile(root, 'asset-skin', 'index.html'), '<html>skin</html>');
+    expect(storage.getSkin('asset-skin')!.isBundled, isTrue);
+    expect(storage.getSkin('alpha')!.isBundled, isTrue);
+    expect(storage.getSkin('gamma')!.isBundled, isTrue);
+    expect(_snapshot(Directory('${root.path}/gamma')), gammaFiles);
+    expect(_readMetadataFile(root), gammaMetadata);
+    expect(_readRemoteBundledRegistry(root), ['alpha', 'asset-skin', 'gamma']);
+    await expectLater(storage.removeSkin('gamma'), throwsA(isA<Exception>()));
+    await expectLater(
+      storage.removeSkin('asset-skin'),
+      throwsA(isA<Exception>()),
+    );
+
+    await http.runWithClient(
+      () => storage.installFromGitHubRelease('acme/release-skin'),
+      () => github.client,
+    );
+
+    expect(storage.getSkin('alpha')!.version, '2.0.0');
+    expect(storage.getSkin('alpha')!.isBundled, isTrue);
+    expect(_readRemoteBundledRegistry(root), ['alpha', 'asset-skin', 'gamma']);
   });
 }
