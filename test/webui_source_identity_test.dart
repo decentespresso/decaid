@@ -2641,4 +2641,134 @@ void main() {
     expect(github.downloadCount, 2);
     expect(_skinFile(root, 'example-skin', 'index.html'), '<html>skin</html>');
   });
+
+  test('the public skin JSON omits the recorded installed version while the '
+      'stored record keeps it', () {
+    final metadata = WebUIReaMetadata(
+      skinId: 'alpha',
+      sourceUrl: 'github_release:acme/release-skin@v2.0.0',
+      commitHash: 'v2.0.0',
+      installedVersion: '2.0.0',
+      installedAt: DateTime.utc(2026, 1, 1),
+      lastChecked: DateTime.utc(2026, 1, 2),
+    );
+    final skin = WebUISkin(
+      id: 'alpha',
+      name: 'alpha',
+      path: '${root.path}/alpha',
+      reaMetadata: metadata,
+    );
+
+    final publicMetadata = skin.toJson()['reaMetadata'] as Map<String, dynamic>;
+    expect(
+      publicMetadata.containsKey('installedVersion'),
+      isFalse,
+      reason: 'the public skin JSON must not expose the recorded version',
+    );
+    expect(jsonEncode(skin.toJson()), isNot(contains('installedVersion')));
+    expect(publicMetadata['sourceUrl'], metadata.sourceUrl);
+    expect(
+      publicMetadata['lastChecked'],
+      metadata.lastChecked!.toIso8601String(),
+    );
+
+    final stored = jsonDecode(
+      jsonEncode(metadata.toStorageJson()),
+    ) as Map<String, dynamic>;
+    expect(stored['installedVersion'], '2.0.0');
+    expect(WebUIReaMetadata.fromStorageJson(stored).installedVersion, '2.0.0');
+    expect(WebUIReaMetadata.fromJson(stored).installedVersion, isNull);
+    expect(
+      WebUIReaMetadata.fromStorageJson(stored).sourceUrl,
+      metadata.sourceUrl,
+    );
+  });
+
+  test('a restarted storage verifies the recorded installed version and '
+      'repairs a corrupted package', () async {
+    github.releases['acme/release-skin'] = _Release(
+      tag: 'v2.0.0',
+      id: 'alpha',
+      version: '2.0.0',
+      html: 'alpha-2',
+    );
+    final storage = WebUIStorage(
+      SettingsController(MockSettingsService()),
+      webUIDir: root,
+    );
+    await storage.initialize(downloadRemote: false);
+    await http.runWithClient(
+      () => storage.checkRemoteBundledSkins(),
+      () => github.client,
+    );
+    expect(github.downloadCount, 1);
+    expect(_readMetadata(root)['alpha']['installedVersion'], '2.0.0');
+
+    final restarted = WebUIStorage(
+      SettingsController(MockSettingsService()),
+      webUIDir: root,
+    );
+    await restarted.initialize(downloadRemote: false);
+    expect(restarted.getSkin('alpha')!.reaMetadata!.installedVersion, '2.0.0');
+
+    final healthy = await http.runWithClient(
+      () => restarted.checkRemoteBundledSkins(),
+      () => github.client,
+    );
+    expect(healthy.single.status, RemoteUpdateStatus.alreadyCurrent);
+    expect(github.downloadCount, 1);
+    expect(
+      (restarted.getSkin('alpha')!.toJson()['reaMetadata']
+              as Map<String, dynamic>)
+          .containsKey('installedVersion'),
+      isFalse,
+    );
+
+    File('${root.path}/alpha/index.html').deleteSync();
+    final repaired = await http.runWithClient(
+      () => restarted.checkRemoteBundledSkins(),
+      () => github.client,
+    );
+
+    expect(repaired.single.status, RemoteUpdateStatus.updated);
+    expect(github.downloadCount, 2);
+    expect(_skinFile(root, 'alpha', 'index.html'), '<html>alpha-2</html>');
+    expect(_readMetadata(root)['alpha']['installedVersion'], '2.0.0');
+    expect(
+      jsonEncode(restarted.getSkin('alpha')!.toJson()),
+      isNot(contains('installedVersion')),
+    );
+  });
+
+  test('the REST skin payload omits the recorded installed version', () async {
+    github.releases['acme/release-skin'] = _Release(
+      tag: 'v2.0.0',
+      id: 'alpha',
+      version: '2.0.0',
+    );
+    final storage = WebUIStorage(
+      SettingsController(MockSettingsService()),
+      webUIDir: root,
+    );
+    await storage.initialize(downloadRemote: false);
+    await http.runWithClient(
+      () => storage.checkRemoteBundledSkins(),
+      () => github.client,
+    );
+    expect(_readMetadata(root)['alpha']['installedVersion'], '2.0.0');
+
+    final list = storage.installedSkins.map((skin) => skin.toJson()).toList();
+    final listed = list.singleWhere((skin) => skin['id'] == 'alpha');
+    final listedMetadata = listed['reaMetadata'] as Map<String, dynamic>;
+    expect(
+      listedMetadata['sourceUrl'],
+      'github_release:acme/release-skin@v2.0.0',
+    );
+    expect(listedMetadata.containsKey('installedVersion'), isFalse);
+    expect(jsonEncode(list), isNot(contains('installedVersion')));
+
+    final detail = storage.getSkin('alpha')!.toJson();
+    expect(detail, listed);
+    expect(jsonEncode(detail), isNot(contains('installedVersion')));
+  });
 }

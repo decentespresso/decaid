@@ -4280,7 +4280,11 @@ Decaid tracks skin metadata in `.rea_metadata.json`:
 `installedVersion` records the `version` the installed package's manifest
 declared when Decaid installed it. It is a copy of the installed manifest value,
 not a remote answer, and it is never taken from a release tag, `commitHash`, an
-`etag` / `lastModified` header or the asset file name.
+`etag` / `lastModified` header or the asset file name. It is internal on-disk
+tracking for cache-hit verification only: the `reaMetadata` of
+`GET /api/v1/webui/skins`, `GET /api/v1/webui/skins/{id}` and
+`GET /api/v1/webui/skins/default` never carries an `installedVersion` key, not
+even as `null`.
 
 `sourceUrl` records the distribution source identity, not the exact release: a
 release repository is one source for every tag, asset and prerelease, and a
@@ -4364,7 +4368,8 @@ renamed;
 - `index.html` is a readable regular file inside the package;
 - `skin-manifest.json` (or `manifest.json`) is readable JSON whose `id` is the
 bound skin id;
-- the manifest `version` equals the recorded `installedVersion`.
+- the manifest `version` equals the `installedVersion` recorded in
+`.rea_metadata.json` (that field is storage-only and never leaves the device).
 
 A missing directory, a package without `index.html`, an unreadable manifest, a
 manifest that declares another skin id, or a version that differs from the

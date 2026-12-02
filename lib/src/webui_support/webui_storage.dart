@@ -56,12 +56,18 @@ class WebUIReaMetadata {
       commitHash: json['commitHash'] as String?,
       releaseAssetName: json['releaseAssetName'] as String?,
       includePrerelease: json['includePrerelease'] as bool?,
-      installedVersion: json['installedVersion'] as String?,
       installedAt: DateTime.parse(json['installedAt'] as String),
       lastChecked: json['lastChecked'] != null
           ? DateTime.parse(json['lastChecked'] as String)
           : null,
     );
+  }
+
+  /// On-disk parse for `.rea_metadata.json`; `installedVersion` is recorded
+  /// only there and never in the public skin JSON.
+  factory WebUIReaMetadata.fromStorageJson(Map<String, dynamic> json) {
+    return WebUIReaMetadata.fromJson(json)
+        .copyWith(installedVersion: json['installedVersion'] as String?);
   }
 
   Map<String, dynamic> toJson() {
@@ -73,9 +79,17 @@ class WebUIReaMetadata {
       'commitHash': commitHash,
       'releaseAssetName': releaseAssetName,
       'includePrerelease': includePrerelease,
-      'installedVersion': installedVersion,
       'installedAt': installedAt.toIso8601String(),
       'lastChecked': lastChecked?.toIso8601String(),
+    };
+  }
+
+  /// On-disk shape for `.rea_metadata.json`; the public skin JSON from [toJson]
+  /// stays free of `installedVersion`.
+  Map<String, dynamic> toStorageJson() {
+    return {
+      ...toJson(),
+      if (installedVersion != null) 'installedVersion': installedVersion,
     };
   }
 
@@ -3099,7 +3113,7 @@ class WebUIStorage {
         final Map<String, dynamic> json = jsonDecode(contents);
 
         for (final entry in json.entries) {
-          _skinMetadata[entry.key] = WebUIReaMetadata.fromJson(
+          _skinMetadata[entry.key] = WebUIReaMetadata.fromStorageJson(
             entry.value as Map<String, dynamic>,
           );
         }
@@ -3117,7 +3131,7 @@ class WebUIStorage {
       final json = <String, dynamic>{};
 
       for (final entry in _skinMetadata.entries) {
-        json[entry.key] = entry.value.toJson();
+        json[entry.key] = entry.value.toStorageJson();
       }
 
       await metadataFile.writeAsString(
