@@ -471,67 +471,62 @@ void main() {
     },
   );
 
-  test('progress events reach a socket client before the upload ends', () async {
-    // Spoken over a raw socket, not through the handler directly: the buffering
-    // this guards against lives in the shelf_io adapter, so an in-process call
-    // cannot see it. dart:io holds streamed writes in an 8 KiB buffer unless the
-    // response opts out, and one whole flash emits ~100 events of ~45 bytes --
-    // under the buffer, so every event arrived at once when the response closed
-    // and a 50-minute update showed no progress at all until it was over.
-    final harness = await _governedHandler();
-    addTearDown(harness.controller.dispose);
-    harness.machine.firmwareStarted = Completer<void>();
-    harness.machine.firmwareRelease = Completer<void>();
+  test(
+    'progress events reach a socket client before the upload ends',
+    () async {
+      final harness = await _governedHandler();
+      addTearDown(harness.controller.dispose);
+      harness.machine.firmwareStarted = Completer<void>();
+      harness.machine.firmwareRelease = Completer<void>();
 
-    final server = await shelf_io.serve(
-      harness.handler,
-      InternetAddress.loopbackIPv4,
-      0,
-    );
-    addTearDown(() => server.close(force: true));
+      final server = await shelf_io.serve(
+        harness.handler,
+        InternetAddress.loopbackIPv4,
+        0,
+      );
+      addTearDown(() => server.close(force: true));
 
-    final socket = await Socket.connect(server.address, server.port);
-    addTearDown(socket.destroy);
-    socket.add(
-      utf8.encode(
-        'POST /api/v1/machine/firmware HTTP/1.1\r\n'
-        'Host: ${server.address.address}:${server.port}\r\n'
-        'Content-Type: application/octet-stream\r\n'
-        'Content-Length: 1\r\n'
-        'Connection: close\r\n'
-        '\r\n',
-      ),
-    );
-    socket.add(const [1]);
-    await socket.flush();
+      final socket = await Socket.connect(server.address, server.port);
+      addTearDown(socket.destroy);
+      socket.add(
+        utf8.encode(
+          'POST /api/v1/machine/firmware HTTP/1.1\r\n'
+          'Host: ${server.address.address}:${server.port}\r\n'
+          'Content-Type: application/octet-stream\r\n'
+          'Content-Length: 1\r\n'
+          'Connection: close\r\n'
+          '\r\n',
+        ),
+      );
+      socket.add(const [1]);
+      await socket.flush();
 
-    final received = StringBuffer();
-    final erasingSeen = Completer<void>();
-    final doneSeen = Completer<void>();
-    final subscription = socket.listen((chunk) {
-      received.write(utf8.decode(chunk, allowMalformed: true));
-      final text = received.toString();
-      if (!erasingSeen.isCompleted && text.contains('"status":"erasing"')) {
-        erasingSeen.complete();
-      }
-      if (!doneSeen.isCompleted && text.contains('"status":"done"')) {
-        doneSeen.complete();
-      }
-    });
-    addTearDown(subscription.cancel);
+      final received = StringBuffer();
+      final erasingSeen = Completer<void>();
+      final doneSeen = Completer<void>();
+      final subscription = socket.listen((chunk) {
+        received.write(utf8.decode(chunk, allowMalformed: true));
+        final text = received.toString();
+        if (!erasingSeen.isCompleted && text.contains('"status":"erasing"')) {
+          erasingSeen.complete();
+        }
+        if (!doneSeen.isCompleted && text.contains('"status":"done"')) {
+          doneSeen.complete();
+        }
+      });
+      addTearDown(subscription.cancel);
 
-    await harness.machine.firmwareStarted!.future;
-    // The upload is still in flight, so this only arrives if the adapter
-    // flushed it. Buffered, it waits here until the timeout.
-    await erasingSeen.future.timeout(
-      const Duration(seconds: 5),
-      onTimeout: () =>
-          fail('no progress event reached the client while the upload ran'),
-    );
+      await harness.machine.firmwareStarted!.future;
+      await erasingSeen.future.timeout(
+        const Duration(seconds: 5),
+        onTimeout: () =>
+            fail('no progress event reached the client while the upload ran'),
+      );
 
-    harness.machine.firmwareRelease!.complete();
-    await doneSeen.future.timeout(const Duration(seconds: 5));
-  });
+      harness.machine.firmwareRelease!.complete();
+      await doneSeen.future.timeout(const Duration(seconds: 5));
+    },
+  );
 
   test('NDJSON stays open until successful verification', () async {
     final transport = _VerificationTransport();

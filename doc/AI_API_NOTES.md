@@ -113,6 +113,15 @@ The raw firmware upload buffers at most 16 MiB and cancels body reading after 60
 seconds. It returns `413` for either a declared or streamed overrun and `408` for a
 stalled body. Workflow PUT retains its smaller semantic bounds.
 
+### Firmware upload progress
+
+`POST /api/v1/machine/firmware` sets `shelf.io.buffer_output` to `false` on the
+progress response. A whole update can emit less than the default 8 KiB `dart:io`
+output buffer. With buffering enabled, clients can see no progress until the
+response closes. The regression test reads the `erasing` event over a socket
+before allowing the upload to finish; calling the handler directly bypasses the
+`shelf_io` adapter where buffering takes effect.
+
 ### Backup Import and Sync Invariants
 
 - A successful backup import requires at least one recognized selected payload; metadata alone is not payload.

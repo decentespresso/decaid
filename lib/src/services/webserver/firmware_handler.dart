@@ -409,10 +409,6 @@ class FirmwareHandler {
     return Response.ok(
       progressController.stream,
       headers: {'Content-Type': 'application/x-ndjson'},
-      // Progress is only useful as it happens. dart:io buffers streamed writes
-      // in an 8 KiB window, and a whole flash emits ~100 events of ~45 bytes,
-      // so without this the client sees nothing until the response closes --
-      // a ~50-minute update with no visible progress, then every event at once.
       context: const {'shelf.io.buffer_output': false},
     );
   }
