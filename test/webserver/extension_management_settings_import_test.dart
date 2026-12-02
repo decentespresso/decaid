@@ -854,6 +854,34 @@ void main() {
           },
         );
 
+        test(
+          'an unchanged allowedHostNames does not undo a concurrent removal',
+          () async {
+            await settings.setAllowedHostNames(['decent.lan', 'stale.lan']);
+            final gatewayWriteStarted = settingsService.pauseNextGatewayWrite();
+            final pending = send(
+              'POST',
+              '/api/v1/settings',
+              json: {
+                'gatewayMode': 'full',
+                'allowedHostNames': ['decent.lan', 'stale.lan'],
+              },
+            );
+            await gatewayWriteStarted;
+
+            await settings.setAllowedHostNames(['decent.lan']);
+            settingsService.resumeGatewayWrite();
+
+            final reply = await pending;
+            expect(reply.status, 200, reason: '$reply');
+            expect(settings.gatewayMode, GatewayMode.full);
+            expect(
+              settings.allowedHostNames,
+              protect ? ['decent.lan'] : ['decent.lan', 'stale.lan'],
+            );
+          },
+        );
+
         test('a default skin already in effect stays legacy', () async {
           final reply = await send(
             'POST',
