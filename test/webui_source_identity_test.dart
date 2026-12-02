@@ -278,6 +278,7 @@ void main() {
   late Directory root;
   late Directory tempRoot;
   late _GitHub github;
+  late List<Map<String, dynamic>> configuredSources;
   late List<String> bundledAssetSkinIds;
   late Map<String, Uint8List> bundledAssetArchives;
 
@@ -303,6 +304,7 @@ void main() {
     root = Directory.systemTemp.createTempSync('decaid_skin_source');
     tempRoot = Directory.systemTemp.createTempSync('decaid_skin_source_tmp');
     github = _GitHub();
+    configuredSources = [..._configuredSources];
     bundledAssetSkinIds = <String>[];
     bundledAssetArchives = <String, Uint8List>{};
     rootBundle.evict(_sourcesAsset);
@@ -315,7 +317,7 @@ void main() {
           final Object? payload;
           switch (key) {
             case _sourcesAsset:
-              payload = _configuredSources;
+              payload = configuredSources;
             case _bundledManifestAsset:
               payload = bundledAssetSkinIds;
             default:
@@ -797,6 +799,10 @@ void main() {
 
   test('default initialization reports ambiguous legacy release associations '
       'instead of installing a package', () async {
+    configuredSources = [
+      ..._configuredSources,
+      {'type': 'github_release', 'repo': 'acme/unmanaged-skin'},
+    ];
     _installSkin(root, 'alpha');
     _installSkin(root, 'beta');
     _writeMetadata(root, {
@@ -813,14 +819,44 @@ void main() {
       id: 'gamma',
     );
 
+    const conflict =
+        'GitHub release repository "acme/unmanaged-skin" is already the '
+        'source of more than one installed skin ("alpha", "beta"), so an '
+        'update cannot be matched to one skin. $_advice';
+
     final storage = WebUIStorage(settings, webUIDir: root);
     await http.runWithClient(() => storage.initialize(), () => github.client);
 
+    expect(
+      github.requests.where((request) => request.contains('acme/release-skin')),
+      isNotEmpty,
+      reason: 'startup checks every configured remote source',
+    );
     expect(
       github.requests.where(
         (request) => request.contains('acme/unmanaged-skin'),
       ),
       isEmpty,
+    );
+    final results = await http.runWithClient(
+      () => storage.checkRemoteBundledSkins(),
+      () => github.client,
+    );
+    expect(results.map((result) => result.item).toList(), [
+      'acme/release-skin',
+      'acme/unmanaged-skin',
+    ]);
+    final ambiguous = results.singleWhere(
+      (result) => result.item == 'acme/unmanaged-skin',
+    );
+    expect(ambiguous.status, RemoteUpdateStatus.failed);
+    expect(remoteErrorReason(ambiguous.error!), conflict);
+    expect(
+      github.requests.where(
+        (request) => request.contains('acme/unmanaged-skin'),
+      ),
+      isEmpty,
+      reason: 'the ambiguous configured source is rejected before any request',
     );
     expect(storage.installedSkins.map((skin) => skin.id).toList()..sort(), [
       'alpha',
@@ -1699,12 +1735,19 @@ void main() {
   test('an already valid alternate Nova source is left untouched and keeps '
       'updating', () async {
     _installSkin(root, 'alpha', version: '1.0.0');
-    _installSkin(root, 'beta', version: '1.0.0');
+    _installSkin(root, 'Nova-skin', version: '1.0.0');
     _writeMetadata(root, {
       'alpha': _metadata('alpha', 'github_release:acme/release-skin@v1.0.0'),
-      'beta': _metadata('beta', 'github_release:acme/nova-skin@v1.0.0'),
+      'Nova-skin': _metadata(
+        'Nova-skin',
+        'github_release:acme/nova-skin@v1.0.0',
+      ),
     });
-    final betaFiles = _snapshot(Directory('${root.path}/beta'));
+    _writeRemoteBundledRegistry(root, ['Nova-skin']);
+    final settings = SettingsController(MockSettingsService());
+    await settings.setDefaultSkinId('Nova-skin');
+    final novaFiles = _snapshot(Directory('${root.path}/Nova-skin'));
+    final metadataBefore = _readMetadataFile(root);
     github.releases['acme/release-skin'] = _Release(
       tag: 'v2.0.0',
       id: 'alpha',
@@ -1713,17 +1756,33 @@ void main() {
     );
     github.releases['acme/nova-skin'] = _Release(
       tag: 'v2.0.0',
-      id: 'beta',
+      id: 'Nova-skin',
       version: '2.0.0',
-      html: 'beta-2',
+      html: 'nova-2',
     );
 
-    final storage = await openBundledStorage();
-    expect(_snapshot(Directory('${root.path}/beta')), betaFiles);
+    final storage = WebUIStorage(settings, webUIDir: root);
+    await storage.initialize(downloadRemote: false);
+
+    expect(_readRemoteBundledRegistry(root), isEmpty);
+    expect(_readMetadataFile(root), metadataBefore);
+    expect(_snapshot(Directory('${root.path}/Nova-skin')), novaFiles);
+    expect(storage.getSkin('Nova-skin')!.isBundled, isFalse);
     expect(
-      _readMetadata(root)['beta']['sourceUrl'],
+      storage.getSkin('Nova-skin')!.reaMetadata!.sourceUrl,
       'github_release:acme/nova-skin@v1.0.0',
     );
+    expect(settings.defaultSkinId, 'Nova-skin');
+    expect(storage.defaultSkin!.id, 'Nova-skin');
+
+    final restarted = WebUIStorage(
+      SettingsController(MockSettingsService()),
+      webUIDir: root,
+    );
+    await restarted.initialize(downloadRemote: false);
+    expect(_readRemoteBundledRegistry(root), isEmpty);
+    expect(_readMetadataFile(root), metadataBefore);
+    expect(restarted.getSkin('Nova-skin')!.isBundled, isFalse);
 
     final report = await http.runWithClient(
       () => storage.checkForSkinUpdates(),
@@ -1731,18 +1790,124 @@ void main() {
     );
     expect(report.results.map((result) => result.item).toList(), [
       'acme/release-skin',
-      'beta',
+      'Nova-skin',
     ]);
     expect(report.results.map((result) => result.status).toList(), [
       RemoteUpdateStatus.updated,
       RemoteUpdateStatus.updated,
     ]);
     expect(storage.getSkin('alpha')!.version, '2.0.0');
-    expect(storage.getSkin('beta')!.version, '2.0.0');
-    expect(_skinFile(root, 'beta', 'index.html'), '<html>beta-2</html>');
+    expect(storage.getSkin('Nova-skin')!.version, '2.0.0');
+    expect(_skinFile(root, 'Nova-skin', 'index.html'), '<html>nova-2</html>');
     expect(
-      _readMetadata(root)['beta']['sourceUrl'],
+      _readMetadata(root)['Nova-skin']['sourceUrl'],
       'github_release:acme/nova-skin@v2.0.0',
+    );
+
+    await storage.removeSkin('Nova-skin');
+    expect(storage.getSkin('Nova-skin'), isNull);
+    expect(Directory('${root.path}/Nova-skin').existsSync(), isFalse);
+    expect(_readMetadata(root).containsKey('Nova-skin'), isFalse);
+    expect(storage.getSkin('alpha'), isNotNull);
+  });
+
+  test('a stale Nova remote bundled marker is cleared when its recorded source '
+      'is an independent branch and unrelated markers stay', () async {
+    _installSkin(root, 'Nova-skin', version: '1.0.0');
+    _installSkin(root, 'gamma', version: '1.0.0');
+    _writeMetadata(root, {
+      'Nova-skin': _metadata('Nova-skin', 'github_branch:acme/nova-skin@dist'),
+      'gamma': _metadata('gamma', 'github_release:acme/other-skin@v1.0.0'),
+    });
+    _writeRemoteBundledRegistry(root, ['Nova-skin', 'gamma']);
+    final novaFiles = _snapshot(Directory('${root.path}/Nova-skin'));
+    final metadataBefore = _readMetadataFile(root);
+
+    final storage = await openStorage();
+
+    expect(_readRemoteBundledRegistry(root), ['gamma']);
+    expect(_readMetadataFile(root), metadataBefore);
+    expect(_snapshot(Directory('${root.path}/Nova-skin')), novaFiles);
+    expect(storage.getSkin('Nova-skin')!.isBundled, isFalse);
+    expect(
+      storage.getSkin('Nova-skin')!.reaMetadata!.sourceUrl,
+      'github_branch:acme/nova-skin@dist',
+    );
+    expect(storage.getSkin('gamma')!.isBundled, isTrue);
+    await expectLater(storage.removeSkin('gamma'), throwsA(isA<Exception>()));
+
+    await storage.removeSkin('Nova-skin');
+    expect(Directory('${root.path}/Nova-skin').existsSync(), isFalse);
+    expect(_readRemoteBundledRegistry(root), ['gamma']);
+  });
+
+  test('a Nova remote bundled marker is kept while its recorded source is a '
+      'configured remote source', () async {
+    configuredSources = [
+      ..._configuredSources,
+      {
+        'type': 'github_release',
+        'repo': 'acme/nova-skin',
+        'skinId': 'Nova-skin',
+      },
+    ];
+    _installSkin(root, 'Nova-skin', version: '1.0.0');
+    _writeMetadata(root, {
+      'Nova-skin': _metadata(
+        'Nova-skin',
+        'github_release:acme/nova-skin@v1.0.0',
+      ),
+    });
+    _writeRemoteBundledRegistry(root, ['Nova-skin']);
+    final metadataBefore = _readMetadataFile(root);
+
+    final storage = await openStorage();
+
+    expect(_readRemoteBundledRegistry(root), ['Nova-skin']);
+    expect(_readMetadataFile(root), metadataBefore);
+    expect(storage.getSkin('Nova-skin')!.isBundled, isTrue);
+    await expectLater(
+      storage.removeSkin('Nova-skin'),
+      throwsA(isA<Exception>()),
+    );
+  });
+
+  test('a Nova remote bundled marker is kept when its recorded source cannot '
+      'be resolved', () async {
+    _installSkin(root, 'Nova-skin', version: '1.0.0');
+    _writeMetadata(root, {
+      'Nova-skin': _metadata(
+        'Nova-skin',
+        'https://skins.example.com/nova-skin.zip',
+      ),
+    });
+    _writeRemoteBundledRegistry(root, ['Nova-skin', 'omega']);
+    final metadataBefore = _readMetadataFile(root);
+
+    final storage = await openStorage();
+
+    expect(_readRemoteBundledRegistry(root), ['Nova-skin', 'omega']);
+    expect(_readMetadataFile(root), metadataBefore);
+    expect(storage.getSkin('Nova-skin')!.isBundled, isTrue);
+    await expectLater(
+      storage.removeSkin('Nova-skin'),
+      throwsA(isA<Exception>()),
+    );
+  });
+
+  test('a Nova remote bundled marker is kept when its source metadata is '
+      'missing', () async {
+    _installSkin(root, 'Nova-skin', version: '1.0.0');
+    _writeRemoteBundledRegistry(root, ['Nova-skin']);
+
+    final storage = await openStorage();
+
+    expect(_readRemoteBundledRegistry(root), ['Nova-skin']);
+    expect(storage.getSkin('Nova-skin')!.reaMetadata, isNull);
+    expect(storage.getSkin('Nova-skin')!.isBundled, isTrue);
+    await expectLater(
+      storage.removeSkin('Nova-skin'),
+      throwsA(isA<Exception>()),
     );
   });
 

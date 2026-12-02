@@ -790,6 +790,8 @@ final _githubBranchArchiveUrl = RegExp(
   r'^https://github\.com/([^/\s]+)/([^/\s]+)/archive/refs/heads/(.+)\.zip$',
 );
 
+const _legacyConfiguredSecondarySkinId = 'Nova-skin';
+
 final class _SkinDistributionSource {
   const _SkinDistributionSource._({required this.key, required this.label});
 
@@ -937,6 +939,8 @@ class WebUIStorage {
     await _loadSkinMetadata();
 
     await _detachLegacyConfiguredSourceBindings();
+
+    await _reconcileLegacyConfiguredSecondaryRemoteBundledMarker();
 
     await _copyBundledSkins();
 
@@ -2696,6 +2700,15 @@ class WebUIStorage {
       'Detached legacy source bindings $detachedSkinIds; their files stay as '
       'locally installed skins',
     );
+  }
+
+  Future<void> _reconcileLegacyConfiguredSecondaryRemoteBundledMarker() async {
+    const skinId = _legacyConfiguredSecondarySkinId;
+    if (!_remoteBundledSkinIds.contains(skinId)) return;
+    final sourceUrl = _skinMetadata[skinId]?.sourceUrl;
+    if (sourceUrl == null) return;
+    if (_SkinDistributionSource.parse(sourceUrl) == null) return;
+    await _reconcileRemoteBundledClassification(skinId, sourceUrl);
   }
 
   Future<void> _reconcileRemoteBundledClassification(

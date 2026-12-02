@@ -3630,10 +3630,24 @@ marker only after the installation succeeds, so a failed reinstall keeps the
 files, the recorded source and the removal protection it had. A manual
 reinstall that stays on a configured remote source keeps the marker.
 
+An installation that already moved to its own source before that correction
+existed keeps the marker the old release wrote. At the same startup point and
+without the network, Decaid clears that marker for a `Nova-skin` whose recorded
+source resolves to a GitHub release or branch (including a branch archive URL)
+that no remote source in `skin_sources.json` provides. Only the marker is
+removed: the recorded association stays verbatim, including its release tag or
+branch, asset name and prerelease selection, and the files, the manifest and
+the default-skin setting are untouched. Nothing else needs reinstalling, and
+the skin is then updated from its recorded source and removable again. The rule
+is idempotent, runs before updates and never clears a marker for a source that
+is still configured, for a source it cannot resolve, or for any other skin, so
+remote bundled and asset-seeded skins that are not affected keep their update
+and removal protection.
+
 Limitations: Decaid cannot publish Nova anywhere. Until Nova has its own
 distribution source the detached copy can only be updated by installing it from
 that new source, and the NSX repository must stop shipping `Nova-skin` for the
-old source to check successfully. The correction above does not depend on
+old source to check successfully. The corrections above do not depend on
 that upstream change.
 
 ### Cross-Skin Asset Sharing
