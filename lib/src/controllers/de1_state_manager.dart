@@ -565,7 +565,6 @@ class De1StateManager with WidgetsBindingObserver {
     final scalePowerMode = _settingsController.scalePowerMode;
 
     if (scalePowerMode != ScalePowerMode.disabled &&
-        _previousMachineState == MachineState.idle &&
         currentState == MachineState.sleeping) {
       _logger.info(
         'Machine going to sleep, managing scale power (mode: ${scalePowerMode.name})',
