@@ -205,47 +205,6 @@ void main() {
     });
   });
 
-  test('namespaces are matched case-insensitively like Hive box names', () {
-    fakeAsync((async) {
-      final write = Completer<void>();
-      coordinator.write('Plugin.A', 'k', () => write.future).ignore();
-      async.elapse(const Duration(seconds: 5));
-      expect(coordinator.isQuarantined('plugin.a', 'k'), isTrue);
-      expect(coordinator.outstanding('PLUGIN.A'), 1);
-
-      Object? quarantined;
-      coordinator
-          .write('plugin.a', 'k', () async {})
-          .catchError((Object e) => quarantined = e);
-      Object? refused;
-      coordinator
-          .runMaintenance({'PLUGIN.a'}, () async {})
-          .then(
-            (_) {},
-            onError: (Object e) {
-              refused = e;
-            },
-          );
-      async.elapse(const Duration(seconds: 5));
-      expect(quarantined, _storageError(StorageErrorCode.quarantined));
-      expect(refused, _storageError(StorageErrorCode.unresolvedWrites));
-
-      write.complete();
-      async.flushMicrotasks();
-      final hold = Completer<void>();
-      coordinator.runMaintenance({'Visualizer.Reaplugin'}, () => hold.future);
-      async.flushMicrotasks();
-      Object? guarded;
-      coordinator
-          .write('visualizer.reaplugin', 'k', () async {})
-          .catchError((Object e) => guarded = e);
-      async.flushMicrotasks();
-      expect(guarded, _storageError(StorageErrorCode.maintenance));
-      hold.complete();
-      async.flushMicrotasks();
-    });
-  });
-
   test('outstanding backend work is bounded per namespace', () {
     fakeAsync((async) {
       final pending = Completer<Object?>();
@@ -274,22 +233,6 @@ void main() {
       pending.complete(null);
       async.flushMicrotasks();
       expect(coordinator.outstanding('p'), 0);
-    });
-  });
-
-  test('the default alias shares the kvStore namespace', () {
-    fakeAsync((async) {
-      final hold = Completer<void>();
-      coordinator.runMaintenance({'kvStore'}, () => hold.future);
-      async.flushMicrotasks();
-      Object? error;
-      coordinator
-          .write('default', 'k', () async {})
-          .catchError((Object e) => error = e);
-      async.flushMicrotasks();
-      expect(error, _storageError(StorageErrorCode.maintenance));
-      hold.complete();
-      async.flushMicrotasks();
     });
   });
 
@@ -399,6 +342,39 @@ void main() {
         coordinator.read('p', 'k', () async => 'after').then((v) => value = v);
         async.flushMicrotasks();
         expect(value, 'after');
+      });
+    });
+
+    test('does not wait for an unresolved read', () {
+      fakeAsync((async) {
+        coordinator
+            .read('p', 'stuck', () => Completer<Object?>().future)
+            .ignore();
+        async.elapse(const Duration(seconds: 10));
+        expect(coordinator.outstanding('p'), 1);
+
+        final hold = Completer<void>();
+        var ran = false;
+        coordinator.runMaintenance({'p'}, () {
+          ran = true;
+          return hold.future;
+        });
+        async.flushMicrotasks();
+        expect(ran, isTrue);
+
+        Object? refused;
+        coordinator
+            .read('p', null, () async => const <String>[])
+            .catchError((Object e) => refused = e);
+        async.flushMicrotasks();
+        expect(refused, _storageError(StorageErrorCode.maintenance));
+
+        hold.complete();
+        async.flushMicrotasks();
+        Object? keys;
+        coordinator.read('p', null, () async => ['k']).then((v) => keys = v);
+        async.flushMicrotasks();
+        expect(keys, ['k']);
       });
     });
 

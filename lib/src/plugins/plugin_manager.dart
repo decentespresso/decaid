@@ -3280,15 +3280,16 @@ class PluginManager {
     bool waitForCapacity = false,
   }) {
     final namespace = pluginId;
+    final identity = kvStore.namespaceIdentity(namespace);
     return switch (cmd.type) {
       PluginStorageCommandType.read => storageCoordinator.read(
-        namespace,
+        identity,
         cmd.key,
         () => kvStore.get(key: cmd.key, namespace: namespace),
         waitForCapacity: waitForCapacity,
       ),
       PluginStorageCommandType.write => storageCoordinator.write(
-        namespace,
+        identity,
         cmd.key,
         () => kvStore.set(
           key: cmd.key,

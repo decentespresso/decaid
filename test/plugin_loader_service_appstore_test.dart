@@ -66,6 +66,9 @@ void _copyDirectorySync(Directory source, Directory destination) {
 }
 
 class FakeKvStore implements KeyValueStoreService {
+  @override
+  String namespaceIdentity(String namespace) => namespace;
+
   final Map<String, Map<String, Object>> _store = {};
   final _setEvents =
       StreamController<({String namespace, String key})>.broadcast(sync: true);

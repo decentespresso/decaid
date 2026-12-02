@@ -56,17 +56,22 @@ Keep these stores independent. A settings reset must not clear account credentia
 ## Plugin Storage Coordination (issue #994)
 
 `StorageOperationCoordinator` (`lib/src/services/storage/storage_operation_coordinator.dart`)
-admits every `host.storage` operation and every `/api/v1/store` write, and provides the
+admits every `host.storage` operation and every `/api/v1/store` request, and provides the
 maintenance boundary that backup restore uses. `PluginManager` owns the single instance;
 `startWebServer` passes it to `KvStoreHandler` and `KvStoreExportSection`. The behaviour is
 specified in `doc/Plugins.md` ("Correlated storage results") and `doc/Api.md` (store routes,
 data import); this section only records why it is built this way.
 
 - **Keyed by Hive box, not by generation or store instance.** The plugin store and the REST
-  store are different `HiveStoreService` instances, but `Hive.openBox` returns the already-open
-  box by name. The coordinator therefore canonicalises every namespace once: it lowercases it
-  (Hive lowercases box names) and maps the REST store's `default` alias to `kvStore`. Keys are
-  not folded because Hive keys are case-sensitive.
+  store are different `HiveStoreService` instances, but `Hive.openBox` lowercases the name and
+  returns the already-open box. Each store's `default` alias is different (`kvStore` for REST,
+  `plugins` for the plugin store, reachable by a plugin whose id is `default`), so the
+  coordinator cannot canonicalise names on its own: callers pass
+  `KeyValueStoreService.namespaceIdentity`, the same function `HiveStoreService` uses to open
+  the box. Keys are not folded because Hive keys are case-sensitive.
+- **Maintenance drains writes, not reads.** A read cannot change what a restore writes, and a
+  read stuck in the backend must not block restoration; admission refuses new reads while the
+  namespace is held. No snapshot semantics are offered to reads admitted earlier.
 - **A timeout cannot cancel a Hive write.** `KeyValueStoreService` has no cancellation, so a
   write that started and missed its deadline is indeterminate and its key stays quarantined
   until the backend future settles. The coordinator is in-memory, so process restart is the

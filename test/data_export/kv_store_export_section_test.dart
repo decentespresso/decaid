@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive_ce_flutter/hive_flutter.dart';
+import 'package:reaprime/src/services/storage/hive_store_service.dart';
 import 'package:reaprime/src/services/storage/kv_store_service.dart';
 import 'package:reaprime/src/services/storage/storage_operation_coordinator.dart';
 import 'package:reaprime/src/services/webserver/data_export/data_export_section.dart';
@@ -12,6 +15,9 @@ import 'package:reaprime/src/util/incremental_json_parser.dart';
 import 'streaming_test_helpers.dart';
 
 class MockKvStore implements KeyValueStoreService {
+  @override
+  String namespaceIdentity(String namespace) => namespace;
+
   final Map<String, Map<String, Object>> boxes = {};
   final Map<String, int> keyRequests = {};
 
@@ -356,33 +362,59 @@ void main() {
         expect(store.boxes['plugin.a']!['k'], 'restored');
       });
 
-      test('a differently cased namespace cannot bypass quarantine', () async {
-        final store = MockKvStore();
+      test('another name for a Hive box cannot bypass quarantine', () async {
+        final dir = await Directory.systemTemp.createTemp('kv_restore_alias');
+        addTearDown(() async {
+          await Hive.close();
+          await dir.delete(recursive: true);
+        });
+        Hive.init(dir.path);
+        final store = HiveStoreService(defaultNamespace: 'kvStore');
+        await store.initialize();
         final coordinator = StorageOperationCoordinator(limits: limits);
-        final gate = Completer<void>();
-        await expectLater(
-          coordinator.write('visualizer.reaplugin', 'k', () => gate.future),
-          throwsA(isA<StorageOperationException>()),
-        );
+        final gates = [Completer<void>(), Completer<void>()];
+        for (final (i, namespace) in [
+          'visualizer.reaplugin',
+          'kvStore',
+        ].indexed) {
+          await expectLater(
+            coordinator.write(
+              store.namespaceIdentity(namespace),
+              'k',
+              () => gates[i].future,
+            ),
+            throwsA(isA<StorageOperationException>()),
+          );
+        }
         final section = KvStoreExportSection(
           store: store,
           coordinator: coordinator,
         );
 
-        await expectLater(
-          importSectionJson(
-            section,
-            jsonEncode({
-              'namespaces': {
-                'Visualizer.Reaplugin': {'k': 'restored'},
-              },
-            }),
-            ConflictStrategy.overwrite,
-          ),
-          unresolved,
-        );
-        expect(store.boxes, isEmpty);
-        gate.complete();
+        for (final namespace in [
+          'Visualizer.Reaplugin',
+          'default',
+          'KVSTORE',
+        ]) {
+          await expectLater(
+            importSectionJson(
+              section,
+              jsonEncode({
+                'namespaces': {
+                  namespace: {'k': 'restored'},
+                },
+              }),
+              ConflictStrategy.overwrite,
+            ),
+            unresolved,
+            reason: namespace,
+          );
+        }
+        expect(await store.keys(namespace: 'visualizer.reaplugin'), isEmpty);
+        expect(await store.keys(), isEmpty);
+        for (final gate in gates) {
+          gate.complete();
+        }
       });
 
       test('plugin access is refused while restore runs', () async {

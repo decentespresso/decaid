@@ -421,15 +421,18 @@ Bounds and ordering apply to legacy and version 2 commands alike:
   reload wait at most that long for outstanding storage work and a stuck
   backend cannot block lifecycle completion. Writes issued from
   `onUnload` are still accepted while the generation retires.
-- Backup restore, data sync and the `/api/v1/store` `POST`/`DELETE` routes use
-  the same storage coordinator, so a REST write to the plugin's namespace is
-  ordered with plugin writes to the same key. Namespaces match
-  case-insensitively, as Hive box names do.
+- Backup restore, data sync and every `/api/v1/store` route use the same
+  storage coordinator, so a REST write to the plugin's namespace is ordered
+  with plugin writes to the same key. Namespaces are matched by the Hive box
+  they open: case-insensitively, and the REST `default` namespace is the same
+  as `kvStore`.
 - Backup restore and data sync hold the namespaces they restore. While a
-  restore holds a namespace, plugin reads and writes to it fail with
-  `maintenance`. A restore waits up to 5 seconds for outstanding writes to the
-  namespaces it restores and is refused while any write stays unresolved; a
-  refused restore imports no section of the backup.
+  restore holds a namespace, new plugin reads and writes to it fail with
+  `maintenance`, and so do REST reads, writes and deletes. Reads admitted
+  before the restore are not waited for. A restore waits up to 5 seconds for
+  outstanding writes to the namespaces it restores and is refused while any
+  write stays unresolved; a refused restore imports no section of the
+  backup.
 
 ### `host.decentProxy(path, options)`
 Call the Decent account proxy without exposing stored credentials to plugin code. `GET` requires the read-only `proxy.decent_api` permission. `POST` requires the distinct write permission `proxy.decent_api.write` **and** is restricted to an explicit path allowlist (currently only `support/api/shot_upload`); other methods/paths are rejected and logged. The first request from each plugin id pauses for approval in Decaid's native UI. Explicit allow and deny decisions are remembered; denial or timeout rejects the call before any upstream request.
