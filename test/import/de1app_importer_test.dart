@@ -1254,7 +1254,9 @@ void main() {
           'grinder_model {Niche Zero}\n'
           'grinder_setting 22\n'
           'steam_temperature 155\n'
-          'steam_max_time 60\n'
+          'steam_timeout 42\n'
+          'steam_max_time 120\n'
+          'steam_flow 200\n'
           'water_temperature 80\n'
           'water_volume 200\n'
           'flush_flow 4.5\n'
@@ -1275,7 +1277,9 @@ void main() {
             targetVolumeCountStart: 0,
             tankTemperature: 0,
           ),
-          steamSettings: SteamSettings.defaults(),
+          steamSettings: SteamSettings.defaults().copyWith(
+            stopAtTemperature: 62.0,
+          ),
           hotWaterData: HotWaterData.defaults(),
           rinseData: RinseData.defaults(),
         );
@@ -1342,7 +1346,9 @@ void main() {
       test('updates workflow steam settings', () {
         final steam = storage._currentWorkflow!.steamSettings;
         expect(steam.targetTemperature, equals(155));
-        expect(steam.duration, equals(60));
+        expect(steam.duration, equals(42));
+        expect(steam.flow, equals(2.0));
+        expect(steam.stopAtTemperature, equals(62.0));
       });
 
       test('updates workflow hot water settings', () {
@@ -1366,6 +1372,109 @@ void main() {
 
       test('has no errors', () {
         expect(result.hasErrors, isFalse);
+      });
+    });
+
+    group('imports steam settings field by field', () {
+      final existingSteam = SteamSettings(
+        targetTemperature: 148,
+        duration: 33,
+        flow: 1.1,
+        stopAtTemperature: 62.0,
+      );
+
+      Future<(ImportResult, SteamSettings)> importSteam(
+        String settingsTdb,
+      ) async {
+        final tempDir = await Directory.systemTemp.createTemp(
+          'de1app_importer_steam_',
+        );
+        addTearDown(() => tempDir.delete(recursive: true));
+        await File('${tempDir.path}/settings.tdb').writeAsString(settingsTdb);
+
+        final storage = FakeStorageService(
+          currentWorkflow: Workflow(
+            id: 'test-workflow',
+            name: 'Default',
+            profile: const Profile(
+              version: '2',
+              title: 'Test Profile',
+              notes: '',
+              author: 'test',
+              beverageType: BeverageType.espresso,
+              steps: [],
+              targetVolumeCountStart: 0,
+              tankTemperature: 0,
+            ),
+            steamSettings: existingSteam.copyWith(),
+            hotWaterData: HotWaterData.defaults(),
+            rinseData: RinseData.defaults(),
+          ),
+        );
+        final settingsController = SettingsController(MockSettingsService());
+        await settingsController.loadSettings();
+
+        final result =
+            await makeImporter(
+              storage: storage,
+              settingsController: settingsController,
+            ).import(
+              ScanResult(
+                shotCount: 0,
+                profileCount: 0,
+                hasDyeGrinders: false,
+                hasSettings: true,
+                sourcePath: tempDir.path,
+                shotSource: null,
+              ),
+            );
+        return (result, storage._currentWorkflow!.steamSettings);
+      }
+
+      test('a backup with only steam_flow imports the flow', () async {
+        final (result, steam) = await importSteam('steam_flow 200\n');
+        expect(result.settingsApplied, isTrue);
+        expect(result.hasErrors, isFalse);
+        expect(steam.flow, equals(2.0));
+        expect(steam.duration, equals(33));
+        expect(steam.targetTemperature, equals(148));
+        expect(steam.stopAtTemperature, equals(62.0));
+      });
+
+      test('steam_timeout 0 imports as 255 seconds', () async {
+        final (_, steam) = await importSteam('steam_timeout 0\n');
+        expect(steam.duration, equals(255));
+        expect(steam.flow, equals(1.1));
+      });
+
+      test('steam_max_time alone leaves duration unchanged', () async {
+        final (result, steam) = await importSteam('steam_max_time 120\n');
+        expect(result.settingsApplied, isFalse);
+        expect(steam, equals(existingSteam));
+      });
+
+      test('a valid flow is applied when duration is invalid', () async {
+        final (_, steam) = await importSteam(
+          'steam_timeout abc\nsteam_flow 150\n',
+        );
+        expect(steam.duration, equals(33));
+        expect(steam.flow, equals(1.5));
+      });
+
+      test('a valid duration is applied when flow is out of range', () async {
+        final (_, steam) = await importSteam(
+          'steam_timeout 30\nsteam_flow 300\n',
+        );
+        expect(steam.duration, equals(30));
+        expect(steam.flow, equals(1.1));
+      });
+
+      test('out-of-range values preserve existing steam settings', () async {
+        final (result, steam) = await importSteam(
+          'steam_timeout 256\nsteam_flow 39\nsteam_max_time 120\n',
+        );
+        expect(result.settingsApplied, isFalse);
+        expect(steam, equals(existingSteam));
       });
     });
 

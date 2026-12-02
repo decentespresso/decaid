@@ -18,6 +18,7 @@ class SettingsTdbResult {
 
   final int? steamTemperature;
   final int? steamDuration;
+  final double? steamFlow;
 
   final int? hotWaterTemperature;
   final int? hotWaterVolume;
@@ -42,6 +43,7 @@ class SettingsTdbResult {
     this.targetYield,
     this.steamTemperature,
     this.steamDuration,
+    this.steamFlow,
     this.hotWaterTemperature,
     this.hotWaterVolume,
     this.rinseFlow,
@@ -63,6 +65,7 @@ class SettingsTdbResult {
       targetYield == null &&
       steamTemperature == null &&
       steamDuration == null &&
+      steamFlow == null &&
       hotWaterTemperature == null &&
       hotWaterVolume == null &&
       rinseFlow == null &&
@@ -123,7 +126,8 @@ class SettingsTdbParser {
       grinderModel: grinderModel,
       targetYield: targetYield,
       steamTemperature: _parseInt(data['steam_temperature']),
-      steamDuration: _parseInt(data['steam_max_time']),
+      steamDuration: _parseSteamDuration(data['steam_timeout']),
+      steamFlow: _parseSteamFlow(data['steam_flow']),
       hotWaterTemperature: _parseInt(data['water_temperature']),
       hotWaterVolume: _parseInt(data['water_volume']),
       rinseFlow: _parseDouble(data['flush_flow']),
@@ -162,6 +166,29 @@ class SettingsTdbParser {
   static double? _parseDouble(dynamic value) {
     if (value == null) return null;
     return double.tryParse(value.toString());
+  }
+
+  static const _maxSteamDurationSeconds = 255;
+  static const _minSteamFlowHundredths = 40;
+  static const _maxSteamFlowHundredths = 250;
+
+  static int? _parseSteamDuration(dynamic value) {
+    final seconds = _parseInt(value);
+    if (seconds == null || seconds < 0 || seconds > _maxSteamDurationSeconds) {
+      return null;
+    }
+    return seconds == 0 ? _maxSteamDurationSeconds : seconds;
+  }
+
+  static double? _parseSteamFlow(dynamic value) {
+    final hundredths = _parseDouble(value);
+    if (hundredths == null ||
+        !hundredths.isFinite ||
+        hundredths < _minSteamFlowHundredths ||
+        hundredths > _maxSteamFlowHundredths) {
+      return null;
+    }
+    return hundredths / 100.0;
   }
 
   static String? _nonEmpty(String? value) {
