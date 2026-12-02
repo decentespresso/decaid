@@ -244,6 +244,11 @@ class _TestDe1Controller extends De1Controller {
     current = de1;
     de1Subject.add(de1);
   }
+
+  void disconnect() {
+    current = null;
+    de1Subject.add(null);
+  }
 }
 
 class _NoopStorageService implements StorageService {
@@ -728,6 +733,113 @@ void main() {
       expect(scaleController.currentConnectionState, ConnectionState.connected);
     },
   );
+
+  for (final mode in [ScalePowerMode.disconnect, ScalePowerMode.displayOff]) {
+    test(
+      'reconnecting to an already sleeping machine issues no ${mode.name} command',
+      () async {
+        final scale = await attachScale(mode: mode);
+        testDe1.emitStateAndSubstate(
+          MachineState.needsWater,
+          MachineSubstate.idle,
+        );
+        await pump();
+        connectionManager.expectingDisconnectMarks.clear();
+
+        de1Controller.disconnect();
+        await pump();
+        testDe1.emitStateAndSubstate(
+          MachineState.sleeping,
+          MachineSubstate.idle,
+        );
+        await pump();
+
+        de1Controller.connect(testDe1);
+        await pump(6);
+
+        expect(scale.sleepDisplayCalls, 0);
+        expect(scale.disconnectCalls, 0);
+        expect(connectionManager.scaleSleepMarks, 0);
+        expect(connectionManager.expectingDisconnectMarks, isEmpty);
+        expect(
+          scaleController.currentConnectionState,
+          ConnectionState.connected,
+        );
+      },
+    );
+  }
+
+  test(
+    'reconnecting after a sleep does not wake the attached scale display',
+    () async {
+      final scale = await attachScale(mode: ScalePowerMode.displayOff);
+      testDe1.emitStateAndSubstate(MachineState.sleeping, MachineSubstate.idle);
+      await pump(6);
+      expect(scale.sleepDisplayCalls, 1);
+
+      de1Controller.disconnect();
+      await pump();
+      testDe1.emitStateAndSubstate(MachineState.idle, MachineSubstate.idle);
+      await pump();
+
+      de1Controller.connect(testDe1);
+      await pump(6);
+
+      expect(scale.wakeDisplayCalls, 0);
+      expect(scale.sleepDisplayCalls, 1);
+      expect(scaleController.currentConnectionState, ConnectionState.connected);
+    },
+  );
+
+  for (final mode in [ScalePowerMode.disconnect, ScalePowerMode.displayOff]) {
+    test(
+      'state observed after reconnecting still drives ${mode.name} on the next sleep',
+      () async {
+        final scale = await attachScale(
+          mode: mode,
+          reportsDisconnect: mode == ScalePowerMode.disconnect,
+        );
+        testDe1.emitStateAndSubstate(
+          MachineState.needsWater,
+          MachineSubstate.idle,
+        );
+        await pump();
+
+        de1Controller.disconnect();
+        await pump();
+        de1Controller.connect(testDe1);
+        await pump(6);
+        connectionManager.expectingDisconnectMarks.clear();
+
+        testDe1.emitStateAndSubstate(
+          MachineState.sleeping,
+          MachineSubstate.idle,
+        );
+        await pump(6);
+
+        final disconnectMode = mode == ScalePowerMode.disconnect;
+        expect(scale.disconnectCalls, disconnectMode ? 1 : 0);
+        expect(scale.sleepDisplayCalls, disconnectMode ? 0 : 1);
+        expect(connectionManager.scaleSleepMarks, 0);
+        expect(
+          connectionManager.expectingDisconnectMarks,
+          disconnectMode ? ['test-scale'] : isEmpty,
+        );
+
+        testDe1.emitStateAndSubstate(
+          MachineState.sleeping,
+          MachineSubstate.idle,
+        );
+        await pump(4);
+        expect(scale.disconnectCalls, disconnectMode ? 1 : 0);
+        expect(scale.sleepDisplayCalls, disconnectMode ? 0 : 1);
+
+        testDe1.emitStateAndSubstate(MachineState.idle, MachineSubstate.idle);
+        await pump(6);
+        expect(scale.wakeDisplayCalls, disconnectMode ? 0 : 1);
+      },
+    );
+  }
 
   test('sleeping without a connected scale is harmless', () async {
     mockScanner.supportsWatch = true;

@@ -191,6 +191,7 @@ class De1StateManager with WidgetsBindingObserver {
     if (machine == null) _dismissIdentityDialog();
     _snapshotSubscription?.cancel();
     _snapshotSubscription = null;
+    _previousMachineState = null;
     _identityPromptedMachines.clear();
 
     if (machine != null) {
