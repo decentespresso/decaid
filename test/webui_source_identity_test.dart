@@ -50,6 +50,19 @@ Uint8List _skinZip({
   return Uint8List.fromList(ZipEncoder().encode(archive));
 }
 
+void _seedArchivePackage(Directory root, String skinId, Uint8List bytes) {
+  final prefix = '$skinId/';
+  for (final entry in ZipDecoder().decodeBytes(bytes).files) {
+    if (!entry.isFile) continue;
+    final relative = entry.name.startsWith(prefix)
+        ? entry.name.substring(prefix.length)
+        : entry.name;
+    final file = File(p.joinAll([root.path, skinId, ...relative.split('/')]));
+    file.parent.createSync(recursive: true);
+    file.writeAsBytesSync(entry.content as List<int>);
+  }
+}
+
 class _Asset {
   _Asset({
     required this.name,
@@ -3106,6 +3119,665 @@ void main() {
       );
     },
   );
+
+  test('an archive-name asset keeps a previously installed identical '
+      'original bundled and removal protected at offline startup while its '
+      'canonical publisher still updates it', () async {
+    configuredSources = [
+      {
+        'type': 'github_release',
+        'repo': 'acme/streamline-release',
+        'skinId': 'streamline.js',
+      },
+    ];
+    bundledAssetSkinIds = ['streamline-js'];
+    final archive = _skinZip(
+      id: 'streamline.js',
+      root: 'streamline.js',
+      version: '0.9.0',
+      html: 'asset-0.9',
+    );
+    bundledAssetArchives['assets/bundled_skins/streamline-js.zip'] = archive;
+    _seedArchivePackage(root, 'streamline.js', archive);
+    final installedFiles = _snapshot(Directory('${root.path}/streamline.js'));
+    final settings = SettingsController(MockSettingsService());
+    await settings.setDefaultSkinId('streamline.js');
+    final storage = WebUIStorage(settings, webUIDir: root);
+
+    await storage.initialize(downloadRemote: false);
+
+    expect(
+      storage.getSkin('streamline.js')!.isBundled,
+      isTrue,
+      reason:
+          'P2-ARCHIVE-STARTUP: the package that matches the bundled archive '
+          'content is bundled at startup even though the archive is named '
+          'after its repository instead of its manifest id',
+    );
+    expect(
+      _snapshot(Directory('${root.path}/streamline.js')),
+      installedFiles,
+      reason: 'startup neither reseeds nor modifies the existing package',
+    );
+    expect(storage.installedSkins.map((skin) => skin.id), [
+      'streamline.js',
+    ], reason: 'the repository name of the archive is not a skin id');
+    expect(
+      Directory('${root.path}/streamline-js').existsSync(),
+      isFalse,
+      reason: 'no directory named after the repository is created',
+    );
+    expect(settings.defaultSkinId, 'streamline.js');
+    expect(p.basename(storage.defaultSkin!.path), 'streamline.js');
+    await expectLater(
+      storage.removeSkin('streamline.js'),
+      throwsA(isA<Exception>()),
+      reason: 'the bundled original stays removal protected',
+    );
+
+    github.releases['acme/streamline-release'] = _Release(
+      tag: 'v1.0.0',
+      id: 'streamline.js',
+      version: '1.0.0',
+      html: 'canonical-1',
+    );
+    final updated = await http.runWithClient(
+      () => storage.checkRemoteBundledSkins(),
+      () => github.client,
+    );
+
+    expect(
+      updated.single.status,
+      RemoteUpdateStatus.updated,
+      reason:
+          'the configured publisher of the skin id updates the package the '
+          'app recognises as bundled from its repository-named archive',
+    );
+    expect(
+      _skinFile(root, 'streamline.js', 'index.html'),
+      '<html>canonical-1</html>',
+    );
+    expect(
+      _readMetadata(root)['streamline.js']['sourceUrl'],
+      'github_release:acme/streamline-release@v1.0.0',
+    );
+    expect(storage.getSkin('streamline.js')!.isBundled, isTrue);
+
+    final canonicalFiles = _snapshot(Directory('${root.path}/streamline.js'));
+    final metadataBeforeFork = _readMetadataFile(root);
+    github.releases['acme/streamline-fork'] = _Release(
+      tag: 'v9.0.0',
+      id: 'streamline.js',
+      version: '9.0.0',
+      html: 'fork-9',
+    );
+    await http.runWithClient(
+      () => expectLater(
+        storage.installFromGitHubRelease('acme/streamline-fork'),
+        throwsA(
+          _crossSourceConflict(
+            skinId: 'streamline.js',
+            existingSource: 'acme/streamline-release',
+            incomingSource: 'acme/streamline-fork',
+          ),
+        ),
+        reason:
+            'an independent same-id fork is rejected instead of replacing '
+            'the bundled original',
+      ),
+      () => github.client,
+    );
+    expect(_snapshot(Directory('${root.path}/streamline.js')), canonicalFiles);
+    expect(_readMetadataFile(root), metadataBeforeFork);
+    expect(settings.defaultSkinId, 'streamline.js');
+    expect(storage.getSkin('streamline.js')!.isBundled, isTrue);
+    await expectLater(
+      storage.removeSkin('streamline.js'),
+      throwsA(isA<Exception>()),
+      reason: 'the rejected fork leaves the removal protection in place',
+    );
+
+    final restarted = WebUIStorage(settings, webUIDir: root);
+    await restarted.initialize(downloadRemote: false);
+
+    expect(
+      _snapshot(Directory('${root.path}/streamline.js')),
+      canonicalFiles,
+      reason: 'restart keeps the files the canonical publisher installed',
+    );
+    expect(
+      restarted.getSkin('streamline.js')!.isBundled,
+      isTrue,
+      reason: 'restart keeps the bundled classification of the skin id',
+    );
+    expect(
+      _readMetadata(root)['streamline.js']['sourceUrl'],
+      'github_release:acme/streamline-release@v1.0.0',
+      reason: 'restart keeps the recorded canonical publisher',
+    );
+    expect(settings.defaultSkinId, 'streamline.js');
+    expect(p.basename(restarted.defaultSkin!.path), 'streamline.js');
+    expect(
+      Directory('${root.path}/streamline-js').existsSync(),
+      isFalse,
+      reason: 'restart does not add a directory named after the repository',
+    );
+    await expectLater(
+      restarted.removeSkin('streamline.js'),
+      throwsA(isA<Exception>()),
+      reason: 'restart keeps the bundled original removal protected',
+    );
+  });
+
+  test('a mismatched archive-name asset does not adopt a modified local '
+      'package that declares its id, and the canonical source cannot take it '
+      'over', () async {
+    configuredSources = [
+      {
+        'type': 'github_release',
+        'repo': 'acme/streamline-release',
+        'skinId': 'streamline.js',
+      },
+    ];
+    bundledAssetSkinIds = ['streamline-js'];
+    bundledAssetArchives['assets/bundled_skins/streamline-js.zip'] = _skinZip(
+      id: 'streamline.js',
+      root: 'streamline.js',
+      version: '0.9.0',
+      html: 'asset-0.9',
+    );
+    _installSkin(root, 'streamline.js', version: '0.9.0');
+    final localFiles = _snapshot(Directory('${root.path}/streamline.js'));
+    final settings = SettingsController(MockSettingsService());
+    await settings.setDefaultSkinId('streamline.js');
+    final storage = WebUIStorage(settings, webUIDir: root);
+
+    await storage.initialize(downloadRemote: false);
+
+    expect(
+      storage.getSkin('streamline.js')!.isBundled,
+      isFalse,
+      reason:
+          'a local package whose content differs from the archive is not '
+          'claimed as the bundled original',
+    );
+    expect(
+      _snapshot(Directory('${root.path}/streamline.js')),
+      localFiles,
+      reason: 'the unverifiable local package is left untouched',
+    );
+    expect(storage.getSkin('streamline.js')!.reaMetadata, isNull);
+    expect(settings.defaultSkinId, 'streamline.js');
+    expect(
+      Directory('${root.path}/streamline-js').existsSync(),
+      isFalse,
+      reason: 'no directory named after the repository is created',
+    );
+    final registry = File('${root.path}/.bundled_asset_registry.json');
+    expect(
+      registry.existsSync()
+          ? (jsonDecode(registry.readAsStringSync()) as List)
+          : const [],
+      isNot(contains('streamline.js')),
+      reason: 'no asset provenance is recorded for the unverifiable copy',
+    );
+
+    github.releases['acme/streamline-release'] = _Release(
+      tag: 'v1.0.0',
+      id: 'streamline.js',
+      version: '1.0.0',
+      html: 'canonical-1',
+    );
+    final canonical = await http.runWithClient(
+      () => storage.checkRemoteBundledSkins(),
+      () => github.client,
+    );
+
+    expect(canonical.single.status, RemoteUpdateStatus.failed);
+    expect(
+      _reportsCrossSourceConflict(
+        canonical.single.error,
+        skinId: 'streamline.js',
+        incomingSource: 'acme/streamline-release',
+      ),
+      isTrue,
+      reason:
+          'the canonical source reports a conflict instead of silently '
+          'replacing the local package it cannot verify',
+    );
+    expect(_snapshot(Directory('${root.path}/streamline.js')), localFiles);
+    expect(storage.getSkin('streamline.js')!.reaMetadata, isNull);
+
+    await storage.removeSkin('streamline.js');
+    expect(
+      Directory('${root.path}/streamline.js').existsSync(),
+      isFalse,
+      reason: 'the local package stays removable',
+    );
+  });
+
+  test('an independently tracked fork with identical archive-name asset '
+      'bytes stays removable while the canonical package conflicts', () async {
+    configuredSources = [
+      {
+        'type': 'github_release',
+        'repo': 'acme/streamline-release',
+        'skinId': 'streamline.js',
+      },
+    ];
+    bundledAssetSkinIds = ['streamline-js'];
+    final archive = _skinZip(
+      id: 'streamline.js',
+      root: 'streamline.js',
+      version: '0.9.0',
+      html: 'asset-0.9',
+    );
+    bundledAssetArchives['assets/bundled_skins/streamline-js.zip'] = archive;
+    _seedArchivePackage(root, 'streamline.js', archive);
+    _writeMetadata(root, {
+      'streamline.js': _metadata(
+        'streamline.js',
+        'github_release:acme/streamline-fork@v1.0.0',
+      ),
+    });
+    final forkFiles = _snapshot(Directory('${root.path}/streamline.js'));
+    final metadataBefore = _readMetadataFile(root);
+    final settings = SettingsController(MockSettingsService());
+    await settings.setDefaultSkinId('streamline.js');
+    final storage = WebUIStorage(settings, webUIDir: root);
+
+    await storage.initialize(downloadRemote: false);
+
+    expect(
+      storage.getSkin('streamline.js')!.isBundled,
+      isFalse,
+      reason:
+          'an independently tracked publisher keeps precedence over byte '
+          'equality with a repository-named asset archive',
+    );
+    expect(_snapshot(Directory('${root.path}/streamline.js')), forkFiles);
+    expect(_readMetadataFile(root), metadataBefore);
+    expect(settings.defaultSkinId, 'streamline.js');
+    expect(p.basename(storage.defaultSkin!.path), 'streamline.js');
+    expect(
+      Directory('${root.path}/streamline-js').existsSync(),
+      isFalse,
+      reason: 'no directory named after the repository is created',
+    );
+
+    github.releases['acme/streamline-release'] = _Release(
+      tag: 'v0.9.0',
+      id: 'streamline.js',
+      version: '0.9.0',
+      html: 'canonical-0.9',
+    );
+    github.releases['acme/streamline-fork'] = _Release(
+      tag: 'v2.0.0',
+      id: 'streamline.js',
+      version: '2.0.0',
+      html: 'fork-2',
+    );
+    final report = await http.runWithClient(
+      () => storage.checkForSkinUpdates(),
+      () => github.client,
+    );
+
+    final canonical = report.results.singleWhere(
+      (result) => result.item == 'acme/streamline-release',
+    );
+    expect(canonical.status, RemoteUpdateStatus.failed);
+    expect(
+      _reportsCrossSourceConflict(
+        canonical.error,
+        skinId: 'streamline.js',
+        existingSource: 'acme/streamline-fork',
+        incomingSource: 'acme/streamline-release',
+      ),
+      isTrue,
+      reason:
+          'the canonical package reports the same-id fork instead of '
+          'taking over its installation',
+    );
+    expect(
+      report.results
+          .singleWhere((result) => result.item == 'streamline.js')
+          .status,
+      RemoteUpdateStatus.updated,
+      reason: 'the fork still updates from its own source',
+    );
+    expect(storage.getSkin('streamline.js')!.version, '2.0.0');
+    expect(
+      _skinFile(root, 'streamline.js', 'index.html'),
+      '<html>fork-2</html>',
+    );
+    expect(
+      _readMetadata(root)['streamline.js']['sourceUrl'],
+      'github_release:acme/streamline-fork@v2.0.0',
+    );
+    expect(storage.getSkin('streamline.js')!.isBundled, isFalse);
+    expect(settings.defaultSkinId, 'streamline.js');
+    expect(p.basename(storage.defaultSkin!.path), 'streamline.js');
+
+    await storage.removeSkin('streamline.js');
+    expect(
+      Directory('${root.path}/streamline.js').existsSync(),
+      isFalse,
+      reason: 'the independently tracked fork stays removable',
+    );
+  });
+
+  test('an archive-name asset whose stem differs from its declared id still '
+      'protects the installed copy', () async {
+    bundledAssetSkinIds = ['NSX'];
+    final archive = _skinZip(
+      id: 'NSX-skin',
+      root: 'NSX-skin',
+      version: '0.4.3',
+      html: 'nsx-0.4.3',
+    );
+    bundledAssetArchives['assets/bundled_skins/NSX.zip'] = archive;
+    _seedArchivePackage(root, 'NSX-skin', archive);
+    final installedFiles = _snapshot(Directory('${root.path}/NSX-skin'));
+    final settings = SettingsController(MockSettingsService());
+    await settings.setDefaultSkinId('NSX-skin');
+    final storage = WebUIStorage(settings, webUIDir: root);
+
+    await storage.initialize(downloadRemote: false);
+
+    expect(
+      storage.getSkin('NSX-skin')!.isBundled,
+      isTrue,
+      reason:
+          'P2-ARCHIVE-STARTUP: a declared id that differs from the archive '
+          'stem is still bundled at startup',
+    );
+    expect(_snapshot(Directory('${root.path}/NSX-skin')), installedFiles);
+    expect(settings.defaultSkinId, 'NSX-skin');
+    expect(p.basename(storage.defaultSkin!.path), 'NSX-skin');
+    expect(
+      Directory('${root.path}/NSX').existsSync(),
+      isFalse,
+      reason: 'no directory named after the asset stem is created',
+    );
+    await expectLater(
+      storage.removeSkin('NSX-skin'),
+      throwsA(isA<Exception>()),
+      reason: 'the bundled original stays removal protected',
+    );
+  });
+
+  test('startup seeds the skin id a repository-named archive declares even '
+      'when an unrelated local directory carries the archive name', () async {
+    bundledAssetSkinIds = ['streamline-js'];
+    bundledAssetArchives['assets/bundled_skins/streamline-js.zip'] = _skinZip(
+      id: 'streamline.js',
+      root: 'streamline.js',
+      version: '0.9.0',
+      html: 'asset-0.9',
+    );
+    _installSkin(root, 'unrelated-skin', directory: 'streamline-js');
+    final unrelatedFiles = _snapshot(Directory('${root.path}/streamline-js'));
+    final storage = WebUIStorage(
+      SettingsController(MockSettingsService()),
+      webUIDir: root,
+    );
+
+    await storage.initialize(downloadRemote: false);
+
+    expect(
+      File('${root.path}/streamline.js/index.html').existsSync(),
+      isTrue,
+      reason:
+          'P2-ARCHIVE-SEED: an unrelated directory named after the archive '
+          'does not suppress seeding the skin id the archive declares',
+    );
+    expect(storage.getSkin('streamline.js')!.isBundled, isTrue);
+    expect(_snapshot(Directory('${root.path}/streamline-js')), unrelatedFiles);
+    expect(storage.getSkin('unrelated-skin'), isNotNull);
+    await expectLater(
+      storage.removeSkin('streamline.js'),
+      throwsA(isA<Exception>()),
+      reason: 'the seeded declared id stays removal protected',
+    );
+  });
+
+  test('startup seeding skips the skin id a legacy local directory elsewhere '
+      'provides when the archive is named after its repository', () async {
+    bundledAssetSkinIds = ['streamline-js'];
+    bundledAssetArchives['assets/bundled_skins/streamline-js.zip'] = _skinZip(
+      id: 'streamline.js',
+      root: 'streamline.js',
+      version: '0.9.0',
+      html: 'asset-0.9',
+    );
+    _installSkin(
+      root,
+      'streamline.js',
+      version: '0.8.0',
+      directory: 'legacy-streamline',
+    );
+    final legacyFiles = _snapshot(Directory('${root.path}/legacy-streamline'));
+    final settings = SettingsController(MockSettingsService());
+    await settings.setDefaultSkinId('streamline.js');
+    final storage = WebUIStorage(settings, webUIDir: root);
+
+    await storage.initialize(downloadRemote: false);
+
+    expect(
+      Directory('${root.path}/streamline.js').existsSync(),
+      isFalse,
+      reason:
+          'the declared id that a legacy local directory provides gets no '
+          'canonical asset copy',
+    );
+    expect(_snapshot(Directory('${root.path}/legacy-streamline')), legacyFiles);
+    expect(storage.getSkin('streamline.js')!.isBundled, isFalse);
+    expect(p.basename(storage.defaultSkin!.path), 'legacy-streamline');
+    expect(settings.defaultSkinId, 'streamline.js');
+  });
+
+  test('startup seeding skips the skin id a recorded foreign source reserves '
+      'when the archive is named after its repository', () async {
+    bundledAssetSkinIds = ['streamline-js'];
+    bundledAssetArchives['assets/bundled_skins/streamline-js.zip'] = _skinZip(
+      id: 'streamline.js',
+      root: 'streamline.js',
+      version: '0.9.0',
+      html: 'asset-0.9',
+    );
+    _writeMetadata(root, {
+      'streamline.js': _metadata(
+        'streamline.js',
+        'github_release:acme/streamline-fork@v1.0.0',
+      ),
+    });
+    final metadataBefore = _readMetadataFile(root);
+    final storage = WebUIStorage(
+      SettingsController(MockSettingsService()),
+      webUIDir: root,
+    );
+
+    await storage.initialize(downloadRemote: false);
+
+    expect(
+      Directory('${root.path}/streamline.js').existsSync(),
+      isFalse,
+      reason:
+          'the recorded source reserves the declared id while its directory '
+          'is missing',
+    );
+    expect(_readMetadataFile(root), metadataBefore);
+    final registry = File('${root.path}/.bundled_asset_registry.json');
+    expect(
+      registry.existsSync()
+          ? (jsonDecode(registry.readAsStringSync()) as List)
+          : const [],
+      isNot(contains('streamline.js')),
+      reason: 'the skipped seed records no asset provenance',
+    );
+  });
+
+  test('an archive the asset bundle cannot read revokes the declared id of a '
+      'candidate listed before it', () async {
+    bundledAssetSkinIds = ['streamline-js', 'broken-repo'];
+    final archive = _skinZip(
+      id: 'streamline.js',
+      root: 'streamline.js',
+      version: '0.9.0',
+      html: 'asset-0.9',
+    );
+    bundledAssetArchives['assets/bundled_skins/streamline-js.zip'] = archive;
+    _seedArchivePackage(root, 'streamline.js', archive);
+    final installedFiles = _snapshot(Directory('${root.path}/streamline.js'));
+    final settings = SettingsController(MockSettingsService());
+    await settings.setDefaultSkinId('streamline.js');
+    final storage = WebUIStorage(settings, webUIDir: root);
+
+    await storage.initialize(downloadRemote: false);
+
+    expect(
+      storage.getSkin('streamline.js')!.isBundled,
+      isFalse,
+      reason:
+          'P2-FAILCLOSED-UNREADABLE: the listed archive that cannot be read '
+          'revokes the declared id of the matching candidate listed before it',
+    );
+    expect(
+      _snapshot(Directory('${root.path}/streamline.js')),
+      installedFiles,
+      reason: 'the unverifiable installed package keeps its files',
+    );
+    expect(settings.defaultSkinId, 'streamline.js');
+    expect(p.basename(storage.defaultSkin!.path), 'streamline.js');
+    expect(storage.getSkin('streamline.js')!.reaMetadata, isNull);
+    final registry = File('${root.path}/.bundled_asset_registry.json');
+    expect(
+      registry.existsSync()
+          ? (jsonDecode(registry.readAsStringSync()) as List)
+          : const [],
+      isNot(contains('streamline.js')),
+      reason: 'no asset provenance is recorded for a partial discovery',
+    );
+    expect(
+      Directory('${root.path}/broken-repo').existsSync(),
+      isFalse,
+      reason: 'the unreadable archive contributes no skin id',
+    );
+    await storage.removeSkin('streamline.js');
+    expect(
+      Directory('${root.path}/streamline.js').existsSync(),
+      isFalse,
+      reason: 'the package is not adopted as the canonical bundled original',
+    );
+  });
+
+  test('a malformed archive listed after a matching candidate does not '
+      'certify the installed copy', () async {
+    bundledAssetSkinIds = ['streamline-js', 'broken-repo'];
+    final archive = _skinZip(
+      id: 'streamline.js',
+      root: 'streamline.js',
+      version: '0.9.0',
+      html: 'asset-0.9',
+    );
+    bundledAssetArchives['assets/bundled_skins/streamline-js.zip'] = archive;
+    final unrelated = _skinZip(id: 'other-skin', html: 'other');
+    bundledAssetArchives['assets/bundled_skins/broken-repo.zip'] =
+        Uint8List.sublistView(unrelated, 0, (unrelated.length * 0.6).round());
+    _seedArchivePackage(root, 'streamline.js', archive);
+    final installedFiles = _snapshot(Directory('${root.path}/streamline.js'));
+    final settings = SettingsController(MockSettingsService());
+    await settings.setDefaultSkinId('streamline.js');
+    final storage = WebUIStorage(settings, webUIDir: root);
+
+    await storage.initialize(downloadRemote: false);
+
+    expect(
+      storage.getSkin('streamline.js')!.isBundled,
+      isFalse,
+      reason:
+          'P2-FAILCLOSED-MALFORMED: a listed archive that cannot be parsed '
+          'revokes the declared id of the candidate inspected before it',
+    );
+    expect(
+      _snapshot(Directory('${root.path}/streamline.js')),
+      installedFiles,
+      reason: 'the unverifiable installed package keeps its files',
+    );
+    expect(settings.defaultSkinId, 'streamline.js');
+    expect(p.basename(storage.defaultSkin!.path), 'streamline.js');
+    expect(storage.getSkin('streamline.js')!.reaMetadata, isNull);
+    final registry = File('${root.path}/.bundled_asset_registry.json');
+    expect(
+      registry.existsSync()
+          ? (jsonDecode(registry.readAsStringSync()) as List)
+          : const [],
+      isNot(contains('streamline.js')),
+      reason: 'no asset provenance is recorded for a partial discovery',
+    );
+    await storage.removeSkin('streamline.js');
+    expect(
+      Directory('${root.path}/streamline.js').existsSync(),
+      isFalse,
+      reason: 'the package is not adopted as the canonical bundled original',
+    );
+  });
+
+  test('two listed archives declaring one id leave the installed copy '
+      'unclassified even when one candidate matches its bytes', () async {
+    bundledAssetSkinIds = ['streamline-js', 'streamline-fork'];
+    final archive = _skinZip(
+      id: 'streamline.js',
+      root: 'streamline.js',
+      version: '0.9.0',
+      html: 'asset-0.9',
+    );
+    bundledAssetArchives['assets/bundled_skins/streamline-js.zip'] = archive;
+    bundledAssetArchives['assets/bundled_skins/streamline-fork.zip'] = _skinZip(
+      id: 'streamline.js',
+      root: 'streamline.js',
+      version: '0.9.1',
+      html: 'fork-0.9',
+    );
+    _seedArchivePackage(root, 'streamline.js', archive);
+    final installedFiles = _snapshot(Directory('${root.path}/streamline.js'));
+    final settings = SettingsController(MockSettingsService());
+    await settings.setDefaultSkinId('streamline.js');
+    final storage = WebUIStorage(settings, webUIDir: root);
+
+    await storage.initialize(downloadRemote: false);
+
+    expect(
+      storage.getSkin('streamline.js')!.isBundled,
+      isFalse,
+      reason:
+          'two listed archives declaring one id are ambiguous, so the '
+          'matching bytes of one candidate prove nothing',
+    );
+    expect(
+      _snapshot(Directory('${root.path}/streamline.js')),
+      installedFiles,
+      reason:
+          'the ambiguous discovery neither reseeds nor modifies the package',
+    );
+    expect(settings.defaultSkinId, 'streamline.js');
+    expect(p.basename(storage.defaultSkin!.path), 'streamline.js');
+    expect(storage.getSkin('streamline.js')!.reaMetadata, isNull);
+    final registry = File('${root.path}/.bundled_asset_registry.json');
+    expect(
+      registry.existsSync()
+          ? (jsonDecode(registry.readAsStringSync()) as List)
+          : const [],
+      isNot(contains('streamline.js')),
+      reason: 'an ambiguous declaration records no asset provenance',
+    );
+    await storage.removeSkin('streamline.js');
+    expect(
+      Directory('${root.path}/streamline.js').existsSync(),
+      isFalse,
+      reason: 'the ambiguous package stays removable',
+    );
+  });
 
   test('a cross-source reverse collision keeps the user-installed fork at '
       'startup and reports it for an explicit update check while unrelated '

@@ -3667,6 +3667,22 @@ Which installation is protected:
   bundled skin is not bundled either. A stale bundled classification on a
   package with a different recorded source is not authorisation to overwrite
   it.
+- A bundled archive file name is not a manifest id. `bundle_skins.sh` names
+  each archive after its source repository, so `streamline.js` ships as
+  `streamline-js.zip` and `NSX-skin` as `NSX.zip`. Startup reads the declared
+  id from each archive listed in `assets/bundled_skins/manifest.json` under the
+  same bounded parsing, size and aggregate budget as clean retention, and then
+  classifies or seeds the id the archive declares instead of the file name. An
+  unrelated directory that happens to carry a repository name neither
+  suppresses seeding of the declared id nor becomes a skin id. The listed
+  archives are trusted only as a complete set, exactly as clean retention
+  refuses to qualify a source it cannot read in full: a listed archive the
+  asset bundle cannot read, one above the per-archive or aggregate budget, one
+  without a usable root manifest, or a declaration that is not a usable skin id
+  revokes declared-id classification and startup seeding for the whole manifest
+  rather than certifying the archives inspected before it. Two listed archives
+  declaring one id are ambiguous, so neither grants that id a bundled
+  classification or a startup seed.
 - Startup asset seeding never fills a skin id that a recorded source reserves.
   When the package directory is missing but `.rea_metadata.json` still records
   a source, the bundled asset for that id is not copied, the id is not recorded
