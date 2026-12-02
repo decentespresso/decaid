@@ -88,14 +88,24 @@ class _Branch {
   String etag;
 }
 
+class _UrlAsset {
+  _UrlAsset({required this.id, this.etag, this.lastModified});
+
+  String id;
+  String? etag;
+  String? lastModified;
+}
+
 class _GitHub {
   final Map<String, _Release> releases = {};
   final Map<String, _Branch> branches = {};
+  final Map<String, _UrlAsset> urls = {};
   final List<String> requests = [];
   final Map<String, Completer<void>> downloadGates = {};
   final Map<String, void Function()> downloadStartHooks = {};
   final Map<String, void Function()> downloadFinishHooks = {};
   final Map<String, int> downloadFailures = {};
+  int downloadCount = 0;
 
   int get downloadRequests => requests
       .where((request) => request.contains('/releases/download/'))
@@ -104,6 +114,7 @@ class _GitHub {
   MockClient get client => MockClient(_handle);
 
   Future<void> _awaitDownload(String url) async {
+    downloadCount++;
     downloadStartHooks[url]?.call();
     final gate = downloadGates[url];
     if (gate != null) await gate.future;
@@ -112,6 +123,27 @@ class _GitHub {
   Future<http.Response> _handle(http.Request request) async {
     final url = request.url.toString();
     requests.add('${request.method} $url');
+
+    final direct = urls[url];
+    if (direct != null) {
+      final headers = {
+        if (direct.etag != null) 'etag': direct.etag!,
+        if (direct.lastModified != null) 'last-modified': direct.lastModified!,
+      };
+      if (request.method == 'HEAD') {
+        return http.Response('', 200, headers: headers);
+      }
+      await _awaitDownload(url);
+      final failure = downloadFailures[url];
+      if (failure != null) return http.Response('failed', failure);
+      final response = http.Response.bytes(
+        _skinZip(id: direct.id),
+        200,
+        headers: headers,
+      );
+      downloadFinishHooks[url]?.call();
+      return response;
+    }
 
     final releaseApi = RegExp(
       r'^https://api\.github\.com/repos/([^/]+)/([^/]+)/releases/latest$',
@@ -1957,5 +1989,656 @@ void main() {
     expect(storage.getSkin('alpha')!.version, '2.0.0');
     expect(storage.getSkin('alpha')!.isBundled, isTrue);
     expect(_readRemoteBundledRegistry(root), ['alpha', 'asset-skin', 'gamma']);
+  });
+
+  test('the shipped configuration pins the released manifest id of every '
+      'remote release source', () async {
+    final shipped = (jsonDecode(File(_sourcesAsset).readAsStringSync()) as List)
+        .cast<Map<String, dynamic>>();
+
+    expect(
+      {for (final entry in shipped) entry['repo']: entry['skinId']},
+      {
+        'decentespresso/streamline-js': 'streamline.js',
+        'tadelv/passione': 'passione',
+        'rotium/OverDose': 'overdose',
+        'giladger/Beanie': 'beanie',
+        'NilsBruch/NSX': 'NSX-skin',
+        'Sabotage1/WorkFlow-Skin': 'workflow-skin',
+        'decentespresso/insight-js': 'insight',
+      },
+    );
+  });
+
+  test('a third skin id bound to the configured NSX release source is '
+      'detached while NSX-skin keeps updating', () async {
+    configuredSources = [
+      ..._configuredSources,
+      {'type': 'github_release', 'repo': 'NilsBruch/NSX', 'skinId': 'NSX-skin'},
+    ];
+    _installSkin(root, 'NSX-skin', version: '0.4.4');
+    _installSkin(root, 'Nova-skin', version: '0.2.2');
+    _installSkin(root, 'third-party', version: '0.1.0');
+    _writeMetadata(root, {
+      'NSX-skin': _metadata('NSX-skin', 'github_release:NilsBruch/NSX@v0.4.4'),
+      'Nova-skin': _metadata(
+        'Nova-skin',
+        'github_release:NilsBruch/NSX@nova-v0.2.2',
+      ),
+      'third-party': _metadata(
+        'third-party',
+        'github_release:NilsBruch/NSX@v0.3.0',
+      ),
+    });
+    _writeRemoteBundledRegistry(root, ['NSX-skin', 'Nova-skin', 'third-party']);
+    final settings = SettingsController(MockSettingsService());
+    await settings.setDefaultSkinId('third-party');
+    final firstPartyFiles = _snapshot(Directory('${root.path}/NSX-skin'));
+    final detachedFiles = {
+      'Nova-skin': _snapshot(Directory('${root.path}/Nova-skin')),
+      'third-party': _snapshot(Directory('${root.path}/third-party')),
+    };
+
+    final storage = WebUIStorage(settings, webUIDir: root);
+    await storage.initialize(downloadRemote: false);
+
+    expect(_readMetadata(root).keys.toList(), ['NSX-skin']);
+    expect(_readRemoteBundledRegistry(root), ['NSX-skin']);
+    for (final skinId in detachedFiles.keys) {
+      expect(
+        _snapshot(Directory('${root.path}/$skinId')),
+        detachedFiles[skinId],
+      );
+      expect(storage.getSkin(skinId)!.reaMetadata, isNull);
+      expect(storage.getSkin(skinId)!.isBundled, isFalse);
+    }
+    expect(settings.defaultSkinId, 'third-party');
+    expect(storage.defaultSkin!.id, 'third-party');
+    expect(storage.getSkin('NSX-skin')!.isBundled, isTrue);
+    expect(_snapshot(Directory('${root.path}/NSX-skin')), firstPartyFiles);
+
+    final metadataAfterFirstStart = _readMetadataFile(root);
+    final restarted = WebUIStorage(
+      SettingsController(MockSettingsService()),
+      webUIDir: root,
+    );
+    await restarted.initialize(downloadRemote: false);
+
+    expect(_readMetadataFile(root), metadataAfterFirstStart);
+    expect(_readRemoteBundledRegistry(root), ['NSX-skin']);
+    for (final skinId in detachedFiles.keys) {
+      expect(
+        _snapshot(Directory('${root.path}/$skinId')),
+        detachedFiles[skinId],
+      );
+      expect(restarted.getSkin(skinId)!.reaMetadata, isNull);
+    }
+
+    github.releases['nilsbruch/nsx'] = _Release(
+      tag: 'v0.5.0',
+      id: 'NSX-skin',
+      version: '0.5.0',
+      html: 'nsx-5',
+    );
+    final report = await http.runWithClient(
+      () => storage.checkRemoteBundledSkins(),
+      () => github.client,
+    );
+
+    expect(
+      report.singleWhere((result) => result.item == 'NilsBruch/NSX').status,
+      RemoteUpdateStatus.updated,
+    );
+    expect(storage.getSkin('NSX-skin')!.version, '0.5.0');
+    expect(_skinFile(root, 'NSX-skin', 'index.html'), '<html>nsx-5</html>');
+    expect(
+      _skinFile(root, 'NSX-skin', 'skin-manifest.json'),
+      contains('0.5.0'),
+    );
+    for (final skinId in detachedFiles.keys) {
+      expect(
+        _snapshot(Directory('${root.path}/$skinId')),
+        detachedFiles[skinId],
+      );
+    }
+  });
+
+  test('two extra ids bound to a second shipped release source are detached '
+      'while its pinned skin keeps updating', () async {
+    final passione =
+        (jsonDecode(File(_sourcesAsset).readAsStringSync()) as List)
+            .cast<Map<String, dynamic>>()
+            .singleWhere((entry) => entry['repo'] == 'tadelv/passione');
+    expect(passione['skinId'], 'passione');
+    configuredSources = [..._configuredSources, passione];
+    _installSkin(root, 'passione', version: '0.9.7');
+    _installSkin(root, 'passione-legacy', version: '0.1.0');
+    _installSkin(root, 'passione-nightly', version: '0.0.1');
+    _writeMetadata(root, {
+      'passione': _metadata(
+        'passione',
+        'github_release:tadelv/passione@v0.9.7',
+      ),
+      'passione-legacy': _metadata(
+        'passione-legacy',
+        'github_release:tadelv/passione@v0.1.0',
+      ),
+      'passione-nightly': _metadata(
+        'passione-nightly',
+        'github_release:tadelv/passione@nightly',
+      ),
+    });
+    _writeRemoteBundledRegistry(root, [
+      'passione',
+      'passione-legacy',
+      'passione-nightly',
+    ]);
+    final settings = SettingsController(MockSettingsService());
+    await settings.setDefaultSkinId('passione-nightly');
+    final detachedFiles = {
+      'passione-legacy': _snapshot(Directory('${root.path}/passione-legacy')),
+      'passione-nightly': _snapshot(Directory('${root.path}/passione-nightly')),
+    };
+
+    final storage = WebUIStorage(settings, webUIDir: root);
+    await storage.initialize(downloadRemote: false);
+
+    expect(_readMetadata(root).keys.toList(), ['passione']);
+    expect(_readRemoteBundledRegistry(root), ['passione']);
+    for (final skinId in detachedFiles.keys) {
+      expect(
+        _snapshot(Directory('${root.path}/$skinId')),
+        detachedFiles[skinId],
+      );
+      expect(storage.getSkin(skinId)!.reaMetadata, isNull);
+      expect(storage.getSkin(skinId)!.isBundled, isFalse);
+    }
+    expect(settings.defaultSkinId, 'passione-nightly');
+    expect(storage.defaultSkin!.id, 'passione-nightly');
+
+    github.releases['tadelv/passione'] = _Release(
+      tag: 'v0.10.0',
+      id: 'passione',
+      version: '0.10.0',
+      html: 'passione-10',
+    );
+    final report = await http.runWithClient(
+      () => storage.checkRemoteBundledSkins(),
+      () => github.client,
+    );
+
+    expect(
+      report.singleWhere((result) => result.item == 'tadelv/passione').status,
+      RemoteUpdateStatus.updated,
+    );
+    expect(storage.getSkin('passione')!.version, '0.10.0');
+    expect(
+      _skinFile(root, 'passione', 'index.html'),
+      '<html>passione-10</html>',
+    );
+    for (final skinId in detachedFiles.keys) {
+      expect(
+        _snapshot(Directory('${root.path}/$skinId')),
+        detachedFiles[skinId],
+      );
+    }
+  });
+
+  test('an unconfigured source with two recorded skins is left alone at '
+      'startup and still reported as ambiguous', () async {
+    _installSkin(root, 'alpha');
+    _installSkin(root, 'beta');
+    _writeMetadata(root, {
+      'alpha': _metadata('alpha', 'github_release:acme/unmanaged-skin@v1.0.0'),
+      'beta': _metadata('beta', 'github_release:acme/unmanaged-skin@v1.0.0'),
+    });
+    final metadataBefore = _readMetadataFile(root);
+
+    final storage = await openStorage();
+
+    expect(_readMetadataFile(root), metadataBefore);
+    expect(storage.getSkin('alpha')!.reaMetadata, isNotNull);
+    expect(storage.getSkin('beta')!.reaMetadata, isNotNull);
+
+    github.releases['acme/unmanaged-skin'] = _Release(
+      tag: 'v2.0.0',
+      id: 'alpha',
+    );
+    Object? error;
+    await http.runWithClient(() async {
+      try {
+        await storage.updateAllSkins();
+      } catch (e) {
+        error = e;
+      }
+    }, () => github.client);
+
+    expect(error, isA<RemoteUpdateException>());
+    expect(
+      (error! as RemoteUpdateException).failures.map(
+        (failure) => remoteErrorReason(failure.error),
+      ),
+      {
+        'GitHub release repository "acme/unmanaged-skin" is already the '
+            'source of more than one installed skin ("alpha", "beta"), so an '
+            'update cannot be matched to one skin. $_advice',
+      },
+    );
+    expect(_readMetadataFile(root), metadataBefore);
+  });
+
+  test('a same-id installation from another repository is not detached and '
+      'keeps updating from its own source', () async {
+    configuredSources = [
+      ..._configuredSources,
+      {
+        'type': 'github_release',
+        'repo': 'tadelv/passione',
+        'skinId': 'passione',
+      },
+    ];
+    _installSkin(root, 'passione', version: '1.0.0');
+    _writeMetadata(root, {
+      'passione': _metadata(
+        'passione',
+        'github_release:acme/passione-fork@v1.0.0',
+      ),
+    });
+    _writeRemoteBundledRegistry(root, []);
+    final settings = SettingsController(MockSettingsService());
+    await settings.setDefaultSkinId('passione');
+    final passioneFiles = _snapshot(Directory('${root.path}/passione'));
+
+    final storage = WebUIStorage(settings, webUIDir: root);
+    await storage.initialize(downloadRemote: false);
+
+    expect(
+      _readMetadata(root)['passione']['sourceUrl'],
+      'github_release:acme/passione-fork@v1.0.0',
+    );
+    expect(_readRemoteBundledRegistry(root), isEmpty);
+    expect(_snapshot(Directory('${root.path}/passione')), passioneFiles);
+    expect(storage.getSkin('passione')!.isBundled, isFalse);
+    expect(settings.defaultSkinId, 'passione');
+
+    github.releases['acme/passione-fork'] = _Release(
+      tag: 'v2.0.0',
+      id: 'passione',
+      version: '2.0.0',
+      html: 'fork-2',
+    );
+    final report = await http.runWithClient(
+      () => storage.checkForSkinUpdates(),
+      () => github.client,
+    );
+
+    expect(
+      report.results.singleWhere((result) => result.item == 'passione').status,
+      RemoteUpdateStatus.updated,
+    );
+    expect(storage.getSkin('passione')!.version, '2.0.0');
+    expect(_skinFile(root, 'passione', 'index.html'), '<html>fork-2</html>');
+    expect(
+      _readMetadata(root)['passione']['sourceUrl'],
+      'github_release:acme/passione-fork@v2.0.0',
+    );
+    expect(storage.getSkin('passione')!.isBundled, isFalse);
+  });
+
+  test('a same-tag release cache hit reports alreadyCurrent for a healthy '
+      'package', () async {
+    github.releases['acme/release-skin'] = _Release(
+      tag: 'v2.0.0',
+      id: 'alpha',
+      version: '2.0.0',
+      html: 'alpha-2',
+    );
+    final storage = WebUIStorage(
+      SettingsController(MockSettingsService()),
+      webUIDir: root,
+    );
+    await storage.initialize(downloadRemote: false);
+
+    final installed = await http.runWithClient(
+      () => storage.checkRemoteBundledSkins(),
+      () => github.client,
+    );
+    expect(installed.single.status, RemoteUpdateStatus.updated);
+    expect(github.downloadCount, 1);
+
+    final healthy = await http.runWithClient(
+      () => storage.checkRemoteBundledSkins(),
+      () => github.client,
+    );
+
+    expect(healthy.single.status, RemoteUpdateStatus.alreadyCurrent);
+    expect(github.downloadCount, 1);
+    expect(storage.getSkin('alpha')!.version, '2.0.0');
+  });
+
+  test('a same-tag release cache hit repairs a missing or incomplete '
+      'installed package', () async {
+    github.releases['acme/release-skin'] = _Release(
+      tag: 'v2.0.0',
+      id: 'alpha',
+      version: '2.0.0',
+      html: 'alpha-2',
+    );
+    final storage = WebUIStorage(
+      SettingsController(MockSettingsService()),
+      webUIDir: root,
+    );
+    await storage.initialize(downloadRemote: false);
+    await http.runWithClient(
+      () => storage.checkRemoteBundledSkins(),
+      () => github.client,
+    );
+
+    Future<RemoteUpdateStatus> check() async {
+      final result = await http.runWithClient(
+        () => storage.checkRemoteBundledSkins(),
+        () => github.client,
+      );
+      return result.single.status;
+    }
+
+    Directory('${root.path}/alpha').deleteSync(recursive: true);
+    expect(await check(), RemoteUpdateStatus.updated);
+    expect(storage.getSkin('alpha')!.version, '2.0.0');
+    expect(_skinFile(root, 'alpha', 'index.html'), '<html>alpha-2</html>');
+    expect(github.downloadCount, 2);
+
+    File('${root.path}/alpha/index.html').deleteSync();
+    expect(await check(), RemoteUpdateStatus.updated);
+    expect(_skinFile(root, 'alpha', 'index.html'), '<html>alpha-2</html>');
+    expect(github.downloadCount, 3);
+
+    File('${root.path}/alpha/skin-manifest.json')
+        .writeAsStringSync('{ not json');
+    expect(await check(), RemoteUpdateStatus.updated);
+    expect(storage.getSkin('alpha')!.version, '2.0.0');
+    expect(github.downloadCount, 4);
+
+    File('${root.path}/alpha/skin-manifest.json').writeAsStringSync(
+      jsonEncode({'id': 'beta', 'name': 'beta', 'version': '2.0.0'}),
+    );
+    expect(await check(), RemoteUpdateStatus.updated);
+    expect(storage.getSkin('alpha')!.version, '2.0.0');
+    expect(storage.getSkin('beta'), isNull);
+    expect(github.downloadCount, 5);
+  });
+
+  test('a same-tag release cache hit repairs an older restored copy of the '
+      'package', () async {
+    github.releases['acme/release-skin'] = _Release(
+      tag: 'v2.0.0',
+      id: 'alpha',
+      version: '2.0.0',
+      html: 'alpha-2',
+    );
+    final storage = WebUIStorage(
+      SettingsController(MockSettingsService()),
+      webUIDir: root,
+    );
+    await storage.initialize(downloadRemote: false);
+    await http.runWithClient(
+      () => storage.checkRemoteBundledSkins(),
+      () => github.client,
+    );
+
+    _installSkin(root, 'alpha', version: '1.0.0');
+    File('${root.path}/alpha/index.html')
+        .writeAsStringSync('<html>alpha-1</html>');
+    expect(
+      File('${root.path}/alpha/skin-manifest.json').readAsStringSync(),
+      contains('1.0.0'),
+    );
+
+    final repaired = await http.runWithClient(
+      () => storage.checkRemoteBundledSkins(),
+      () => github.client,
+    );
+
+    expect(repaired.single.status, RemoteUpdateStatus.updated);
+    expect(github.downloadCount, 2);
+    expect(storage.getSkin('alpha')!.version, '2.0.0');
+    expect(_skinFile(root, 'alpha', 'index.html'), '<html>alpha-2</html>');
+  });
+
+  test('a same-tag release cache hit repairs an installed manifest that omits '
+      'the bound skin id', () async {
+    github.releases['acme/release-skin'] = _Release(
+      tag: 'v2.0.0',
+      id: 'alpha',
+      version: '2.0.0',
+      html: 'alpha-2',
+    );
+    final storage = WebUIStorage(
+      SettingsController(MockSettingsService()),
+      webUIDir: root,
+    );
+    await storage.initialize(downloadRemote: false);
+    await http.runWithClient(
+      () => storage.checkRemoteBundledSkins(),
+      () => github.client,
+    );
+    expect(github.downloadCount, 1);
+
+    File('${root.path}/alpha/skin-manifest.json')
+        .writeAsStringSync(jsonEncode({'name': 'alpha', 'version': '2.0.0'}));
+
+    final repaired = await http.runWithClient(
+      () => storage.checkRemoteBundledSkins(),
+      () => github.client,
+    );
+
+    expect(repaired.single.status, RemoteUpdateStatus.updated);
+    expect(github.downloadCount, 2);
+    expect(storage.getSkin('alpha')!.version, '2.0.0');
+    expect(_skinFile(root, 'alpha', 'index.html'), '<html>alpha-2</html>');
+    expect(
+      jsonDecode(_skinFile(root, 'alpha', 'skin-manifest.json'))['id'],
+      'alpha',
+    );
+  });
+
+  test('a same-tag release cache hit re-downloads a legacy record that has no '
+      'recorded version and no readable manifest', () async {
+    _installSkin(root, 'alpha', version: '2.0.0');
+    File('${root.path}/alpha/skin-manifest.json').deleteSync();
+    _writeMetadata(root, {
+      'alpha': _metadata('alpha', 'github_release:acme/release-skin@v2.0.0'),
+    });
+    github.releases['acme/release-skin'] = _Release(
+      tag: 'v2.0.0',
+      id: 'alpha',
+      version: '2.0.0',
+      html: 'alpha-2',
+    );
+    final storage = WebUIStorage(
+      SettingsController(MockSettingsService()),
+      webUIDir: root,
+    );
+    await storage.initialize(downloadRemote: false);
+
+    final repaired = await http.runWithClient(
+      () => storage.checkRemoteBundledSkins(),
+      () => github.client,
+    );
+
+    expect(repaired.single.status, RemoteUpdateStatus.updated);
+    expect(github.downloadCount, 1);
+    expect(_skinFile(root, 'alpha', 'index.html'), '<html>alpha-2</html>');
+    expect(_readMetadata(root)['alpha']['installedVersion'], '2.0.0');
+  });
+
+  test('a same-tag release cache hit reports failed when the repair download '
+      'fails', () async {
+    github.releases['acme/release-skin'] = _Release(
+      tag: 'v2.0.0',
+      id: 'alpha',
+      version: '2.0.0',
+      html: 'alpha-2',
+    );
+    final storage = WebUIStorage(
+      SettingsController(MockSettingsService()),
+      webUIDir: root,
+    );
+    await storage.initialize(downloadRemote: false);
+    await http.runWithClient(
+      () => storage.checkRemoteBundledSkins(),
+      () => github.client,
+    );
+
+    Directory('${root.path}/alpha').deleteSync(recursive: true);
+    github.downloadFailures[_assetUrl(
+          'acme/release-skin',
+          'v2.0.0',
+          'skin.zip',
+        )] =
+        500;
+
+    final failed = await http.runWithClient(
+      () => storage.checkRemoteBundledSkins(),
+      () => github.client,
+    );
+
+    expect(failed.single.status, RemoteUpdateStatus.failed);
+    expect(failed.single.error, isA<RemoteServiceException>());
+    expect(Directory('${root.path}/alpha').existsSync(), isFalse);
+    expect(github.downloadCount, 2);
+  });
+
+  test('a same-ETag branch cache hit verifies the installed package before '
+      'reporting alreadyCurrent', () async {
+    configuredSources = [
+      {'type': 'github_branch', 'repo': 'acme/branch-skin', 'branch': 'dist'},
+    ];
+    github.branches['acme/branch-skin@dist'] = _Branch(id: 'branch-skin');
+    final storage = WebUIStorage(
+      SettingsController(MockSettingsService()),
+      webUIDir: root,
+    );
+    await storage.initialize(downloadRemote: false);
+
+    Future<RemoteUpdateStatus> check() async {
+      final result = await http.runWithClient(
+        () => storage.checkRemoteBundledSkins(),
+        () => github.client,
+      );
+      return result.single.status;
+    }
+
+    expect(await check(), RemoteUpdateStatus.updated);
+    expect(github.downloadCount, 1);
+    expect(await check(), RemoteUpdateStatus.alreadyCurrent);
+    expect(github.downloadCount, 1);
+
+    File('${root.path}/branch-skin/index.html').deleteSync();
+    expect(await check(), RemoteUpdateStatus.updated);
+    expect(github.downloadCount, 2);
+    expect(_skinFile(root, 'branch-skin', 'index.html'), '<html>skin</html>');
+  });
+
+  test('a same-ETag branch cache hit repairs an installed manifest that omits '
+      'the bound skin id', () async {
+    configuredSources = [
+      {'type': 'github_branch', 'repo': 'acme/branch-skin', 'branch': 'dist'},
+    ];
+    github.branches['acme/branch-skin@dist'] = _Branch(id: 'branch-skin');
+    final storage = WebUIStorage(
+      SettingsController(MockSettingsService()),
+      webUIDir: root,
+    );
+    await storage.initialize(downloadRemote: false);
+
+    Future<RemoteUpdateStatus> check() async {
+      final result = await http.runWithClient(
+        () => storage.checkRemoteBundledSkins(),
+        () => github.client,
+      );
+      return result.single.status;
+    }
+
+    expect(await check(), RemoteUpdateStatus.updated);
+    expect(github.downloadCount, 1);
+
+    File('${root.path}/branch-skin/skin-manifest.json').writeAsStringSync(
+      jsonEncode({'name': 'branch-skin', 'version': '1.0.0'}),
+    );
+
+    expect(await check(), RemoteUpdateStatus.updated);
+    expect(github.downloadCount, 2);
+    expect(
+      jsonDecode(_skinFile(root, 'branch-skin', 'skin-manifest.json'))['id'],
+      'branch-skin',
+    );
+  });
+
+  test('a same-ETag url cache hit verifies the installed package before '
+      'reporting alreadyCurrent', () async {
+    const url = 'https://skins.example.com/etag-skin.zip';
+    configuredSources = [
+      {'type': 'url', 'url': url},
+    ];
+    github.urls[url] = _UrlAsset(id: 'etag-skin', etag: 'url-etag-1');
+    final storage = WebUIStorage(
+      SettingsController(MockSettingsService()),
+      webUIDir: root,
+    );
+    await storage.initialize(downloadRemote: false);
+
+    Future<RemoteUpdateStatus> check() async {
+      final result = await http.runWithClient(
+        () => storage.checkRemoteBundledSkins(),
+        () => github.client,
+      );
+      return result.single.status;
+    }
+
+    expect(await check(), RemoteUpdateStatus.updated);
+    expect(github.downloadCount, 1);
+    expect(await check(), RemoteUpdateStatus.alreadyCurrent);
+    expect(github.downloadCount, 1);
+
+    Directory('${root.path}/etag-skin').deleteSync(recursive: true);
+    expect(await check(), RemoteUpdateStatus.updated);
+    expect(github.downloadCount, 2);
+    expect(_skinFile(root, 'etag-skin', 'index.html'), '<html>skin</html>');
+  });
+
+  test('a same-Last-Modified url cache hit verifies the installed package '
+      'before reporting alreadyCurrent', () async {
+    const url = 'https://skins.example.com/example-skin.zip';
+    configuredSources = [
+      {'type': 'url', 'url': url},
+    ];
+    github.urls[url] = _UrlAsset(
+      id: 'example-skin',
+      lastModified: 'Wed, 01 Jan 2026 00:00:00 GMT',
+    );
+    final storage = WebUIStorage(
+      SettingsController(MockSettingsService()),
+      webUIDir: root,
+    );
+    await storage.initialize(downloadRemote: false);
+
+    Future<RemoteUpdateStatus> check() async {
+      final result = await http.runWithClient(
+        () => storage.checkRemoteBundledSkins(),
+        () => github.client,
+      );
+      return result.single.status;
+    }
+
+    expect(await check(), RemoteUpdateStatus.updated);
+    expect(github.downloadCount, 1);
+    expect(await check(), RemoteUpdateStatus.alreadyCurrent);
+    expect(github.downloadCount, 1);
+
+    Directory('${root.path}/example-skin').deleteSync(recursive: true);
+    expect(await check(), RemoteUpdateStatus.updated);
+    expect(github.downloadCount, 2);
+    expect(_skinFile(root, 'example-skin', 'index.html'), '<html>skin</html>');
   });
 }

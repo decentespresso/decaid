@@ -9182,6 +9182,13 @@ components:
             When Decaid last checked this skin's source. It records that a check
             ran; it does not mean the installed version is current and it is not
             a remote-version answer.
+        installedVersion:
+          type: string
+          nullable: true
+          description: >
+            Version the installed manifest declared when Decaid installed this
+            skin; a copy of the installed manifest value, not a remote version.
+            Never inferred from a release tag.
 
     WakeSchedule:
       type: object
