@@ -153,14 +153,98 @@ final_desired_shot_weight_advanced 36.0
     });
 
     group('steam settings', () {
-      test('parses steam temperature and duration', () {
+      test('reads duration from steam_timeout and flow from steam_flow', () {
         final content = '''
 steam_temperature 160
-steam_max_time 90
+steam_timeout 42
+steam_max_time 120
+steam_flow 200
 ''';
         final result = SettingsTdbParser.parse(content);
         expect(result.steamTemperature, 160);
-        expect(result.steamDuration, 90);
+        expect(result.steamDuration, 42);
+        expect(result.steamFlow, 2.0);
+      });
+
+      test('does not fall back to steam_max_time', () {
+        final result = SettingsTdbParser.parse('steam_max_time 90\n');
+        expect(result.steamDuration, isNull);
+        expect(result.isEmpty, isTrue);
+      });
+
+      group('steam_timeout', () {
+        const accepted = {'0': 255, '1': 1, '42': 42, '254': 254, '255': 255};
+        for (final entry in accepted.entries) {
+          test('${entry.key} imports as ${entry.value} seconds', () {
+            final result = SettingsTdbParser.parse(
+              'steam_timeout ${entry.key}\n',
+            );
+            expect(result.steamDuration, entry.value);
+          });
+        }
+
+        for (final raw in ['256', '-1', '42.5', 'abc', '{}', '9999999999']) {
+          test('"$raw" is ignored', () {
+            final result = SettingsTdbParser.parse('steam_timeout $raw\n');
+            expect(result.steamDuration, isNull);
+          });
+        }
+      });
+
+      group('steam_flow', () {
+        const accepted = {
+          '40': 0.4,
+          '41': 0.41,
+          '125.5': 1.255,
+          '200': 2.0,
+          '249': 2.49,
+          '250': 2.5,
+        };
+        for (final entry in accepted.entries) {
+          test('${entry.key} imports as ${entry.value} ml/s', () {
+            final result = SettingsTdbParser.parse('steam_flow ${entry.key}\n');
+            expect(result.steamFlow, closeTo(entry.value, 1e-9));
+          });
+        }
+
+        for (final raw in [
+          '0',
+          '39',
+          '39.99',
+          '250.01',
+          '251',
+          '-200',
+          'abc',
+          'NaN',
+          'Infinity',
+          '{}',
+        ]) {
+          test('"$raw" is ignored', () {
+            final result = SettingsTdbParser.parse('steam_flow $raw\n');
+            expect(result.steamFlow, isNull);
+          });
+        }
+      });
+
+      test('steam_flow alone makes isEmpty false', () {
+        final result = SettingsTdbParser.parse('steam_flow 200\n');
+        expect(result.isEmpty, isFalse);
+        expect(result.steamDuration, isNull);
+        expect(result.steamTemperature, isNull);
+      });
+
+      test('a valid field is kept when the other is invalid', () {
+        final invalidDuration = SettingsTdbParser.parse(
+          'steam_timeout abc\nsteam_flow 150\n',
+        );
+        expect(invalidDuration.steamDuration, isNull);
+        expect(invalidDuration.steamFlow, 1.5);
+
+        final invalidFlow = SettingsTdbParser.parse(
+          'steam_timeout 30\nsteam_flow 300\n',
+        );
+        expect(invalidFlow.steamDuration, 30);
+        expect(invalidFlow.steamFlow, isNull);
       });
     });
 
@@ -236,6 +320,7 @@ flush_seconds 10
         expect(result.targetYield, isNull);
         expect(result.steamTemperature, isNull);
         expect(result.steamDuration, isNull);
+        expect(result.steamFlow, isNull);
         expect(result.hotWaterTemperature, isNull);
         expect(result.hotWaterVolume, isNull);
         expect(result.rinseFlow, isNull);
