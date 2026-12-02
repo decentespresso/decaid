@@ -3552,6 +3552,34 @@ name equals that ID takes precedence, regardless of discovery order. A
 legacy-only installation still works. Decaid does not remove the other folders
 as part of discovery or origin preservation.
 
+#### One skin per distribution source
+
+Each GitHub distribution source identifies exactly one skin:
+
+- **GitHub release repository**: one skin per `owner/repository`. Release tags,
+  asset names and prerelease selection do **not** create separate identities,
+  so every release of a repository must ship the same skin id.
+- **GitHub branch**: one skin per `owner/repository@branch`. Different branches
+  of one repository may provide different skins, so a second skin needs its own
+  repository or its own branch.
+
+Owner and repository names are compared case-insensitively; branch names are
+compared exactly. A source keeps its identity across the representations
+Decaid records: `github_release:owner/repo@tag`,
+`github_branch:owner/repo@branch` and the
+`https://github.com/owner/repo/archive/refs/heads/branch.zip` archive URL all
+resolve to the same source, so a hand-installed skin and a remotely bundled
+copy of the same source are never two skins.
+
+A package whose manifest declares a skin id other than the one already bound to
+its source is rejected, and a source that existing metadata associates with
+more than one installed skin is reported as a conflict instead of picking one
+of them. Rejection leaves the installed files, settings, default skin selection
+and source metadata unchanged, and the error names the source, the expected
+skin id, the received skin id and how to recover: remove the extra skin and
+install it again from its own repository or branch. Multiple release streams in
+one repository are not supported.
+
 ### Cross-Skin Asset Sharing
 
 A skin can fetch files from any other installed skin via:
@@ -4153,6 +4181,13 @@ Decaid tracks skin metadata in `.rea_metadata.json`:
   tracking) are stored alongside and re-applied on every update.
 - A plain `http(s)://` URL — raw URL installs, tracked via `etag` /
   `lastModified` headers
+
+`sourceUrl` records the distribution source identity, not the exact release: a
+release repository is one source for every tag, asset and prerelease, and a
+branch is one source for its exact `owner/repository@branch`. A source that
+resolves to a second skin id is rejected with an actionable error instead of
+replacing the installed skin — see
+[One skin per distribution source](#one-skin-per-distribution-source).
 
 ### Installed version versus remote version
 
