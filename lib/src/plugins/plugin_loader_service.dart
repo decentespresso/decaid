@@ -338,10 +338,14 @@ class PluginLoaderService {
       if (hadPrevious) pluginDir.renameSync(backupDir.path);
 
       try {
-        if (!keepSecureSettings) await _clearSecureSettings(pluginId);
-        pluginDir.createSync(recursive: true);
-        await _copyDirectory(package.root, pluginDir);
-        _availablePluginsCache[pluginId] = manifest;
+        await _cutOver(
+          manifest,
+          keepSecureSettings: keepSecureSettings,
+          install: () async {
+            pluginDir.createSync(recursive: true);
+            await _copyDirectory(package.root, pluginDir);
+          },
+        );
         await _reconcileStorageOwnership(manifest);
 
         if (wasLoaded) {
@@ -468,11 +472,15 @@ class PluginLoaderService {
       }
 
       try {
-        if (!keepSecureSettings) await _clearSecureSettings(pluginId);
-        _writeLocalProvenance(provenanceFile);
-        stagedManifest.renameSync(manifestFile.path);
-        stagedSource.renameSync(sourceFile.path);
-        _availablePluginsCache[pluginId] = manifest;
+        await _cutOver(
+          manifest,
+          keepSecureSettings: keepSecureSettings,
+          install: () async {
+            _writeLocalProvenance(provenanceFile);
+            stagedManifest.renameSync(manifestFile.path);
+            stagedSource.renameSync(sourceFile.path);
+          },
+        );
         await _reconcileStorageOwnership(manifest);
 
         if (wasLoaded) {
@@ -670,8 +678,15 @@ class PluginLoaderService {
     }
   }
 
-  Future<void> _clearSecureSettings(String pluginId) =>
-      _withPluginSettingsLock(pluginId, () => _deleteSecureSettings(pluginId));
+  Future<void> _cutOver(
+    PluginManifest manifest, {
+    required bool keepSecureSettings,
+    required Future<void> Function() install,
+  }) => _withPluginSettingsLock(manifest.id, () async {
+    if (!keepSecureSettings) await _deleteSecureSettings(manifest.id);
+    await install();
+    _availablePluginsCache[manifest.id] = manifest;
+  });
 
   static String? _readText(File file) =>
       file.existsSync() ? file.readAsStringSync() : null;
@@ -938,11 +953,17 @@ class PluginLoaderService {
     String pluginId,
     Map<String, dynamic> settings,
   ) async {
+    final requestedFor = _availablePluginsCache[pluginId];
     await _withPluginSettingsLock(pluginId, () async {
       _ensureActive();
       final manifest = _availablePluginsCache[pluginId];
       if (manifest == null) {
         throw Exception('Plugin not found: $pluginId');
+      }
+      if (!identical(manifest, requestedFor)) {
+        throw PluginSettingsValidationException(
+          'Plugin $pluginId was replaced while saving; review its settings',
+        );
       }
 
       _validateSettings(manifest, settings);

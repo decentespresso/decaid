@@ -16,6 +16,15 @@ import 'plugin_test_helpers.dart';
 
 class _MemoryCredentialStore implements CredentialStore {
   final Map<String, String> values = {};
+  Completer<void>? _deleteStarted;
+  Completer<void>? _deleteMayFinish;
+
+  Future<void> pauseNextDelete() {
+    _deleteMayFinish = Completer<void>();
+    return (_deleteStarted = Completer<void>()).future;
+  }
+
+  void resumeDelete() => _deleteMayFinish?.complete();
 
   @override
   Future<String?> read({required String key}) async => values[key];
@@ -25,7 +34,12 @@ class _MemoryCredentialStore implements CredentialStore {
       values[key] = value;
 
   @override
-  Future<void> delete({required String key}) async => values.remove(key);
+  Future<void> delete({required String key}) async {
+    _deleteStarted?.complete();
+    _deleteStarted = null;
+    await _deleteMayFinish?.future;
+    values.remove(key);
+  }
 }
 
 void main() {
@@ -497,6 +511,53 @@ function createPlugin(host) {
         expect(loaded['settings'], isNot(contains('token')));
       },
     );
+
+    for (final viaPackage in [true, false]) {
+      final route = viaPackage ? 'package install' : 'source update';
+      test(
+        'a secret saved during a $route cutover never reaches new code',
+        () async {
+          final store = _MemoryCredentialStore();
+          await loader.dispose();
+          loader = PluginLoaderService(
+            kvStore: FakeKeyValueStoreService(),
+            credentialStore: store,
+          );
+          await loader.initialize();
+          await installConfigured();
+          late Future<void> lateSave;
+
+          final loaded = await nextLoad(() async {
+            final clearing = store.pauseNextDelete();
+            final replacing = viaPackage
+                ? loader.installPluginPackage(
+                    package(version: '1.1.0', marker: 'replacement'),
+                    approveReplacement: (_) =>
+                        PluginReplacementDecision.unattended,
+                  )
+                : loader.updatePluginSource(
+                    id,
+                    manifestJson: manifestJson(version: '1.1.0'),
+                    pluginJs: pluginJs(marker: 'replacement'),
+                    approveReplacement: (_) =>
+                        PluginReplacementDecision.unattended,
+                  );
+            await clearing;
+            lateSave = expectLater(
+              loader.savePluginSettings(id, {'token': 'late'}),
+              throwsA(isA<PluginSettingsValidationException>()),
+            );
+            store.resumeDelete();
+            await replacing;
+          });
+
+          expect(loaded['marker'], 'replacement');
+          expect(loaded['settings'], isNot(contains('token')));
+          await lateSave;
+          expect(store.values, isEmpty);
+        },
+      );
+    }
 
     test('a new or changed device driver is an added grant', () async {
       Map<String, dynamic> scale(String name) => {
