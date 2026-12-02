@@ -1540,7 +1540,7 @@ Built-in settings dashboard accessible at `/api/v1/plugins/settings.reaplugin/ui
 
 ### DYE2 Plugin (`dye2.reaplugin`)
 
-Bean and grinder management. See [`packages/dye2-plugin/README.md`](../packages/dye2-plugin/README.md).
+Bean and grinder management. Source and documentation: [decentespresso/dye2](https://github.com/decentespresso/dye2).
 
 ### Scale information
 
