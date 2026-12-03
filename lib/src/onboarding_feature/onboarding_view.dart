@@ -39,6 +39,9 @@ class _OnboardingViewState extends State<OnboardingView> {
       }
     });
     _completeSub = widget.controller.completedStream.listen((_) {
+      if (mounted) {
+        setState(() {});
+      }
       widget.onComplete?.call();
     });
     _stateSub = widget.controller.stateStream.listen((_) {
@@ -63,6 +66,9 @@ class _OnboardingViewState extends State<OnboardingView> {
         onPopInvokedWithResult: (didPop, _) {},
         child: Scaffold(body: Center(child: _Recovery(controller))),
       );
+    }
+    if (controller.isCompleted) {
+      return const PopScope(canPop: false, child: Scaffold());
     }
     if (!_initialized) {
       return PopScope(

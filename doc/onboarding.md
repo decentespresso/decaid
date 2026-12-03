@@ -240,8 +240,12 @@ failed terminal save has a visible way forward instead of a stalled wizard.
 one: while a delayed progress write or a pending terminal completion handler is
 still settling, recovery is on screen and only the wizard owns system Back, a
 repeated Retry coalesces into the attempt already running, and only the accepted
-attempt unmounts recovery. `stateStream` drives the rebuild. No new screen, copy
-system or navigation is introduced.
+attempt unmounts recovery. Once the accepted attempt publishes completion, the
+view rebuilds into an inert `PopScope(canPop: false)` shell instead of the step,
+so the host's completed handoff, including a `pushNamedAndRemoveUntil`
+transition that keeps the outgoing route mounted, cannot remount the side-effect
+step. `stateStream` and the completed event drive the rebuild. No new screen,
+copy system or navigation is introduced.
 
 ## Registering or reordering a step safely
 
