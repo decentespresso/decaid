@@ -20,15 +20,32 @@ class ApkInstaller {
   Future<bool> isValidApk(String path) async {
     try {
       final file = await File(path).stat();
-      if (file.type != FileSystemEntityType.file || file.size == 0) {
+      if (file.type != FileSystemEntityType.file) {
+        _log.warning(
+          'APK validation rejected: file is missing or not a regular file',
+        );
         return false;
       }
-      if (!_isAndroid) return false;
+      if (file.size == 0) {
+        _log.warning('APK validation rejected: file is empty');
+        return false;
+      }
+      if (!_isAndroid) {
+        _log.warning(
+          'APK validation rejected: Android platform is unavailable',
+        );
+        return false;
+      }
       return await _channel.invokeMethod<bool>('isValidApk', {
             'apkPath': path,
           }) ??
           false;
-    } on FileSystemException {
+    } on FileSystemException catch (error, stackTrace) {
+      _log.warning(
+        'APK validation rejected: file inspection failed (${error.runtimeType})',
+        error,
+        stackTrace,
+      );
       return false;
     }
   }

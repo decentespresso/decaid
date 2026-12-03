@@ -30,6 +30,7 @@ class MainActivity: FlutterFragmentActivity() {
     private val ADMISSION_CHANNEL = "com.reaprime/recovery_plugins"
     private val ADMIT_PLUGINS = "admitPlugins"
     private val TAG = "MainActivity"
+    private val apkValidator by lazy { ApkValidator(packageManager, packageName) }
     private var installPermissionResult: MethodChannel.Result? = null
     private val installPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -298,24 +299,11 @@ class MainActivity: FlutterFragmentActivity() {
     }
 
     private fun isValidApk(path: String): Boolean {
-        return try {
-            val file = File(path)
-            if (!file.isFile || file.length() == 0L) return false
-            val flags = PackageManager.GET_SIGNING_CERTIFICATES
-            val archive = packageManager.getPackageArchiveInfo(path, flags) ?: return false
-            if (archive.packageName != packageName) return false
-            val candidate = archive.signingInfo ?: return false
-            val installed = packageManager.getPackageInfo(packageName, flags).signingInfo ?: return false
-            val candidateSigners = candidate.apkContentsSigners?.toSet().orEmpty()
-            val installedSigners = installed.apkContentsSigners?.toSet().orEmpty()
-            if (candidateSigners.isEmpty() || installedSigners.isEmpty()) return false
-            if (candidateSigners == installedSigners) return true
-            if (candidate.hasMultipleSigners() || installed.hasMultipleSigners()) return false
-            val installedSigner = installedSigners.singleOrNull() ?: return false
-            candidate.signingCertificateHistory?.contains(installedSigner) == true
-        } catch (_: Exception) {
-            false
+        val result = apkValidator.validate(path)
+        if (!result.valid) {
+            Log.w(TAG, "APK validation rejected: ${result.reason}")
         }
+        return result.valid
     }
 
     private fun requestInstallPermission(result: MethodChannel.Result) {
