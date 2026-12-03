@@ -1,10 +1,19 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:reaprime/src/models/device/transport/serial_port.dart';
 // ignore: depend_on_referenced_packages
 import 'package:libserialport/libserialport.dart';
 import 'package:reaprime/src/services/serial/serial_service_desktop.dart';
 
 class _Port extends Fake implements SerialPort {
-  _Port(this.name, this.productName, this.address);
+  _Port(
+    this.name,
+    this.productName,
+    this.address, {
+    this.interfaceNumberValue,
+    this.events,
+  });
 
   @override
   final String name;
@@ -15,18 +24,178 @@ class _Port extends Fake implements SerialPort {
   @override
   int get transport => SerialPortTransport.native;
   @override
+  int get vendorId => 0x2e8a;
+  @override
+  int get productId => 0x000a;
+  @override
+  String get serialNumber => 'owner';
+  final int? interfaceNumberValue;
+  final List<String>? events;
+  @override
+  int? get interfaceNumber => interfaceNumberValue;
+  @override
   bool isOpen = false;
   bool freed = false;
+  int disposeCount = 0;
+  int openCount = 0;
+  Completer<bool>? openCompleter;
+
+  @override
+  Future<bool> open({required int mode}) async {
+    openCount++;
+    final completer = openCompleter;
+    if (completer != null && !await completer.future) return false;
+    isOpen = true;
+    return true;
+  }
+
+  @override
+  Future<bool> close() async {
+    isOpen = false;
+    return true;
+  }
 
   @override
   void dispose() {
     expect(isOpen, isFalse);
     expect(freed, isFalse);
+    events?.add('dispose:$name:$address');
+    disposeCount++;
     freed = true;
   }
 }
 
 void main() {
+  test('defers idle replacement while native transport is open', () async {
+    const path = '/dev/replace-owner';
+    final metadataByPath = <String, String>{path: 'Bengle'};
+    final ports = <_Port>[];
+    final events = <String>[];
+    final service = SerialServiceDesktop(
+      listPorts: () async => metadataByPath.keys.toList(),
+      createPort: (name) {
+        final port = _Port(
+          name,
+          metadataByPath[name]!,
+          ports.length,
+          interfaceNumberValue: name.endsWith('primary') ? 0 : null,
+          events: events,
+        );
+        ports.add(port);
+        events.add('create:$name:${port.address}');
+        return port;
+      },
+      closePort: (address) async {
+        events.add('close:${ports[address].name}');
+        ports[address].isOpen = false;
+        return true;
+      },
+    );
+    addTearDown(service.dispose);
+
+    await service.scanForDevices();
+    final original = ports.singleWhere((port) => !port.freed);
+    original.isOpen = true;
+    metadataByPath['/dev/replace-primary'] = 'Bengle';
+
+    await service.scanForDevices();
+
+    expect(original.freed, isFalse);
+    expect(
+      ports.where((port) => port.name == '/dev/replace-primary' && !port.freed),
+      isEmpty,
+    );
+
+    original.isOpen = false;
+    await service.scanForDevices();
+
+    final replacement = ports.singleWhere(
+      (port) => port.name == '/dev/replace-primary' && !port.freed,
+    );
+    expect(original.freed, isTrue);
+    final oldDispose = events.indexOf('dispose:$path:${original.address}');
+    final replacementCreate = events.lastIndexWhere(
+      (event) => event == 'create:/dev/replace-primary:${replacement.address}',
+    );
+    expect(oldDispose, greaterThanOrEqualTo(0));
+    expect(replacementCreate, greaterThanOrEqualTo(0));
+    expect(oldDispose, lessThan(replacementCreate));
+    expect(original.freed, isTrue);
+    expect(original.disposeCount, 1);
+    expect(replacement.freed, isFalse);
+    expect(
+      ports.where((port) => port.address == original.address),
+      hasLength(1),
+    );
+  });
+
+  test(
+    'defers replacement during pending connect and retires late connect',
+    () async {
+      const path = '/dev/pending-owner';
+      final metadataByPath = <String, String>{path: 'Bengle'};
+      final ports = <_Port>[];
+      var startPendingConnect = false;
+      Future<void>? pendingConnect;
+      late SerialTransport ownerTransport;
+      final service = SerialServiceDesktop(
+        listPorts: () async => metadataByPath.keys.toList(),
+        createPort: (name) {
+          if (startPendingConnect &&
+              pendingConnect == null &&
+              name == '/dev/pending-primary') {
+            pendingConnect = ownerTransport.connect();
+          }
+          final port = _Port(
+            name,
+            metadataByPath[name]!,
+            ports.length,
+            interfaceNumberValue: name.endsWith('primary') ? 0 : null,
+          );
+          ports.add(port);
+          return port;
+        },
+        closePort: (address) async {
+          ports[address].isOpen = false;
+          return true;
+        },
+      );
+      addTearDown(service.dispose);
+
+      await service.scanForDevices();
+      final original = ports.singleWhere((port) => !port.freed);
+      final openCompleter = Completer<bool>();
+      original.openCompleter = openCompleter;
+      ownerTransport = service.transportForPath(path)!;
+      metadataByPath['/dev/pending-primary'] = 'Bengle';
+      startPendingConnect = true;
+
+      await service.scanForDevices();
+      final transport = ownerTransport;
+
+      expect(original.freed, isFalse);
+      expect(
+        ports.where(
+          (port) => port.name == '/dev/pending-primary' && !port.freed,
+        ),
+        isEmpty,
+      );
+
+      openCompleter.complete(false);
+      await expectLater(pendingConnect, throwsA(anything));
+      await service.scanForDevices();
+
+      final replacement = ports.singleWhere(
+        (port) => port.name == '/dev/pending-primary' && !port.freed,
+      );
+      expect(original.freed, isTrue);
+      final opensBeforeLateConnect = original.openCount;
+      await expectLater(transport.connect(), throwsA(anything));
+      expect(original.openCount, opensBeforeLateConnect);
+      expect(replacement.freed, isFalse);
+    },
+  );
+
   for (final presentButExcluded in [false, true]) {
     final recovery = presentButExcluded ? 'excluded' : 'absent';
     test('scan retries retained owner when path is $recovery', () async {

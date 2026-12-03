@@ -1,5 +1,8 @@
+import 'package:logging/logging.dart';
 import 'package:reaprime/src/models/device/device.dart';
 import 'package:reaprime/src/services/serial/utils.dart';
+
+final _serialReconcileLog = Logger('Serial reconcile');
 
 final _serialAliasPattern = RegExp(r'^(?:cu|tty)\.(.+)$');
 
@@ -44,10 +47,16 @@ Set<String> desktopSerialLegacyIds(String portPath) {
   return {'serial-cu.$suffix', 'serial-tty.$suffix'};
 }
 
+bool serialLegacyIdMatchesOwnPath(String rememberedId, String portPath) {
+  final match = RegExp(r'^serial-(cu|tty)\.(.+)$').firstMatch(rememberedId);
+  if (match == null) return true;
+  return _basename(portPath) == '${match.group(1)!}.${match.group(2)!}';
+}
+
 List<SerialPortMetadata> dedupeSerialCandidates(
   List<SerialPortMetadata> candidates,
 ) {
-  final aliasIndexes = <String, int>{};
+  final aliasIndexes = <String, List<int>>{};
   final merged = <SerialPortMetadata>[];
   for (final candidate in candidates) {
     final aliasMatch = _serialAliasPattern.firstMatch(
@@ -58,9 +67,14 @@ List<SerialPortMetadata> dedupeSerialCandidates(
       continue;
     }
     final alias = aliasMatch.group(1)!;
-    final existingIndex = aliasIndexes[alias];
+    final existingIndexes = aliasIndexes.putIfAbsent(alias, () => []);
+    final existingIndex = _compatibleAliasIndex(
+      merged,
+      existingIndexes,
+      candidate,
+    );
     if (existingIndex == null) {
-      aliasIndexes[alias] = merged.length;
+      existingIndexes.add(merged.length);
       merged.add(candidate);
     } else {
       merged[existingIndex] = _preferCu(merged[existingIndex], candidate);
@@ -95,6 +109,79 @@ Set<String> trackedSerialIdentities({
 String _basename(String path) => path.split('/').last;
 
 bool _isCuPath(String path) => _basename(path).startsWith('cu.');
+
+int? _compatibleAliasIndex(
+  List<SerialPortMetadata> candidates,
+  List<int> indexes,
+  SerialPortMetadata incoming,
+) {
+  for (final index in indexes) {
+    final existing = candidates[index];
+    if (serialCandidatesConflict(existing, incoming)) {
+      _serialReconcileLog.warning(
+        'Bengle alias interface conflict '
+        '${existing.interfaceNumber} (${existing.path}) and '
+        '${incoming.interfaceNumber} (${incoming.path}); retaining both',
+      );
+      continue;
+    }
+    return index;
+  }
+  return null;
+}
+
+bool serialCandidatesConflict(
+  SerialPortMetadata first,
+  SerialPortMetadata second,
+) {
+  if (!_sameSerialAlias(first.path, second.path)) return false;
+  if (!_knownBengleInterface(first.interfaceNumber) ||
+      !_knownBengleInterface(second.interfaceNumber) ||
+      first.interfaceNumber == second.interfaceNumber) {
+    return false;
+  }
+  return (first.productName == 'Bengle' && second.productName == 'Bengle') ||
+      (first.productName == null && second.productName == 'Bengle') ||
+      (first.productName == 'Bengle' && second.productName == null);
+}
+
+bool serialCandidateShouldSkipKnownAuxiliary(
+  SerialPortMetadata candidate,
+  Iterable<SerialPortMetadata> allCandidates,
+) {
+  if (candidate.productName != null ||
+      !_knownBengleInterface(candidate.interfaceNumber) ||
+      candidate.interfaceNumber == 0) {
+    return false;
+  }
+  return allCandidates.any(
+    (sibling) =>
+        sibling.path != candidate.path &&
+        sibling.productName == 'Bengle' &&
+        serialCandidatesConflict(candidate, sibling),
+  );
+}
+
+bool _knownBengleInterface(int? interfaceNumber) =>
+    interfaceNumber != null && interfaceNumber >= 0;
+
+bool _sameSerialAlias(String firstPath, String secondPath) {
+  final first = _serialAliasPattern.firstMatch(_basename(firstPath));
+  final second = _serialAliasPattern.firstMatch(_basename(secondPath));
+  return first != null && second != null && first.group(1) == second.group(1);
+}
+
+bool serialCandidateShouldReplace(
+  SerialPortMetadata existing,
+  SerialPortMetadata incoming,
+) {
+  if (existing.canonicalId != incoming.canonicalId) return false;
+  if (existing.productName != 'Bengle' || incoming.productName != 'Bengle') {
+    return false;
+  }
+  return _bengleInterfaceRank(incoming.interfaceNumber) >
+      _bengleInterfaceRank(existing.interfaceNumber);
+}
 
 SerialPortMetadata _preferCu(
   SerialPortMetadata existing,

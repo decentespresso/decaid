@@ -41,6 +41,8 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
 
   final Map<String, Device> _portPathToDevice = {};
 
+  final Map<String, SerialPortMetadata> _portPathToMetadata = {};
+
   Set<String> _lastEmittedIds = {};
 
   final Set<String> _selfDisconnectedPaths = {};
@@ -98,6 +100,7 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
     }
     _portPathToDevice.clear();
     _portPathToDeviceId.clear();
+    _portPathToMetadata.clear();
     _selfDisconnectedPaths.clear();
     _hdsPaths.clear();
     _nonDecentPorts.clear();
@@ -109,6 +112,12 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
 
   @override
   void stopScan() {}
+
+  @visibleForTesting
+  SerialTransport? transportForPath(String path) => _portPathToTransport[path];
+
+  @visibleForTesting
+  Future<void> reconcileForTesting() => _runScan(forceEmit: false);
 
   @override
   Future<Device?> tryQuickConnect(RememberedDevice remembered) async {
@@ -130,7 +139,24 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
     }
     final candidates = dedupeSerialCandidates(metadata);
     for (final candidate in candidates) {
-      if (!candidate.acceptedIds.contains(remembered.id)) continue;
+      if (serialCandidateShouldSkipKnownAuxiliary(candidate, metadata)) {
+        _log.warning(
+          'Skipping known auxiliary alias ${candidate.path} with missing '
+          'product metadata',
+        );
+        continue;
+      }
+      final hasConflictingAlias = metadata.any(
+        (other) =>
+            other.path != candidate.path &&
+            other.acceptedIds.contains(remembered.id) &&
+            serialCandidatesConflict(candidate, other),
+      );
+      if (!candidate.acceptedIds.contains(remembered.id) ||
+          (hasConflictingAlias &&
+              !serialLegacyIdMatchesOwnPath(remembered.id, candidate.path))) {
+        continue;
+      }
 
       _log.info(
         'Quick-connect: found port ${candidate.path} for ${remembered.id}',
@@ -165,15 +191,21 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
         }
         continue;
       }
+      final connectedDevice = device;
       try {
-        await device.onConnect().timeout(const Duration(seconds: 10));
-        _portPathToDevice[candidate.path] = device;
-        _portPathToDeviceId[candidate.path] = device.deviceId;
+        await connectedDevice.onConnect().timeout(const Duration(seconds: 10));
+        _portPathToDevice[candidate.path] = connectedDevice;
+        _portPathToDeviceId[candidate.path] = connectedDevice.deviceId;
+        _portPathToMetadata[candidate.path] = candidate;
         late final StreamSubscription<ConnectionState> stateSub;
-        stateSub = device.connectionState.listen((state) {
+        stateSub = connectedDevice.connectionState.listen((state) {
           if (state == ConnectionState.disconnected) {
             unawaited(
-              _handleQuickConnectedDisconnect(candidate.path, stateSub),
+              _handleQuickConnectedDisconnect(
+                candidate.path,
+                connectedDevice,
+                stateSub,
+              ),
             );
           }
         });
@@ -181,7 +213,7 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
         _lastEmittedIds = _devices.map((d) => d.deviceId).toSet();
         _machineSubject.add(_devices);
         _log.info('Quick-connect succeeded for ${remembered.id}');
-        return device;
+        return connectedDevice;
       } catch (e, st) {
         _log.warning(
           'Quick-connect: onConnect failed for ${candidate.path}',
@@ -289,20 +321,71 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
       }
     }
 
-    final candidates = dedupeSerialCandidates(
-      metadataByPath.values.where((metadata) {
-        final path = metadata.path;
-        if (_portPathToDevice.containsKey(path)) return false;
-        if (_selfDisconnectedPaths.contains(path)) return false;
-        if (_nonDecentPorts.contains(path)) return false;
-        if (metadata.acceptedIds.any(trackedIdentities.contains)) return false;
-        return serialPortMatchesCandidate(
-          name: metadata.name,
-          transport: metadata.transport,
-          productName: metadata.productName,
+    final metadataForCanonicalSelection = metadataByPath.values.where((
+      metadata,
+    ) {
+      final path = metadata.path;
+      if (_selfDisconnectedPaths.contains(path) ||
+          _nonDecentPorts.contains(path)) {
+        return false;
+      }
+      if (serialPortMatchesCandidate(
+        name: metadata.name,
+        transport: metadata.transport,
+        productName: metadata.productName,
+      )) {
+        return true;
+      }
+      return _portPathToDevice.containsKey(path) &&
+          (_portPathToMetadata[path]?.productName == 'Bengle' ||
+              metadata.productName == 'Bengle');
+    }).toList();
+    final allCandidates = dedupeSerialCandidates(metadataForCanonicalSelection);
+    for (final candidate in allCandidates) {
+      if (_portPathToDevice.containsKey(candidate.path)) {
+        _refreshTrackedMetadata(candidate);
+      }
+    }
+    final candidates = allCandidates.where((metadata) {
+      final path = metadata.path;
+      if (_portPathToDevice.containsKey(path)) return false;
+      if (_selfDisconnectedPaths.contains(path)) return false;
+      if (_nonDecentPorts.contains(path)) return false;
+      if (serialCandidateShouldSkipKnownAuxiliary(
+        metadata,
+        metadataByPath.values,
+      )) {
+        _log.warning(
+          'Skipping known auxiliary alias $path with missing product metadata',
         );
-      }).toList(),
-    );
+        return false;
+      }
+      final replacement = _replacementOwnerFor(metadata);
+      if (replacement != null) return true;
+      if (metadata.acceptedIds.any(trackedIdentities.contains) &&
+          !_conflictsWithTracked(metadata)) {
+        return false;
+      }
+      return serialPortMatchesCandidate(
+        name: metadata.name,
+        transport: metadata.transport,
+        productName: metadata.productName,
+      );
+    }).toList();
+
+    var replacementEmitted = false;
+    final candidatesToDetect = <SerialPortMetadata>[];
+    for (final candidate in candidates) {
+      final ownerPath = _replacementOwnerFor(candidate);
+      if (ownerPath == null) {
+        candidatesToDetect.add(candidate);
+        continue;
+      }
+      if (await _replaceIdleTransport(ownerPath)) {
+        replacementEmitted = true;
+        candidatesToDetect.add(candidate);
+      }
+    }
 
     if (candidates.isNotEmpty) {
       _log.info(
@@ -312,7 +395,7 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
     }
 
     final detectedDevices = await Future.wait(
-      candidates.map((candidate) async {
+      candidatesToDetect.map((candidate) async {
         try {
           return await _detectDevice(candidate);
         } catch (e, st) {
@@ -321,10 +404,11 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
         }
       }),
     );
-    for (var i = 0; i < candidates.length; i++) {
+    for (var i = 0; i < candidatesToDetect.length; i++) {
       final device = detectedDevices[i];
       if (device != null) {
-        _portPathToDevice[candidates[i].path] = device;
+        _portPathToDevice[candidatesToDetect[i].path] = device;
+        _portPathToMetadata[candidatesToDetect[i].path] = candidatesToDetect[i];
       }
     }
 
@@ -340,7 +424,9 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
 
     _devices = _portPathToDevice.values.toList();
     final ids = _devices.map((d) => d.deviceId).toSet();
-    if (_forceEmitOnNextScan || serialDevicesChanged(ids, _lastEmittedIds)) {
+    if (replacementEmitted ||
+        _forceEmitOnNextScan ||
+        serialDevicesChanged(ids, _lastEmittedIds)) {
       _forceEmitOnNextScan = false;
       _lastEmittedIds = ids;
       _machineSubject.add(_devices);
@@ -350,11 +436,17 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
 
   Future<void> _handleQuickConnectedDisconnect(
     String path,
+    Device owner,
     StreamSubscription<ConnectionState> sub,
   ) async {
     try {
+      if (!identical(_portPathToDevice[path], owner)) {
+        await sub.cancel();
+        return;
+      }
       await sub.cancel();
-      await _dropAndDispose(path, reap: false);
+      if (!identical(_portPathToDevice[path], owner)) return;
+      await _dropAndDispose(path, reap: false, owner: owner);
 
       _devices = _portPathToDevice.values.toList();
       _lastEmittedIds = _devices.map((d) => d.deviceId).toSet();
@@ -366,27 +458,72 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
     }
   }
 
-  Future<void> _dropAndDispose(String path, {required bool reap}) async {
+  Future<bool> _replaceIdleTransport(String path) async {
+    final transport = _portPathToTransport[path];
+    if (transport == null || !transport._reserveDisposeIfIdle()) {
+      _log.warning('Deferring replacement for $path while transport is active');
+      return false;
+    }
+    try {
+      await _disposeTransport(path, transport);
+    } catch (e, st) {
+      _log.warning('Replacement disposal failed for $path', e, st);
+      return false;
+    }
+    if (_portPathToTransport.containsKey(path)) return false;
     _portPathToDevice.remove(path);
     _portPathToDeviceId.remove(path);
+    _portPathToMetadata.remove(path);
+    return true;
+  }
+
+  Future<bool> _dropAndDispose(
+    String path, {
+    required bool reap,
+    Device? owner,
+  }) async {
+    if (owner != null && !identical(_portPathToDevice[path], owner)) {
+      return false;
+    }
+    final transport = _portPathToTransport[path];
+    final device = _portPathToDevice[path];
+    final deviceId = _portPathToDeviceId[path];
+    final metadata = _portPathToMetadata[path];
+    if (identical(_portPathToDevice[path], device)) {
+      _portPathToDevice.remove(path);
+    }
+    if (_portPathToDeviceId[path] == deviceId) {
+      _portPathToDeviceId.remove(path);
+    }
+    if (identical(_portPathToMetadata[path], metadata)) {
+      _portPathToMetadata.remove(path);
+    }
     try {
-      await _disposeTransport(path);
+      await _disposeTransport(path, transport);
     } catch (e, st) {
       if (reap) {
         _log.warning("dispose failed for $path", e, st);
+        _selfDisconnectedPaths.add(path);
       } else {
         _log.fine("liveness release: dispose failed for $path", e, st);
       }
+      return false;
     }
+    if (reap) _selfDisconnectedPaths.add(path);
+    return true;
   }
 
   Future<void> _retryOrphanedDisposals() async {
     for (final entry in _portPathToTransport.entries.toList()) {
-      if (!entry.value._disposed || _portPathToDevice.containsKey(entry.key)) {
-        continue;
-      }
+      if (!entry.value._disposed) continue;
+      _selfDisconnectedPaths.add(entry.key);
       try {
         await _disposeTransport(entry.key, entry.value);
+        if (_portPathToTransport[entry.key] == null) {
+          _portPathToDevice.remove(entry.key);
+          _portPathToDeviceId.remove(entry.key);
+          _portPathToMetadata.remove(entry.key);
+        }
       } catch (e, st) {
         _log.warning('Disposal retry failed for ${entry.key}', e, st);
       }
@@ -403,6 +540,32 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
     if (identical(_portPathToTransport[path], transport)) {
       _portPathToTransport.remove(path);
     }
+  }
+
+  void _refreshTrackedMetadata(SerialPortMetadata candidate) {
+    final path = candidate.path;
+    final existingMetadata = _portPathToMetadata[path];
+    final existingDeviceId = _portPathToDeviceId[path];
+    if (existingMetadata == null || existingDeviceId == null) return;
+    if (candidate.canonicalId != existingDeviceId) return;
+    _portPathToMetadata[path] = candidate;
+  }
+
+  String? _replacementOwnerFor(SerialPortMetadata candidate) {
+    for (final entry in _portPathToMetadata.entries) {
+      if (entry.value.canonicalId == candidate.canonicalId &&
+          serialCandidateShouldReplace(entry.value, candidate)) {
+        return entry.key;
+      }
+    }
+    return null;
+  }
+
+  bool _conflictsWithTracked(SerialPortMetadata candidate) {
+    for (final entry in _portPathToMetadata.entries) {
+      if (serialCandidatesConflict(entry.value, candidate)) return true;
+    }
+    return false;
   }
 
   SerialPortMetadata _readPortMetadata(String path, SerialPort port) {
@@ -720,6 +883,18 @@ class _DesktopSerialPort implements SerialTransport {
 
   bool _disposed = false;
   int _disconnectRequests = 0;
+
+  bool _reserveDisposeIfIdle() {
+    if (_disposed || _disconnectRequests > 0 || _port.isOpen) return false;
+    final state = _open.value;
+    if (state != ConnectionState.discovered &&
+        state != ConnectionState.disconnected) {
+      return false;
+    }
+    _disposed = true;
+    return true;
+  }
+
   Future<void> _lifecycle = Future<void>.value();
   Future<void>? _disposeFuture;
   Future<void>? _joiningWorkers;
@@ -825,6 +1000,10 @@ class _DesktopSerialPort implements SerialTransport {
   Future<void> connect() {
     if (_disposed) {
       return Future.error(StateError('Serial transport is disposed'));
+    }
+    if (_open.value == ConnectionState.discovered ||
+        _open.value == ConnectionState.disconnected) {
+      _open.add(ConnectionState.connecting);
     }
     return _serialize(() async {
       if (_disposed) throw StateError('Serial transport is disposed');
