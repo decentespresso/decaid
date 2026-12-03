@@ -53,10 +53,13 @@ class _Port extends Fake implements SerialPort {
   bool failDisposeOnce = false;
 
   Completer<bool>? openCompleter;
+  Object? openError;
 
   @override
   Future<bool> open({required int mode}) async {
     openCount++;
+    final error = openError;
+    if (error != null) throw error;
     final completer = openCompleter;
     if (completer != null && !await completer.future) return false;
     if (_metadata.rejectOpen) return false;
@@ -1067,33 +1070,162 @@ void main() {
   test(
     'partial Bengle aliases preserve valid tap metadata during scan',
     () async {
-      final harness = _Harness({
-        '/dev/cu.Bengle': const _Metadata(
-          vid: null,
-          pid: 0x000a,
-          interfaceNumber: 2,
-        ),
-        '/dev/tty.Bengle': const _Metadata(interfaceNumber: null),
-      });
-      addTearDown(harness.service.dispose);
+      for (final entries in [
+        [
+          const MapEntry(
+            '/dev/cu.Bengle',
+            _Metadata(vid: null, pid: 0x000a, interfaceNumber: 2),
+          ),
+          const MapEntry('/dev/tty.Bengle', _Metadata(interfaceNumber: null)),
+        ],
+        [
+          const MapEntry('/dev/tty.Bengle', _Metadata(interfaceNumber: null)),
+          const MapEntry(
+            '/dev/cu.Bengle',
+            _Metadata(vid: null, pid: 0x000a, interfaceNumber: 2),
+          ),
+        ],
+      ]) {
+        final harness = _Harness(Map.fromEntries(entries));
+        addTearDown(harness.service.dispose);
+        final emissions = <List<Device>>[];
+        final subscription = harness.service.devices.listen(emissions.add);
+        addTearDown(subscription.cancel);
 
-      final devices = await _scan(harness);
+        final devices = await _scan(harness);
 
-      expect(devices, hasLength(1));
-      expect(
-        devices.single.implementation,
-        DeviceImplementation.bengleDebugPort,
-      );
-      expect(devices.single.deviceId, 'usb-2e8a-a-ABC123-if02');
-      expect(
-        harness.ports
-            .where((port) => port.disposeCount == 0)
-            .map((port) => port._path),
-        ['/dev/cu.Bengle'],
-      );
-      expect(harness.ports.where((p) => p.openCount > 0), isEmpty);
-      expect(harness.ports.where((p) => p.writeCount > 0), isEmpty);
-      await harness.disposeAndCheck();
+        expect(devices, hasLength(1));
+        expect(
+          devices.single.implementation,
+          DeviceImplementation.bengleDebugPort,
+        );
+        expect(devices.single.deviceId, 'usb-2e8a-a-ABC123-if02');
+        final originalDevice = devices.single;
+        final originalTransport = harness.service.transportForPath(
+          '/dev/cu.Bengle',
+        );
+        expect(originalTransport, isNotNull);
+        final ownedPort = harness.ports.singleWhere(
+          (port) => port._path == '/dev/cu.Bengle' && port.disposeCount == 0,
+        );
+        expect(harness.ports, hasLength(3));
+        expect(
+          harness.ports.where((port) => port.disposeCount == 1),
+          hasLength(2),
+        );
+        expect(emissions, hasLength(2));
+
+        for (var reconciliation = 0; reconciliation < 2; reconciliation++) {
+          final handlesBefore = harness.ports.length;
+          final emissionsBefore = emissions.length;
+          final openCountBefore = ownedPort.openCount;
+          final closeCountBefore = ownedPort.closeCount;
+
+          await harness.service.reconcileForTesting();
+
+          final metadataHandles = harness.ports.skip(handlesBefore).toList();
+          expect(metadataHandles, hasLength(2));
+          expect(
+            metadataHandles.every((port) => port.disposeCount == 1),
+            isTrue,
+          );
+          expect(
+            harness.service.transportForPath('/dev/cu.Bengle'),
+            same(originalTransport),
+          );
+          expect(ownedPort.disposeCount, 0);
+          expect(ownedPort.closeCount, closeCountBefore);
+          expect(ownedPort.openCount, openCountBefore);
+          expect(emissions, hasLength(emissionsBefore));
+          expect(
+            (await harness.service.devices.first).single,
+            same(originalDevice),
+          );
+        }
+
+        ownedPort.isOpen = true;
+        final activeHandlesBefore = harness.ports.length;
+        final compatibleActiveEmissions = emissions.length;
+        await harness.service.reconcileForTesting();
+        await harness.service.reconcileForTesting();
+        final activeMetadataHandles = harness.ports
+            .skip(activeHandlesBefore)
+            .toList();
+        expect(activeMetadataHandles, hasLength(4));
+        expect(
+          activeMetadataHandles.every((port) => port.disposeCount == 1),
+          isTrue,
+        );
+        expect(ownedPort.openCount, 0);
+        expect(ownedPort.closeCount, 0);
+        expect(ownedPort.disposeCount, 0);
+        final injectedOpenError = StateError('injected native open rejection');
+        ownedPort.openError = injectedOpenError;
+        final openCountBeforeAdmission = ownedPort.openCount;
+        final closeCountBeforeAdmission = ownedPort.closeCount;
+        await expectLater(
+          originalTransport!.connect(),
+          throwsA(same(injectedOpenError)),
+        );
+        expect(ownedPort.openCount, openCountBeforeAdmission + 1);
+        expect(ownedPort.closeCount, greaterThan(closeCountBeforeAdmission));
+        expect(ownedPort.disposeCount, 0);
+        expect(
+          (await harness.service.devices.first).single,
+          same(originalDevice),
+        );
+        expect(
+          harness.service.transportForPath('/dev/cu.Bengle'),
+          same(originalTransport),
+        );
+        expect(emissions, hasLength(compatibleActiveEmissions));
+
+        ownedPort.isOpen = true;
+        harness.metadataByPath['/dev/cu.Bengle'] = const _Metadata(
+          productName: null,
+          interfaceNumber: 4,
+        );
+        final emissionsBeforeActive = emissions.length;
+        final openCountBeforeActive = ownedPort.openCount;
+        final closeCountBeforeActive = ownedPort.closeCount;
+
+        for (var reconciliation = 0; reconciliation < 2; reconciliation++) {
+          final handlesBefore = harness.ports.length;
+
+          await harness.service.reconcileForTesting();
+
+          final metadataHandles = harness.ports.skip(handlesBefore).toList();
+          expect(metadataHandles, hasLength(2));
+          expect(
+            metadataHandles.every((port) => port.disposeCount == 1),
+            isTrue,
+          );
+          expect(
+            harness.service.transportForPath('/dev/cu.Bengle'),
+            same(originalTransport),
+          );
+          expect(ownedPort.disposeCount, 0);
+          expect(ownedPort.closeCount, closeCountBeforeActive);
+          expect(ownedPort.openCount, openCountBeforeActive);
+        }
+
+        await expectLater(
+          originalTransport.connect(),
+          throwsA(
+            predicate(
+              (error) =>
+                  error is StateError &&
+                  error.message == 'Serial machine admission revoked',
+            ),
+          ),
+        );
+        expect(ownedPort.openCount, openCountBeforeActive);
+        expect(ownedPort.closeCount, closeCountBeforeActive);
+        expect(ownedPort.disposeCount, 0);
+        expect(await harness.service.devices.first, isEmpty);
+        expect(emissions, hasLength(emissionsBeforeActive + 1));
+        await harness.disposeAndCheck();
+      }
     },
   );
 

@@ -643,34 +643,18 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
     SerialPortMetadata candidate,
     Iterable<SerialPortMetadata> allCandidates,
   ) {
-    if (serialCandidateShouldSkipKnownAuxiliary(candidate, allCandidates)) {
+    final mergedCandidate = mergeCompatibleSerialMetadata(
+      candidate,
+      allCandidates,
+      allowUnrelatedProducts: false,
+    );
+    if (serialCandidateShouldSkipKnownAuxiliary(
+      mergedCandidate,
+      allCandidates,
+    )) {
       return _BengleRole.auxiliary;
     }
-    final role = _bengleRole(candidate);
-    if (role != _BengleRole.unknown) return role;
-    if (candidate.productName != null && candidate.productName != 'Bengle') {
-      return _BengleRole.unknown;
-    }
-    for (final sibling in allCandidates) {
-      if (sibling.path == candidate.path ||
-          !_sameSerialAlias(candidate.path, sibling.path) ||
-          serialCandidatesConflict(candidate, sibling)) {
-        continue;
-      }
-      final siblingRole = _bengleRole(sibling);
-      if (siblingRole != _BengleRole.unknown) return siblingRole;
-    }
-    return _BengleRole.unknown;
-  }
-
-  bool _sameSerialAlias(String firstPath, String secondPath) {
-    final first = firstPath.split('/').last;
-    final second = secondPath.split('/').last;
-    final firstMatch = RegExp(r'^(?:cu|tty)\.(.+)$').firstMatch(first);
-    final secondMatch = RegExp(r'^(?:cu|tty)\.(.+)$').firstMatch(second);
-    return firstMatch != null &&
-        secondMatch != null &&
-        firstMatch.group(1) == secondMatch.group(1);
+    return _bengleRole(mergedCandidate);
   }
 
   _BengleRole _trackedRole(SerialPortMetadata metadata) {

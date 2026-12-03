@@ -186,9 +186,33 @@ bool serialCandidateShouldReplace(
 SerialPortMetadata _preferCu(
   SerialPortMetadata existing,
   SerialPortMetadata incoming,
-) => _isCuPath(incoming.path) && !_isCuPath(existing.path)
-    ? _mergeUsbMetadata(incoming, existing)
-    : _mergeUsbMetadata(existing, incoming);
+) {
+  final preferred = _isCuPath(incoming.path) && !_isCuPath(existing.path)
+      ? incoming
+      : existing;
+  final other = identical(preferred, existing) ? incoming : existing;
+  return mergeCompatibleSerialMetadata(preferred, [other]);
+}
+
+SerialPortMetadata mergeCompatibleSerialMetadata(
+  SerialPortMetadata candidate,
+  Iterable<SerialPortMetadata> allCandidates, {
+  bool allowUnrelatedProducts = true,
+}) {
+  var merged = candidate;
+  for (final sibling in allCandidates) {
+    if (sibling.path == candidate.path ||
+        !_sameSerialAlias(candidate.path, sibling.path) ||
+        serialCandidatesConflict(candidate, sibling) ||
+        (!allowUnrelatedProducts &&
+            (!_isBengleOrMissing(candidate.productName) ||
+                !_isBengleOrMissing(sibling.productName)))) {
+      continue;
+    }
+    merged = _mergeUsbMetadata(merged, sibling);
+  }
+  return merged;
+}
 
 SerialPortMetadata _mergeUsbMetadata(
   SerialPortMetadata preferred,
