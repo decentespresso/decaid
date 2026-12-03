@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:clock/clock.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/models/device/de1_interface.dart';
@@ -70,6 +71,7 @@ class _FakeBlePlatform extends UniversalBlePlatform {
     }
     startScanCalls.add((filter: scanFilter, config: platformConfig));
     nativeScanning = true;
+    _scanStartedAt = clock.now();
   }
 
   @override
@@ -83,6 +85,20 @@ class _FakeBlePlatform extends UniversalBlePlatform {
   }
 
   bool nativeScanning = false;
+  Duration? demoteScanAfter;
+  DateTime? _scanStartedAt;
+
+  bool get _scanDemoted {
+    final limit = demoteScanAfter;
+    final startedAt = _scanStartedAt;
+    if (limit == null || startedAt == null) return false;
+    return clock.now().difference(startedAt) >= limit;
+  }
+
+  void advertise(BleDevice device) {
+    if (!nativeScanning || _scanDemoted) return;
+    updateScanResult(device);
+  }
 
   @override
   Future<bool> isScanning() async => nativeScanning;
@@ -909,15 +925,188 @@ void main() {
         zoned.startDeviceWatch(_watchFilter);
         async.flushMicrotasks();
 
-        async.elapse(const Duration(minutes: 10));
+        async.elapse(const Duration(minutes: 3, seconds: 30));
         async.flushMicrotasks();
 
         expect(
           platform.startScanCalls,
           hasLength(1),
-          reason: 'probes on a healthy scan must not churn the session',
+          reason:
+              'probes on a healthy scan must not churn the session, and a '
+              'neighbourhood that was never heard is not evidence of a '
+              'dead scan',
         );
 
+        zoned.stopDeviceWatch();
+        async.flushMicrotasks();
+      });
+    });
+
+    test('a scale that starts advertising after Android demoted an aging '
+        'scan is still discovered', () {
+      fakeAsync((async) {
+        platform.demoteScanAfter = const Duration(minutes: 5);
+        final zoned = UniversalBleDiscoveryService(
+          watchSupportGate: () => true,
+        );
+        zoned.initialize();
+        async.flushMicrotasks();
+        final discovered = <String>{};
+        zoned.devices.listen(
+          (devices) => discovered.addAll(devices.map((d) => d.deviceId)),
+        );
+        zoned.startDeviceWatch(const DeviceWatchFilter());
+        async.flushMicrotasks();
+
+        async.elapse(const Duration(minutes: 14));
+        platform.advertise(
+          BleDevice(deviceId: 'AA:BB:CC:DD:EE:FF', name: 'Decent Scale'),
+        );
+        async.elapse(const Duration(seconds: 1));
+
+        expect(
+          discovered,
+          contains('AA:BB:CC:DD:EE:FF'),
+          reason:
+              'Android moves an unfiltered scan to opportunistic once it '
+              'outlives the OS scan timeout (5 minutes on a field tablet) '
+              'and reports nothing; the watch must be scanning afresh when '
+              'the scale wakes minutes after the machine',
+        );
+
+        zoned.stopDeviceWatch();
+        async.flushMicrotasks();
+      });
+    });
+
+    test('a watch that stops hearing advertisements is restarted without '
+        'waiting for the periodic refresh', () {
+      fakeAsync((async) {
+        platform.demoteScanAfter = const Duration(minutes: 2);
+        final zoned = UniversalBleDiscoveryService(
+          watchSupportGate: () => true,
+        );
+        zoned.initialize();
+        async.flushMicrotasks();
+        zoned.startDeviceWatch(const DeviceWatchFilter());
+        async.flushMicrotasks();
+        final neighbour = Timer.periodic(const Duration(seconds: 5), (_) {
+          platform.advertise(
+            BleDevice(deviceId: '11:22:33:44:55:66', name: null),
+          );
+        });
+
+        async.elapse(const Duration(minutes: 3, seconds: 30));
+
+        expect(
+          platform.startScanCalls,
+          hasLength(2),
+          reason:
+              'advertisements that were flowing and then stop mean the OS '
+              'silenced the scan; an OS timeout shorter than the refresh '
+              'interval must not leave the watch deaf until the refresh',
+        );
+        expect(platform.stopScanCalls, greaterThanOrEqualTo(1));
+
+        neighbour.cancel();
+        zoned.stopDeviceWatch();
+        async.flushMicrotasks();
+      });
+    });
+
+    test('steady advertisement traffic keeps the watch scan untouched '
+        'between refreshes', () {
+      fakeAsync((async) {
+        final zoned = UniversalBleDiscoveryService(
+          watchSupportGate: () => true,
+        );
+        zoned.initialize();
+        async.flushMicrotasks();
+        zoned.startDeviceWatch(const DeviceWatchFilter());
+        async.flushMicrotasks();
+        final neighbour = Timer.periodic(const Duration(seconds: 5), (_) {
+          platform.advertise(
+            BleDevice(deviceId: '11:22:33:44:55:66', name: null),
+          );
+        });
+
+        async.elapse(const Duration(minutes: 3, seconds: 30));
+
+        expect(platform.startScanCalls, hasLength(1));
+        expect(platform.stopScanCalls, 0);
+
+        neighbour.cancel();
+        zoned.stopDeviceWatch();
+        async.flushMicrotasks();
+      });
+    });
+
+    test('a watch restarted for silence is left alone until it hears an '
+        'advertisement again', () {
+      fakeAsync((async) {
+        final zoned = UniversalBleDiscoveryService(
+          watchSupportGate: () => true,
+        );
+        zoned.initialize();
+        async.flushMicrotasks();
+        zoned.startDeviceWatch(const DeviceWatchFilter());
+        async.flushMicrotasks();
+        final neighbour = Timer.periodic(const Duration(seconds: 5), (_) {
+          platform.advertise(
+            BleDevice(deviceId: '11:22:33:44:55:66', name: null),
+          );
+        });
+
+        async.elapse(const Duration(minutes: 1));
+        neighbour.cancel();
+        async.elapse(const Duration(minutes: 2, seconds: 30));
+
+        expect(
+          platform.startScanCalls,
+          hasLength(2),
+          reason:
+              'a neighbourhood that went quiet earns one restart; repeated '
+              'restarts of a scan that hears nothing would only churn the '
+              'scanner',
+        );
+
+        zoned.stopDeviceWatch();
+        async.flushMicrotasks();
+      });
+    });
+
+    test('a silenced watch that cannot restart emits a watch failure', () {
+      fakeAsync((async) {
+        platform.demoteScanAfter = const Duration(minutes: 2);
+        final zoned = UniversalBleDiscoveryService(
+          watchSupportGate: () => true,
+        );
+        zoned.initialize();
+        async.flushMicrotasks();
+        final failures = <void>[];
+        zoned.deviceWatchFailures.listen(failures.add);
+        zoned.startDeviceWatch(const DeviceWatchFilter());
+        async.flushMicrotasks();
+        final neighbour = Timer.periodic(const Duration(seconds: 5), (_) {
+          platform.advertise(
+            BleDevice(deviceId: '11:22:33:44:55:66', name: null),
+          );
+        });
+
+        async.elapse(const Duration(minutes: 2));
+        platform.failNextStartScanWith = Exception('restart denied');
+        async.elapse(const Duration(minutes: 1, seconds: 30));
+
+        expect(
+          failures,
+          hasLength(1),
+          reason:
+              'a silenced watch whose restart fails is dead; it must be '
+              'reported so ScaleWatch falls back to the legacy loop instead '
+              'of staying silently armed',
+        );
+
+        neighbour.cancel();
         zoned.stopDeviceWatch();
         async.flushMicrotasks();
       });
@@ -942,8 +1131,8 @@ void main() {
       expect(lastStart().filter?.withNamePrefix, ['Decent Scale']);
     });
 
-    test('the periodic refresh restarts the scan before the Android '
-        '30-minute opportunistic downgrade', () {
+    test('the periodic refresh restarts the scan before the shortest '
+        'Android scan timeout seen in the field', () {
       fakeAsync((async) {
         final zoned = UniversalBleDiscoveryService(
           watchSupportGate: () => true,
@@ -954,7 +1143,7 @@ void main() {
         async.flushMicrotasks();
         expect(platform.startScanCalls, hasLength(1));
 
-        async.elapse(const Duration(minutes: 26));
+        async.elapse(const Duration(minutes: 4, seconds: 30));
         async.flushMicrotasks();
 
         expect(

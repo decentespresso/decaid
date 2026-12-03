@@ -645,20 +645,26 @@ Watch lifecycle details:
 - Never armed while a Bengle is the machine — its integrated scale owns
   the scale slot, mirroring `_runScalePhase`'s rule.
 - Burst scans pause the watch scan (universal_ble has one global scan
-  session) and resume it when they finish; the watch self-restarts
-  every 25 minutes to dodge Android's 30-minute opportunistic-scan
-  downgrade, and survives adapter off/on cycles.
-- While its scan is believed running, the watch probes
-  `UniversalBle.isScanning()` every 90 seconds (a host-side bookkeeping
-  check, no radio use). A dead scan is torn down and restarted through
-  the same failure path as refresh/resume, so a restart that also fails
-  reports watch-unavailable and hands off to the legacy backoff
-  fallback. Probe errors fail open (treated as alive) so an unprovable
-  probe never churns the session. Coverage limit: the probe catches
-  starts the fork's `SafeScanner` throttle silently swallowed, but a
-  native `onScanFailed` after a successful start does not update the
-  host-side bookkeeping, so that flavor stays bounded by the 25-minute
-  refresh — see `doc/AI_BLE_NOTES.md` ("Watch Scan Silent Death").
+  session) and resume it when they finish. The watch self-restarts
+  every 4 minutes so its unfiltered scan never outlives Android's scan
+  timeout, after which Android silently moves the scan to opportunistic
+  mode and delivers nothing (30 minutes through Android 13, 10 minutes
+  from Android 14, 5 minutes observed on a field tablet). It also
+  survives adapter off/on cycles.
+- While its scan is believed running, the watch checks liveness every
+  30 seconds: it probes `UniversalBle.isScanning()` (a host-side
+  bookkeeping check, no radio use) and notes whether any advertisement
+  arrived since the previous check. A scan the plugin no longer tracks,
+  or one that was hearing advertisements and then heard none for a
+  whole interval, is torn down and restarted through the same failure
+  path as refresh/resume, so a restart that also fails reports
+  watch-unavailable and hands off to the legacy backoff fallback. Probe
+  errors fail open (treated as alive) so an unprovable probe never
+  churns the session, and a scan that has heard nothing since it
+  started is not restarted for silence. Coverage limit: with no other
+  BLE advertisers in range, a scan Android silenced after a successful
+  start is only caught by the 4-minute refresh — see
+  `doc/AI_BLE_NOTES.md` ("Watch Scan Silent Death").
 - `ConnectionManager` owns primary-scale wake recovery. Its existing machine
   snapshot listener detects sleeping-to-awake and arms the shared three-second
   deferred scale scan. On expiry it rechecks the current primary slot, machine

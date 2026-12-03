@@ -230,10 +230,29 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
 
   bool _watchStartNeedsRetry = false;
 
-  static const _watchRefreshInterval = Duration(minutes: 25);
+  static const _watchRefreshInterval = Duration(minutes: 4);
 
-  static const _watchLivenessInterval = Duration(seconds: 90);
+  static const _watchLivenessInterval = Duration(seconds: 30);
   Timer? _watchLivenessTimer;
+  bool _watchHeardAdvertisement = false;
+  int _watchAdvertisementsSinceProbe = 0;
+
+  void _resetWatchAdvertisementTracking() {
+    _watchHeardAdvertisement = false;
+    _watchAdvertisementsSinceProbe = 0;
+  }
+
+  void _noteWatchAdvertisement() {
+    _watchHeardAdvertisement = true;
+    _watchAdvertisementsSinceProbe++;
+  }
+
+  bool _watchWentSilentSinceProbe() {
+    final wentSilent =
+        _watchHeardAdvertisement && _watchAdvertisementsSinceProbe == 0;
+    _watchAdvertisementsSinceProbe = 0;
+    return wentSilent;
+  }
 
   final StreamController<void> _watchFailureController =
       StreamController.broadcast();
@@ -478,7 +497,9 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
     _advanceScanGeneration();
     final generation = _scanGeneration;
 
+    _resetWatchAdvertisementTracking();
     _watchScanSub = UniversalBle.scanStream.listen((result) async {
+      _noteWatchAdvertisement();
       await _deviceScanned(result, generation: generation);
     });
 
@@ -549,13 +570,19 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
         alive = true;
       }
       if (!_watchScanActive || _isScanning) return;
-      if (alive) {
+      if (!alive) {
+        log.warning('Watch scan died silently (isScanning=false); restarting');
+        await _deactivateWatchScan(stopOsScan: false, context: 'liveness');
+        await _restartWatchOrReportFailure('liveness restart');
+        return;
+      }
+      if (!_watchWentSilentSinceProbe()) {
         _armWatchLiveness();
         return;
       }
-      log.warning('Watch scan died silently (isScanning=false); restarting');
-      await _deactivateWatchScan(stopOsScan: false, context: 'liveness');
-      await _restartWatchOrReportFailure('liveness restart');
+      log.info('Watch scan stopped hearing advertisements; restarting');
+      await _deactivateWatchScan(stopOsScan: true, context: 'watch-silence');
+      await _restartWatchOrReportFailure('watch-silence restart');
     });
   }
 
@@ -564,7 +591,7 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
     _watchRefreshTimer = Timer(_watchRefreshInterval, () async {
       _watchRefreshTimer = null;
       if (!_watchScanActive || _isScanning) return;
-      log.fine('Refreshing watch scan (30-min opportunistic-downgrade guard)');
+      log.fine('Refreshing watch scan (opportunistic-downgrade guard)');
       await _deactivateWatchScan(stopOsScan: true, context: 'watch-refresh');
       await _restartWatchOrReportFailure('watch-refresh');
     });
