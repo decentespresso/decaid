@@ -31,6 +31,13 @@ class MainActivity: FlutterFragmentActivity() {
     private val ADMIT_PLUGINS = "admitPlugins"
     private val TAG = "MainActivity"
     private val apkValidator by lazy { ApkValidator(packageManager, packageName) }
+    private val apkValidationBridge by lazy {
+        ApkValidationBridge(
+            validator = { path -> apkValidator.validate(path) },
+            installer = ::installApk,
+            onRejected = { reason -> Log.w(TAG, "APK validation rejected: $reason") },
+        )
+    }
     private var installPermissionResult: MethodChannel.Result? = null
     private val installPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -111,25 +118,7 @@ class MainActivity: FlutterFragmentActivity() {
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
-                "isValidApk" -> {
-                    val path = call.argument<String>("apkPath")
-                    result.success(path != null && isValidApk(path))
-                }
-                "installApk" -> {
-                    val apkPath = call.argument<String>("apkPath")
-                    if (apkPath != null) {
-                        try {
-                            installApk(apkPath)
-                            result.success(true)
-                        } catch (e: InvalidApkException) {
-                            result.error("INVALID_APK", "APK file is invalid", null)
-                        } catch (e: Exception) {
-                            result.error("INSTALL_FAILED", e.message, null)
-                        }
-                    } else {
-                        result.error("INVALID_ARGUMENT", "APK path is required", null)
-                    }
-                }
+                "isValidApk", "installApk" -> apkValidationBridge.handle(call, result)
                 "canInstallPackages" -> {
                     val canInstall = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         packageManager.canRequestPackageInstalls()
@@ -275,10 +264,6 @@ class MainActivity: FlutterFragmentActivity() {
 
     private fun installApk(apkPath: String) {
         val apkFile = File(apkPath)
-        
-        if (!isValidApk(apkPath)) {
-            throw InvalidApkException()
-        }
 
         val intent = Intent(Intent.ACTION_VIEW).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -296,14 +281,6 @@ class MainActivity: FlutterFragmentActivity() {
         }
 
         startActivity(intent)
-    }
-
-    private fun isValidApk(path: String): Boolean {
-        val result = apkValidator.validate(path)
-        if (!result.valid) {
-            Log.w(TAG, "APK validation rejected: ${result.reason}")
-        }
-        return result.valid
     }
 
     private fun requestInstallPermission(result: MethodChannel.Result) {
@@ -341,6 +318,4 @@ class MainActivity: FlutterFragmentActivity() {
         }
     }
 }
-
-private class InvalidApkException : Exception("APK file is invalid")
 
