@@ -8,8 +8,15 @@ files was also silent. Successful downloads logged only their destination, not t
 count or a bounded integrity value. These are confirmed diagnostic defects.
 
 The native validator now records a reason for each rejection and logs the reason without the APK
-path or raw exception message. The native diagnostic sink is the `MainActivity` logcat tag, not Dart
-feedback. Unexpected exceptions include only the validation stage and exception type. Download
+path or raw exception message. The private `ApkValidationBridge` carries a finite, sanitized
+per-call result through the production MethodChannel for both initial validation and final
+revalidation immediately before launch. Dart strictly validates the response shape, code and
+reason; null, malformed, missing, nominal-success-with-invalid-fields and absent implementations
+fail closed. Unexpected native exceptions become a fixed safe diagnostic and never include native
+messages, paths, certificates or APK bytes. These records use the normal `Logger.root` route and
+therefore reach the rotating `log.txt` appender and feedback HTML report when logs are included.
+Unexpected exceptions use a fixed safe code and stage-level message; raw exception types and suffixes
+are not exposed. Download
 diagnostics include received bytes, declared `Content-Length` when available, and a SHA-256 digest
 after a completed download. Package identity, current signer equality, forward signer rotation, and
 multi-signer rejection remain enforced. Signer comparisons
@@ -25,7 +32,14 @@ real APK archive or prove cryptographic certificate parsing; the synthetic metad
 intentional and documented here.
 
 The malformed/truncated test currently supplies non-empty fixture files while faking a null parser
-result through `MetadataReader`; it does not claim to exercise Android's real archive parser.
+result through `MetadataReader`; it does not claim to exercise Android's real archive parser. The
+bridge contract tests compare actual production `StandardMethodCodec` request and response envelopes
+to the shared benign fixture, decode the same request bytes in the native test, and deliver certified
+response bytes through the Dart messenger to the product decoder. Initial validation uses a real
+temporary file's captured stat for the canonical fixture path without creating `/fixture.apk`.
+Native tests use injectable validator and installer callbacks and prove that final invalid validation
+performs zero installer launches. Dart tests cover real `LogRecord` error/stack privacy, malformed
+bridge responses, absent implementation, and local feedback-report log propagation.
 
 ## Reporter evidence and Teclast cause
 
@@ -47,7 +61,9 @@ not justify a compatibility fallback or signing-policy change.
 
 Parent-supplied physical A/B evidence from a Teclast P80X G5K7 running Android 10/API 29 (unofficial
 LineageOS 17.1) isolated the compatibility failure in the archive metadata request. The evidence was
-collected by the parent in an isolated helper, not by this lane. It used installed production Decaid
+collected by the parent in an isolated helper, not by this lane. It applies only to the original 9f-source/
+alternate-flags comparison matching prior c220287e; it does not claim evidence for this diagnostic-channel
+delta. It used installed production Decaid
 build 3265 (rather than the reporter's build 3244) and the official public v0.9.4-beta.1 release APK, build 3306, with SHA-256
 `ba50a69bf657c33bb0c2f0513ed0b5a89bb32160f7558179ac0a4b5a5759d386` and size 124,973,800 bytes.
 With archive `GET_SIGNING_CERTIFICATES` alone, Android returned the correct package identity but a

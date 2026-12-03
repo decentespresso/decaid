@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:logging/logging.dart';
+import 'package:reaprime/src/services/apk_validation_result.dart';
 
 class InvalidApkException implements Exception {
   const InvalidApkException();
@@ -36,16 +37,27 @@ class ApkInstaller {
         );
         return false;
       }
-      return await _channel.invokeMethod<bool>('isValidApk', {
-            'apkPath': path,
-          }) ??
-          false;
-    } on FileSystemException catch (error, stackTrace) {
+      final response = await _channel.invokeMethod<Object?>('isValidApk', {
+        'apkPath': path,
+      });
+      final validation = ApkValidationResult.decode(response);
+      if (validation == null) {
+        _log.warning(
+          'APK validation rejected: native validation response was invalid',
+        );
+        return false;
+      }
+      if (!validation.valid) {
+        _log.warning('APK validation rejected: ${validation.reason}');
+      }
+      return validation.valid;
+    } on FileSystemException catch (error) {
       _log.warning(
         'APK validation rejected: file inspection failed (${error.runtimeType})',
-        error,
-        stackTrace,
       );
+      return false;
+    } on Object {
+      _log.warning('APK validation rejected: native validation failed');
       return false;
     }
   }
@@ -64,7 +76,15 @@ class ApkInstaller {
 
       return result ?? false;
     } on PlatformException catch (e, stackTrace) {
-      if (e.code == 'INVALID_APK') throw const InvalidApkException();
+      if (e.code == 'INVALID_APK') {
+        final validation = ApkValidationResult.decode(e.details);
+        _log.warning(
+          validation == null || validation.valid
+              ? 'APK validation rejected: native validation response was invalid'
+              : 'APK validation rejected: ${validation.reason}',
+        );
+        throw const InvalidApkException();
+      }
       _log.severe('Failed to install APK: ${e.message}', e, stackTrace);
       rethrow;
     }
