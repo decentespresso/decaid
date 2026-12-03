@@ -458,6 +458,19 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
     }
   }
 
+  Future<void> _recycleWatchScan(String context) async {
+    try {
+      await _deactivateWatchScan(stopOsScan: true, context: context);
+    } catch (_) {
+      _watchRequested = null;
+      if (!_watchFailureController.isClosed) {
+        _watchFailureController.add(null);
+      }
+      return;
+    }
+    await _restartWatchOrReportFailure(context);
+  }
+
   Future<void> _startWatchScan() {
     final existing = _watchStartInFlight;
     if (existing != null) return existing;
@@ -581,8 +594,7 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
         return;
       }
       log.info('Watch scan stopped hearing advertisements; restarting');
-      await _deactivateWatchScan(stopOsScan: true, context: 'watch-silence');
-      await _restartWatchOrReportFailure('watch-silence restart');
+      await _recycleWatchScan('watch-silence');
     });
   }
 
@@ -592,8 +604,7 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
       _watchRefreshTimer = null;
       if (!_watchScanActive || _isScanning) return;
       log.fine('Refreshing watch scan (opportunistic-downgrade guard)');
-      await _deactivateWatchScan(stopOsScan: true, context: 'watch-refresh');
-      await _restartWatchOrReportFailure('watch-refresh');
+      await _recycleWatchScan('watch-refresh');
     });
   }
 
