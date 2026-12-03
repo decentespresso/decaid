@@ -84,6 +84,7 @@ class _Harness {
     required this.completions,
     required this.cancelsAtSkip,
     required this.stopsAtSkip,
+    required this.host,
   });
 
   final OnboardingController controller;
@@ -94,6 +95,29 @@ class _Harness {
   final List<int> completions;
   final List<int> cancelsAtSkip;
   final List<int> stopsAtSkip;
+  final Widget Function() host;
+}
+
+Widget _onboardingHost(
+  OnboardingController controller, {
+  GlobalKey<NavigatorState>? navigator,
+}) {
+  if (navigator == null) {
+    return ShadApp(home: OnboardingView(controller: controller));
+  }
+  return ShadApp(
+    navigatorKey: navigator,
+    routes: {'/launcher': (_) => const Scaffold(body: Text('launcher'))},
+    home: OnboardingView(
+      controller: controller,
+      onComplete: () {
+        navigator.currentState!.pushNamedAndRemoveUntil(
+          '/launcher',
+          (_) => false,
+        );
+      },
+    ),
+  );
 }
 
 void main() {
@@ -137,6 +161,7 @@ void main() {
     InMemoryOnboardingProgressStore? progressStore,
     OnboardingStepNavigation priorNavigation =
         OnboardingStepNavigation.revisitSafe,
+    GlobalKey<NavigatorState>? navigator,
   }) async {
     final activeStore = progressStore ?? store;
     final skipIntents = <int>[];
@@ -176,9 +201,8 @@ void main() {
     );
     addTearDown(controller.dispose);
     await controller.initialize();
-    await tester.pumpWidget(
-      ShadApp(home: OnboardingView(controller: controller)),
-    );
+    Widget host() => _onboardingHost(controller, navigator: navigator);
+    await tester.pumpWidget(host());
     await tester.pump();
     controller.advance();
     await controller.whenIdle;
@@ -194,6 +218,7 @@ void main() {
       completions: completions,
       cancelsAtSkip: cancelsAtSkip,
       stopsAtSkip: stopsAtSkip,
+      host: host,
     );
   }
 
@@ -450,10 +475,12 @@ void main() {
       'terminal skip write settles', (tester) async {
     final gated = _GatedProgressStore();
     final handlerGate = Completer<void>();
+    final navigator = GlobalKey<NavigatorState>();
     var handlerCalls = 0;
     final harness = await pumpScanStage(
       tester,
       progressStore: gated,
+      navigator: navigator,
       completeHandler: () async {
         handlerCalls++;
         await handlerGate.future;
@@ -539,9 +566,7 @@ void main() {
     );
     expect(handlerCalls, 1);
 
-    await tester.pumpWidget(
-      ShadApp(home: OnboardingView(controller: harness.controller)),
-    );
+    await tester.pumpWidget(harness.host());
     await tester.pump();
 
     expect(
@@ -562,10 +587,50 @@ void main() {
     expect(harness.controller.isCompleted, isFalse);
 
     handlerGate.complete();
-    await _settle(tester);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
 
     expect(completionEvents, 1);
+    expect(
+      find.byType(OnboardingView, skipOffstage: false),
+      findsOneWidget,
+      reason:
+          'the production-style handoff keeps the outgoing route mounted '
+          'for the incoming transition',
+    );
+    expect(
+      find.byType(ScanFlowView, skipOffstage: false),
+      findsNothing,
+      reason:
+          'a successful terminal retry must not remount the scan stage '
+          'during the production-style route handoff',
+    );
+    expect(
+      harness.connectionManager.connectCallCount,
+      1,
+      reason: 'the completed handoff starts no connection work',
+    );
+    expect(harness.connectionManager.scanAndConnectCallCount, 0);
+    expect(harness.connectionManager.cancelActiveScanCallCount, 1);
+    expect(harness.device.stopScanCalls, 1);
+    expect(harness.skipIntents, hasLength(1));
     expect(handlerCalls, 1);
+    expect(harness.controller.isCompleted, isTrue);
+    expect(gated.record!.flowCompleted, isTrue);
+    expect(gated.record!.skippedStepIds, contains('scan'));
+    expect(gated.record!.completedStepIds, isNot(contains('scan')));
+
+    await tester.pumpAndSettle();
+
+    expect(find.byType(OnboardingView, skipOffstage: false), findsNothing);
+    expect(find.text('launcher'), findsOneWidget);
+    expect(harness.connectionManager.connectCallCount, 1);
+    expect(harness.connectionManager.scanAndConnectCallCount, 0);
+    expect(harness.connectionManager.cancelActiveScanCallCount, 1);
+    expect(harness.device.stopScanCalls, 1);
+    expect(harness.skipIntents, hasLength(1));
+    expect(handlerCalls, 1);
+    expect(completionEvents, 1);
     expect(harness.controller.isCompleted, isTrue);
     expect(gated.record!.flowCompleted, isTrue);
     expect(gated.record!.skippedStepIds, contains('scan'));
