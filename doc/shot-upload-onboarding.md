@@ -13,8 +13,10 @@ The native **Reset onboarding** action in Advanced replays the screen on the
 next cold launch. It only arms a one-shot marker, and startup runs the legacy
 `AutoUpload` migration before the replay so the migration cannot swallow it.
 The replay never clears the pending JSON decision, and the CLI flags still take
-precedence for the launch they were passed to. See `doc/DeviceManagement.md`
-(Reset Onboarding) for the full reset contract.
+precedence for the launch they were passed to. The replay does clear the
+versioned wizard progress record, so the step resumes from the first eligible
+stage. See `doc/DeviceManagement.md` (Reset Onboarding) for the full reset
+contract and `doc/onboarding.md` for the progress record.
 
 The native screen captures a decision, the plugin loader hands it off before
 autoload, and after successful consumption the plugin's own settings are
@@ -51,6 +53,9 @@ read shows a retry distinct from the account-check retry.
 
 The screen saves completion and the pending answer in one JSON preference. It
 does not grant consent. A failed decision write keeps the screen retryable.
+Leaving the screen, by continuing or by skipping, no longer records overall
+onboarding completion: that happens once at the terminal transition of the
+wizard, so a skipped or unavailable import still completes exactly once.
 
 Handoff writes the plugin setting, grants account-proxy consent for an affirmative
 decision, then clears the pending marker. These stores are not transactional:

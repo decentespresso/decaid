@@ -131,7 +131,9 @@ skins. Reach for it before the `pm clear` above, which stays a full reset.
 
 `--force-onboarding` clears four presentation keys in `lib/main.dart` — `onboardingCompleted`,
 `accountStepSeen`, `androidWarningDismissed`, and the shot-upload seen flag that
-`prepareOnboardingStartup` re-arms alongside the legacy `AutoUpload` migration. Other one-time prompts
+`prepareOnboardingStartup` re-arms alongside the legacy `AutoUpload` migration — plus the versioned
+step-ID progress record (`onboardingProgress`, see `doc/onboarding.md`), so a forced run always starts
+from the first eligible stage. Other one-time prompts
 (for example `telemetryConsentDialogShown` or consent keys) keep their state. Because the flag re-arms
 every step it does clear, behaviour that depends on "already answered" — a step that must appear only
 once, an opt-in cleared after it has been applied — cannot be verified while the flag is on. Verify those

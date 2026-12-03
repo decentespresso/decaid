@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:logging/logging.dart';
 import 'package:reaprime/src/services/account/decent_account_service.dart';
@@ -10,14 +12,20 @@ class DecentLoginForm extends StatefulWidget {
     required this.onSuccess,
     this.secondaryLabel,
     this.onSecondary,
+    this.onLoginStart,
+    this.onLoginEnd,
   });
 
   final DecentAccountService accountService;
 
-  final VoidCallback onSuccess;
+  final FutureOr<void> Function() onSuccess;
 
   final String? secondaryLabel;
   final VoidCallback? onSecondary;
+
+  final bool Function()? onLoginStart;
+
+  final VoidCallback? onLoginEnd;
 
   @override
   State<DecentLoginForm> createState() => _DecentLoginFormState();
@@ -94,6 +102,9 @@ class _DecentLoginFormState extends State<DecentLoginForm> {
   }
 
   Future<void> _login() async {
+    final start = widget.onLoginStart;
+    if (start != null && !start()) return;
+
     setState(() {
       _loading = true;
       _error = null;
@@ -105,11 +116,9 @@ class _DecentLoginFormState extends State<DecentLoginForm> {
         _passwordController.text,
       );
 
-      if (!mounted) return;
-
-      if (ok) {
-        widget.onSuccess();
-      } else {
+      if (ok && mounted) {
+        await widget.onSuccess();
+      } else if (mounted) {
         setState(() {
           _error = 'Login failed. Check your email and password.';
           _loading = false;
@@ -117,11 +126,14 @@ class _DecentLoginFormState extends State<DecentLoginForm> {
       }
     } catch (e, st) {
       _log.warning('failed to perform login', e, st);
-      if (!mounted) return;
-      setState(() {
-        _error = 'Network error. Check your connection and try again.';
-        _loading = false;
-      });
+      if (mounted) {
+        setState(() {
+          _error = 'Network error. Check your connection and try again.';
+          _loading = false;
+        });
+      }
+    } finally {
+      widget.onLoginEnd?.call();
     }
   }
 }

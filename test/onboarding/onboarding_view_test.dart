@@ -4,6 +4,10 @@ import 'package:reaprime/src/onboarding_feature/onboarding_controller.dart';
 import 'package:reaprime/src/onboarding_feature/onboarding_view.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
+/// [PopScope] is generic, so `find.byType` depends on type inference. Match it
+/// structurally instead.
+final popScopeFinder = find.byWidgetPredicate((widget) => widget is PopScope);
+
 void main() {
   testWidgets('renders current step widget', (tester) async {
     final controller = OnboardingController(
@@ -46,7 +50,7 @@ void main() {
     );
     await tester.pump();
 
-    final popScope = tester.widget<PopScope>(find.byType(PopScope));
+    final popScope = tester.widget<PopScope>(popScopeFinder);
     expect(popScope.canPop, isFalse);
   });
 }

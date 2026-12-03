@@ -115,7 +115,7 @@ void main() {
     controller.advance();
     expect(controller.currentStep.id, 'permissions');
     ready.complete();
-    await Future<void>.value();
+    await pumpEventQueue();
     expect(controller.currentStep.id, 'scan');
     controller.dispose();
   });
@@ -208,7 +208,7 @@ void main() {
       await controller.initialize();
       expect(calls, 0);
       controller.advance();
-      await coordinator.initializationFuture;
+      await controller.whenIdle;
       expect(calls, 1);
       controller.dispose();
       coordinator.dispose();
