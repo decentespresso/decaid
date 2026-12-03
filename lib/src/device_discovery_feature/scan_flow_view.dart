@@ -42,6 +42,8 @@ class ScanFlowView extends StatefulWidget {
 
   final bool directConnect;
 
+  final bool ownsSystemBack;
+
   final VoidCallback? initialConnectionIntent;
 
   final VoidCallback onConnected;
@@ -61,6 +63,7 @@ class ScanFlowView extends StatefulWidget {
     required this.settingsController,
     required this.scanStateGuardian,
     this.directConnect = false,
+    this.ownsSystemBack = true,
     this.initialConnectionIntent,
     required this.onConnected,
     required this.onExit,
@@ -295,12 +298,14 @@ class ScanFlowViewState extends State<ScanFlowView> {
     if (blockingCondition == null && noticeCondition != null) {
       content = _withTransportNotice(content);
     }
+    final scaffold = Scaffold(body: content);
+    if (!widget.ownsSystemBack) return scaffold;
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) {
         if (!didPop) _skipToDashboard();
       },
-      child: Scaffold(body: content),
+      child: scaffold,
     );
   }
 

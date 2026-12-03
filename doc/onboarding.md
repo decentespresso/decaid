@@ -94,17 +94,25 @@ from the list.
 
 ## Navigation
 
-`OnboardingView` and the device `ScanFlowView` each install their own
-`PopScope(canPop: false)` on the same route, so one system Back notifies both.
-Each handler asks the controller for its own transition and only one is accepted:
-the winner's `onAccepted` side effect runs, the loser is rejected and applies
-nothing. That is why the scan skip is recorded through `skipCurrent(visit:
+One system Back has exactly one owner inside the wizard, decided by
+`canGoBack`. `OnboardingView` installs its own `PopScope(canPop: false)` on the
+route and an accessible Back affordance, both calling
+`OnboardingController.back()`. `ScanStepView` passes `ownsSystemBack:
+!controller.canGoBack` to `ScanFlowView`, so while a previously visited
+revisit-safe step exists only the wizard handles the gesture and the scan stage
+contributes no second `PopScope`; ownership never depends on entry registration
+order. When no safe step exists the wizard Back has no transition, `ScanFlowView`
+keeps its own `PopScope(canPop: false)`, and the original scan exit owns the
+gesture: it cancels the scan and only then requests
+`skipCurrent(visit: visit, onAccepted: ...)`. The explicit **Skip device setup**
+control always takes that same skip path, whether or not a safe step exists.
+Because the skip has its own side effect it is recorded through `skipCurrent(visit:
 visit, onAccepted: ...)` rather than by calling the app callback before asking the
-controller.
+controller, so a refused skip runs no acceptance callback.
 
 `advance()`, `back()`, `goToStepId(id)`, `skipCurrent()`, `canGoBack` and
-`canGoToStepId(id)` are the controller surface. `OnboardingView` renders an
-accessible Back affordance only while `canGoBack`, and routes system back through
+`canGoToStepId(id)` are the controller surface. `OnboardingView` renders the
+affordance only while `canGoBack`, and routes system back through
 the same method inside its `PopScope`. Back only ever targets an already visited
 `revisitSafe` step, so permissions are not re-requested, scans are not restarted,
 imports are not repeated and services are not reinitialized by navigating.
@@ -225,10 +233,15 @@ saved machine preference.
 action (`OnboardingView.retryButtonKey`) while `hasRecoverableError` is true. The
 recovery screen keeps the same `PopScope(canPop: false)` containment as the step
 shell, so a system Back cannot leave the wizard through a storage failure. The
-handler calls `controller.retry()`, which clears the error and repeats the refused
-transition, so an unreadable predicate or a failed terminal save has a visible way
-forward instead of a stalled wizard. `stateStream` drives the rebuild. No new
-screen, copy system or navigation is introduced.
+handler calls `controller.retry()`, which repeats the refused transition and clears
+the error only once that attempt is accepted, so an unreadable predicate or a
+failed terminal save has a visible way forward instead of a stalled wizard.
+`hasRecoverableError` therefore covers the in-flight attempt as well as the failed
+one: while a delayed progress write or a pending terminal completion handler is
+still settling, recovery is on screen and only the wizard owns system Back, a
+repeated Retry coalesces into the attempt already running, and only the accepted
+attempt unmounts recovery. `stateStream` drives the rebuild. No new screen, copy
+system or navigation is introduced.
 
 ## Registering or reordering a step safely
 

@@ -294,7 +294,10 @@ class OnboardingController {
   String? get failedStepId => _failedStepId;
 
   bool get hasRecoverableError =>
-      _progressError != null || _failedStepId != null || _blockedStepId != null;
+      _retryAttempt != null ||
+      _progressError != null ||
+      _failedStepId != null ||
+      _blockedStepId != null;
 
   bool get isCompleted => _completionPublished;
 
@@ -388,11 +391,13 @@ class OnboardingController {
     final inFlight = _retryAttempt;
     if (inFlight != null) return inFlight;
     final action = _retry;
-    _progressError = null;
-    _failedStepId = null;
-    _blockedStepId = null;
-    _publishState();
-    if (action == null) return;
+    if (action == null) {
+      _progressError = null;
+      _failedStepId = null;
+      _blockedStepId = null;
+      _publishState();
+      return;
+    }
     final attempt = _settle(action());
     _retryAttempt = attempt;
     _pending = attempt;
@@ -400,6 +405,7 @@ class OnboardingController {
       await attempt;
     } finally {
       if (identical(_retryAttempt, attempt)) _retryAttempt = null;
+      _publishState();
     }
   }
 

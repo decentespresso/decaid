@@ -1179,9 +1179,15 @@ skip action is presented as a secondary/outline control while scan progress and
 connection actions use the theme's primary treatment.
 
 `ScanFlowView` owns exit cancellation for both onboarding and `LauncherScanPage`.
-Skip/Cancel actions and system back finish the flow before calling
+Skip/Cancel actions finish the flow before calling
 `ConnectionManager.cancelActiveScan()` and `DeviceController.stopScan()`, then
-invoke the caller's navigation callback. Disposal of an unfinished scan also
+invoke the caller's navigation callback. System back takes that same exit only
+where the view is the Back owner: standalone `LauncherScanPage`, and the
+onboarding scan stage when no previously visited safe step exists, where it keeps
+its own `PopScope(canPop: false)`. While a safe step is available the wizard owns
+system back, returns to that step, and the scan stage installs no competing
+`PopScope`; the unfinished scan is then cancelled exactly once by its disposal,
+with no skip callback and no flow completion. Disposal of an unfinished scan also
 cancels it. Late status, discovery, guardian events and the threshold timer
 cannot restart the flow or invoke `onConnected` after exit. Successful `ready`
 auto-navigation does not cancel connected devices or their follow-up work.
@@ -1195,7 +1201,10 @@ before the wizard leaves and never marks device setup as performed.
 
 `OnboardingView` offers an accessible **Back** action only when a previously
 visited, revisit-safe step exists, and its `PopScope` routes system back through
-the same `OnboardingController.back()`. Back never re-enters a side-effect stage
+the same `OnboardingController.back()`. That same condition decides which surface
+owns the system Back gesture: while a safe step exists only the wizard handles it,
+and with none the current stage keeps its own exit, which for the scan is
+cancel-then-skip. Back never re-enters a side-effect stage
 (permissions, initialization, import, scan), so it cannot re-request OS
 permissions, restart a scan, re-import files or reinitialize services. Forward
 navigation re-enters stages normally, which is how a resumed or returning launch

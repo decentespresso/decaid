@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/controllers/connection_manager.dart';
@@ -5,6 +7,7 @@ import 'package:reaprime/src/controllers/device_controller.dart';
 import 'package:reaprime/src/controllers/scan_state_guardian.dart';
 import 'package:reaprime/src/device_discovery_feature/scan_flow_view.dart';
 import 'package:reaprime/src/onboarding_feature/onboarding_controller.dart';
+import 'package:reaprime/src/onboarding_feature/onboarding_progress.dart';
 import 'package:reaprime/src/onboarding_feature/onboarding_view.dart';
 import 'package:reaprime/src/onboarding_feature/steps/scan_step.dart';
 import 'package:reaprime/src/settings/settings_controller.dart';
@@ -23,20 +26,74 @@ Future<void> _settle(WidgetTester tester) async {
   await tester.pump(const Duration(milliseconds: 100));
 }
 
+class _GatedProgressStore extends InMemoryOnboardingProgressStore {
+  Completer<void>? _gate;
+  bool _failAfterGate = false;
+
+  void holdNextWrite({bool thenFail = false}) {
+    _gate = Completer<void>();
+    _failAfterGate = thenFail;
+  }
+
+  void releaseWrite() {
+    final gate = _gate;
+    _gate = null;
+    gate?.complete();
+  }
+
+  @override
+  Future<void> save(OnboardingProgressRecord record) async {
+    saves++;
+    final gate = _gate;
+    if (gate != null) {
+      await gate.future;
+      if (_failAfterGate) {
+        failedSaves++;
+        throw StateError('simulated delayed progress write failure');
+      }
+      this.record = record;
+      return;
+    }
+    if (failWrites) {
+      failedSaves++;
+      throw StateError('simulated progress write failure');
+    }
+    this.record = record;
+  }
+}
+
+class _TrackingDeviceController extends DeviceController {
+  int stopScanCalls = 0;
+
+  _TrackingDeviceController(super.services);
+
+  @override
+  void stopScan() {
+    stopScanCalls++;
+    super.stopScan();
+  }
+}
+
 class _Harness {
   _Harness({
     required this.controller,
     required this.connectionManager,
+    required this.device,
     required this.store,
     required this.skipIntents,
     required this.completions,
+    required this.cancelsAtSkip,
+    required this.stopsAtSkip,
   });
 
   final OnboardingController controller;
   final MockConnectionManager connectionManager;
+  final _TrackingDeviceController device;
   final InMemoryOnboardingProgressStore store;
   final List<int> skipIntents;
   final List<int> completions;
+  final List<int> cancelsAtSkip;
+  final List<int> stopsAtSkip;
 }
 
 void main() {
@@ -45,7 +102,7 @@ void main() {
   late ScanStateGuardian guardian;
   late SettingsController settings;
   late MockDeviceScanner scanner;
-  late DeviceController deviceController;
+  late _TrackingDeviceController deviceController;
   late InMemoryOnboardingProgressStore store;
 
   setUp(() async {
@@ -54,7 +111,7 @@ void main() {
     settings = SettingsController(service);
     await settings.loadSettings();
     scanner = MockDeviceScanner();
-    deviceController = DeviceController([]);
+    deviceController = _TrackingDeviceController([]);
     connectionManager = MockConnectionManager(
       deviceScanner: scanner,
       de1Controller: MockDe1Controller(controller: DeviceController([])),
@@ -77,14 +134,21 @@ void main() {
   Future<_Harness> pumpScanStage(
     WidgetTester tester, {
     Future<void> Function()? completeHandler,
+    InMemoryOnboardingProgressStore? progressStore,
+    OnboardingStepNavigation priorNavigation =
+        OnboardingStepNavigation.revisitSafe,
   }) async {
+    final activeStore = progressStore ?? store;
     final skipIntents = <int>[];
     final completions = <int>[];
+    final cancelsAtSkip = <int>[];
+    final stopsAtSkip = <int>[];
     final controller = OnboardingController(
       steps: [
         OnboardingStep(
           id: 'welcome',
           shouldShow: () async => true,
+          navigation: priorNavigation,
           builder: (_) => const Text('welcome step'),
         ),
         createScanStep(
@@ -94,6 +158,8 @@ void main() {
           scanStateGuardian: guardian,
           onSkipToDashboard: () {
             skipIntents.add(skipIntents.length + 1);
+            cancelsAtSkip.add(connectionManager.cancelActiveScanCallCount);
+            stopsAtSkip.add(deviceController.stopScanCalls);
           },
         ).copyWith(
           navigation: OnboardingStepNavigation.sideEffectOnly,
@@ -101,7 +167,7 @@ void main() {
           isRequired: false,
         ),
       ],
-      progressStore: store,
+      progressStore: activeStore,
       onCompleteHandler:
           completeHandler ??
           () async {
@@ -122,65 +188,145 @@ void main() {
     return _Harness(
       controller: controller,
       connectionManager: connectionManager,
-      store: store,
+      device: deviceController,
+      store: activeStore,
       skipIntents: skipIntents,
       completions: completions,
+      cancelsAtSkip: cancelsAtSkip,
+      stopsAtSkip: stopsAtSkip,
     );
   }
 
-  testWidgets('one system back resolves to exactly one scan-stage action', (
-    tester,
-  ) async {
-    final harness = await pumpScanStage(tester);
+  testWidgets('one system Back returns to the previous safe step and never '
+      'runs the scan exit', (tester) async {
+    final gated = _GatedProgressStore();
+    final harness = await pumpScanStage(tester, progressStore: gated);
+    expect(harness.controller.currentStepId, 'scan');
+    expect(
+      harness.controller.canGoBack,
+      isTrue,
+      reason: 'the welcome stage is a visited revisit-safe step',
+    );
+    expect(gated.record!.currentStepId, 'scan');
 
+    gated.holdNextWrite();
     await tester.binding.handlePopRoute();
     await _settle(tester);
 
-    final skipped =
-        harness.store.record?.skippedStepIds.contains('scan') ?? false;
-    expect(
-      skipped,
-      harness.controller.isCompleted,
-      reason: 'the skip is durable before it is published',
-    );
-    expect(
-      harness.skipIntents,
-      hasLength(skipped ? 1 : 0),
-      reason: 'the skip side effect runs only for an accepted skip',
-    );
-    expect(harness.completions, hasLength(skipped ? 1 : 0));
     expect(
       harness.controller.currentStepId,
-      skipped ? 'scan' : 'welcome',
-      reason: 'exactly one of back or skip wins',
+      'scan',
+      reason: 'the wizard Back owns the event while its write is pending',
     );
-    expect(harness.controller.completedStepIds, isNot(contains('scan')));
+    expect(find.byType(ScanFlowView), findsOneWidget);
+    expect(
+      gated.record!.currentStepId,
+      'scan',
+      reason: 'an unsettled back leaves the persisted scan position alone',
+    );
+    expect(gated.record!.flowCompleted, isFalse);
+    expect(
+      harness.connectionManager.cancelActiveScanCallCount,
+      0,
+      reason: 'the pending back must not cancel the scan',
+    );
+    expect(harness.device.stopScanCalls, 0);
+    expect(harness.skipIntents, isEmpty);
+    expect(harness.completions, isEmpty);
+    expect(harness.controller.isCompleted, isFalse);
 
-    if (skipped) return;
-
-    harness.controller.advance();
-    await harness.controller.whenIdle;
+    gated.releaseWrite();
     await _settle(tester);
-    expect(harness.controller.currentStepId, 'scan');
+
+    expect(harness.controller.currentStepId, 'welcome');
+    expect(find.byType(ScanFlowView), findsNothing);
+    expect(
+      gated.record!.currentStepId,
+      'welcome',
+      reason: 'the accepted back is persisted before it is published',
+    );
+    expect(
+      harness.connectionManager.cancelActiveScanCallCount,
+      1,
+      reason: 'the unfinished scan is cancelled exactly once by disposal',
+    );
+    expect(harness.device.stopScanCalls, 1);
+    expect(gated.record!.flowCompleted, isFalse);
+    expect(gated.record!.skippedStepIds, isEmpty);
+    expect(gated.record!.completedStepIds, isNot(contains('scan')));
+    expect(harness.skipIntents, isEmpty);
+    expect(harness.completions, isEmpty);
+    expect(harness.controller.isCompleted, isFalse);
 
     harness.connectionManager.emitStatus(
       const ConnectionStatus(phase: ConnectionPhase.ready),
     );
     await _settle(tester);
 
-    expect(harness.completions, hasLength(1));
     expect(
-      harness.skipIntents,
-      isEmpty,
-      reason: 'a normal connection never suppresses the skin handoff',
+      harness.controller.currentStepId,
+      'welcome',
+      reason: 'a late ready cannot navigate after the back',
     );
-    expect(harness.controller.completedStepIds, contains('scan'));
+    expect(harness.completions, isEmpty);
+    expect(harness.connectionManager.cancelActiveScanCallCount, 1);
+  });
+
+  testWidgets('without a previous safe step system Back keeps the original '
+      'scan exit', (tester) async {
+    final harness = await pumpScanStage(
+      tester,
+      priorNavigation: OnboardingStepNavigation.sideEffectOnly,
+    );
+    expect(
+      harness.controller.canGoBack,
+      isFalse,
+      reason: 'a side-effect-only predecessor is never a back target',
+    );
+
+    await tester.binding.handlePopRoute();
+    await _settle(tester);
+
+    expect(harness.cancelsAtSkip, [
+      1,
+    ], reason: 'the scan is cancelled before the exit callback runs');
+    expect(harness.stopsAtSkip, [1]);
+    expect(harness.skipIntents, hasLength(1));
+    expect(harness.completions, hasLength(1));
+    expect(harness.controller.isCompleted, isTrue);
+    expect(harness.controller.currentStepId, 'scan');
+    expect(harness.store.record!.currentStepId, 'scan');
+    expect(harness.store.record!.flowCompleted, isTrue);
+    expect(harness.store.record!.skippedStepIds, contains('scan'));
+    expect(
+      harness.store.record!.completedStepIds,
+      isNot(contains('scan')),
+      reason: 'skipping device setup is not completing it',
+    );
+    expect(harness.connectionManager.cancelActiveScanCallCount, 1);
+    expect(deviceController.stopScanCalls, 1);
+
+    await tester.binding.handlePopRoute();
+    await _settle(tester);
+
+    expect(
+      harness.completions,
+      hasLength(1),
+      reason: 'the terminal skip completes exactly once',
+    );
+    expect(harness.skipIntents, hasLength(1));
+    expect(harness.connectionManager.cancelActiveScanCallCount, 1);
   });
 
   testWidgets('the skip control records a skip, not a completion', (
     tester,
   ) async {
     final harness = await pumpScanStage(tester);
+    expect(
+      harness.controller.canGoBack,
+      isTrue,
+      reason: 'an earlier safe step must not change the explicit skip',
+    );
 
     await tester.tap(find.text(ScanStepView.skipExitLabel));
     await _settle(tester);
@@ -298,5 +444,131 @@ void main() {
     expect(harness.controller.isCompleted, isTrue);
     expect(harness.store.record!.skippedStepIds, contains('scan'));
     expect(harness.store.record!.completedStepIds, isNot(contains('scan')));
+  });
+
+  testWidgets('recovery keeps the scan stage unmounted until the retried '
+      'terminal skip write settles', (tester) async {
+    final gated = _GatedProgressStore();
+    final handlerGate = Completer<void>();
+    var handlerCalls = 0;
+    final harness = await pumpScanStage(
+      tester,
+      progressStore: gated,
+      completeHandler: () async {
+        handlerCalls++;
+        await handlerGate.future;
+      },
+    );
+    var completionEvents = 0;
+    harness.controller.completedStream.listen((_) => completionEvents++);
+    gated.failWrites = true;
+
+    await tester.tap(find.text(ScanStepView.skipExitLabel));
+    await _settle(tester);
+
+    expect(find.byKey(OnboardingView.retryButtonKey), findsOneWidget);
+    expect(find.byType(ScanFlowView), findsNothing);
+    expect(harness.skipIntents, isEmpty);
+
+    final connects = harness.connectionManager.connectCallCount;
+    final scans = harness.connectionManager.scanAndConnectCallCount;
+    final saves = gated.saves;
+
+    gated.failWrites = false;
+    gated.holdNextWrite(thenFail: true);
+    await tester.tap(find.byKey(OnboardingView.retryButtonKey));
+    await _settle(tester);
+
+    expect(
+      find.byKey(OnboardingView.retryButtonKey),
+      findsOneWidget,
+      reason: 'recovery owns the screen while the retried write is pending',
+    );
+    expect(
+      find.byType(ScanFlowView),
+      findsNothing,
+      reason: 'the side-effect stage stays unmounted for a pending write',
+    );
+    expect(harness.connectionManager.connectCallCount, connects);
+    expect(harness.connectionManager.scanAndConnectCallCount, scans);
+    expect(harness.skipIntents, isEmpty);
+    expect(completionEvents, 0);
+    expect(harness.controller.isCompleted, isFalse);
+    expect(gated.record!.skippedStepIds, isEmpty);
+    expect(gated.record!.flowCompleted, isFalse);
+
+    await tester.tap(find.byKey(OnboardingView.retryButtonKey));
+    await _settle(tester);
+
+    expect(
+      gated.saves,
+      saves + 1,
+      reason: 'a repeated retry coalesces with the in-flight attempt',
+    );
+
+    gated.releaseWrite();
+    await _settle(tester);
+
+    expect(
+      find.byKey(OnboardingView.retryButtonKey),
+      findsOneWidget,
+      reason: 'a failed retried write keeps recovery armed',
+    );
+    expect(harness.skipIntents, isEmpty);
+    expect(completionEvents, 0);
+    expect(handlerCalls, 0);
+    expect(harness.controller.isCompleted, isFalse);
+    expect(harness.connectionManager.connectCallCount, connects);
+
+    gated.holdNextWrite();
+    await tester.tap(find.byKey(OnboardingView.retryButtonKey));
+    await _settle(tester);
+
+    expect(find.byKey(OnboardingView.retryButtonKey), findsOneWidget);
+    expect(find.byType(ScanFlowView), findsNothing);
+    expect(harness.skipIntents, isEmpty);
+    expect(completionEvents, 0);
+
+    gated.releaseWrite();
+    await _settle(tester);
+
+    expect(
+      harness.skipIntents,
+      hasLength(1),
+      reason: 'the accepted skip runs once the durable write resolves',
+    );
+    expect(handlerCalls, 1);
+
+    await tester.pumpWidget(
+      ShadApp(home: OnboardingView(controller: harness.controller)),
+    );
+    await tester.pump();
+
+    expect(
+      find.byKey(OnboardingView.retryButtonKey),
+      findsOneWidget,
+      reason:
+          'a parent rebuild still sees recovery while the completion '
+          'handler is pending',
+    );
+    expect(
+      find.byType(ScanFlowView),
+      findsNothing,
+      reason: 'the completion handler keeps the side-effect stage unmounted',
+    );
+    expect(harness.connectionManager.connectCallCount, connects);
+    expect(harness.connectionManager.scanAndConnectCallCount, scans);
+    expect(completionEvents, 0);
+    expect(harness.controller.isCompleted, isFalse);
+
+    handlerGate.complete();
+    await _settle(tester);
+
+    expect(completionEvents, 1);
+    expect(handlerCalls, 1);
+    expect(harness.controller.isCompleted, isTrue);
+    expect(gated.record!.flowCompleted, isTrue);
+    expect(gated.record!.skippedStepIds, contains('scan'));
+    expect(gated.record!.completedStepIds, isNot(contains('scan')));
   });
 }
