@@ -498,7 +498,7 @@ function createPlugin(host) {
             approveReplacement: (replacement) async {
               expect(replacement.holdsSecureSettings, isFalse);
               unawaited(loader.savePluginSettings(id, {'token': 'late'}));
-              await Future<void>.delayed(const Duration(milliseconds: 200));
+              expect(await loader.hasStoredSecureSettings(id), isTrue);
               return const PluginReplacementDecision(
                 approvedPermissions: {'api'},
               );
