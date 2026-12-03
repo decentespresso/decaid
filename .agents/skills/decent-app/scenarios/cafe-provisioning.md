@@ -21,14 +21,17 @@ This scenario does not repeat the route-by-route matrix. That is
 for a change to the authorization code; run this one for a change to the guide
 or to the operator-visible contract.
 
-**Never connects real hardware.** `scripts/sb-dev.sh` injects
+**Must not connect real hardware.** `scripts/sb-dev.sh` injects
 `--dart-define=simulate=1` by default. Do not pass `--real`. Simulate mode adds
 the simulated devices; it does not stop Decaid finding a real machine, and
-`sb-dev.sh start` carries on when its `--connect-machine` step fails. So the
-scenario checks for itself that the one connected machine is `MockDe1`
-(`require_mock_machine`, below) and stops if it is not. Every request that
-changes machine state goes through `machine_state`, which runs that check
-first.
+`sb-dev.sh start` carries on when its `--connect-machine` step fails. What
+keeps a real machine from connecting is the environment in the preconditions:
+none within reach over USB or Bluetooth. Connecting to a DE1 already writes to
+it, so the scenario's own check is a backstop that catches a connection after
+the fact, not a guarantee: `require_mock_machine`, below, confirms that the one
+connected machine is `MockDe1` and stops the scenario if it is not. Every
+request that changes machine state goes through `machine_state`, which runs
+that check first.
 
 **The probes change nothing.** Authorization probes name `no-such-plugin` and
 `no-such-skin`, which do not exist, so an accepted request answers `404`. The
@@ -62,7 +65,7 @@ scripts/sb-dev.sh start --platform macos --connect-machine MockDe1 \
 BASE=http://localhost:8080
 MANAGER="Authorization: Bearer $TOKEN"
 probe() { curl --max-time 5 -s -o /dev/null -w '%{http_code}\n' "$@"; }
-scripts/sb-dev.sh logs -n 400 | grep -c 'extensions-token ignored'   # 0
+scripts/sb-dev.sh logs -n 400 | grep -c 'ignored: it must be at least' # 0, the launch token was accepted
 ```
 
 `$TOKEN` stands in for the guide's `commissioning-manager` token. It lasts as
@@ -88,23 +91,32 @@ require_mock_machine && echo simulated-machine-ok                    # simulated
 The first check fails when no machine is connected, when a machine other than
 `MockDe1` is connected or connecting, or when more than one is. The second
 reads the serial number the connected machine reports, which is `mock-de1` for
-`MockDe1`. If the line prints `ABORT` instead, run `scripts/sb-dev.sh stop` and
-do not continue: find the machine Decaid connected to, and take it out of
-reach before starting again. `machine_state` prints nothing but `ABORT` and
-sends nothing when the check fails.
+`MockDe1` (a build with `--dart-define=MOCK_DE1_SERIAL=...` reports another
+and fails here; build without it). If the line prints `ABORT` instead, look at
+`curl -s "$BASE/api/v1/devices" | jq -c '.[] | select(.type == "machine")'`.
+If no machine is connected, the simulated one has not connected yet: run
+`curl -sf "$BASE/api/v1/devices/scan?connect=true"` once, wait five seconds
+and run the preflight again. If any machine other than `MockDe1` is connected
+or connecting, run `scripts/sb-dev.sh stop` and do not continue: take that
+machine out of reach before starting again. `machine_state` prints nothing but
+`ABORT` and sends nothing when the check fails.
 
-**If `sb-dev.sh start` times out.** It waits 120 seconds for the REST server,
-and a first build can take longer; it then stops the build. Build once
-without the wait, then run `start` again, which now finds the build done:
+**If `sb-dev.sh start` times out.** It waits 120 seconds for the REST server
+and then stops the build. A first build takes longer than that. Build once
+without the wait, through the same wrapper `start` uses, so that the skins are
+bundled:
 
 ```bash
-flutter build macos --debug --dart-define=simulate=1 \
+./flutter_with_commit.sh build macos --debug --dart-define=simulate=1 \
   --dart-define=preferredMachineId=MockDe1 --dart-define=preferredScaleId=MockScale
 ```
 
-If `start` still times out, launch the built binary directly. The simulate
-and preferred-device defines are compiled in by the build above, and the token
-goes in the environment, not the arguments:
+Then run `start` again. It recompiles the Dart code each time and reuses only
+the native part of the build, so it is quicker but not quick: on an Apple
+silicon laptop it took 87 to 115 seconds after a completed build. If it still
+times out, launch the built binary directly, which takes a few seconds. The
+simulate and preferred-device defines are compiled in by the build above, and
+the token goes in the environment, not the arguments:
 
 ```bash
 mkdir -p /tmp/cafe-prov
@@ -113,16 +125,28 @@ launch() {
     build/macos/Build/Products/Debug/Decaid.app/Contents/MacOS/Decaid \
     >> /tmp/cafe-prov/decaid.log 2>&1 &
   APP_PID=$!
-  until curl -sf --max-time 2 "$BASE/api/v1/devices" >/dev/null; do sleep 1; done
-  curl -sf "$BASE/api/v1/devices/scan?connect=true" >/dev/null
-  sleep 3
+  local i
+  for i in $(seq 60); do
+    kill -0 "$APP_PID" 2>/dev/null || { echo "Decaid exited; see /tmp/cafe-prov/decaid.log" >&2; return 1; }
+    [ "$i" = 20 ] && curl -sf --max-time 10 "$BASE/api/v1/devices/scan?connect=true" >/dev/null
+    curl -sf --max-time 2 "$BASE/api/v1/devices" \
+      | jq -e '.[] | select(.id == "MockDe1" and .state == "connected")' >/dev/null && return 0
+    sleep 1
+  done
+  echo "MockDe1 did not connect within 60 seconds" >&2
+  return 1
 }
 launch
 ```
 
-On Linux the binary is `build/linux/<arch>/debug/bundle/decaid`, from
-`flutter build linux --debug` with the same defines. A directly launched app
-is unknown to `sb-dev.sh`, so for the rest of the scenario read
+`launch` waits for Decaid's own connect at startup and asks for a scan once,
+after twenty seconds. Do not ask in a loop: each `scan?connect=true` stops the
+connection attempt in progress and starts another, and a scan every few
+seconds keeps `MockDe1` from ever connecting.
+
+On Linux the binary is `build/linux/<arch>/debug/bundle/decaid`, from the same
+command with `linux` in place of `macos`. A directly launched app is unknown
+to `sb-dev.sh`, so for the rest of the scenario read
 `/tmp/cafe-prov/decaid.log` where a step says `scripts/sb-dev.sh logs`, run
 `kill "$APP_PID"; wait "$APP_PID"; launch` where it says `restart`, and
 `kill "$APP_PID"` where it says `stop`. Run the preflight after `launch`
@@ -251,7 +275,13 @@ Native steps, in the Decaid window:
    history:
 
 ```bash
-printf 'cafe-scenario token: '; read -rs NAMED; echo
+read -rs NAMED
+```
+
+Run that line by itself and paste the token while it waits. Pasted together
+with the lines after it, `read` takes the next line as the token. Then:
+
+```bash
 NAMED="Authorization: Bearer $NAMED"
 ```
 
@@ -401,13 +431,15 @@ curl -s "$BASE/api/v1/webui/server/status" | jq -c '{serving, port}'
 LAN_IP=$( (ipconfig getifaddr en0 || ipconfig getifaddr en1) 2>/dev/null \
   || hostname -I | awk '{print $1}'; )
 check() {
+  [ -n "$2" ] || { echo "usage: check <tablet address> <skin port>"; return 1; }
   for port in 8080 4001 3000 "$2"; do
     curl -g --max-time 5 -s -o /dev/null "http://$1:$port/"
     case $? in
-      0)  echo "$port ANSWERED" ;;
-      7)  echo "$port refused" ;;
-      28) echo "$port timed out" ;;
-      *)  echo "$port TEST FAILED" ;;
+      0)     echo "$port ANSWERED" ;;
+      52|56) echo "$port CONNECTED, no reply" ;;
+      7)     echo "$port refused" ;;
+      28)    echo "$port timed out" ;;
+      *)     echo "$port TEST FAILED" ;;
     esac
   done
 }
@@ -417,6 +449,7 @@ check "$LAN_IP" "$SKIN_PORT"                                         # check is 
 check "[::1]" "$SKIN_PORT"
 # four lines of "refused": Decaid does not listen on IPv6
 check "$LAN_IP" 9                                                    # last line: 9 refused
+check "$LAN_IP"                                                      # usage: check <tablet address> <skin port>
 check 192.0.2.1 9                                                    # four lines of "timed out": an address nothing answers at
 check "bad address" 9                                                # four lines of "TEST FAILED"
 ```
@@ -442,9 +475,15 @@ for p in cafe-manager cafe-plain; do
 done
 curl -sf "$BASE/api/v1/plugins" | jq -c '[.[] | select(.id|startswith("cafe-"))]'
 # []
-rm -rf /tmp/cafe-prov
 scripts/sb-dev.sh stop
 unset TOKEN MANAGER PLAIN NAMED
+```
+
+After a direct launch, `/tmp/cafe-prov/decaid.log` is the run's only log. Copy
+what the evidence needs out of it, then remove the directory:
+
+```bash
+rm -rf /tmp/cafe-prov
 ```
 
 The simulated shot from section 8 stays in the shot history. Remove it with
