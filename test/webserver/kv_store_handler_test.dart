@@ -211,6 +211,22 @@ void main() {
     expect(body, isNot(contains('secret')));
   });
 
+  test('a stored value JSON cannot encode returns a bounded 500', () async {
+    await store.set(namespace: 'ns', key: 'k', value: double.infinity);
+
+    for (final path in ['/api/v1/store/ns/k', '/api/v1/store/ns?full=1']) {
+      final response = await send('GET', path);
+      expect(response.statusCode, 500, reason: path);
+      final body = await response.readAsString();
+      expect(jsonDecode(body), error(StorageErrorCode.storageError));
+      expect(body, isNot(contains('Infinity')));
+    }
+    expect(await sendJson('GET', '/api/v1/store/ns'), [
+      200,
+      ['k'],
+    ]);
+  });
+
   group('against Hive boxes', () {
     late Directory dir;
     late HiveStoreService restStore;

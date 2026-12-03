@@ -1102,7 +1102,7 @@ Every `/api/v1/store` route shares plugin storage's coordinator (`host.storage` 
 | 503 | `capacity` | The namespace already has 32 outstanding storage operations. |
 | 504 | `timeout` | A read did not finish within 5 seconds, or a write could not start within 5 seconds and was not applied. |
 | 504 | `write_indeterminate` | The write started but did not settle within 5 seconds; it may still be applied, and the key stays quarantined until it settles. |
-| 500 | `storage_error` | The storage backend failed. |
+| 500 | `storage_error` | The storage backend failed, or a `GET` value cannot be encoded as JSON. |
 
 `GET` routes report `maintenance`, `capacity`, `timeout` and `storage_error` the same way, and `invalid_key` for a single key. A `GET` admitted before a restore started is not waited for and can observe the namespace while it is restored.
 

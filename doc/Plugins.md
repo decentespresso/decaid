@@ -389,7 +389,7 @@ if (event.name === "storageResult") {
 | `maintenance` | The host is restoring or maintaining this plugin's storage. |
 | `timeout` | A read took longer than 5 seconds, or a write could not start within 5 seconds and was not applied. |
 | `write_indeterminate` | A write started but did not settle within 5 seconds; it may still be applied. |
-| `storage_error` | The storage backend failed. |
+| `storage_error` | The storage backend failed, or a read value cannot be encoded as JSON. |
 
 Bounds and ordering apply to legacy and version 2 commands alike:
 

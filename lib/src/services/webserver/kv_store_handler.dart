@@ -14,7 +14,12 @@ final class KvStoreHandler {
     Response Function(Object? value) respond,
   ) => _coordinated(() async {
     final identity = store.namespaceIdentity(namespace);
-    return respond(await coordinator.read(identity, key, backend));
+    final value = await coordinator.read(identity, key, backend);
+    try {
+      return respond(value);
+    } on JsonUnsupportedObjectError {
+      throw const StorageOperationException(StorageErrorCode.storageError);
+    }
   });
 
   Future<Response> _coordinatedWrite(

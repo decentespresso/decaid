@@ -3364,7 +3364,8 @@ paths:
           description: Returned for a `?full=1` request whose `If-None-Match` matches the current namespace ETag.
         "500":
           description: >-
-            The storage backend failed (`error` is `storage_error`).
+            The storage backend failed, or a stored value cannot be encoded as
+            JSON (`error` is `storage_error`).
           content:
             application/json:
               schema:
@@ -3418,7 +3419,8 @@ paths:
                 $ref: "#/components/schemas/StoreError"
         "500":
           description: >-
-            The storage backend failed (`error` is `storage_error`).
+            The storage backend failed, or a stored value cannot be encoded as
+            JSON (`error` is `storage_error`).
           content:
             application/json:
               schema:
