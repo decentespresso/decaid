@@ -3301,6 +3301,15 @@ class PluginManager {
     };
   }
 
+  static Object? _requireJsonEncodable(Object? value) {
+    try {
+      jsonEncode(value);
+    } on JsonUnsupportedObjectError {
+      throw const StorageOperationException(StorageErrorCode.storageError);
+    }
+    return value;
+  }
+
   Future<void> _handlePluginStorage(
     String pluginId,
     int generation,
@@ -3308,7 +3317,9 @@ class PluginManager {
   ) async {
     final Object? value;
     try {
-      value = await _runPluginStorage(pluginId, cmd, waitForCapacity: true);
+      value = _requireJsonEncodable(
+        await _runPluginStorage(pluginId, cmd, waitForCapacity: true),
+      );
     } on StorageOperationException catch (e) {
       _log.warning(
         'Plugin storage ${cmd.type.name} failed for $pluginId: '
@@ -3357,9 +3368,11 @@ class PluginManager {
       'generation': generation,
     };
     try {
-      final value = await _runPluginStorage(
-        pluginId,
-        PluginStorageCommand.fromPlugin(payload),
+      final value = _requireJsonEncodable(
+        await _runPluginStorage(
+          pluginId,
+          PluginStorageCommand.fromPlugin(payload),
+        ),
       );
       result['ok'] = true;
       if (type == 'read') result['value'] = value;

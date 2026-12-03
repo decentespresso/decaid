@@ -278,6 +278,39 @@ void main() {
     },
   );
 
+  storageTest(
+    'reads that cannot be serialized fail once without the value',
+    () async {
+      final logs = <String>[];
+      final subscription = Logger.root.onRecord.listen(
+        (record) => logs.add('${record.message}${record.error ?? ''}'),
+      );
+      addTearDown(subscription.cancel);
+      harness.store.onGet = (_, _) async => double.infinity;
+      final generation = harness.manager.pluginGeneration(_pluginId);
+
+      harness.command(_read(1, 'k'));
+      harness.command({'type': 'read', 'key': 'legacy'});
+      await harness.waitFor(() => harness.named('storageResult').isNotEmpty);
+      await harness.settle();
+
+      expect(harness.named('storageResult'), [
+        {
+          'requestId': 1,
+          'operation': 'read',
+          'generation': generation,
+          'ok': false,
+          'error': StorageErrorCode.storageError.toJson(),
+        },
+      ]);
+      expect(harness.named('storageRead'), isEmpty);
+      expect(logs.where((log) => log.contains('Plugin storage')), [
+        'Plugin storage read failed for $_pluginId: storage_error',
+      ]);
+      expect(logs.join('\n'), isNot(contains('Infinity')));
+    },
+  );
+
   storageTest('never-settling reads and writes time out', () async {
     harness.store.onGet = (_, _) => Completer<Object?>().future;
     harness.store.onSet = (_, _, _) => Completer<void>().future;
