@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -49,10 +50,15 @@ class _Port extends Fake implements SerialPort {
   int writeCount = 0;
   int closeCount = 0;
   int disposeCount = 0;
+  bool failDisposeOnce = false;
+
+  Completer<bool>? openCompleter;
 
   @override
   Future<bool> open({required int mode}) async {
     openCount++;
+    final completer = openCompleter;
+    if (completer != null && !await completer.future) return false;
     if (_metadata.rejectOpen) return false;
     isOpen = true;
     return true;
@@ -74,6 +80,10 @@ class _Port extends Fake implements SerialPort {
   @override
   void dispose() {
     expect(isOpen, isFalse);
+    if (failDisposeOnce) {
+      failDisposeOnce = false;
+      throw StateError('dispose failed once');
+    }
     disposeCount++;
   }
 }
@@ -107,7 +117,8 @@ class _Harness {
     service = SerialServiceDesktop(
       listPorts: () async => metadataByPath.keys.toList(),
       createPort: (path) {
-        final port = _Port(path, metadataByPath[path]!, ports.length);
+        final port = _Port(path, metadataByPath[path]!, ports.length)
+          ..openCompleter = openCompleter;
         ports.add(port);
         return port;
       },
@@ -117,6 +128,7 @@ class _Harness {
 
   final Map<String, _Metadata> metadataByPath;
   final ports = <_Port>[];
+  Completer<bool>? openCompleter;
   late final SerialServiceDesktop service;
 
   Future<void> disposeAndCheck() async {
@@ -1225,6 +1237,652 @@ void main() {
           await harness.disposeAndCheck();
         }
       }
+    },
+  );
+
+  test(
+    'complementary alias metadata retires unknown owners in either order',
+    () async {
+      for (final initialPath in ['/dev/cu.Bengle', '/dev/tty.Bengle']) {
+        final learnedPath = initialPath == '/dev/cu.Bengle'
+            ? '/dev/tty.Bengle'
+            : '/dev/cu.Bengle';
+        final harness = _Harness({initialPath: const _Metadata()});
+        addTearDown(harness.service.dispose);
+
+        await _scan(harness);
+        final oldOwner = harness.service.transportForPath(initialPath);
+        expect(oldOwner, isNotNull);
+        final oldPort = harness.ports.singleWhere(
+          (port) => port.disposeCount == 0,
+        );
+        harness.metadataByPath[learnedPath] = const _Metadata(
+          interfaceNumber: 4,
+        );
+
+        await harness.service.reconcileForTesting();
+        await harness.service.reconcileForTesting();
+
+        expect(await harness.service.devices.first, isEmpty);
+        expect(harness.service.transportForPath(initialPath), isNull);
+        expect(oldPort.disposeCount, 1);
+        expect(harness.ports.every((port) => port.disposeCount == 1), isTrue);
+        expect(harness.ports.where((port) => port.openCount > 0), isEmpty);
+        expect(harness.ports.where((port) => port.writeCount > 0), isEmpty);
+        await harness.disposeAndCheck();
+      }
+    },
+  );
+
+  test(
+    'role retirement retries a failed native disposal without a new owner',
+    () async {
+      final harness = _Harness({'/dev/cu.Bengle': const _Metadata()});
+      addTearDown(harness.service.dispose);
+
+      await _scan(harness);
+      final oldPort = harness.ports.singleWhere(
+        (port) => port.disposeCount == 0,
+      )..failDisposeOnce = true;
+      final oldTransport = harness.service.transportForPath('/dev/cu.Bengle');
+      harness.metadataByPath['/dev/cu.Bengle'] = const _Metadata(
+        interfaceNumber: 4,
+      );
+
+      await harness.service.reconcileForTesting();
+      expect(
+        harness.service.transportForPath('/dev/cu.Bengle'),
+        same(oldTransport),
+      );
+      expect(oldPort.disposeCount, 0);
+      expect(await harness.service.devices.first, isEmpty);
+
+      await harness.service.reconcileForTesting();
+      expect(harness.service.transportForPath('/dev/cu.Bengle'), isNull);
+      expect(oldPort.disposeCount, 1);
+      expect(await harness.service.devices.first, isEmpty);
+      expect(harness.ports.where((port) => port.openCount > 0), isEmpty);
+      expect(harness.ports.where((port) => port.writeCount > 0), isEmpty);
+      await harness.disposeAndCheck();
+    },
+  );
+
+  test('missing-product auxiliary metadata retires fallback owners in either order', () async {
+    for (final reverseMetadataOrder in [false, true]) {
+      final harness = _Harness({'/dev/cu.usbmodemBengle': const _Metadata()});
+      addTearDown(harness.service.dispose);
+
+      await _scan(harness);
+      final oldPort = harness.ports.singleWhere(
+        (port) =>
+            port._path == '/dev/cu.usbmodemBengle' && port.disposeCount == 0,
+      );
+      harness.metadataByPath['/dev/cu.usbmodemBengle'] = const _Metadata(
+        productName: null,
+        interfaceNumber: 4,
+      );
+      harness.metadataByPath['/dev/tty.usbmodemBengle'] = const _Metadata(
+        interfaceNumber: 0,
+      );
+      if (reverseMetadataOrder) {
+        final cuMetadata = harness.metadataByPath.remove(
+          '/dev/cu.usbmodemBengle',
+        )!;
+        harness.metadataByPath['/dev/cu.usbmodemBengle'] = cuMetadata;
+      }
+
+      await harness.service.reconcileForTesting();
+
+      final devices = await harness.service.devices.first;
+      expect(devices, hasLength(1));
+      expect(devices.single.implementation, DeviceImplementation.bengle);
+      expect(
+        harness.service.transportForPath('/dev/cu.usbmodemBengle'),
+        isNull,
+      );
+      final primaryTransport = harness.service.transportForPath(
+        '/dev/tty.usbmodemBengle',
+      );
+      expect(primaryTransport, isNotNull);
+      expect(oldPort.disposeCount, 1);
+      expect(harness.ports.where((port) => port.openCount > 0), isEmpty);
+      expect(harness.ports.where((port) => port.writeCount > 0), isEmpty);
+      await harness.disposeAndCheck();
+    }
+  });
+
+  test('active missing-product auxiliary metadata revokes fallback without overwrite', () async {
+    final harness = _Harness({'/dev/cu.usbmodemBengle': const _Metadata()});
+    addTearDown(harness.service.dispose);
+
+    await _scan(harness);
+    final oldPort = harness.ports.singleWhere(
+      (port) =>
+          port._path == '/dev/cu.usbmodemBengle' && port.disposeCount == 0,
+    );
+    final oldTransport = harness.service.transportForPath(
+      '/dev/cu.usbmodemBengle',
+    )!;
+    oldPort.isOpen = true;
+    harness.metadataByPath['/dev/cu.usbmodemBengle'] = const _Metadata(
+      productName: null,
+      interfaceNumber: 4,
+    );
+    harness.metadataByPath['/dev/tty.usbmodemBengle'] = const _Metadata(
+      interfaceNumber: 0,
+    );
+
+    await harness.service.reconcileForTesting();
+
+    expect(await harness.service.devices.first, isEmpty);
+    expect(
+      harness.service.transportForPath('/dev/cu.usbmodemBengle'),
+      same(oldTransport),
+    );
+    expect(harness.service.transportForPath('/dev/tty.usbmodemBengle'), isNull);
+    expect(oldPort.disposeCount, 0);
+    expect(oldPort.openCount, 0);
+    expect(oldPort.writeCount, 0);
+    await expectLater(
+      oldTransport.writeCommand('blocked'),
+      throwsA(
+        predicate(
+          (error) =>
+              error is StateError &&
+              error.message == 'Serial machine admission revoked',
+        ),
+      ),
+    );
+    await harness.disposeAndCheck();
+  });
+
+  test(
+    'explicit non-Bengle product does not borrow a sibling Bengle role',
+    () async {
+      final harness = _Harness({
+        '/dev/cu.usbmodemBengle': const _Metadata(
+          productName: 'DE1',
+          interfaceNumber: null,
+        ),
+      });
+      addTearDown(harness.service.dispose);
+
+      final first = (await _scan(harness)).single;
+      final oldTransport = harness.service.transportForPath(
+        '/dev/cu.usbmodemBengle',
+      );
+      final oldPort = harness.ports.singleWhere(
+        (port) =>
+            port._path == '/dev/cu.usbmodemBengle' && port.disposeCount == 0,
+      );
+      harness.metadataByPath['/dev/tty.usbmodemBengle'] = const _Metadata(
+        interfaceNumber: 4,
+      );
+
+      await harness.service.reconcileForTesting();
+
+      expect((await harness.service.devices.first).single, same(first));
+      expect(
+        harness.service.transportForPath('/dev/cu.usbmodemBengle'),
+        same(oldTransport),
+      );
+      expect(oldPort.disposeCount, 0);
+      expect(
+        harness.service.transportForPath('/dev/tty.usbmodemBengle'),
+        isNull,
+      );
+      expect(harness.ports.where((port) => port.openCount > 0), isEmpty);
+      expect(harness.ports.where((port) => port.writeCount > 0), isEmpty);
+      await harness.disposeAndCheck();
+    },
+  );
+
+  test('same-path unknown to primary retains the existing instance', () async {
+    final harness = _Harness({'/dev/cu.Bengle': const _Metadata()});
+    addTearDown(harness.service.dispose);
+
+    final first = (await _scan(harness)).single;
+    final transport = harness.service.transportForPath('/dev/cu.Bengle');
+
+    await harness.service.reconcileForTesting();
+    expect((await harness.service.devices.first).single, same(first));
+    expect(harness.service.transportForPath('/dev/cu.Bengle'), same(transport));
+
+    harness.metadataByPath['/dev/cu.Bengle'] = const _Metadata(
+      interfaceNumber: 0,
+    );
+
+    await harness.service.reconcileForTesting();
+
+    expect((await harness.service.devices.first).single, same(first));
+    expect(harness.service.transportForPath('/dev/cu.Bengle'), same(transport));
+    expect(harness.ports.where((port) => port.disposeCount == 0), hasLength(1));
+    expect(harness.ports.every((port) => port.openCount == 0), isTrue);
+    expect(harness.ports.every((port) => port.writeCount == 0), isTrue);
+    await harness.disposeAndCheck();
+  });
+
+  test('learned unsupported interface retires without rediscovery', () async {
+    for (final interfaceNumber in [4, 5]) {
+      final harness = _Harness({'/dev/cu.Bengle': const _Metadata()});
+      addTearDown(harness.service.dispose);
+
+      await _scan(harness);
+      harness.metadataByPath['/dev/cu.Bengle'] = _Metadata(
+        interfaceNumber: interfaceNumber,
+      );
+      await harness.service.reconcileForTesting();
+      expect(await harness.service.devices.first, isEmpty);
+      expect(harness.service.transportForPath('/dev/cu.Bengle'), isNull);
+      expect(
+        harness.ports.where((port) => port.disposeCount == 1),
+        hasLength(3),
+      );
+      final activity = harness.ports
+          .map((port) => port.openCount + port.writeCount)
+          .toList();
+      await harness.service.reconcileForTesting();
+      expect(await harness.service.devices.first, isEmpty);
+      expect(
+        harness.ports.skip(2).map((port) => port.openCount + port.writeCount),
+        everyElement(0),
+      );
+      expect(activity, everyElement(0));
+      await harness.disposeAndCheck();
+    }
+  });
+
+  test('learned invalid tap metadata emits neither machine nor tap', () async {
+    final harness = _Harness({'/dev/cu.Bengle': const _Metadata()});
+    addTearDown(harness.service.dispose);
+
+    await _scan(harness);
+    harness.metadataByPath['/dev/cu.Bengle'] = const _Metadata(
+      interfaceNumber: 2,
+      pid: 0x1234,
+    );
+    await harness.service.reconcileForTesting();
+
+    expect(await harness.service.devices.first, isEmpty);
+    expect(harness.service.transportForPath('/dev/cu.Bengle'), isNull);
+    expect(harness.ports.where((port) => port.openCount > 0), isEmpty);
+    expect(harness.ports.where((port) => port.writeCount > 0), isEmpty);
+    await harness.disposeAndCheck();
+  });
+
+  test(
+    'learned Microprint metadata retires an idle fallback machine',
+    () async {
+      final harness = _Harness({'/dev/cu.Bengle': const _Metadata()});
+      addTearDown(harness.service.dispose);
+
+      expect(await _scan(harness), hasLength(1));
+      final oldOwner = harness.service.transportForPath('/dev/cu.Bengle');
+      expect(oldOwner, isNotNull);
+      harness.metadataByPath['/dev/cu.Bengle'] = const _Metadata(
+        interfaceNumber: 4,
+      );
+
+      await harness.service.reconcileForTesting();
+
+      expect(await harness.service.devices.first, isEmpty);
+      expect(harness.service.transportForPath('/dev/cu.Bengle'), isNull);
+      expect(
+        harness.ports.where((port) => port._path == '/dev/cu.Bengle'),
+        hasLength(3),
+      );
+      expect(harness.ports.last.disposeCount, 1);
+      expect(harness.ports.every((port) => port.openCount == 0), isTrue);
+      expect(harness.ports.every((port) => port.writeCount == 0), isTrue);
+      await harness.disposeAndCheck();
+    },
+  );
+
+  test('learned tap metadata replaces an idle fallback machine', () async {
+    final harness = _Harness({'/dev/cu.Bengle': const _Metadata()});
+    addTearDown(harness.service.dispose);
+
+    expect(
+      (await _scan(harness)).single.implementation,
+      DeviceImplementation.bengle,
+    );
+    harness.metadataByPath['/dev/cu.Bengle'] = const _Metadata(
+      interfaceNumber: 2,
+    );
+
+    await harness.service.reconcileForTesting();
+
+    final device = (await harness.service.devices.first).single;
+    expect(device.implementation, DeviceImplementation.bengleDebugPort);
+    expect(device.deviceId, 'usb-2e8a-a-ABC123-if02');
+    expect(harness.ports.where((port) => port.disposeCount == 1), hasLength(3));
+    expect(harness.ports.last.disposeCount, 0);
+    expect(harness.ports.every((port) => port.openCount == 0), isTrue);
+    expect(harness.ports.every((port) => port.writeCount == 0), isTrue);
+    await harness.disposeAndCheck();
+  });
+
+  test('learned primary metadata retires a conflicting cu owner', () async {
+    final harness = _Harness({
+      '/dev/cu.Bengle': const _Metadata(),
+      '/dev/tty.Bengle': const _Metadata(interfaceNumber: 0),
+    });
+    addTearDown(harness.service.dispose);
+
+    expect(await _scan(harness), hasLength(1));
+    final oldOwner = harness.service.transportForPath('/dev/cu.Bengle');
+    expect(oldOwner, isNotNull);
+    harness.metadataByPath['/dev/cu.Bengle'] = const _Metadata(
+      interfaceNumber: 4,
+    );
+
+    await harness.service.reconcileForTesting();
+
+    expect(harness.service.transportForPath('/dev/cu.Bengle'), isNull);
+    expect(harness.service.transportForPath('/dev/tty.Bengle'), isNotNull);
+    expect(
+      (await harness.service.devices.first).single.deviceId,
+      'usb-2e8a-a-ABC123',
+    );
+    expect(
+      harness.ports
+          .where((port) => port._path == '/dev/cu.Bengle')
+          .last
+          .disposeCount,
+      1,
+    );
+    expect(harness.ports.every((port) => port.openCount == 0), isTrue);
+    expect(harness.ports.every((port) => port.writeCount == 0), isTrue);
+    await harness.disposeAndCheck();
+  });
+
+  test(
+    'active owner role contradiction revokes admission without forced close',
+    () async {
+      final harness = _Harness({'/dev/cu.Bengle': const _Metadata()});
+      addTearDown(harness.service.dispose);
+
+      final oldDevice = (await _scan(harness)).single;
+      final oldPort = harness.ports.singleWhere(
+        (port) => port.disposeCount == 0,
+      );
+      final transport = harness.service.transportForPath('/dev/cu.Bengle')!;
+      oldPort.isOpen = true;
+      harness.metadataByPath['/dev/cu.Bengle'] = const _Metadata(
+        interfaceNumber: 2,
+      );
+
+      await harness.service.reconcileForTesting();
+
+      expect(await harness.service.devices.first, isEmpty);
+      expect(
+        harness.service.transportForPath('/dev/cu.Bengle'),
+        same(transport),
+      );
+      final quickConnected = await harness.service.tryQuickConnect(
+        RememberedDevice(
+          id: 'usb-2e8a-a-ABC123-if02',
+          name: 'Bengle EBus Tap',
+          type: DeviceType.sensor,
+          implementation: DeviceImplementation.bengleDebugPort,
+          transportType: TransportType.serial,
+        ),
+      );
+      expect(quickConnected, isNull);
+      expect(
+        harness.service.transportForPath('/dev/cu.Bengle'),
+        same(transport),
+      );
+      expect(oldPort.disposeCount, 0);
+      expect(oldPort.closeCount, 0);
+      expect(oldPort.openCount, 0);
+      await expectLater(
+        oldDevice.onConnect(),
+        throwsA(
+          predicate(
+            (error) =>
+                error is StateError &&
+                error.message == 'Serial machine admission revoked',
+          ),
+        ),
+      );
+      await expectLater(
+        transport.writeCommand('blocked'),
+        throwsA(
+          predicate(
+            (error) =>
+                error is StateError &&
+                error.message == 'Serial machine admission revoked',
+          ),
+        ),
+      );
+      expect(oldPort.openCount, 0);
+      expect(oldPort.writeCount, 0);
+
+      await transport.disconnect();
+      expect(oldPort.closeCount, 1);
+      await harness.service.reconcileForTesting();
+      expect(oldPort.disposeCount, 1);
+      expect(
+        (await harness.service.devices.first).single.implementation,
+        DeviceImplementation.bengleDebugPort,
+      );
+      expect(
+        harness.service.transportForPath('/dev/cu.Bengle'),
+        isNot(same(transport)),
+      );
+      await expectLater(
+        oldDevice.onConnect(),
+        throwsA(
+          predicate(
+            (error) =>
+                error is StateError &&
+                error.message == 'Serial machine admission revoked',
+          ),
+        ),
+      );
+      expect(oldPort.openCount, 0);
+      await harness.disposeAndCheck();
+    },
+  );
+
+  test(
+    'connecting owner role contradiction defers retirement until cleanup',
+    () async {
+      final harness = _Harness({'/dev/cu.Bengle': const _Metadata()});
+      addTearDown(harness.service.dispose);
+
+      await _scan(harness);
+      final oldPort = harness.ports.singleWhere(
+        (port) => port.disposeCount == 0,
+      );
+      final transport = harness.service.transportForPath('/dev/cu.Bengle')!;
+      final openCompleter = Completer<bool>();
+      oldPort.openCompleter = openCompleter;
+      final pendingConnect = transport.connect();
+      harness.metadataByPath['/dev/cu.Bengle'] = const _Metadata(
+        interfaceNumber: 2,
+      );
+
+      await harness.service.reconcileForTesting();
+
+      final blockedConnect = transport.connect();
+      final blockedWrite = transport.writeCommand('blocked');
+      final quickConnected = harness.service.tryQuickConnect(
+        RememberedDevice(
+          id: 'usb-2e8a-a-ABC123-if02',
+          name: 'Bengle EBus Tap',
+          type: DeviceType.sensor,
+          implementation: DeviceImplementation.bengleDebugPort,
+          transportType: TransportType.serial,
+        ),
+      );
+      await expectLater(
+        blockedConnect,
+        throwsA(
+          predicate(
+            (error) =>
+                error is StateError &&
+                error.message == 'Serial machine admission revoked',
+          ),
+        ),
+      );
+      await expectLater(
+        blockedWrite,
+        throwsA(
+          predicate(
+            (error) =>
+                error is StateError &&
+                error.message == 'Serial machine admission revoked',
+          ),
+        ),
+      );
+      expect(await quickConnected, isNull);
+      expect(oldPort.openCount, 1);
+      expect(oldPort.closeCount, 0);
+
+      expect(await harness.service.devices.first, isEmpty);
+      expect(
+        harness.service.transportForPath('/dev/cu.Bengle'),
+        same(transport),
+      );
+      expect(oldPort.disposeCount, 0);
+      expect(oldPort.closeCount, 0);
+      expect(oldPort.openCount, 1);
+
+      openCompleter.complete(false);
+      await expectLater(pendingConnect, throwsA(anything));
+      await harness.service.reconcileForTesting();
+      expect(oldPort.disposeCount, 1);
+      final replacement = harness.service.transportForPath('/dev/cu.Bengle');
+      expect(replacement, isNotNull);
+      expect(replacement, isNot(same(transport)));
+      expect(
+        (await harness.service.devices.first).single.implementation,
+        DeviceImplementation.bengleDebugPort,
+      );
+      await harness.disposeAndCheck();
+    },
+  );
+
+  test(
+    'pending remembered quick-connect role contradiction revokes admission',
+    () async {
+      final harness = _Harness({'/dev/tty.Bengle': const _Metadata()});
+      addTearDown(harness.service.dispose);
+      final openCompleter = Completer<bool>();
+      harness.openCompleter = openCompleter;
+
+      final pendingQuickConnect = harness.service.tryQuickConnect(
+        RememberedDevice(
+          id: 'usb-2e8a-a-ABC123',
+          name: 'Bengle',
+          type: DeviceType.machine,
+          implementation: DeviceImplementation.bengle,
+          transportType: TransportType.serial,
+        ),
+      );
+      while (harness.service.transportForPath('/dev/tty.Bengle') == null) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      final transport = harness.service.transportForPath('/dev/tty.Bengle')!;
+      final port = harness.ports.singleWhere(
+        (candidate) => candidate.disposeCount == 0,
+      );
+      expect(await harness.service.devices.first, isEmpty);
+      expect(port.openCount, 1);
+
+      await harness.service.reconcileForTesting();
+      expect(
+        harness.service.transportForPath('/dev/tty.Bengle'),
+        same(transport),
+      );
+      expect(await harness.service.devices.first, isEmpty);
+      expect(port.openCount, 1);
+      expect(port.closeCount, 0);
+      expect(port.disposeCount, 0);
+      await expectLater(
+        transport.writeCommand('not-connected'),
+        throwsA(
+          predicate(
+            (error) =>
+                error is StateError &&
+                error.message.contains('serial transport is not connected') &&
+                !error.message.contains('admission revoked'),
+          ),
+        ),
+      );
+
+      harness.metadataByPath['/dev/tty.Bengle'] = const _Metadata(
+        interfaceNumber: 0,
+      );
+      await harness.service.reconcileForTesting();
+      expect(
+        harness.service.transportForPath('/dev/tty.Bengle'),
+        same(transport),
+      );
+      expect(await harness.service.devices.first, isEmpty);
+      expect(port.openCount, 1);
+      expect(port.closeCount, 0);
+      expect(port.disposeCount, 0);
+      await expectLater(
+        transport.writeCommand('not-connected'),
+        throwsA(
+          predicate(
+            (error) =>
+                error is StateError &&
+                error.message.contains('serial transport is not connected') &&
+                !error.message.contains('admission revoked'),
+          ),
+        ),
+      );
+
+      harness.metadataByPath['/dev/tty.Bengle'] = const _Metadata(
+        interfaceNumber: 4,
+      );
+      await harness.service.reconcileForTesting();
+
+      try {
+        expect(await harness.service.devices.first, isEmpty);
+        expect(
+          harness.service.transportForPath('/dev/tty.Bengle'),
+          same(transport),
+        );
+        expect(port.closeCount, 0);
+        expect(port.disposeCount, 0);
+        expect(harness.ports.where((candidate) => candidate.openCount > 0), [
+          port,
+        ]);
+        await expectLater(
+          transport.writeCommand('blocked'),
+          throwsA(
+            predicate(
+              (error) =>
+                  error is StateError &&
+                  error.message == 'Serial machine admission revoked',
+            ),
+          ),
+        );
+        await expectLater(
+          transport.connect(),
+          throwsA(
+            predicate(
+              (error) =>
+                  error is StateError &&
+                  error.message == 'Serial machine admission revoked',
+            ),
+          ),
+        );
+      } finally {
+        if (!openCompleter.isCompleted) openCompleter.complete(false);
+        await pendingQuickConnect.catchError((_) => null);
+      }
+      expect(port.closeCount, 0);
+      expect(port.disposeCount, 1);
+      await harness.service.reconcileForTesting();
+      expect(await harness.service.devices.first, isEmpty);
+      expect(harness.service.transportForPath('/dev/tty.Bengle'), isNull);
+      await harness.disposeAndCheck();
     },
   );
 

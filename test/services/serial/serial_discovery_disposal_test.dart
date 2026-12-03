@@ -196,6 +196,93 @@ void main() {
     },
   );
 
+  test(
+    'passive rediscovery follows successful vanished orphan disposal',
+    () async {
+      const path = '/dev/discovery-test';
+      var paths = [path];
+      var allowClose = false;
+      final ports = <_Port>[];
+      final closeAttempts = <int>[];
+      final service = SerialServiceDesktop(
+        listPorts: () async => paths,
+        createPort: (name) {
+          final port = _Port(name, 'DE1', ports.length);
+          ports.add(port);
+          return port;
+        },
+        closePort: (address) async {
+          closeAttempts.add(address);
+          if (!allowClose) return false;
+          ports[address].isOpen = false;
+          return true;
+        },
+      );
+      addTearDown(() async {
+        allowClose = true;
+        await service.dispose();
+      });
+
+      await service.scanForDevices();
+      final original = ports.singleWhere((port) => !port.freed);
+      original.isOpen = true;
+      paths = [];
+      await service.reconcileForTesting();
+      expect(await service.devices.first, isEmpty);
+      expect(original.freed, isFalse);
+      expect(closeAttempts, [original.address]);
+
+      allowClose = true;
+      await service.reconcileForTesting();
+      expect(original.freed, isTrue);
+      expect(closeAttempts, [original.address, original.address]);
+
+      paths = [path];
+      await service.reconcileForTesting();
+      await service.reconcileForTesting();
+
+      expect(await service.devices.first, hasLength(1));
+      expect(ports.where((port) => !port.freed), hasLength(1));
+      expect(closeAttempts, hasLength(2));
+    },
+  );
+
+  test(
+    'self-disconnected discovered DE1 stays suppressed on passive scans',
+    () async {
+      const path = '/dev/self-disconnected';
+      final ports = <_Port>[];
+      final service = SerialServiceDesktop(
+        listPorts: () async => [path],
+        createPort: (name) {
+          final port = _Port(name, 'DE1', ports.length);
+          ports.add(port);
+          return port;
+        },
+        closePort: (address) async {
+          ports[address].isOpen = false;
+          return true;
+        },
+      );
+      addTearDown(service.dispose);
+
+      await service.scanForDevices();
+      final transport = service.transportForPath(path)!;
+      await transport.disconnect();
+      await service.reconcileForTesting();
+      expect(await service.devices.first, isEmpty);
+      final createdAfterDisconnect = ports.length;
+
+      await service.reconcileForTesting();
+      await service.reconcileForTesting();
+
+      expect(await service.devices.first, isEmpty);
+      expect(ports.length, greaterThan(createdAfterDisconnect));
+      expect(ports.where((port) => !port.freed), isEmpty);
+      expect(ports.where((port) => port.openCount > 0), isEmpty);
+    },
+  );
+
   for (final presentButExcluded in [false, true]) {
     final recovery = presentButExcluded ? 'excluded' : 'absent';
     test('scan retries retained owner when path is $recovery', () async {

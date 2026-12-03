@@ -30,6 +30,8 @@ import 'package:rxdart/subjects.dart';
 // ignore: depend_on_referenced_packages
 import 'package:libserialport/libserialport.dart';
 
+enum _BengleRole { unknown, machine, tap, auxiliary }
+
 class SerialServiceDesktop implements DeviceDiscoveryService {
   final _log = Logger("Serial service");
 
@@ -46,6 +48,7 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
   Set<String> _lastEmittedIds = {};
 
   final Set<String> _selfDisconnectedPaths = {};
+  final Set<String> _roleRevokedPaths = {};
 
   final Set<String> _hdsPaths = {};
 
@@ -102,6 +105,7 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
     _portPathToDeviceId.clear();
     _portPathToMetadata.clear();
     _selfDisconnectedPaths.clear();
+    _roleRevokedPaths.clear();
     _hdsPaths.clear();
     _nonDecentPorts.clear();
     if (!_machineSubject.isClosed) await _machineSubject.close();
@@ -161,6 +165,12 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
       _log.info(
         'Quick-connect: found port ${candidate.path} for ${remembered.id}',
       );
+      if (_portPathToTransport.containsKey(candidate.path)) {
+        _log.warning(
+          'Quick-connect: retained transport already owns ${candidate.path}',
+        );
+        continue;
+      }
       Device? device;
       try {
         device = await _detectDevice(candidate);
@@ -172,6 +182,7 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
         );
         continue;
       }
+      final detectedTransport = _portPathToTransport[candidate.path];
       if (device == null || device.implementation != impl) {
         _log.info(
           'Quick-connect: device mismatch on ${candidate.path}'
@@ -180,23 +191,39 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
         try {
           await device?.disconnect();
         } catch (_) {}
-        try {
-          await _disposeTransport(candidate.path);
-        } catch (e, st) {
-          _log.warning(
-            'Quick-connect disposal failed for ${candidate.path}',
-            e,
-            st,
-          );
+        if (detectedTransport != null) {
+          try {
+            await _disposeTransport(candidate.path, detectedTransport);
+            if (!_portPathToTransport.containsKey(candidate.path) &&
+                _portPathToMetadata[candidate.path]?.canonicalId ==
+                    detectedTransport.id) {
+              _portPathToMetadata.remove(candidate.path);
+              _portPathToDeviceId.remove(candidate.path);
+            }
+          } catch (e, st) {
+            _log.warning(
+              'Quick-connect disposal failed for ${candidate.path}',
+              e,
+              st,
+            );
+          }
         }
         continue;
       }
       final connectedDevice = device;
       try {
         await connectedDevice.onConnect().timeout(const Duration(seconds: 10));
+        if (detectedTransport == null ||
+            !identical(
+              _portPathToTransport[candidate.path],
+              detectedTransport,
+            ) ||
+            detectedTransport._machineAdmissionRevoked) {
+          throw StateError('Serial machine admission revoked');
+        }
+        _roleRevokedPaths.remove(candidate.path);
         _portPathToDevice[candidate.path] = connectedDevice;
         _portPathToDeviceId[candidate.path] = connectedDevice.deviceId;
-        _portPathToMetadata[candidate.path] = candidate;
         late final StreamSubscription<ConnectionState> stateSub;
         stateSub = connectedDevice.connectionState.listen((state) {
           if (state == ConnectionState.disconnected) {
@@ -209,7 +236,7 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
             );
           }
         });
-        _devices = _portPathToDevice.values.toList();
+        _devices = _inventoryDevices();
         _lastEmittedIds = _devices.map((d) => d.deviceId).toSet();
         _machineSubject.add(_devices);
         _log.info('Quick-connect succeeded for ${remembered.id}');
@@ -223,14 +250,25 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
         try {
           await device.disconnect();
         } catch (_) {}
-        try {
-          await _disposeTransport(candidate.path);
-        } catch (e, st) {
-          _log.warning(
-            'Quick-connect disposal failed for ${candidate.path}',
-            e,
-            st,
-          );
+        if (detectedTransport != null) {
+          try {
+            await _disposeTransport(candidate.path, detectedTransport);
+            if (!_portPathToTransport.containsKey(candidate.path) &&
+                _portPathToMetadata[candidate.path]?.canonicalId ==
+                    detectedTransport.id) {
+              _portPathToMetadata.remove(candidate.path);
+              if (_portPathToDeviceId[candidate.path] ==
+                  connectedDevice.deviceId) {
+                _portPathToDeviceId.remove(candidate.path);
+              }
+            }
+          } catch (e, st) {
+            _log.warning(
+              'Quick-connect disposal failed for ${candidate.path}',
+              e,
+              st,
+            );
+          }
         }
       }
     }
@@ -303,14 +341,6 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
     _selfDisconnectedPaths.addAll(plan.suppressAdd);
     _hdsPaths.removeAll(plan.hdsForget);
 
-    final trackedStableIds = _portPathToDevice.values
-        .map((d) => d.deviceId)
-        .toSet();
-    final trackedIdentities = trackedSerialIdentities(
-      trackedIds: trackedStableIds,
-      trackedPaths: _portPathToDevice.keys,
-    );
-
     final metadataByPath = <String, SerialPortMetadata>{};
     for (final path in ports) {
       final port = _createPort(path);
@@ -321,6 +351,25 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
       }
     }
 
+    for (final path in <String>{..._portPathToTransport.keys}) {
+      final candidate = metadataByPath[path];
+      if (candidate == null) continue;
+      await _reconcileTrackedRole(path, candidate, metadataByPath.values);
+    }
+
+    final trackedStableIds = _portPathToDevice.values
+        .map((d) => d.deviceId)
+        .toSet();
+    final trackedIdentities = trackedSerialIdentities(
+      trackedIds: trackedStableIds,
+      trackedPaths: _portPathToDevice.keys,
+    );
+
+    for (final metadata in metadataByPath.values) {
+      if (_roleRevokedPaths.contains(metadata.path)) {
+        _selfDisconnectedPaths.remove(metadata.path);
+      }
+    }
     final metadataForCanonicalSelection = metadataByPath.values.where((
       metadata,
     ) {
@@ -407,6 +456,7 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
     for (var i = 0; i < candidatesToDetect.length; i++) {
       final device = detectedDevices[i];
       if (device != null) {
+        _roleRevokedPaths.remove(candidatesToDetect[i].path);
         _portPathToDevice[candidatesToDetect[i].path] = device;
         _portPathToMetadata[candidatesToDetect[i].path] = candidatesToDetect[i];
       }
@@ -422,7 +472,7 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
       );
     }
 
-    _devices = _portPathToDevice.values.toList();
+    _devices = _inventoryDevices();
     final ids = _devices.map((d) => d.deviceId).toSet();
     if (replacementEmitted ||
         _forceEmitOnNextScan ||
@@ -448,7 +498,7 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
       if (!identical(_portPathToDevice[path], owner)) return;
       await _dropAndDispose(path, reap: false, owner: owner);
 
-      _devices = _portPathToDevice.values.toList();
+      _devices = _inventoryDevices();
       _lastEmittedIds = _devices.map((d) => d.deviceId).toSet();
       if (!_machineSubject.isClosed) {
         _machineSubject.add(List.unmodifiable(_devices));
@@ -503,20 +553,17 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
     } catch (e, st) {
       if (reap) {
         _log.warning("dispose failed for $path", e, st);
-        _selfDisconnectedPaths.add(path);
       } else {
         _log.fine("liveness release: dispose failed for $path", e, st);
       }
       return false;
     }
-    if (reap) _selfDisconnectedPaths.add(path);
     return true;
   }
 
   Future<void> _retryOrphanedDisposals() async {
     for (final entry in _portPathToTransport.entries.toList()) {
       if (!entry.value._disposed) continue;
-      _selfDisconnectedPaths.add(entry.key);
       try {
         await _disposeTransport(entry.key, entry.value);
         if (_portPathToTransport[entry.key] == null) {
@@ -540,6 +587,111 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
     if (identical(_portPathToTransport[path], transport)) {
       _portPathToTransport.remove(path);
     }
+  }
+
+  List<Device> _inventoryDevices() => [
+    for (final entry in _portPathToDevice.entries)
+      if (!(_portPathToTransport[entry.key]?._machineAdmissionRevoked ?? false))
+        entry.value,
+  ];
+
+  Future<void> _reconcileTrackedRole(
+    String path,
+    SerialPortMetadata candidate,
+    Iterable<SerialPortMetadata> allCandidates,
+  ) async {
+    final existingMetadata = _portPathToMetadata[path];
+    if (existingMetadata == null) return;
+    final existingRole = _trackedRole(existingMetadata);
+    final currentRole = _effectiveBengleRole(candidate, allCandidates);
+    final revoked =
+        _portPathToTransport[path]?._machineAdmissionRevoked ?? false;
+    if (!revoked &&
+        (currentRole == _BengleRole.unknown || existingRole == currentRole)) {
+      _refreshTrackedMetadata(candidate);
+      return;
+    }
+
+    final transport = _portPathToTransport[path];
+    if (transport == null) {
+      _refreshTrackedMetadata(candidate);
+      return;
+    }
+    transport._revokeMachineAdmission();
+    _roleRevokedPaths.add(path);
+    if (!transport._reserveDisposeIfIdle()) {
+      _log.warning(
+        'Deferring role reconciliation for $path while transport is active',
+      );
+      return;
+    }
+    try {
+      await _disposeTransport(path, transport);
+    } catch (e, st) {
+      _log.warning('Role reconciliation disposal failed for $path', e, st);
+      return;
+    }
+    if (_portPathToTransport.containsKey(path)) return;
+    _portPathToDevice.remove(path);
+    _portPathToDeviceId.remove(path);
+    _portPathToMetadata.remove(path);
+  }
+
+  _BengleRole _effectiveBengleRole(
+    SerialPortMetadata candidate,
+    Iterable<SerialPortMetadata> allCandidates,
+  ) {
+    if (serialCandidateShouldSkipKnownAuxiliary(candidate, allCandidates)) {
+      return _BengleRole.auxiliary;
+    }
+    final role = _bengleRole(candidate);
+    if (role != _BengleRole.unknown) return role;
+    if (candidate.productName != null && candidate.productName != 'Bengle') {
+      return _BengleRole.unknown;
+    }
+    for (final sibling in allCandidates) {
+      if (sibling.path == candidate.path ||
+          !_sameSerialAlias(candidate.path, sibling.path) ||
+          serialCandidatesConflict(candidate, sibling)) {
+        continue;
+      }
+      final siblingRole = _bengleRole(sibling);
+      if (siblingRole != _BengleRole.unknown) return siblingRole;
+    }
+    return _BengleRole.unknown;
+  }
+
+  bool _sameSerialAlias(String firstPath, String secondPath) {
+    final first = firstPath.split('/').last;
+    final second = secondPath.split('/').last;
+    final firstMatch = RegExp(r'^(?:cu|tty)\.(.+)$').firstMatch(first);
+    final secondMatch = RegExp(r'^(?:cu|tty)\.(.+)$').firstMatch(second);
+    return firstMatch != null &&
+        secondMatch != null &&
+        firstMatch.group(1) == secondMatch.group(1);
+  }
+
+  _BengleRole _trackedRole(SerialPortMetadata metadata) {
+    final role = _bengleRole(metadata);
+    return role == _BengleRole.unknown ? _BengleRole.machine : role;
+  }
+
+  _BengleRole _bengleRole(SerialPortMetadata metadata) {
+    if (metadata.productName != 'Bengle') return _BengleRole.unknown;
+    final interfaceNumber = metadata.interfaceNumber;
+    if (interfaceNumber == 0) return _BengleRole.machine;
+    if (interfaceNumber == null || interfaceNumber < 0) {
+      return _BengleRole.unknown;
+    }
+    if (isBengleEbusTap(
+      vid: metadata.vid,
+      pid: metadata.pid,
+      interfaceNumber: interfaceNumber,
+      productName: metadata.productName,
+    )) {
+      return _BengleRole.tap;
+    }
+    return _BengleRole.auxiliary;
   }
 
   void _refreshTrackedMetadata(SerialPortMetadata candidate) {
@@ -624,6 +776,7 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
         decodeUtf8Text: decodeUtf8Text,
       );
       _portPathToTransport[candidate.path] = transport;
+      _portPathToMetadata[candidate.path] = candidate;
       return transport;
     } catch (_) {
       try {
@@ -639,7 +792,8 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
       "detecting: ${candidate.name} ; ${candidate.productName} ; ${candidate.transport}",
     );
     if (candidate.transport == "Bluetooth") return null;
-    if (_portPathToTransport[id]?._disposed == true) return null;
+    final existingTransport = _portPathToTransport[id];
+    if (existingTransport != null) return null;
 
     final vid = candidate.vid;
     final pid = candidate.pid;
@@ -832,6 +986,11 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
       _nonDecentPorts.add(candidate.path);
     }
     await _disposeTransport(candidate.path, transport);
+    if (!_portPathToTransport.containsKey(candidate.path) &&
+        _portPathToMetadata[candidate.path]?.canonicalId == transport.id) {
+      _portPathToMetadata.remove(candidate.path);
+      _portPathToDeviceId.remove(candidate.path);
+    }
     return null;
   }
 }
@@ -851,6 +1010,7 @@ class _DesktopSerialPort implements SerialTransport {
   final Future<bool> Function(int) _closePort;
   final bool _dtrOn;
   final bool _decodeUtf8Text;
+  bool _machineAdmissionRevoked = false;
   late Logger _log;
   final BehaviorSubject<ConnectionState> _open = BehaviorSubject.seeded(
     ConnectionState.discovered,
@@ -972,7 +1132,12 @@ class _DesktopSerialPort implements SerialTransport {
         _disposeFuture = null;
         rethrow;
       }
-      _port.dispose();
+      try {
+        _port.dispose();
+      } catch (_) {
+        _disposeFuture = null;
+        rethrow;
+      }
       await _rawStreamController.close();
       await _readController.close();
       await _open.close();
@@ -996,8 +1161,15 @@ class _DesktopSerialPort implements SerialTransport {
   @override
   Stream<Uint8List> get rawStream => _rawStreamController.stream;
 
+  void _revokeMachineAdmission() {
+    _machineAdmissionRevoked = true;
+  }
+
   @override
   Future<void> connect() {
+    if (_machineAdmissionRevoked) {
+      return Future.error(StateError('Serial machine admission revoked'));
+    }
     if (_disposed) {
       return Future.error(StateError('Serial transport is disposed'));
     }
@@ -1006,6 +1178,9 @@ class _DesktopSerialPort implements SerialTransport {
       _open.add(ConnectionState.connecting);
     }
     return _serialize(() async {
+      if (_machineAdmissionRevoked) {
+        throw StateError('Serial machine admission revoked');
+      }
       if (_disposed) throw StateError('Serial transport is disposed');
       if (_joiningWorkers != null || _port.isOpen) {
         if (_reader != null && _writer != null && _portSubscription != null) {
@@ -1145,6 +1320,9 @@ class _DesktopSerialPort implements SerialTransport {
   }
 
   Future<void> _write(Uint8List command) async {
+    if (_machineAdmissionRevoked) {
+      throw StateError('Serial machine admission revoked');
+    }
     final writer = _writer;
     if (_disposed || _disconnectRequests > 0 || writer == null) {
       throw StateError(
