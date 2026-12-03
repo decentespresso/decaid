@@ -323,6 +323,65 @@ void main() {
   );
 
   test(
+    'rejected same-ID generic ports do not hide a later healthy DE1',
+    () async {
+      final harness = _Harness({
+        '/dev/ttyUSB0': const _Metadata(
+          productName: 'Generic Serial',
+          vid: 0x2e8a,
+          pid: 0x000a,
+          serial: null,
+          rejectOpen: true,
+        ),
+        '/dev/ttyUSB1': const _Metadata(
+          productName: 'DE1',
+          vid: 0x2e8a,
+          pid: 0x000a,
+          serial: null,
+        ),
+      });
+      addTearDown(harness.service.dispose);
+
+      expect(await _scan(harness), isEmpty);
+      final firstProbePorts = harness.ports
+          .where((port) => port._path == '/dev/ttyUSB0' && port.openCount > 0)
+          .toList();
+      expect(firstProbePorts, hasLength(1));
+      expect(firstProbePorts.single.openCount, 1);
+      expect(firstProbePorts.single.disposeCount, 1);
+
+      expect((await _scan(harness)).map((device) => device.implementation), [
+        DeviceImplementation.unifiedDe1,
+      ]);
+      final secondOwner = harness.service.transportForPath('/dev/ttyUSB1');
+      expect(secondOwner, isNotNull);
+      expect(
+        harness.ports
+            .where((port) => port._path == '/dev/ttyUSB1')
+            .every((port) => port.openCount == 0),
+        isTrue,
+      );
+
+      expect((await _scan(harness)).map((device) => device.implementation), [
+        DeviceImplementation.unifiedDe1,
+      ]);
+      expect(
+        harness.service.transportForPath('/dev/ttyUSB1'),
+        same(secondOwner),
+      );
+      expect(firstProbePorts.single.disposeCount, 1);
+      expect(
+        harness.ports
+            .where((port) => port._path == '/dev/ttyUSB0' && port.openCount > 0)
+            .single
+            .openCount,
+        1,
+      );
+      await harness.disposeAndCheck();
+    },
+  );
+
+  test(
     'DE1, HDS, and non-Bengle shared-Pico controls retain discovery paths',
     () async {
       final harness = _Harness({
@@ -357,64 +416,451 @@ void main() {
     },
   );
 
+  test(
+    'remembered compatible tty alias quick-connects through cu owner',
+    () async {
+      for (final entries in [
+        [
+          const MapEntry(
+            '/dev/cu.Bengle',
+            _Metadata(interfaceNumber: 0, rejectOpen: true),
+          ),
+          const MapEntry(
+            '/dev/tty.Bengle',
+            _Metadata(interfaceNumber: 0, rejectOpen: true),
+          ),
+        ],
+        [
+          const MapEntry('/dev/cu.Bengle', _Metadata(rejectOpen: true)),
+          const MapEntry(
+            '/dev/tty.Bengle',
+            _Metadata(interfaceNumber: 0, rejectOpen: true),
+          ),
+        ],
+      ]) {
+        final harness = _Harness(Map.fromEntries(entries));
+        addTearDown(harness.service.dispose);
+
+        final device = await harness.service.tryQuickConnect(
+          RememberedDevice(
+            id: 'serial-tty.Bengle',
+            name: 'Bengle',
+            type: DeviceType.machine,
+            implementation: DeviceImplementation.bengle,
+            transportType: TransportType.serial,
+          ),
+        );
+
+        expect(device, isNull);
+        expect(
+          harness.ports
+              .where((port) => port._path == '/dev/cu.Bengle')
+              .fold(0, (total, port) => total + port.openCount),
+          1,
+        );
+        expect(
+          harness.ports
+              .where((port) => port._path == '/dev/tty.Bengle')
+              .fold(0, (total, port) => total + port.openCount),
+          0,
+        );
+        expect(harness.ports.where((p) => p.writeCount > 0), isEmpty);
+        await harness.disposeAndCheck();
+      }
+    },
+  );
+
   test('remembered Microprint aliases cannot quick-connect', () async {
-    final harness = _Harness({
-      '/dev/cu.Microprint': const _Metadata(),
-      '/dev/tty.Microprint': const _Metadata(interfaceNumber: 4),
-    });
-    addTearDown(harness.service.dispose);
-
-    for (final rememberedId in [
-      'usb-2e8a-a-ABC123-if04',
-      'serial-cu.Microprint',
-      'serial-tty.Microprint',
+    for (final entries in [
+      [
+        const MapEntry('/dev/cu.Microprint', _Metadata(interfaceNumber: 4)),
+        const MapEntry('/dev/tty.Microprint', _Metadata(interfaceNumber: 4)),
+      ],
+      [
+        const MapEntry('/dev/tty.Microprint', _Metadata(interfaceNumber: 4)),
+        const MapEntry('/dev/cu.Microprint', _Metadata(interfaceNumber: 4)),
+      ],
     ]) {
-      final device = await harness.service.tryQuickConnect(
-        RememberedDevice(
-          id: rememberedId,
-          name: 'Bengle',
-          type: DeviceType.machine,
-          implementation: DeviceImplementation.bengle,
-          transportType: TransportType.serial,
-        ),
-      );
+      final harness = _Harness(Map.fromEntries(entries));
+      addTearDown(harness.service.dispose);
 
-      expect(device, isNull, reason: rememberedId);
+      for (final rememberedId in [
+        'usb-2e8a-a-ABC123-if04',
+        'serial-cu.Microprint',
+        'serial-tty.Microprint',
+      ]) {
+        final device = await harness.service.tryQuickConnect(
+          RememberedDevice(
+            id: rememberedId,
+            name: 'Bengle',
+            type: DeviceType.machine,
+            implementation: DeviceImplementation.bengle,
+            transportType: TransportType.serial,
+          ),
+        );
+
+        expect(device, isNull, reason: '$entries $rememberedId');
+      }
+      expect(harness.ports.where((p) => p.openCount > 0), isEmpty);
+      expect(harness.ports.where((p) => p.writeCount > 0), isEmpty);
+      expect(harness.ports.where((p) => p.isOpen), isEmpty);
+      await harness.disposeAndCheck();
     }
-    expect(harness.ports.where((p) => p.openCount > 0), isEmpty);
-    expect(harness.ports.where((p) => p.writeCount > 0), isEmpty);
-    expect(harness.ports.where((p) => p.isOpen), isEmpty);
-    await harness.disposeAndCheck();
+  });
+
+  test('conflicting alias legacy IDs keep own primary path but reject Microprint', () async {
+    for (final entries in [
+      [
+        const MapEntry(
+          '/dev/cu.Bengle',
+          _Metadata(interfaceNumber: 4, rejectOpen: true),
+        ),
+        const MapEntry(
+          '/dev/tty.Bengle',
+          _Metadata(interfaceNumber: 0, rejectOpen: true),
+        ),
+      ],
+      [
+        const MapEntry(
+          '/dev/cu.Bengle',
+          _Metadata(interfaceNumber: 0, rejectOpen: true),
+        ),
+        const MapEntry(
+          '/dev/tty.Bengle',
+          _Metadata(interfaceNumber: 4, rejectOpen: true),
+        ),
+      ],
+    ]) {
+      for (final rememberedId in ['serial-cu.Bengle', 'serial-tty.Bengle']) {
+        final harness = _Harness(Map.fromEntries(entries));
+        addTearDown(harness.service.dispose);
+        final device = await harness.service.tryQuickConnect(
+          RememberedDevice(
+            id: rememberedId,
+            name: 'Bengle',
+            type: DeviceType.machine,
+            implementation: DeviceImplementation.bengle,
+            transportType: TransportType.serial,
+          ),
+        );
+        expect(device, isNull, reason: rememberedId);
+        final primaryPath = entries
+            .firstWhere((entry) => entry.value.interfaceNumber == 0)
+            .key;
+        final microprintPath = entries
+            .firstWhere((entry) => entry.value.interfaceNumber == 4)
+            .key;
+        final primaryOpenCount = harness.ports
+            .where((port) => port._path == primaryPath)
+            .fold(0, (total, port) => total + port.openCount);
+        final microprintOpenCount = harness.ports
+            .where((port) => port._path == microprintPath)
+            .fold(0, (total, port) => total + port.openCount);
+        final isPrimaryAlias = rememberedId.startsWith(
+          'serial-${primaryPath.split('/').last.split('.').first}.',
+        );
+        expect(
+          primaryOpenCount > 0,
+          isPrimaryAlias,
+          reason:
+              '$entries $rememberedId primary=$primaryOpenCount microprint=$microprintOpenCount',
+        );
+        expect(
+          microprintOpenCount,
+          0,
+          reason:
+              '$entries $rememberedId primary=$primaryOpenCount microprint=$microprintOpenCount',
+        );
+        expect(harness.ports.where((p) => p.writeCount > 0), isEmpty);
+        await harness.disposeAndCheck();
+      }
+    }
   });
 
   test(
-    'known interface wins over unknown metadata sharing one stable ID',
+    'a later known primary replaces an idle tracked ambiguous owner',
     () async {
       final harness = _Harness({
         '/dev/ttyUSB-unknown': const _Metadata(
           serial: 'MIXED',
           interfaceNumber: null,
         ),
-        '/dev/ttyUSB-primary': const _Metadata(
-          serial: 'MIXED',
-          interfaceNumber: 0,
-        ),
       });
       addTearDown(harness.service.dispose);
+      final emissions = <List<Device>>[];
+      final subscription = harness.service.devices.listen(emissions.add);
+      addTearDown(subscription.cancel);
 
-      final devices = await _scan(harness);
-      expect(devices, hasLength(1));
-      expect(devices.single.implementation, DeviceImplementation.bengle);
-      expect(devices.single.deviceId, 'usb-2e8a-a-MIXED');
+      final first = (await _scan(harness)).single;
+      final oldOwner = harness.ports.singleWhere(
+        (port) => port.disposeCount == 0,
+      );
+      harness.metadataByPath['/dev/ttyUSB-primary'] = const _Metadata(
+        serial: 'MIXED',
+        interfaceNumber: 0,
+      );
+
+      await harness.service.reconcileForTesting();
+      final devices = await harness.service.devices.first;
+      final replacement = devices.single;
+
+      expect(replacement, isNot(same(first)));
+      expect(replacement.deviceId, first.deviceId);
+      expect(oldOwner.disposeCount, 1);
       expect(
-        harness.ports
-            .where((port) => port.disposeCount == 0)
-            .map((port) => port._path),
-        ['/dev/ttyUSB-primary'],
+        harness.ports.where(
+          (port) =>
+              port._path == '/dev/ttyUSB-primary' && port.disposeCount == 0,
+        ),
+        hasLength(1),
+      );
+      expect(emissions, hasLength(3));
+      expect(emissions.last.single, same(replacement));
+
+      await harness.service.reconcileForTesting();
+      expect(emissions, hasLength(3));
+      expect(await harness.service.devices.first, [same(replacement)]);
+      expect(oldOwner.disposeCount, 1);
+      expect(
+        harness.ports.where(
+          (port) =>
+              port._path == '/dev/ttyUSB-primary' && port.disposeCount == 0,
+        ),
+        hasLength(1),
       );
       expect(harness.ports.where((p) => p.openCount > 0), isEmpty);
       expect(harness.ports.where((p) => p.writeCount > 0), isEmpty);
       await harness.disposeAndCheck();
+    },
+  );
+
+  test('missing-product conflicting aliases keep auxiliary off the physical cu path', () async {
+    for (final entries in [
+      [
+        const MapEntry(
+          '/dev/cu.usbmodemBengle',
+          _Metadata(
+            productName: null,
+            vid: null,
+            pid: null,
+            serial: null,
+            interfaceNumber: 4,
+          ),
+        ),
+        const MapEntry(
+          '/dev/tty.usbmodemBengle',
+          _Metadata(vid: null, pid: null, serial: null, interfaceNumber: 0),
+        ),
+      ],
+      [
+        const MapEntry(
+          '/dev/tty.usbmodemBengle',
+          _Metadata(vid: null, pid: null, serial: null, interfaceNumber: 0),
+        ),
+        const MapEntry(
+          '/dev/cu.usbmodemBengle',
+          _Metadata(
+            productName: null,
+            vid: null,
+            pid: null,
+            serial: null,
+            interfaceNumber: 4,
+          ),
+        ),
+      ],
+      [
+        const MapEntry(
+          '/dev/cu.usbmodemBengle',
+          _Metadata(productName: null, interfaceNumber: 2),
+        ),
+        const MapEntry(
+          '/dev/tty.usbmodemBengle',
+          _Metadata(interfaceNumber: 0),
+        ),
+      ],
+      [
+        const MapEntry('/dev/cu.usbmodemBengle', _Metadata(interfaceNumber: 0)),
+        const MapEntry(
+          '/dev/tty.usbmodemBengle',
+          _Metadata(productName: null, interfaceNumber: 4),
+        ),
+      ],
+      [
+        const MapEntry(
+          '/dev/tty.usbmodemBengle',
+          _Metadata(productName: null, interfaceNumber: 4),
+        ),
+        const MapEntry('/dev/cu.usbmodemBengle', _Metadata(interfaceNumber: 0)),
+      ],
+    ]) {
+      final harness = _Harness(Map.fromEntries(entries));
+      addTearDown(harness.service.dispose);
+      final primaryPath = entries
+          .firstWhere((entry) => entry.value.interfaceNumber == 0)
+          .key;
+      final auxiliaryPath = entries
+          .firstWhere((entry) => entry.value.interfaceNumber != 0)
+          .key;
+
+      final devices = await _scan(harness);
+
+      final missingUsbIdentity = entries.first.value.vid == null;
+      final expectedDeviceId = missingUsbIdentity
+          ? 'serial-${primaryPath.split('/').last}'
+          : 'usb-2e8a-a-ABC123';
+      expect(devices.map((device) => device.deviceId), [expectedDeviceId]);
+      expect(
+        harness.service.transportForPath(primaryPath)?.id,
+        expectedDeviceId,
+      );
+      expect(harness.service.transportForPath(auxiliaryPath), isNull);
+      expect(harness.ports, hasLength(3));
+      expect(
+        harness.ports
+            .where((port) => port._path == auxiliaryPath)
+            .fold(0, (total, port) => total + port.openCount),
+        0,
+      );
+      expect(
+        harness.ports
+            .where((port) => port._path == auxiliaryPath)
+            .fold(0, (total, port) => total + port.writeCount),
+        0,
+      );
+      expect(
+        harness.ports
+            .where((port) => port._path == auxiliaryPath)
+            .every((port) => port.disposeCount == 1),
+        isTrue,
+      );
+      expect(harness.ports.where((port) => port.openCount > 0), isEmpty);
+      expect(harness.ports.where((port) => port.writeCount > 0), isEmpty);
+      await harness.disposeAndCheck();
+    }
+  });
+
+  test(
+    'missing-product conflicting aliases keep remembered cu ids off auxiliary',
+    () async {
+      for (final entries in [
+        [
+          const MapEntry(
+            '/dev/cu.usbmodemBengle',
+            _Metadata(
+              productName: null,
+              vid: null,
+              pid: null,
+              serial: null,
+              interfaceNumber: 4,
+              rejectOpen: true,
+            ),
+          ),
+          const MapEntry(
+            '/dev/tty.usbmodemBengle',
+            _Metadata(
+              vid: null,
+              pid: null,
+              serial: null,
+              interfaceNumber: 0,
+              rejectOpen: true,
+            ),
+          ),
+        ],
+        [
+          const MapEntry(
+            '/dev/tty.usbmodemBengle',
+            _Metadata(
+              vid: null,
+              pid: null,
+              serial: null,
+              interfaceNumber: 0,
+              rejectOpen: true,
+            ),
+          ),
+          const MapEntry(
+            '/dev/cu.usbmodemBengle',
+            _Metadata(
+              productName: null,
+              vid: null,
+              pid: null,
+              serial: null,
+              interfaceNumber: 4,
+              rejectOpen: true,
+            ),
+          ),
+        ],
+        [
+          const MapEntry(
+            '/dev/cu.usbmodemBengle',
+            _Metadata(interfaceNumber: 0, rejectOpen: true),
+          ),
+          const MapEntry(
+            '/dev/tty.usbmodemBengle',
+            _Metadata(productName: null, interfaceNumber: 4, rejectOpen: true),
+          ),
+        ],
+      ]) {
+        final primaryPath = entries
+            .firstWhere((entry) => entry.value.interfaceNumber == 0)
+            .key;
+        for (final rememberedId in [
+          'usb-2e8a-a-ABC123',
+          'serial-cu.usbmodemBengle',
+          'serial-tty.usbmodemBengle',
+        ]) {
+          final harness = _Harness(Map.fromEntries(entries));
+          addTearDown(harness.service.dispose);
+
+          final device = await harness.service.tryQuickConnect(
+            RememberedDevice(
+              id: rememberedId,
+              name: 'Bengle',
+              type: DeviceType.machine,
+              implementation: DeviceImplementation.bengle,
+              transportType: TransportType.serial,
+            ),
+          );
+
+          expect(device, isNull);
+          final auxiliaryPath = entries
+              .firstWhere((entry) => entry.value.interfaceNumber != 0)
+              .key;
+          final primaryOpens = harness.ports
+              .where((port) => port._path == primaryPath)
+              .fold(0, (total, port) => total + port.openCount);
+          final auxiliaryOpens = harness.ports
+              .where((port) => port._path == auxiliaryPath)
+              .fold(0, (total, port) => total + port.openCount);
+          final auxiliaryWrites = harness.ports
+              .where((port) => port._path == auxiliaryPath)
+              .fold(0, (total, port) => total + port.writeCount);
+          final primaryAlias = 'serial-${primaryPath.split('/').last}';
+          final missingUsbIdentity = entries.first.value.vid == null;
+          final expectedPrimaryOpen = missingUsbIdentity
+              ? rememberedId == primaryAlias
+                    ? 1
+                    : 0
+              : rememberedId == 'usb-2e8a-a-ABC123' ||
+                    rememberedId == primaryAlias
+              ? 1
+              : 0;
+          expect(primaryOpens, expectedPrimaryOpen, reason: rememberedId);
+          expect(auxiliaryOpens, 0, reason: rememberedId);
+          expect(auxiliaryWrites, 0, reason: rememberedId);
+          expect(
+            harness.service.transportForPath(auxiliaryPath),
+            isNull,
+            reason: rememberedId,
+          );
+          expect(
+            harness.ports,
+            hasLength(expectedPrimaryOpen == 1 ? 3 : 2),
+            reason: rememberedId,
+          );
+          expect(harness.ports.where((p) => p.writeCount > 0), isEmpty);
+          await harness.disposeAndCheck();
+        }
+      }
     },
   );
 
@@ -455,6 +901,157 @@ void main() {
     },
   );
 
+  test('cross-scan compatible aliases retain the tracked cu owner', () async {
+    final harness = _Harness({
+      '/dev/cu.Bengle': const _Metadata(interfaceNumber: null),
+    });
+    addTearDown(harness.service.dispose);
+    final emissions = <List<Device>>[];
+    final subscription = harness.service.devices.listen(emissions.add);
+    addTearDown(subscription.cancel);
+
+    final first = (await _scan(harness)).single;
+    expect(harness.service.transportForPath('/dev/cu.Bengle'), isNotNull);
+
+    harness.metadataByPath['/dev/tty.Bengle'] = const _Metadata(
+      interfaceNumber: 0,
+    );
+    await harness.service.reconcileForTesting();
+
+    expect(await harness.service.devices.first, [same(first)]);
+    expect(harness.service.transportForPath('/dev/cu.Bengle'), isNotNull);
+    expect(harness.service.transportForPath('/dev/tty.Bengle'), isNull);
+    expect(
+      harness.ports
+          .where((port) => port._path == '/dev/tty.Bengle')
+          .every((port) => port.disposeCount == 1),
+      isTrue,
+    );
+    expect(emissions, hasLength(2));
+
+    await harness.service.reconcileForTesting();
+    expect(await harness.service.devices.first, [same(first)]);
+    expect(emissions, hasLength(2));
+    expect(harness.ports.where((p) => p.openCount > 0), isEmpty);
+    expect(harness.ports.where((p) => p.writeCount > 0), isEmpty);
+    await harness.disposeAndCheck();
+  });
+
+  test(
+    'conflicting Bengle aliases preserve independent primary and tap roles',
+    () async {
+      for (final entries in [
+        [
+          const MapEntry('/dev/cu.Bengle', _Metadata(interfaceNumber: 4)),
+          const MapEntry('/dev/tty.Bengle', _Metadata(interfaceNumber: 0)),
+        ],
+        [
+          const MapEntry('/dev/cu.Bengle', _Metadata(interfaceNumber: 0)),
+          const MapEntry('/dev/tty.Bengle', _Metadata(interfaceNumber: 4)),
+        ],
+        [
+          const MapEntry('/dev/cu.Bengle', _Metadata(interfaceNumber: 2)),
+          const MapEntry('/dev/tty.Bengle', _Metadata(interfaceNumber: 0)),
+        ],
+        [
+          const MapEntry('/dev/cu.Bengle', _Metadata(interfaceNumber: 0)),
+          const MapEntry('/dev/tty.Bengle', _Metadata(interfaceNumber: 2)),
+        ],
+      ]) {
+        for (final batch in [entries, entries.reversed.toList()]) {
+          final harness = _Harness(Map.fromEntries(batch));
+          addTearDown(harness.service.dispose);
+          final records = <LogRecord>[];
+          final subscription = Logger.root.onRecord.listen(records.add);
+          addTearDown(subscription.cancel);
+
+          final devices = await _scan(harness);
+          final primaryPath = batch
+              .firstWhere((entry) => entry.value.interfaceNumber == 0)
+              .key;
+          final tapEntries = batch
+              .where((entry) => entry.value.interfaceNumber == 2)
+              .toList();
+          final tapPath = tapEntries.isEmpty ? null : tapEntries.single.key;
+          final microprintEntries = batch
+              .where((entry) => entry.value.interfaceNumber == 4)
+              .toList();
+          final microprintPath = microprintEntries.isEmpty
+              ? null
+              : microprintEntries.single.key;
+
+          final expected = <String, DeviceImplementation>{
+            'usb-2e8a-a-ABC123': DeviceImplementation.bengle,
+            if (tapPath != null)
+              'usb-2e8a-a-ABC123-if02': DeviceImplementation.bengleDebugPort,
+          };
+          expect({
+            for (final device in devices)
+              device.deviceId: device.implementation,
+          }, expected);
+          expect(
+            records.any((record) => record.message.contains('conflict')),
+            isTrue,
+          );
+          expect(
+            harness.service.transportForPath(primaryPath)?.id,
+            'usb-2e8a-a-ABC123',
+          );
+          if (tapPath != null) {
+            expect(
+              harness.service.transportForPath(tapPath)?.id,
+              'usb-2e8a-a-ABC123-if02',
+            );
+          }
+          if (microprintPath != null) {
+            expect(harness.service.transportForPath(microprintPath), isNull);
+          }
+          expect(harness.ports.where((p) => p.openCount > 0), isEmpty);
+          expect(harness.ports.where((p) => p.writeCount > 0), isEmpty);
+
+          final stableDevices = await _scan(harness);
+          expect(
+            stableDevices.map((device) => device.deviceId).toSet(),
+            expected.keys.toSet(),
+          );
+          expect(
+            harness.service.transportForPath(primaryPath)?.id,
+            'usb-2e8a-a-ABC123',
+          );
+          if (tapPath != null) {
+            expect(
+              harness.service.transportForPath(tapPath)?.id,
+              'usb-2e8a-a-ABC123-if02',
+            );
+          }
+          await harness.disposeAndCheck();
+        }
+      }
+    },
+  );
+
+  test(
+    'partial Bengle aliases reject invalid tap metadata during scan',
+    () async {
+      final harness = _Harness({
+        '/dev/cu.Bengle': const _Metadata(
+          vid: null,
+          pid: 0x000a,
+          interfaceNumber: 2,
+        ),
+        '/dev/tty.Bengle': const _Metadata(pid: 0x1234, interfaceNumber: null),
+      });
+      addTearDown(harness.service.dispose);
+
+      expect(await _scan(harness), isEmpty);
+      expect(harness.ports, hasLength(2));
+      expect(harness.ports.every((port) => port.disposeCount == 1), isTrue);
+      expect(harness.ports.every((port) => port.openCount == 0), isTrue);
+      expect(harness.ports.every((port) => port.writeCount == 0), isTrue);
+      await harness.disposeAndCheck();
+    },
+  );
+
   test(
     'partial Bengle aliases preserve valid tap metadata during scan',
     () async {
@@ -482,30 +1079,8 @@ void main() {
             .map((port) => port._path),
         ['/dev/cu.Bengle'],
       );
-      expect(harness.ports.where((port) => port.openCount > 0), isEmpty);
-      expect(harness.ports.where((port) => port.writeCount > 0), isEmpty);
-      await harness.disposeAndCheck();
-    },
-  );
-
-  test(
-    'partial Bengle aliases reject invalid tap metadata during scan',
-    () async {
-      final harness = _Harness({
-        '/dev/cu.Bengle': const _Metadata(
-          vid: null,
-          pid: 0x000a,
-          interfaceNumber: 2,
-        ),
-        '/dev/tty.Bengle': const _Metadata(pid: 0x1234, interfaceNumber: null),
-      });
-      addTearDown(harness.service.dispose);
-
-      expect(await _scan(harness), isEmpty);
-      expect(harness.ports, hasLength(2));
-      expect(harness.ports.every((port) => port.disposeCount == 1), isTrue);
-      expect(harness.ports.every((port) => port.openCount == 0), isTrue);
-      expect(harness.ports.every((port) => port.writeCount == 0), isTrue);
+      expect(harness.ports.where((p) => p.openCount > 0), isEmpty);
+      expect(harness.ports.where((p) => p.writeCount > 0), isEmpty);
       await harness.disposeAndCheck();
     },
   );

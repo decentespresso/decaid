@@ -612,7 +612,7 @@ void main() {
       },
     );
 
-    test('partial Bengle aliases preserve primary and tap roles', () {
+    test('conflicting Bengle aliases preserve primary and tap roles', () {
       final cu = metadata(
         '/dev/cu.X',
         vid: null,
@@ -635,9 +635,80 @@ void main() {
         [tty, cu],
       ]) {
         final result = dedupeSerialCandidates(batch);
-        expect(result.single.interfaceNumber, 0);
+        expect(result.map((candidate) => candidate.interfaceNumber).toSet(), {
+          0,
+          2,
+        });
+        expect(result.map((candidate) => candidate.path).toSet(), {
+          '/dev/cu.X',
+          '/dev/tty.X',
+        });
       }
     });
+
+    test(
+      'conflicting Bengle aliases retain exact owners for every role pair',
+      () {
+        final fixtures = [
+          (
+            4,
+            0,
+            '/dev/cu.X',
+            '/dev/tty.X',
+            'usb-2e8a-a-abc-if04',
+            'usb-2e8a-a-abc',
+          ),
+          (
+            0,
+            4,
+            '/dev/cu.X',
+            '/dev/tty.X',
+            'usb-2e8a-a-abc',
+            'usb-2e8a-a-abc-if04',
+          ),
+          (
+            2,
+            0,
+            '/dev/cu.X',
+            '/dev/tty.X',
+            'usb-2e8a-a-abc-if02',
+            'usb-2e8a-a-abc',
+          ),
+        ];
+        for (final fixture in fixtures) {
+          final cu = metadata(
+            fixture.$3,
+            vid: 0x2e8a,
+            pid: 0x000a,
+            serial: 'abc',
+            interfaceNumber: fixture.$1,
+            productName: 'Bengle',
+          );
+          final tty = metadata(
+            fixture.$4,
+            vid: 0x2e8a,
+            pid: 0x000a,
+            serial: 'abc',
+            interfaceNumber: fixture.$2,
+            productName: 'Bengle',
+          );
+          for (final batch in [
+            [cu, tty],
+            [tty, cu],
+          ]) {
+            final result = dedupeSerialCandidates(batch);
+            expect(result, hasLength(2));
+            final byPath = {
+              for (final candidate in result) candidate.path: candidate,
+            };
+            expect(byPath[fixture.$3]!.canonicalId, fixture.$5);
+            expect(byPath[fixture.$4]!.canonicalId, fixture.$6);
+            expect(byPath[fixture.$3]!.interfaceNumber, fixture.$1);
+            expect(byPath[fixture.$4]!.interfaceNumber, fixture.$2);
+          }
+        }
+      },
+    );
 
     test(
       'partial Bengle aliases preserve tap metadata and strict identity',
