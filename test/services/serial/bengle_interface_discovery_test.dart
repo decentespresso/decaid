@@ -1569,20 +1569,51 @@ void main() {
     });
     addTearDown(harness.service.dispose);
 
-    expect(await _scan(harness), hasLength(1));
+    final oldDevice = (await _scan(harness)).single;
     final oldOwner = harness.service.transportForPath('/dev/cu.Bengle');
     expect(oldOwner, isNotNull);
+    final emissions = <List<Device>>[];
+    final subscription = harness.service.devices.listen(emissions.add);
+    addTearDown(subscription.cancel);
+    await Future<void>.delayed(Duration.zero);
+    expect(emissions, hasLength(1));
+
     harness.metadataByPath['/dev/cu.Bengle'] = const _Metadata(
       interfaceNumber: 4,
     );
 
     await harness.service.reconcileForTesting();
 
+    final newDevice = (await harness.service.devices.first).single;
+    expect(newDevice, isNot(same(oldDevice)));
+    expect(newDevice.deviceId, oldDevice.deviceId);
+    expect(emissions, hasLength(2));
+    expect(emissions.last.single, same(newDevice));
     expect(harness.service.transportForPath('/dev/cu.Bengle'), isNull);
     expect(harness.service.transportForPath('/dev/tty.Bengle'), isNotNull);
     expect(
-      (await harness.service.devices.first).single.deviceId,
+      harness.service.transportForPath('/dev/tty.Bengle')!.id,
       'usb-2e8a-a-ABC123',
+    );
+    await expectLater(
+      oldDevice.onConnect(),
+      throwsA(
+        predicate(
+          (error) =>
+              error is StateError &&
+              error.message == 'Serial machine admission revoked',
+        ),
+      ),
+    );
+    await expectLater(
+      oldOwner!.writeCommand('blocked'),
+      throwsA(
+        predicate(
+          (error) =>
+              error is StateError &&
+              error.message == 'Serial machine admission revoked',
+        ),
+      ),
     );
     expect(
       harness.ports
@@ -1593,6 +1624,21 @@ void main() {
     );
     expect(harness.ports.every((port) => port.openCount == 0), isTrue);
     expect(harness.ports.every((port) => port.writeCount == 0), isTrue);
+
+    final ttyMetadata = harness.metadataByPath['/dev/tty.Bengle']!;
+    final cuMetadata = harness.metadataByPath['/dev/cu.Bengle']!;
+    harness.metadataByPath
+      ..clear()
+      ..addAll({'/dev/tty.Bengle': ttyMetadata, '/dev/cu.Bengle': cuMetadata});
+    await harness.service.reconcileForTesting();
+    await harness.service.reconcileForTesting();
+    expect(emissions, hasLength(2));
+    expect((await harness.service.devices.first).single, same(newDevice));
+
+    await harness.service.scanForDevices();
+    await Future<void>.delayed(Duration.zero);
+    expect(emissions, hasLength(3));
+    expect(emissions.last.single, same(newDevice));
     await harness.disposeAndCheck();
   });
 

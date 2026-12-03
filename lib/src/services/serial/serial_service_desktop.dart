@@ -422,7 +422,6 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
       );
     }).toList();
 
-    var replacementEmitted = false;
     final candidatesToDetect = <SerialPortMetadata>[];
     for (final candidate in candidates) {
       final ownerPath = _replacementOwnerFor(candidate);
@@ -431,7 +430,6 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
         continue;
       }
       if (await _replaceIdleTransport(ownerPath)) {
-        replacementEmitted = true;
         candidatesToDetect.add(candidate);
       }
     }
@@ -472,9 +470,13 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
       );
     }
 
+    final previousDevices = Set<Device>.identity()..addAll(_devices);
     _devices = _inventoryDevices();
     final ids = _devices.map((d) => d.deviceId).toSet();
-    if (replacementEmitted ||
+    final instancesChanged =
+        previousDevices.length != _devices.length ||
+        _devices.any((device) => !previousDevices.contains(device));
+    if (instancesChanged ||
         _forceEmitOnNextScan ||
         serialDevicesChanged(ids, _lastEmittedIds)) {
       _forceEmitOnNextScan = false;
