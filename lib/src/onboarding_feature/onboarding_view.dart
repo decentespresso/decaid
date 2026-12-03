@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:reaprime/src/widgets/accessible_button.dart';
+import 'package:shadcn_ui/shadcn_ui.dart';
 
 import 'onboarding_controller.dart';
 
@@ -12,6 +14,10 @@ class OnboardingView extends StatefulWidget {
 
   static const routeName = '/onboarding';
 
+  static const backButtonKey = Key('onboarding-back');
+
+  static const retryButtonKey = Key('onboarding-retry');
+
   @override
   State<OnboardingView> createState() => _OnboardingViewState();
 }
@@ -19,6 +25,7 @@ class OnboardingView extends StatefulWidget {
 class _OnboardingViewState extends State<OnboardingView> {
   late StreamSubscription<dynamic> _stepSub;
   late StreamSubscription<dynamic> _completeSub;
+  late StreamSubscription<dynamic> _stateSub;
   bool _initialized = false;
 
   @override
@@ -34,23 +41,114 @@ class _OnboardingViewState extends State<OnboardingView> {
     _completeSub = widget.controller.completedStream.listen((_) {
       widget.onComplete?.call();
     });
+    _stateSub = widget.controller.stateStream.listen((_) {
+      if (mounted) setState(() {});
+    });
   }
 
   @override
   void dispose() {
     _stepSub.cancel();
     _completeSub.cancel();
+    _stateSub.cancel();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final controller = widget.controller;
+    if (controller.hasRecoverableError) {
+      return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {},
+        child: Scaffold(body: Center(child: _Recovery(controller))),
+      );
+    }
     if (!_initialized) {
-      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+      return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {},
+        child: const Scaffold(body: Center(child: CircularProgressIndicator())),
+      );
     }
     return PopScope(
       canPop: false,
-      child: widget.controller.currentStep.builder(widget.controller),
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (controller.canGoBack) controller.back();
+      },
+      child: Stack(
+        children: [
+          Positioned.fill(child: controller.currentStep.builder(controller)),
+          if (controller.canGoBack)
+            Positioned(
+              top: 0,
+              left: 0,
+              child: SafeArea(child: _Back(controller)),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Back extends StatelessWidget {
+  const _Back(this.controller);
+
+  final OnboardingController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = ShadTheme.of(context);
+    return Padding(
+      padding: const EdgeInsets.all(4),
+      child: AccessibleButton(
+        key: OnboardingView.backButtonKey,
+        label: 'Back',
+        onTap: controller.back,
+        child: ShadButton.ghost(
+          onPressed: controller.back,
+          leading: const Icon(LucideIcons.arrowLeft, size: 16),
+          child: Text('Back', style: theme.textTheme.small),
+        ),
+      ),
+    );
+  }
+}
+
+class _Recovery extends StatelessWidget {
+  const _Recovery(this.controller);
+
+  final OnboardingController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = ShadTheme.of(context);
+    return Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        spacing: 16,
+        children: [
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              'Setup could not continue. Try again.',
+              style: theme.textTheme.p,
+              textAlign: TextAlign.center,
+            ),
+          ),
+          AccessibleButton(
+            key: OnboardingView.retryButtonKey,
+            label: 'Retry',
+            onTap: controller.retry,
+            child: ShadButton(
+              onPressed: controller.retry,
+              child: const Text('Retry'),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

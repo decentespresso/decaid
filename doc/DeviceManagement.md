@@ -1078,8 +1078,9 @@ never retain the disconnected instance beside its connected replacement.
 6. runApp(AppRoot(...)); AppRoot creates an inert AppStartupCoordinator
    retained across keyed MyApp recreation
    ↓
-7. OnboardingView displayed (conditional steps: android-warning → welcome →
-   login → shot-upload → permissions → initialization → import → scan)
+7. OnboardingView displayed (conditional steps from one typed descriptor list:
+   android-warning → welcome → login → shot-upload → permissions →
+   initialization → import → scan; see `doc/onboarding.md`)
    ↓
 8. After prior setup/permission stages resolve, the onboarding entry hook
    starts the coordinator independently of the initialization widget.
@@ -1105,7 +1106,9 @@ never retain the disconnected instance beside its connected replacement.
     SkinView on top when the platform supports an in-app WebView, the device
     isn't a degraded Android (SDK < 31), the skin server is serving, and the
     launcher route captured at navigation is still the visible route.
-    Degraded/unsupported devices stay on the launcher (browser hero card).
+    Degraded/unsupported devices, and a **Skip device setup** exit, stay on the
+    launcher (browser hero card). Completion is recorded durably at that
+    terminal transition only; leaving the import screen no longer records it.
 ```
 
 If multiple machines or scales are found without a preferred device set, ConnectionManager emits `pendingAmbiguity: machinePicker` or `scalePicker`, and the UI shows a picker dialog.
@@ -1129,10 +1132,11 @@ startup order is deliberate:
 1. The legacy shot-upload `AutoUpload` migration runs first, so it cannot
    swallow the re-armed shot-upload step.
 2. An armed replay clears `onboardingCompleted`, `accountStepSeen`,
-   `androidWarningDismissed` and `shotUploadStepSeen`, then the marker. The
-   cached progress is reset only after those four presentation writes succeed,
-   so a failed progress write leaves the cached progress untouched and the
-   marker armed for the next launch to retry. The marker is cleared last: a
+   `androidWarningDismissed`, `shotUploadStepSeen` and the versioned step-ID
+   progress record, then the marker. The cached progress is reset only after
+   those presentation writes succeed, so a failed progress write leaves the
+   cached progress untouched and the marker armed for the next launch to retry.
+   A failed record clear does the same. The marker is cleared last: a
    marker-clear failure after a successful progress reset leaves the cached
    progress already reset and the request still armed, so the next cold launch
    replays again. That repetition is harmless; it is not an untouched cache.
@@ -1142,10 +1146,9 @@ startup order is deliberate:
 Eligibility is unchanged: welcome and import return through
 `onboardingCompleted`, account login only for an unlinked installation,
 shot-upload only after a successful link, and the platform warning only where
-it applies. When #1179 introduces versioned step progress, the replay has to
-reset that progress instead of the underlying settings, and a bundled-skin or
-device chooser must preselect the real current value so skipping or continuing
-it changes nothing.
+it applies. Replay resets the versioned presentation progress; it never resets
+the underlying settings, and a bundled-skin or device chooser must preselect the
+real current value so skipping or continuing it changes nothing.
 
 ### Live Discovery During Scanning
 
@@ -1183,7 +1186,20 @@ cancels it. Late status, discovery, guardian events and the threshold timer
 cannot restart the flow or invoke `onConnected` after exit. Successful `ready`
 auto-navigation does not cancel connected devices or their follow-up work.
 `OnboardingController` also ignores advancement and pending initialization after
-disposal so closed subjects cannot receive late completions.
+disposal so closed subjects cannot receive late completions, and a callback that
+carries a superseded `StepVisit` cannot move a newer visit. The onboarding scan
+exit is a controller transition, so skipping device setup records completion
+before the wizard leaves and never marks device setup as performed.
+
+### Back navigation inside onboarding
+
+`OnboardingView` offers an accessible **Back** action only when a previously
+visited, revisit-safe step exists, and its `PopScope` routes system back through
+the same `OnboardingController.back()`. Back never re-enters a side-effect stage
+(permissions, initialization, import, scan), so it cannot re-request OS
+permissions, restart a scan, re-import files or reinitialize services. Forward
+navigation re-enters stages normally, which is how a resumed or returning launch
+re-establishes real readiness instead of trusting stored progress.
 
 ### Explicit Retry from Native Device UI
 

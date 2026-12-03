@@ -8,16 +8,23 @@ import 'package:reaprime/src/services/app_startup_coordinator.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
 import '../onboarding_controller.dart';
+import '../onboarding_progress.dart';
 
 OnboardingController createStartupOnboardingController({
   required List<OnboardingStep> steps,
   required AppStartupCoordinator startupCoordinator,
+  OnboardingProgressStore? progressStore,
+  OnboardingCompletionHandler? onComplete,
+  OnboardingReadinessGate? readinessGate,
 }) {
   return OnboardingController(
     onStepEntered: _startupStepEntryHook(startupCoordinator),
+    progressStore: progressStore,
+    onCompleteHandler: onComplete,
+    readinessGate: readinessGate ?? _startupReadinessGate(startupCoordinator),
     steps: steps
         .map(
-          (step) => const {'import', 'scan'}.contains(step.id)
+          (step) => _needsStartupBoundary(step)
               ? _guardStartupStep(step, startupCoordinator)
               : step,
         )
@@ -25,19 +32,33 @@ OnboardingController createStartupOnboardingController({
   );
 }
 
+bool _needsStartupBoundary(OnboardingStep step) =>
+    step.readiness.contains(OnboardingReadiness.appStartup) ||
+    const {'import', 'scan'}.contains(step.id);
+
+OnboardingReadinessGate _startupReadinessGate(
+  AppStartupCoordinator coordinator,
+) => (readiness) async {
+  switch (readiness) {
+    case OnboardingReadiness.appStartup:
+      final status = coordinator.status;
+      return status == AppStartupStatus.ready ||
+          status == AppStartupStatus.degraded;
+  }
+};
+
 StepEntryHook _startupStepEntryHook(AppStartupCoordinator coordinator) {
   return (step) {
-    if (const {'initialization', 'import', 'scan'}.contains(step.id)) {
-      unawaited(
-        coordinator.ensureInitialized().catchError((
-          Object error,
-          StackTrace stack,
-        ) {
-          Logger('InitializationStep')
-              .warning('Startup failed at onboarding boundary', error, stack);
-        }),
-      );
-    }
+    if (step.id != 'initialization' && !_needsStartupBoundary(step)) return;
+    unawaited(
+      coordinator.ensureInitialized().catchError((
+        Object error,
+        StackTrace stack,
+      ) {
+        Logger('InitializationStep')
+            .warning('Startup failed at onboarding boundary', error, stack);
+      }),
+    );
   };
 }
 
@@ -45,11 +66,10 @@ OnboardingStep _guardStartupStep(
   OnboardingStep step,
   AppStartupCoordinator coordinator,
 ) {
-  return OnboardingStep(
-    id: step.id,
-    shouldShow: step.shouldShow,
+  return step.copyWith(
     builder: (controller) => _InitializationStepView(
       key: ValueKey('startup-${step.id}'),
+      stepId: step.id,
       startupCoordinator: coordinator,
       readyBuilder: (_) => step.builder(controller),
     ),
@@ -65,6 +85,7 @@ OnboardingStep createInitializationStep({
     shouldShow: () async => true,
     builder: (controller) => _InitializationStepView(
       key: const ValueKey('initialization'),
+      stepId: 'initialization',
       onboardingController: controller,
       startupCoordinator: coordinator,
     ),
@@ -72,12 +93,14 @@ OnboardingStep createInitializationStep({
 }
 
 class _InitializationStepView extends StatefulWidget {
+  final String? stepId;
   final OnboardingController? onboardingController;
   final AppStartupCoordinator startupCoordinator;
   final WidgetBuilder? readyBuilder;
 
   const _InitializationStepView({
     super.key,
+    this.stepId,
     this.onboardingController,
     required this.startupCoordinator,
     this.readyBuilder,
@@ -90,12 +113,14 @@ class _InitializationStepView extends StatefulWidget {
 
 class _InitializationStepViewState extends State<_InitializationStepView> {
   late Future<void> _initFuture;
+  late final StepVisit? _visit;
   bool _advanced = false;
   bool _ready = false;
 
   @override
   void initState() {
     super.initState();
+    _visit = widget.onboardingController?.currentVisit;
     _initFuture = widget.startupCoordinator.ensureInitialized();
     unawaited(_observeInitialization(_initFuture));
   }
@@ -108,13 +133,14 @@ class _InitializationStepViewState extends State<_InitializationStepView> {
         setState(() => _ready = true);
         return;
       }
+      final visit = _visit;
+      final stepId = widget.stepId;
       final controller = widget.onboardingController!;
-      if (controller.activeSteps.isEmpty ||
-          controller.currentStep.id != 'initialization') {
-        return;
-      }
+      if (visit == null || stepId == null) return;
+      if (controller.currentStepId != stepId) return;
+      if (!controller.isCurrentVisit(visit)) return;
       _advanced = true;
-      controller.advance();
+      controller.advance(visit: visit);
     } catch (_) {
       if (mounted) setState(() {});
     }

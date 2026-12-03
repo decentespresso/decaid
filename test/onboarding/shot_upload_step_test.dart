@@ -174,13 +174,13 @@ Future<_Harness> _build({
     await credentials.write(key: 'password', value: 'cryptpw');
   }
   credentials.failReads = accountReadFails;
-  if (accountReadDelayed) credentials.readGate = Completer<void>();
   final consent = _RecordingConsentStore(
     credentialStore: credentials,
     events: events,
   )..failWrites = consentFails;
   final settingsService = _OrderedSettingsService(events: events)
     ..failDecision = decisionFails;
+  await settingsService.setOnboardingCompleted(false);
   await settingsService.setShotUploadStepSeen(seen);
   events.clear();
   final settings = SettingsController(settingsService);
@@ -210,6 +210,7 @@ Future<_Harness> _build({
     ],
   );
   await controller.initialize();
+  if (accountReadDelayed) credentials.readGate = Completer<void>();
   return _Harness(
     events: events,
     consent: consent,

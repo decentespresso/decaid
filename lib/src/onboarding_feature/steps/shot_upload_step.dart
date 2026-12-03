@@ -26,7 +26,18 @@ OnboardingStep createShotUploadStep({
 }) {
   return OnboardingStep(
     id: 'shot-upload',
-    shouldShow: () async => !settingsController.shotUploadStepSeen,
+    shouldShow: () async {
+      if (settingsController.onboardingCompleted ||
+          settingsController.shotUploadStepSeen) {
+        return false;
+      }
+      try {
+        return await accountService.hasLinkedAccount();
+      } catch (e) {
+        _log.warning('failed to check linked account', e);
+        return true;
+      }
+    },
     builder: (controller) => _ShotUploadStepView(
       onboardingController: controller,
       accountService: accountService,
@@ -92,10 +103,12 @@ class _ShotUploadStepViewState extends State<_ShotUploadStepView> {
   bool? _linkedAccount;
   bool _committing = false;
   String? _error;
+  late final StepVisit _visit;
 
   @override
   void initState() {
     super.initState();
+    _visit = widget.onboardingController.currentVisit;
     _initialize();
   }
 
@@ -112,7 +125,7 @@ class _ShotUploadStepViewState extends State<_ShotUploadStepView> {
     }
     if (!mounted) return;
     if (!linked) {
-      widget.onboardingController.advance();
+      widget.onboardingController.advance(visit: _visit);
       return;
     }
     bool? prior;
@@ -155,6 +168,9 @@ class _ShotUploadStepViewState extends State<_ShotUploadStepView> {
 
   Future<void> _continue() async {
     if (_committing) return;
+    final visit = _visit;
+    final controller = widget.onboardingController;
+    if (!controller.beginStepAction(visit)) return;
     setState(() {
       _committing = true;
       _error = null;
@@ -167,7 +183,7 @@ class _ShotUploadStepViewState extends State<_ShotUploadStepView> {
         await widget.settingsController.setShotUploadDecision(_optedIn);
       }
       if (!mounted) return;
-      widget.onboardingController.advance();
+      controller.advance(visit: visit);
     } catch (e) {
       _log.warning('shot upload onboarding failed to commit', e);
       if (!mounted) return;
@@ -175,6 +191,8 @@ class _ShotUploadStepViewState extends State<_ShotUploadStepView> {
         _committing = false;
         _error = 'Could not save your choice. Try again.';
       });
+    } finally {
+      controller.endStepAction(visit);
     }
   }
 

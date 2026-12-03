@@ -21,6 +21,7 @@ class _WelcomeStepView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = ShadTheme.of(context);
+    final visit = controller.currentVisit;
 
     return OnboardingScaffold(
       title: 'Welcome to Decaid',
@@ -40,9 +41,9 @@ class _WelcomeStepView extends StatelessWidget {
       ],
       primaryAction: AccessibleButton(
         label: 'Get Started',
-        onTap: controller.advance,
+        onTap: () => controller.advance(visit: visit),
         child: ShadButton(
-          onPressed: controller.advance,
+          onPressed: () => controller.advance(visit: visit),
           child: const Text('Get Started'),
         ),
       ),

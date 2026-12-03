@@ -42,6 +42,7 @@ import 'package:reaprime/src/controllers/workflow_device_sync.dart';
 import 'package:reaprime/src/models/data/workflow.dart';
 import 'package:reaprime/src/models/device/device.dart';
 import 'package:reaprime/src/models/device/simulated_device.dart';
+import 'package:reaprime/src/onboarding_feature/onboarding_progress.dart';
 import 'package:reaprime/src/plugins/plugin_device_service.dart';
 import 'package:reaprime/src/plugins/plugin_loader_service.dart';
 import 'package:reaprime/src/plugins/plugin_source_service.dart';
@@ -599,6 +600,8 @@ Future<void> startDecaidNormalServices({
   final settingsController = SettingsController(
     SharedPreferencesSettingsService(),
   );
+  settingsController.onboardingProgressStore =
+      SharedPreferencesOnboardingProgressStore();
   settingsController.telemetryService = telemetryService;
 
   final profileController = ProfileController(storage: profileStorage);
@@ -1033,6 +1036,7 @@ Future<void> startDecaidNormalServices({
     await settingsController.setOnboardingCompleted(false);
     await settingsController.setAccountStepSeen(false);
     await settingsController.setAndroidWarningDismissed(false);
+    await settingsController.clearOnboardingProgress();
   }
   if (cliArgs.skinId != null) {
     log.info('--skin: setting default skin to ${cliArgs.skinId}');

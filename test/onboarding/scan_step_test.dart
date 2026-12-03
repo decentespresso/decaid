@@ -7,6 +7,7 @@ import 'package:reaprime/src/controllers/scan_state_guardian.dart';
 import 'package:reaprime/src/models/adapter_state.dart';
 import 'package:reaprime/src/models/device/device.dart';
 import 'package:reaprime/src/models/device/transport/data_transport.dart';
+import 'package:reaprime/src/device_discovery_feature/scan_flow_view.dart';
 import 'package:reaprime/src/models/scan_report.dart';
 import 'package:reaprime/src/onboarding_feature/onboarding_controller.dart';
 import 'package:reaprime/src/onboarding_feature/steps/scan_step.dart';
@@ -23,6 +24,7 @@ import '../helpers/test_scale.dart';
 
 class _TrackingOnboardingController extends OnboardingController {
   int advanceCallCount = 0;
+  int skipCallCount = 0;
 
   _TrackingOnboardingController()
     : super(
@@ -30,6 +32,7 @@ class _TrackingOnboardingController extends OnboardingController {
           OnboardingStep(
             id: 'scan',
             shouldShow: () async => true,
+            isRequired: false,
             builder: (_) => const SizedBox(),
           ),
           OnboardingStep(
@@ -41,9 +44,18 @@ class _TrackingOnboardingController extends OnboardingController {
       );
 
   @override
-  void advance() {
+  Future<OnboardingTransition> advance({StepVisit? visit}) {
     advanceCallCount++;
-    super.advance();
+    return super.advance(visit: visit);
+  }
+
+  @override
+  Future<OnboardingTransition> skipCurrent({
+    StepVisit? visit,
+    VoidCallback? onAccepted,
+  }) {
+    skipCallCount++;
+    return super.skipCurrent(visit: visit, onAccepted: onAccepted);
   }
 }
 
@@ -125,15 +137,43 @@ void main() {
     await tester.tap(find.text(skipLabel));
     expect(mockConnectionManager.cancelActiveScanCallCount, 1);
     expect(deviceController.stopScanCalls, 1);
-    expect(onboardingController.advanceCallCount, 1);
+    expect(onboardingController.skipCallCount, 1);
     onboardingController.dispose();
     mockConnectionManager.emitStatus(
       const ConnectionStatus(phase: ConnectionPhase.ready),
     );
     scanStateGuardian.onAppResumed();
     await tester.pump();
-    expect(onboardingController.advanceCallCount, 1);
+    expect(onboardingController.skipCallCount, 1);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a stale connection callback cannot advance a later step', (
+    tester,
+  ) async {
+    await tester.pumpWidget(buildSubject());
+    await tester.pump();
+
+    final flow = tester.widget<ScanFlowView>(find.byType(ScanFlowView));
+    onboardingController.advance();
+    await onboardingController.whenIdle;
+    expect(onboardingController.currentStep.id, 'next');
+
+    final before = onboardingController.advanceCallCount;
+    flow.onConnected();
+    await onboardingController.whenIdle;
+
+    expect(onboardingController.advanceCallCount, before + 1);
+    expect(
+      onboardingController.currentStep.id,
+      'next',
+      reason: 'the scan callback belongs to the earlier visit',
+    );
+    expect(
+      onboardingController.isCompleted,
+      isFalse,
+      reason: 'a stale callback cannot finish the flow',
+    );
   });
 
   group('scanning phase', () {
@@ -225,12 +265,12 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
 
-      final before = onboardingController.advanceCallCount;
+      final before = onboardingController.skipCallCount;
       await tester.tap(find.widgetWithText(ListTile, skipLabel));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
 
-      expect(onboardingController.advanceCallCount, before + 1);
+      expect(onboardingController.skipCallCount, before + 1);
       expect(mockConnectionManager.cancelActiveScanCallCount, 1);
     });
   });
@@ -402,7 +442,7 @@ void main() {
       await tester.tap(find.text(skipLabel));
       await tester.pump();
 
-      expect(onboardingController.advanceCallCount, 1);
+      expect(onboardingController.skipCallCount, 1);
     });
   });
 
@@ -698,7 +738,7 @@ void main() {
       await tester.tap(find.text(skipLabel));
       await tester.pump();
 
-      expect(onboardingController.advanceCallCount, 1);
+      expect(onboardingController.skipCallCount, 1);
       expect(mockConnectionManager.cancelActiveScanCallCount, 1);
       expect(deviceController.stopScanCalls, 1);
     });
@@ -719,7 +759,7 @@ void main() {
       expect(find.text('Machines'), findsOneWidget);
       await tester.tap(find.text(skipLabel));
       await tester.pump();
-      expect(onboardingController.advanceCallCount, 1);
+      expect(onboardingController.skipCallCount, 1);
       expect(mockConnectionManager.cancelActiveScanCallCount, 1);
 
       mockConnectionManager.emitStatus(
@@ -730,7 +770,7 @@ void main() {
         ScanStepView.scanTooLongThreshold + const Duration(seconds: 1),
       );
 
-      expect(onboardingController.advanceCallCount, 1);
+      expect(onboardingController.skipCallCount, 1);
       expect(mockConnectionManager.selectMachineCallCount, 0);
     });
 
@@ -753,7 +793,7 @@ void main() {
       await tester.tap(find.text(skipLabel));
       await tester.pump();
 
-      expect(onboardingController.advanceCallCount, 1);
+      expect(onboardingController.skipCallCount, 1);
       expect(mockConnectionManager.cancelActiveScanCallCount, 1);
     });
 

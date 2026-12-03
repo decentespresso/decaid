@@ -347,6 +347,19 @@ This DE1-specific conversion constraint is documented in
 
 ## SharedPreferences Keys
 
+**Onboarding presentation progress (#1179).** The first-run wizard keeps a small
+versioned JSON record under the `onboardingProgress` key, written by
+`SharedPreferencesOnboardingProgressStore`
+(`lib/src/onboarding_feature/onboarding_progress.dart`). It holds only
+`version`, `currentStepId`, `completed`, `skipped`, `viewed` and `flowCompleted`
+step-id lists: no credentials, tokens, consent answers, device identities or OS
+grants. It is wizard presentation state, not user configuration. `main()`
+attaches the store to `SettingsController` so `resetOnboardingPresentationProgress()`
+can clear it for a cold-launch replay, and `SettingsController` never imports the
+record into the API, export or plugin surfaces. A record written by another
+`version`, or one that fails to parse, is ignored rather than reinterpreted. See
+`doc/onboarding.md` for the state model.
+
 Settings persist via `SharedPreferencesSettingsService`. Key prefixes are flat strings. Feature flags use the `FeatureFlag` enum + `SettingsService.featureFlag/setFeatureFlag` + `SettingsController.isFeatureFlagEnabled/setFeatureFlag`.
 
 **Extension management protection (decaid#1191).** The native `Settings >
