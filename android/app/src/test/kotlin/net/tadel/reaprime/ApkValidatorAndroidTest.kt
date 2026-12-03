@@ -5,6 +5,8 @@ import android.content.pm.PackageManager
 import android.content.pm.Signature
 import android.content.pm.SigningInfo
 import java.nio.file.Files
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -29,6 +31,14 @@ class ApkValidatorAndroidTest {
             shadowOf(info).setSignatures(current.toTypedArray())
             shadowOf(info).setPastSigningCertificates(history.toTypedArray())
         }
+    }
+
+    private fun legacyPackageInfo(
+        name: String = packageName,
+        signer: Signature,
+    ) = PackageInfo().apply {
+        packageName = name
+        signatures = arrayOf(signer)
     }
 
     private fun validate(
@@ -71,6 +81,34 @@ class ApkValidatorAndroidTest {
         )
 
         assertTrue(result.valid)
+    }
+
+    @Test
+    @Config(sdk = [28])
+    fun `adapter rejects matching legacy candidate signatures without signing info`() {
+        val signer = signature(1)
+
+        val result = validate(
+            legacyPackageInfo(signer = signer),
+            packageInfo(current = listOf(signer)),
+        )
+
+        assertFalse(result.valid)
+        assertEquals("APK does not contain signing certificate metadata", result.reason)
+    }
+
+    @Test
+    @Config(sdk = [28])
+    fun `adapter rejects matching legacy installed signatures without signing info`() {
+        val signer = signature(1)
+
+        val result = validate(
+            packageInfo(current = listOf(signer)),
+            legacyPackageInfo(signer = signer),
+        )
+
+        assertFalse(result.valid)
+        assertEquals("installed application has no signing certificate metadata", result.reason)
     }
 
     @Test
