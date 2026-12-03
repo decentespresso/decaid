@@ -68,6 +68,7 @@ class ScanStepView extends StatelessWidget {
       settingsController: settingsController,
       scanStateGuardian: scanStateGuardian,
       directConnect: directConnect,
+      ownsSystemBack: !onboardingController.canGoBack,
       onConnected: () => onboardingController.advance(visit: visit),
       onExit: () => onboardingController.skipCurrent(
         visit: visit,
