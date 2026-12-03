@@ -68,9 +68,18 @@ List<SerialPortMetadata> dedupeSerialCandidates(
   }
 
   final result = <SerialPortMetadata>[];
-  final seenIds = <String>{};
+  final indexesById = <String, int>{};
   for (final candidate in merged) {
-    if (seenIds.add(candidate.canonicalId)) result.add(candidate);
+    final existingIndex = indexesById[candidate.canonicalId];
+    if (existingIndex == null) {
+      indexesById[candidate.canonicalId] = result.length;
+      result.add(candidate);
+    } else {
+      final existing = result[existingIndex];
+      if (_isBetterBengleInterface(existing, candidate)) {
+        result[existingIndex] = candidate;
+      }
+    }
   }
   return result;
 }
@@ -101,6 +110,7 @@ SerialPortMetadata _mergeUsbMetadata(
   final preferredHasUsb = preferred.vid != null && preferred.pid != null;
   final otherHasUsb = other.vid != null && other.pid != null;
   final usb = preferredHasUsb || !otherHasUsb ? preferred : other;
+  final interfaceNumber = _mergeInterfaceNumber(preferred, other, usb);
   return SerialPortMetadata(
     path: preferred.path,
     name: preferred.name,
@@ -109,8 +119,46 @@ SerialPortMetadata _mergeUsbMetadata(
     vid: usb.vid,
     pid: usb.pid,
     serial: usb.serial,
-    interfaceNumber: usb.interfaceNumber,
+    interfaceNumber: interfaceNumber,
   );
+}
+
+int? _mergeInterfaceNumber(
+  SerialPortMetadata preferred,
+  SerialPortMetadata other,
+  SerialPortMetadata usb,
+) {
+  if (preferred.productName != 'Bengle' && other.productName != 'Bengle') {
+    return usb.interfaceNumber;
+  }
+  if (!_isBengleOrMissing(preferred.productName) ||
+      !_isBengleOrMissing(other.productName)) {
+    return usb.interfaceNumber;
+  }
+  return _bengleInterfaceRank(other.interfaceNumber) >
+          _bengleInterfaceRank(preferred.interfaceNumber)
+      ? other.interfaceNumber
+      : preferred.interfaceNumber;
+}
+
+bool _isBengleOrMissing(String? productName) =>
+    productName == null || productName == 'Bengle';
+
+bool _isBetterBengleInterface(
+  SerialPortMetadata preferred,
+  SerialPortMetadata other,
+) {
+  if (preferred.productName != 'Bengle' || other.productName != 'Bengle') {
+    return false;
+  }
+  return _bengleInterfaceRank(other.interfaceNumber) >
+      _bengleInterfaceRank(preferred.interfaceNumber);
+}
+
+int _bengleInterfaceRank(int? interfaceNumber) {
+  if (interfaceNumber == 0) return 3;
+  if (interfaceNumber == null || interfaceNumber < 0) return 1;
+  return 2;
 }
 
 class TrackedPortSnapshot {
