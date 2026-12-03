@@ -2,6 +2,7 @@ package net.tadel.reaprime
 
 import android.content.pm.PackageManager
 import android.content.pm.Signature
+import android.os.Build
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -35,6 +36,42 @@ class ApkValidatorTest {
             installedFlags = flags
             failure?.let { throw it }
             return installed
+        }
+    }
+
+    private class ArchiveFlagSensitiveMetadata : ApkValidator.MetadataReader {
+        var archiveFlags = 0
+        var installedFlags = 0
+
+        override fun archive(path: String, flags: Int): ApkValidator.PackageMetadata {
+            archiveFlags = flags
+            val signingInfoAvailable = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                flags == (PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES)
+            } else {
+                flags == PackageManager.GET_SIGNING_CERTIFICATES
+            }
+            return ApkValidator.PackageMetadata(
+                packageName = "net.tadel.reaprime",
+                signers = if (signingInfoAvailable) {
+                    ApkValidator.SignerSnapshot(
+                        current = setOf(Signature("signer-1".toByteArray())),
+                        multiple = false,
+                    )
+                } else {
+                    null
+                },
+            )
+        }
+
+        override fun installed(packageName: String, flags: Int): ApkValidator.PackageMetadata {
+            installedFlags = flags
+            return ApkValidator.PackageMetadata(
+                packageName = packageName,
+                signers = ApkValidator.SignerSnapshot(
+                    current = setOf(Signature("signer-1".toByteArray())),
+                    multiple = false,
+                ),
+            )
         }
     }
 
@@ -277,11 +314,40 @@ class ApkValidatorTest {
     }
 
     @Test
-    fun `metadata lookup uses signing certificate flags`() {
-        val metadata = Metadata(
-            archive = packageInfo(current = arrayOf(signature(1))),
-            installed = packageInfo(current = arrayOf(signature(1))),
+    @Config(sdk = [28])
+    fun `API 28 archive lookup requests legacy and modern signing flags`() {
+        val metadata = ArchiveFlagSensitiveMetadata()
+
+        val result = validator(metadata).validate(tempApk("valid"))
+
+        assertTrue(result.valid)
+        assertEquals(
+            PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES,
+            metadata.archiveFlags,
         )
+        assertEquals(PackageManager.GET_SIGNING_CERTIFICATES, metadata.installedFlags)
+    }
+
+    @Test
+    @Config(sdk = [29])
+    fun `API 29 archive lookup requests legacy and modern signing flags`() {
+        val metadata = ArchiveFlagSensitiveMetadata()
+
+        val result = validator(metadata).validate(tempApk("valid"))
+
+        assertTrue(result.valid)
+        assertEquals(
+            PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES,
+            metadata.archiveFlags,
+        )
+        assertEquals(PackageManager.GET_SIGNING_CERTIFICATES, metadata.installedFlags)
+    }
+
+    @Test
+    @Config(sdk = [30, 35])
+    fun `API 30 and newer archive and installed lookups remain modern only`() {
+        val metadata = ArchiveFlagSensitiveMetadata()
+
         val result = validator(metadata).validate(tempApk("valid"))
 
         assertTrue(result.valid)

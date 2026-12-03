@@ -3,6 +3,7 @@ package net.tadel.reaprime
 import android.content.pm.PackageManager
 import android.content.pm.Signature
 import android.content.pm.SigningInfo
+import android.os.Build
 import java.io.File
 
 class ApkValidator internal constructor(
@@ -44,9 +45,14 @@ class ApkValidator internal constructor(
             return rejected("file inspection failed (${errorType(error)})")
         }
 
-        val flags = PackageManager.GET_SIGNING_CERTIFICATES
+        val archiveFlags = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+        } else {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        }
+        val installedFlags = PackageManager.GET_SIGNING_CERTIFICATES
         val archive = try {
-            metadataReader.archive(path, flags)
+            metadataReader.archive(path, archiveFlags)
         } catch (error: Exception) {
             return rejected("unexpected exception during archive metadata lookup (${errorType(error)})")
         }
@@ -60,7 +66,7 @@ class ApkValidator internal constructor(
             ?: return rejected("APK does not contain signing certificate metadata")
 
         val installed = try {
-            metadataReader.installed(expectedPackageName, flags)
+            metadataReader.installed(expectedPackageName, installedFlags)
         } catch (error: Exception) {
             return rejected("unexpected exception during installed metadata lookup (${errorType(error)})")
         }
