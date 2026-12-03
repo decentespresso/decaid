@@ -579,61 +579,51 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
     PluginManifest plugin,
     PluginPendingUpdate pending,
   ) async {
-    var keepSecureSettings = false;
-    final approved = await showDialog<bool>(
+    final keepSecureSettings = await showDialog<bool>(
       context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: Text('Update ${plugin.name} to ${pending.version}?'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (pending.addedPermissions.isNotEmpty) ...[
-                const Text('This update requests new permissions:'),
-                const SizedBox(height: 8),
-                ...pending.addedPermissions.map((p) => Text('• $p')),
-              ],
-              if (pending.addedPermissions.contains(
-                PluginPermissions.manageExtensions.wireName,
-              ))
-                const ExtensionManagementWarning(),
-              if (pending.handsOverSecureSettings)
-                _KeepSecureSettingsChoice(
-                  value: keepSecureSettings,
-                  onChanged: (value) =>
-                      setDialogState(() => keepSecureSettings = value),
-                ),
-              const SizedBox(height: 12),
-              Text(
-                'Current permissions: '
-                '${plugin.permissions.map((p) => p.wireName).join(', ')}',
-                style: Theme.of(context).textTheme.labelSmall,
-              ),
+      builder: (context) => AlertDialog(
+        title: Text('Update ${plugin.name} to ${pending.version}?'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (pending.addedPermissions.isNotEmpty) ...[
+              const Text('This update requests new permissions:'),
+              const SizedBox(height: 8),
+              ...pending.addedPermissions.map((p) => Text('• $p')),
             ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(false),
-              child: const Text('Cancel'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(true),
-              child: const Text('Approve and update'),
+            if (pending.addedPermissions.contains(
+              PluginPermissions.manageExtensions.wireName,
+            ))
+              const ExtensionManagementWarning(),
+            if (pending.handsOverSecureSettings)
+              const _SecureSettingsChoiceNote(),
+            const SizedBox(height: 12),
+            Text(
+              'Current permissions: '
+              '${plugin.permissions.map((p) => p.wireName).join(', ')}',
+              style: Theme.of(context).textTheme.labelSmall,
             ),
           ],
+        ),
+        actions: _replacementActions(
+          context,
+          approve: 'Approve and update',
+          choosesSecureSettings: pending.handsOverSecureSettings,
         ),
       ),
     );
 
-    if (approved != true || !mounted || !context.mounted) return;
+    if (keepSecureSettings == null || !mounted || !context.mounted) return;
 
     await _runInstall(
       context,
       () => _installReviewedUpdate(
         plugin.id,
         pending,
-        keepSecureSettings: keepSecureSettings,
+        keepSecureSettings: pending.handsOverSecureSettings
+            ? keepSecureSettings
+            : null,
       ),
       successMessage: 'Plugin updated',
       action: 'update the plugin',
@@ -681,7 +671,7 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
   Future<PluginManifest> _installReviewedUpdate(
     String pluginId,
     PluginPendingUpdate reviewed, {
-    required bool keepSecureSettings,
+    required bool? keepSecureSettings,
   }) {
     final current = _sourceService.sourceFor(pluginId)?.pendingUpdate;
     if (current == null ||
@@ -976,60 +966,77 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
     final installed = replacement.installed;
     final candidate = replacement.candidate;
     final added = replacement.addedPermissions;
-    var keepSecureSettings = false;
-    final approved = mounted && context.mounted
+    final choosesSecureSettings = replacement.handsOverSecureSettings;
+    final keepSecureSettings = mounted && context.mounted
         ? await showDialog<bool>(
             context: context,
-            builder: (context) => StatefulBuilder(
-              builder: (context, setDialogState) => AlertDialog(
-                title: Text(
-                  'Replace ${installed.name} ${installed.version} with '
-                  '${candidate.version}?',
-                ),
-                content: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (replacement.sourceChanged)
-                      const Text(
-                        'This version comes from a different source than the '
-                        'installed one.',
-                      ),
-                    if (added.isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      const Text('It requests new permissions:'),
-                      const SizedBox(height: 8),
-                      ...added.map((p) => Text('• $p')),
-                    ],
-                    if (replacement.handsOverSecureSettings)
-                      _KeepSecureSettingsChoice(
-                        value: keepSecureSettings,
-                        onChanged: (value) =>
-                            setDialogState(() => keepSecureSettings = value),
-                      ),
+            builder: (context) => AlertDialog(
+              title: Text(
+                'Replace ${installed.name} ${installed.version} with '
+                '${candidate.version}?',
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (replacement.sourceChanged)
+                    const Text(
+                      'This version comes from a different source than the '
+                      'installed one.',
+                    ),
+                  if (added.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    const Text('It requests new permissions:'),
+                    const SizedBox(height: 8),
+                    ...added.map((p) => Text('• $p')),
                   ],
-                ),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.of(context).pop(false),
-                    child: const Text('Cancel'),
-                  ),
-                  TextButton(
-                    key: const Key('approve-plugin-replacement'),
-                    onPressed: () => Navigator.of(context).pop(true),
-                    child: const Text('Replace'),
-                  ),
+                  if (choosesSecureSettings) const _SecureSettingsChoiceNote(),
                 ],
+              ),
+              actions: _replacementActions(
+                context,
+                approve: 'Replace',
+                choosesSecureSettings: choosesSecureSettings,
               ),
             ),
           )
-        : false;
-    if (approved != true) throw PluginInstallDeclinedException(candidate.id);
+        : null;
+    if (keepSecureSettings == null) {
+      throw PluginInstallDeclinedException(candidate.id);
+    }
     return PluginReplacementDecision(
       approvedPermissions: added.toSet(),
-      keepSecureSettings: keepSecureSettings,
+      keepSecureSettings: choosesSecureSettings ? keepSecureSettings : null,
     );
   }
+
+  List<Widget> _replacementActions(
+    BuildContext context, {
+    required String approve,
+    required bool choosesSecureSettings,
+  }) => [
+    TextButton(
+      onPressed: () => Navigator.of(context).pop(),
+      child: const Text('Cancel'),
+    ),
+    if (choosesSecureSettings) ...[
+      TextButton(
+        key: const Key('clear-secure-settings'),
+        onPressed: () => Navigator.of(context).pop(false),
+        child: Text('$approve, clear passwords'),
+      ),
+      TextButton(
+        key: const Key('keep-secure-settings'),
+        onPressed: () => Navigator.of(context).pop(true),
+        child: Text('$approve, keep passwords'),
+      ),
+    ] else
+      TextButton(
+        key: const Key('approve-plugin-replacement'),
+        onPressed: () => Navigator.of(context).pop(false),
+        child: Text(approve),
+      ),
+  ];
 
   Future<void> _confirmRemovePlugin(
     BuildContext context,
@@ -1461,28 +1468,16 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
   }
 }
 
-class _KeepSecureSettingsChoice extends StatelessWidget {
-  const _KeepSecureSettingsChoice({
-    required this.value,
-    required this.onChanged,
-  });
-
-  final bool value;
-  final ValueChanged<bool> onChanged;
+class _SecureSettingsChoiceNote extends StatelessWidget {
+  const _SecureSettingsChoiceNote();
 
   @override
   Widget build(BuildContext context) {
-    return CheckboxListTile(
-      key: const Key('keep-secure-settings'),
-      contentPadding: EdgeInsets.zero,
-      controlAffinity: ListTileControlAffinity.leading,
-      value: value,
-      onChanged: (value) => onChanged(value ?? false),
-      title: const Text(
-        'Let the new version use the stored passwords and tokens',
-      ),
-      subtitle: const Text(
-        'Otherwise they are cleared and the plugin has to be set up again.',
+    return const Padding(
+      padding: EdgeInsets.only(top: 8),
+      child: Text(
+        'The plugin holds stored passwords or tokens. Keep them for the new '
+        'version, or clear them and set the plugin up again.',
       ),
     );
   }

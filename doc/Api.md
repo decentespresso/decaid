@@ -254,9 +254,10 @@ modes:
 
   ```json
   {
-    "error": "Replacing my.reaplugin adds permissions that need approval: api",
+    "error": "Replacing my.reaplugin adds permissions that need approval: api. Nothing was changed; approve it in the app's Plugins screen or with an extensions:manage credential",
     "id": "my.reaplugin",
     "addedPermissions": ["api"],
+    "secureSettingsChoiceRequired": false,
     "credentialRequired": true
   }
   ```
@@ -265,16 +266,20 @@ modes:
   resending with `approvePermissions` cannot help; a credentialed client resends
   the same request with `"approvePermissions": ["api"]`.
 - **Stored secure settings** stay with the code they were configured for. When
-  the replacement brings a different `plugin.js`, or comes from another
-  repository than the installed copy, the plugin's secure settings are cleared
-  before the new code loads unless the request carries the credential and sets
-  `"keepSecureSettings": true`. The `200` response reports
-  `"secureSettingsCleared": true` when that happened. Ordinary settings are
-  kept.
+  a plugin holding them gets a different `plugin.js`, or a package from another
+  repository than the installed copy, the replacement waits for an approval
+  that decides what happens to them: the request carries the credential and
+  sets `"keepSecureSettings": true` (the new code gets them) or `false` (they
+  are cleared before it loads). Without that choice, or without the credential,
+  it is refused with `409` and `"secureSettingsChoiceRequired": true`; the
+  installed code and its secrets stay as they were. The `200` response reports
+  `"secureSettingsCleared": true` when an approval cleared them. Ordinary
+  settings are kept.
 - `approvePermissions` or `keepSecureSettings` sent without a credential is
   refused with `403`.
 - `POST /api/v1/plugins/:id/update/approve` approves the recorded
-  `pendingUpdate` and accepts an optional `{"keepSecureSettings": true}` body.
+  `pendingUpdate` and takes a `{"keepSecureSettings": true}` or `false` body,
+  which an update with `handsOverSecureSettings` requires (`409` without it).
   Without a credential it is refused with `403` when the update adds
   permissions or the plugin has stored secure settings.
 - Update checks never decide on their own: an update that adds permissions or

@@ -86,7 +86,7 @@ class _FakeSourceService extends PluginSourceService {
   final ValueNotifier<Future<void>?> updateCheck = ValueNotifier(null);
   int updateCalls = 0;
   int approvals = 0;
-  final List<bool> keptSecureSettings = [];
+  final List<bool?> keptSecureSettings = [];
   Object? approvalError;
   int installCalls = 0;
   Object? installError;
@@ -125,7 +125,7 @@ class _FakeSourceService extends PluginSourceService {
   @override
   Future<PluginManifest> approvePendingUpdate(
     String pluginId, {
-    bool keepSecureSettings = false,
+    bool? keepSecureSettings,
   }) async {
     approvals++;
     keptSecureSettings.add(keepSecureSettings);
@@ -714,7 +714,7 @@ void main() {
     },
   );
 
-  testWidgets('a pending update reaching stored secrets asks to keep them', (
+  testWidgets('a pending update reaching stored secrets asks to choose', (
     tester,
   ) async {
     final service = _FakeSourceService(
@@ -741,14 +741,19 @@ void main() {
     await tester.tap(find.text('Review'));
     await tester.pumpAndSettle();
     expect(find.textContaining('requests new permissions'), findsNothing);
-    await tester.tap(find.text('Approve and update'));
+    expect(find.text('Approve and update'), findsNothing);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(service.approvals, 0);
+
+    await tester.tap(find.text('Review'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('clear-secure-settings')));
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('Review'));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('keep-secure-settings')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Approve and update'));
     await tester.pumpAndSettle();
 
     expect(service.keptSecureSettings, [false, true]);

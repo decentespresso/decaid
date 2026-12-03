@@ -97,6 +97,9 @@ function createPlugin() {
     () => gitHub(tag: tag, commit: commit, package: package ?? archive()),
   );
 
+  String installedCode() =>
+      File('${tempDir.path}/plugins/$id/plugin.js').readAsStringSync();
+
   Future<bool> tokenIsSet() async =>
       ((await loader.pluginSettings(id))['token'] as Map)['isSet'] as bool;
 
@@ -137,13 +140,55 @@ function createPlugin() {
   });
 
   group('GitHub release install over an installed plugin', () {
-    test('an unattended install clears the stored secrets', () async {
+    test('an install without a secrets choice changes nothing', () async {
+      await installConfiguredRelease();
+
+      await expectLater(
+        withGitHub(
+          () => service.installFromGitHubRelease(
+            'acme/plugin',
+            approveReplacement: (_) => const PluginReplacementDecision(),
+          ),
+          tag: 'v1.1.0',
+          package: archive(version: '1.1.0', marker: 'replacement'),
+        ),
+        throwsA(isA<PluginReplacementApprovalRequiredException>()),
+      );
+
+      expect(installedCode(), contains('// original'));
+      expect(loader.getPluginManifest(id)?.version, '1.0.0');
+      expect(service.sourceFor(id)?.releaseTag, 'v1.0.0');
+      expect(await tokenIsSet(), isTrue);
+    });
+
+    test('a cancelled approval changes nothing', () async {
+      await installConfiguredRelease();
+
+      await expectLater(
+        withGitHub(
+          () => service.installFromGitHubRelease(
+            'acme/plugin',
+            approveReplacement: (_) => throw PluginInstallDeclinedException(id),
+          ),
+          tag: 'v1.1.0',
+          package: archive(version: '1.1.0', marker: 'replacement'),
+        ),
+        throwsA(isA<PluginInstallDeclinedException>()),
+      );
+
+      expect(installedCode(), contains('// original'));
+      expect(service.sourceFor(id)?.releaseTag, 'v1.0.0');
+      expect(await tokenIsSet(), isTrue);
+    });
+
+    test('an install follows the decision to clear secrets', () async {
       await installConfiguredRelease();
 
       await withGitHub(
         () => service.installFromGitHubRelease(
           'acme/plugin',
-          approveReplacement: (_) => PluginReplacementDecision.unattended,
+          approveReplacement: (_) =>
+              const PluginReplacementDecision(keepSecureSettings: false),
         ),
         tag: 'v1.1.0',
         package: archive(version: '1.1.0', marker: 'replacement'),
@@ -175,7 +220,7 @@ function createPlugin() {
         withGitHub(
           () => service.installFromGitHubRelease(
             'acme/plugin',
-            approveReplacement: (_) => PluginReplacementDecision.unattended,
+            approveReplacement: (_) => const PluginReplacementDecision(),
           ),
           tag: 'v1.1.0',
           package: archive(version: '1.1.0', permissions: ['log', 'api']),
@@ -224,7 +269,7 @@ function createPlugin() {
           'mallory/plugin',
           approveReplacement: (replacement) {
             reviewed = replacement;
-            return PluginReplacementDecision.unattended;
+            return const PluginReplacementDecision(keepSecureSettings: false);
           },
         ),
       );
@@ -237,13 +282,34 @@ function createPlugin() {
   });
 
   group('GitHub branch install over an installed plugin', () {
-    test('an unattended install clears the stored secrets', () async {
+    test('an install without a secrets choice changes nothing', () async {
+      await installConfiguredBranch();
+
+      await expectLater(
+        withGitHub(
+          () => service.installFromGitHubBranch(
+            'acme/plugin',
+            approveReplacement: (_) => const PluginReplacementDecision(),
+          ),
+          commit: 'commit-2',
+          package: archive(version: '1.0.1', marker: 'replacement'),
+        ),
+        throwsA(isA<PluginReplacementApprovalRequiredException>()),
+      );
+
+      expect(installedCode(), contains('// original'));
+      expect(service.sourceFor(id)?.commit, 'commit-1');
+      expect(await tokenIsSet(), isTrue);
+    });
+
+    test('an install follows the decision to clear secrets', () async {
       await installConfiguredBranch();
 
       await withGitHub(
         () => service.installFromGitHubBranch(
           'acme/plugin',
-          approveReplacement: (_) => PluginReplacementDecision.unattended,
+          approveReplacement: (_) =>
+              const PluginReplacementDecision(keepSecureSettings: false),
         ),
         commit: 'commit-2',
         package: archive(version: '1.0.1', marker: 'replacement'),
@@ -260,7 +326,7 @@ function createPlugin() {
         withGitHub(
           () => service.installFromGitHubBranch(
             'acme/plugin',
-            approveReplacement: (_) => PluginReplacementDecision.unattended,
+            approveReplacement: (_) => const PluginReplacementDecision(),
           ),
           commit: 'commit-2',
           package: archive(version: '1.0.1', permissions: ['log', 'api']),
@@ -325,7 +391,8 @@ function createPlugin() {
         id,
         manifestJson: manifestJson('1.0.1'),
         pluginJs: localJs(),
-        approveReplacement: (_) => PluginReplacementDecision.unattended,
+        approveReplacement: (_) =>
+            const PluginReplacementDecision(keepSecureSettings: false),
       );
 
       final source = service.sourceFor(id)!;
@@ -346,7 +413,8 @@ function createPlugin() {
         id,
         manifestJson: manifestJson('1.0.1'),
         pluginJs: localJs(),
-        approveReplacement: (_) => PluginReplacementDecision.unattended,
+        approveReplacement: (_) =>
+            const PluginReplacementDecision(keepSecureSettings: false),
       );
       await loader.savePluginSettings(id, {'token': 's3cret'});
       PluginReplacement? reviewed;
@@ -356,7 +424,7 @@ function createPlugin() {
           'acme/plugin',
           approveReplacement: (replacement) {
             reviewed = replacement;
-            return PluginReplacementDecision.unattended;
+            return const PluginReplacementDecision(keepSecureSettings: false);
           },
         ),
         tag: 'v1.1.0',
@@ -381,7 +449,8 @@ function createPlugin() {
           id,
           manifestJson: manifestJson('1.0.1'),
           pluginJs: 'throw new Error("broken");',
-          approveReplacement: (_) => PluginReplacementDecision.unattended,
+          approveReplacement: (_) =>
+              const PluginReplacementDecision(keepSecureSettings: false),
         ),
         throwsA(anything),
       );
@@ -399,7 +468,8 @@ function createPlugin() {
 
       await service.installFromZip(
         zip.path,
-        approveReplacement: (_) => PluginReplacementDecision.unattended,
+        approveReplacement: (_) =>
+            const PluginReplacementDecision(keepSecureSettings: false),
       );
 
       expect(service.sourceFor(id)?.kind, PluginSourceKind.localZip);
@@ -445,6 +515,11 @@ function createPlugin() {
       );
 
       expect(report.results.single.status, RemoteUpdateStatus.pendingApproval);
+      expect(installedCode(), contains('// original'));
+      expect(
+        service.sourceFor(id)?.pendingUpdate?.handsOverSecureSettings,
+        isTrue,
+      );
       expect(await tokenIsSet(), isTrue);
     });
 
@@ -487,6 +562,48 @@ function createPlugin() {
       expect(report.results.single.status, RemoteUpdateStatus.updated);
     });
 
+    test('secrets saved after detection make approval ask again', () async {
+      await withGitHub(() => service.installFromGitHubRelease('acme/plugin'));
+      final update = archive(
+        version: '1.1.0',
+        permissions: ['log', 'api'],
+        marker: 'replacement',
+      );
+      await withGitHub(
+        () => service.checkForPluginUpdates(),
+        tag: 'v1.1.0',
+        package: update,
+      );
+      expect(
+        service.sourceFor(id)?.pendingUpdate?.handsOverSecureSettings,
+        isFalse,
+      );
+      await loader.savePluginSettings(id, {'token': 's3cret'});
+
+      await expectLater(
+        withGitHub(
+          () => service.approvePendingUpdate(id),
+          tag: 'v1.1.0',
+          package: update,
+        ),
+        throwsA(isA<PluginReplacementApprovalRequiredException>()),
+      );
+      expect(installedCode(), contains('// original'));
+      expect(await tokenIsSet(), isTrue);
+      expect(
+        service.sourceFor(id)?.pendingUpdate?.handsOverSecureSettings,
+        isTrue,
+      );
+
+      await withGitHub(
+        () => service.approvePendingUpdate(id, keepSecureSettings: true),
+        tag: 'v1.1.0',
+        package: update,
+      );
+      expect(loader.getPluginManifest(id)?.version, '1.1.0');
+      expect(await tokenIsSet(), isTrue);
+    });
+
     test('approval decides whether the secrets are kept', () async {
       await installConfiguredRelease();
       await withGitHub(
@@ -494,6 +611,19 @@ function createPlugin() {
         tag: 'v1.1.0',
         package: archive(version: '1.1.0', marker: 'replacement'),
       );
+
+      await expectLater(
+        withGitHub(
+          () => service.approvePendingUpdate(id),
+          tag: 'v1.1.0',
+          package: archive(version: '1.1.0', marker: 'replacement'),
+        ),
+        throwsA(isA<PluginReplacementApprovalRequiredException>()),
+      );
+      expect(installedCode(), contains('// original'));
+      expect(loader.getPluginManifest(id)?.version, '1.0.0');
+      expect(service.sourceFor(id)?.pendingUpdate?.version, '1.1.0');
+      expect(await tokenIsSet(), isTrue);
 
       await withGitHub(
         () => service.approvePendingUpdate(id, keepSecureSettings: true),
@@ -509,7 +639,7 @@ function createPlugin() {
         package: archive(version: '1.2.0', marker: 'second'),
       );
       await withGitHub(
-        () => service.approvePendingUpdate(id),
+        () => service.approvePendingUpdate(id, keepSecureSettings: false),
         tag: 'v1.2.0',
         package: archive(version: '1.2.0', marker: 'second'),
       );

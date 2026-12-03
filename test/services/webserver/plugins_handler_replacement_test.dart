@@ -133,6 +133,20 @@ function createPlugin() {
     );
   }
 
+  String installedCode() =>
+      File('${tempDir.path}/plugins/$id/plugin.js').readAsStringSync();
+
+  void expectPendingChoice(
+    ({int status, Map<String, dynamic> body}) response, {
+    required bool credentialRequired,
+  }) {
+    expect(response.status, 409, reason: '${response.body}');
+    expect(response.body['id'], id);
+    expect(response.body['secureSettingsChoiceRequired'], isTrue);
+    expect(response.body['credentialRequired'], credentialRequired);
+    expect(response.body['error'], contains('Nothing was changed'));
+  }
+
   Future<bool> tokenIsSet() async =>
       ((await loader.pluginSettings(id))['token'] as Map)['isSet'] as bool;
 
@@ -208,14 +222,31 @@ function createPlugin() {
       await configure();
     }
 
-    test('without a credential a code change clears the secrets', () async {
+    test('without a credential a code change waits for approval', () async {
       await installConfigured();
 
       final response = await send('PUT', path, body: sourceWrite());
 
+      expectPendingChoice(response, credentialRequired: true);
+      expect(response.body['error'], contains('Plugins screen'));
+      expect(installedCode(), pluginJs('original'));
+      expect(loader.getPluginManifest(id)?.version, '1.0.0');
+      expect(await tokenIsSet(), isTrue);
+    });
+
+    test('without secrets a code change needs no approval', () async {
+      final created = await send(
+        'PUT',
+        path,
+        body: sourceWrite(version: '1.0.0', marker: 'original'),
+      );
+      expect(created.status, 200);
+
+      final response = await send('PUT', path, body: sourceWrite());
+
       expect(response.status, 200);
-      expect(response.body['secureSettingsCleared'], isTrue);
-      expect(await tokenIsSet(), isFalse);
+      expect(response.body['secureSettingsCleared'], isFalse);
+      expect(installedCode(), pluginJs('replacement'));
     });
 
     test('without a credential an added permission gets 409', () async {
@@ -240,6 +271,7 @@ function createPlugin() {
 
       for (final extra in [
         {'keepSecureSettings': true},
+        {'keepSecureSettings': false},
         {
           'approvePermissions': ['api'],
         },
@@ -269,13 +301,23 @@ function createPlugin() {
       expect(await tokenIsSet(), isTrue);
     });
 
-    test('a credential keeps the secrets only when asked to', () async {
+    test('a credential must choose to keep or clear the secrets', () async {
       await installConfigured();
+
+      final unchosen = await send(
+        'PUT',
+        path,
+        body: sourceWrite(),
+        bearer: true,
+      );
+      expectPendingChoice(unchosen, credentialRequired: false);
+      expect(installedCode(), pluginJs('original'));
+      expect(await tokenIsSet(), isTrue);
 
       final cleared = await send(
         'PUT',
         path,
-        body: sourceWrite(),
+        body: sourceWrite(extra: {'keepSecureSettings': false}),
         bearer: true,
       );
       expect(cleared.status, 200);
@@ -352,7 +394,7 @@ function createPlugin() {
         await configure();
       }
 
-      test('without a credential a code change clears the secrets', () async {
+      test('without a credential a code change waits for approval', () async {
         await installConfigured();
 
         final response = await send(
@@ -363,9 +405,10 @@ function createPlugin() {
           tag: 'v1.1.0',
         );
 
-        expect(response.status, 200, reason: '${response.body}');
-        expect(response.body['secureSettingsCleared'], isTrue);
-        expect(await tokenIsSet(), isFalse);
+        expectPendingChoice(response, credentialRequired: true);
+        expect(installedCode(), pluginJs('original'));
+        expect(loader.getPluginManifest(id)?.version, '1.0.0');
+        expect(await tokenIsSet(), isTrue);
       });
 
       test('without a credential an added permission gets 409', () async {
@@ -397,10 +440,18 @@ function createPlugin() {
         expect(response.status, 200);
         expect(await tokenIsSet(), isTrue);
 
-        await configure();
         final unattended = await send('POST', path, body: {'repo': 'eve/x'});
-        expect(unattended.status, 200);
-        expect(unattended.body['secureSettingsCleared'], isTrue);
+        expectPendingChoice(unattended, credentialRequired: true);
+        expect(await tokenIsSet(), isTrue);
+
+        final cleared = await send(
+          'POST',
+          path,
+          body: {'repo': 'eve/x', 'keepSecureSettings': false},
+          bearer: true,
+        );
+        expect(cleared.status, 200);
+        expect(cleared.body['secureSettingsCleared'], isTrue);
         expect(await tokenIsSet(), isFalse);
       });
 
@@ -458,16 +509,59 @@ function createPlugin() {
     test('without a credential approval is refused with 403', () async {
       await pendingUpdateOfConfiguredPlugin();
 
+      for (final body in [
+        null,
+        {'keepSecureSettings': true},
+        {'keepSecureSettings': false},
+      ]) {
+        final response = await send(
+          'POST',
+          path,
+          body: body,
+          package: archive(version: '1.1.0', marker: 'replacement'),
+          tag: 'v1.1.0',
+        );
+        expect(response.status, 403, reason: '$body');
+      }
+      expect(installedCode(), pluginJs('original'));
+      expect(loader.getPluginManifest(id)?.version, '1.0.0');
+      expect(sources.sourceFor(id)?.pendingUpdate?.version, '1.1.0');
+      expect(await tokenIsSet(), isTrue);
+    });
+
+    test('a credential that makes no secrets choice changes nothing', () async {
+      await pendingUpdateOfConfiguredPlugin();
+
       final response = await send(
         'POST',
         path,
+        bearer: true,
         package: archive(version: '1.1.0', marker: 'replacement'),
         tag: 'v1.1.0',
       );
 
-      expect(response.status, 403);
-      expect(loader.getPluginManifest(id)?.version, '1.0.0');
+      expectPendingChoice(response, credentialRequired: false);
+      expect(installedCode(), pluginJs('original'));
+      expect(sources.sourceFor(id)?.pendingUpdate?.version, '1.1.0');
       expect(await tokenIsSet(), isTrue);
+    });
+
+    test('a credential that clears the secrets installs the update', () async {
+      await pendingUpdateOfConfiguredPlugin();
+
+      final response = await send(
+        'POST',
+        path,
+        body: {'keepSecureSettings': false},
+        bearer: true,
+        package: archive(version: '1.1.0', marker: 'replacement'),
+        tag: 'v1.1.0',
+      );
+
+      expect(response.status, 200, reason: '${response.body}');
+      expect(response.body['secureSettingsCleared'], isTrue);
+      expect(installedCode(), pluginJs('replacement'));
+      expect(await tokenIsSet(), isFalse);
     });
 
     test('a credential decides whether the secrets are kept', () async {

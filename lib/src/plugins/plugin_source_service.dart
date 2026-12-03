@@ -513,7 +513,7 @@ class PluginSourceService {
 
   Future<PluginManifest> approvePendingUpdate(
     String pluginId, {
-    bool keepSecureSettings = false,
+    bool? keepSecureSettings,
   }) async {
     final source = sourceFor(pluginId);
     final pending = source?.pendingUpdate;
@@ -523,11 +523,28 @@ class PluginSourceService {
         'Plugin $pluginId has no update awaiting approval',
       );
     }
-    PluginReplacementDecision approval(PluginReplacement _) =>
-        PluginReplacementDecision(
-          approvedPermissions: pending.addedPermissions.toSet(),
-          keepSecureSettings: keepSecureSettings,
+    PluginReplacementDecision approval(PluginReplacement replacement) {
+      final handsOver = replacement.handsOverSecureSettings;
+      if (handsOver != pending.handsOverSecureSettings) {
+        _writeSource(
+          pluginId,
+          source.copyWith(
+            pendingUpdate: PluginPendingUpdate(
+              version: pending.version,
+              releaseTag: pending.releaseTag,
+              commit: pending.commit,
+              addedPermissions: pending.addedPermissions,
+              handsOverSecureSettings: handsOver,
+              detectedAt: pending.detectedAt,
+            ),
+          ),
         );
+      }
+      return PluginReplacementDecision(
+        approvedPermissions: pending.addedPermissions.toSet(),
+        keepSecureSettings: keepSecureSettings,
+      );
+    }
 
     if (source.kind == PluginSourceKind.githubRelease) {
       final tag = pending.releaseTag;
