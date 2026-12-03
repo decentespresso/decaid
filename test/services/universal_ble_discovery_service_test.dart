@@ -1112,6 +1112,135 @@ void main() {
       });
     });
 
+    test('a refresh whose native stop fails reports the watch once and '
+        'starts nothing until ownership recovers', () {
+      fakeAsync((async) {
+        final zoned = UniversalBleDiscoveryService(
+          watchSupportGate: () => true,
+        );
+        zoned.initialize();
+        async.flushMicrotasks();
+        final failures = <void>[];
+        zoned.deviceWatchFailures.listen(failures.add);
+        zoned.startDeviceWatch(_watchFilter);
+        async.flushMicrotasks();
+        expect(platform.startScanCalls, hasLength(1));
+
+        platform.failNextStopScanWith = Exception('stop denied');
+        async.elapse(const Duration(minutes: 4, seconds: 30));
+
+        expect(
+          failures,
+          hasLength(1),
+          reason:
+              'an armed ScaleWatch only hears about a dead watch through '
+              'this event; without it the refresh strands the watch',
+        );
+        expect(
+          platform.startScanCalls,
+          hasLength(1),
+          reason:
+              'the previous scan may still be registered, so no '
+              'replacement may start',
+        );
+        expect(zoned.scanPhase, BleScanPhase.faulted);
+        expect(zoned.currentDeviceWatchState, DeviceWatchState.faulted);
+
+        Object? burstError;
+        zoned.scanForDevices().catchError((Object error) {
+          burstError = error;
+        });
+        async.flushMicrotasks();
+        expect(
+          burstError,
+          isStateError,
+          reason: 'faulted ownership must keep blocking other scans',
+        );
+
+        platform.updateAvailability(AvailabilityState.poweredOff);
+        async.flushMicrotasks();
+        platform.updateAvailability(AvailabilityState.poweredOn);
+        async.elapse(const Duration(minutes: 10));
+
+        expect(
+          platform.startScanCalls,
+          hasLength(1),
+          reason:
+              'a watch that was reported dead must not come back on its '
+              'own when the adapter recovers',
+        );
+        expect(platform.stopScanCalls, 1);
+        expect(failures, hasLength(1));
+        expect(zoned.scanPhase, BleScanPhase.idle);
+        expect(zoned.currentDeviceWatchState, DeviceWatchState.inactive);
+
+        zoned.stopDeviceWatch();
+        async.flushMicrotasks();
+      });
+    });
+
+    test('a silence restart whose native stop fails reports the watch once '
+        'and starts nothing until ownership recovers', () {
+      fakeAsync((async) {
+        platform.demoteScanAfter = const Duration(minutes: 2);
+        final zoned = UniversalBleDiscoveryService(
+          watchSupportGate: () => true,
+        );
+        zoned.initialize();
+        async.flushMicrotasks();
+        final failures = <void>[];
+        zoned.deviceWatchFailures.listen(failures.add);
+        zoned.startDeviceWatch(const DeviceWatchFilter());
+        async.flushMicrotasks();
+        final neighbour = Timer.periodic(const Duration(seconds: 5), (_) {
+          platform.advertise(
+            BleDevice(deviceId: '11:22:33:44:55:66', name: null),
+          );
+        });
+
+        async.elapse(const Duration(minutes: 2));
+        platform.failNextStopScanWith = Exception('stop denied');
+        async.elapse(const Duration(minutes: 1));
+
+        expect(failures, hasLength(1));
+        expect(platform.stopScanCalls, 1);
+        expect(
+          platform.startScanCalls,
+          hasLength(1),
+          reason:
+              'the previous scan may still be registered, so no '
+              'replacement may start',
+        );
+        expect(zoned.scanPhase, BleScanPhase.faulted);
+        expect(zoned.currentDeviceWatchState, DeviceWatchState.faulted);
+
+        platform.updateAvailability(AvailabilityState.poweredOff);
+        async.flushMicrotasks();
+        platform.updateAvailability(AvailabilityState.poweredOn);
+        async.elapse(const Duration(minutes: 10));
+
+        expect(
+          platform.startScanCalls,
+          hasLength(1),
+          reason:
+              'a watch that was reported dead must not come back on its '
+              'own when the adapter recovers',
+        );
+        expect(
+          platform.stopScanCalls,
+          1,
+          reason: 'the abandoned watch must leave no timer behind',
+        );
+        expect(failures, hasLength(1));
+        expect(zoned.scanPhase, BleScanPhase.idle);
+        expect(zoned.currentDeviceWatchState, DeviceWatchState.inactive);
+
+        neighbour.cancel();
+        zoned.stopDeviceWatch();
+        async.flushMicrotasks();
+      });
+    });
+
     test('adapter off kills the watch; adapter on restarts it', () async {
       await service.startDeviceWatch(_watchFilter);
       expect(platform.startScanCalls, hasLength(1));

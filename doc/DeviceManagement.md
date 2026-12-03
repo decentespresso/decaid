@@ -658,12 +658,15 @@ Watch lifecycle details:
   or one that was hearing advertisements and then heard none for a
   whole interval, is torn down and restarted through the same failure
   path as refresh/resume, so a restart that also fails reports
-  watch-unavailable and hands off to the legacy backoff fallback. Probe
-  errors fail open (treated as alive) so an unprovable probe never
-  churns the session, and a scan that has heard nothing since it
+  watch-unavailable and hands off to the legacy backoff fallback. If
+  the native stop that precedes a refresh or silence restart fails,
+  the watch also reports unavailable, drops its request and leaves
+  scan ownership faulted; no scan starts until the adapter recovers.
+  Probe errors fail open (treated as alive) so an unprovable probe
+  never churns the session, and a scan that has heard nothing since it
   started is not restarted for silence. Coverage limit: with no other
-  BLE advertisers in range, a scan Android silenced after a successful
-  start is only caught by the 4-minute refresh — see
+  BLE advertisers in range, a scan that Android moved to opportunistic
+  mode is only caught by the 4-minute refresh — see
   `doc/AI_BLE_NOTES.md` ("Watch Scan Silent Death").
 - `ConnectionManager` owns primary-scale wake recovery. Its existing machine
   snapshot listener detects sleeping-to-awake and arms the shared three-second
