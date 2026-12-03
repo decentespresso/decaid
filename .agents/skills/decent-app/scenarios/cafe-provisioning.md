@@ -22,7 +22,13 @@ for a change to the authorization code; run this one for a change to the guide
 or to the operator-visible contract.
 
 **Never connects real hardware.** `scripts/sb-dev.sh` injects
-`--dart-define=simulate=1` by default. Do not pass `--real`.
+`--dart-define=simulate=1` by default. Do not pass `--real`. Simulate mode adds
+the simulated devices; it does not stop Decaid finding a real machine, and
+`sb-dev.sh start` carries on when its `--connect-machine` step fails. So the
+scenario checks for itself that the one connected machine is `MockDe1`
+(`require_mock_machine`, below) and stops if it is not. Every request that
+changes machine state goes through `machine_state`, which runs that check
+first.
 
 **The probes change nothing.** Authorization probes name `no-such-plugin` and
 `no-such-skin`, which do not exist, so an accepted request answers `404`. The
@@ -36,6 +42,15 @@ in the postconditions.
   5 are native actions in that window.
 - Nothing else holds port 8080. No installed plugin is named `cafe-manager` or
   `cafe-plain`. Requires jq and openssl.
+- A disposable test environment: a development computer, not a tablet or
+  computer that runs a machine in service. No DE1 or Bengle is connected by
+  USB, and none is powered on within Bluetooth range. If one has to stay on,
+  turn this computer's Bluetooth off for the run.
+- No production credentials in this Decaid profile: no linked Decent account,
+  no API tokens in use elsewhere, and no real account in a plugin's settings
+  (Visualizer, for example). Section 6 installs plugins and section 7 exports
+  a backup of this profile. Start from a fresh profile if unsure
+  (`simulated-devices.md` -> "Fresh slate").
 - Simulated devices only. No linked Decent account is needed.
 - **Settings → Security** reads **Compatibility mode (OFF)** at the start.
   Record the position if it does not, and restore it at the end.
@@ -52,6 +67,67 @@ scripts/sb-dev.sh logs -n 400 | grep -c 'extensions-token ignored'   # 0
 
 `$TOKEN` stands in for the guide's `commissioning-manager` token. It lasts as
 long as the process and `restart` reuses it.
+
+**Preflight. Do not skip it.** The connected machine must be `MockDe1` and
+nothing else:
+
+```bash
+require_mock_machine() {
+  curl -sf --max-time 5 "$BASE/api/v1/devices" | jq -e '
+      [.[] | select(.type == "machine" and .state != "discovered" and .state != "disconnected")]
+      | length == 1 and .[0].id == "MockDe1" and .[0].name == "MockDe1" and .[0].state == "connected"' \
+    >/dev/null \
+  && curl -sf --max-time 5 "$BASE/api/v1/machine/info" \
+    | jq -e '.serialNumber == "mock-de1"' >/dev/null \
+  || { echo "ABORT: the connected machine is not MockDe1" >&2; return 1; }
+}
+machine_state() { require_mock_machine && probe -X PUT "$BASE/api/v1/machine/state/$1"; }
+require_mock_machine && echo simulated-machine-ok                    # simulated-machine-ok
+```
+
+The first check fails when no machine is connected, when a machine other than
+`MockDe1` is connected or connecting, or when more than one is. The second
+reads the serial number the connected machine reports, which is `mock-de1` for
+`MockDe1`. If the line prints `ABORT` instead, run `scripts/sb-dev.sh stop` and
+do not continue: find the machine Decaid connected to, and take it out of
+reach before starting again. `machine_state` prints nothing but `ABORT` and
+sends nothing when the check fails.
+
+**If `sb-dev.sh start` times out.** It waits 120 seconds for the REST server,
+and a first build can take longer; it then stops the build. Build once
+without the wait, then run `start` again, which now finds the build done:
+
+```bash
+flutter build macos --debug --dart-define=simulate=1 \
+  --dart-define=preferredMachineId=MockDe1 --dart-define=preferredScaleId=MockScale
+```
+
+If `start` still times out, launch the built binary directly. The simulate
+and preferred-device defines are compiled in by the build above, and the token
+goes in the environment, not the arguments:
+
+```bash
+mkdir -p /tmp/cafe-prov
+launch() {
+  DECAID_EXTENSIONS_TOKEN="$TOKEN" \
+    build/macos/Build/Products/Debug/Decaid.app/Contents/MacOS/Decaid \
+    >> /tmp/cafe-prov/decaid.log 2>&1 &
+  APP_PID=$!
+  until curl -sf --max-time 2 "$BASE/api/v1/devices" >/dev/null; do sleep 1; done
+  curl -sf "$BASE/api/v1/devices/scan?connect=true" >/dev/null
+  sleep 3
+}
+launch
+```
+
+On Linux the binary is `build/linux/<arch>/debug/bundle/decaid`, from
+`flutter build linux --debug` with the same defines. A directly launched app
+is unknown to `sb-dev.sh`, so for the rest of the scenario read
+`/tmp/cafe-prov/decaid.log` where a step says `scripts/sb-dev.sh logs`, run
+`kill "$APP_PID"; wait "$APP_PID"; launch` where it says `restart`, and
+`kill "$APP_PID"` where it says `stop`. Run the preflight after `launch`
+exactly as after `start`, and say in the evidence which way the app was
+started.
 
 The guide's `commissioning-plain` token is any known token without
 `extensions:manage`. The skin token is one: Decaid hands every served skin page
@@ -140,9 +216,12 @@ probe "$BASE/api/v1/shots?limit=1"                                   # 200
 probe "$BASE/api/v1/data/export"                                     # 200
 probe "$BASE/api/v1/plugins"                                         # 200, the read routes stay open
 probe "$BASE/api/v1/settings"                                        # 200
-probe -X PUT "$BASE/api/v1/machine/state/sleeping"                   # 200, machine control
-probe -X PUT "$BASE/api/v1/machine/state/idle"                       # 200, back
+machine_state sleeping                                               # 200, machine control, no token
+machine_state idle                                                   # 200, back
 ```
+
+`machine_state` is the preflight followed by `PUT /api/v1/machine/state/<state>`.
+An `ABORT` here ends the scenario.
 
 The linked account keeps its own scopes, independent of the switch:
 
@@ -168,7 +247,13 @@ Native steps, in the Decaid window:
 1. **Settings → Security → API tokens → API access tokens → Create**. Name it
    `cafe-scenario`, turn **Manage plugins and skins** on, **Create**, and copy
    the value from **Copy your token now**.
-2. In the shell: `NAMED="Authorization: Bearer <paste>"`.
+2. In the shell, paste it at a prompt, so the value stays out of the shell's
+   history:
+
+```bash
+printf 'cafe-scenario token: '; read -rs NAMED; echo
+NAMED="Authorization: Bearer $NAMED"
+```
 
 ```bash
 probe -X POST "$BASE/api/v1/plugins/no-such-plugin/enable" -H "$NAMED"   # 404, accepted
@@ -273,6 +358,7 @@ unzip -p /tmp/cafe-prov/export.zip settings.json | grep -c requireExtensionManag
 # 0: a backup does not carry the switch
 
 scripts/sb-dev.sh restart
+require_mock_machine && echo simulated-machine-ok                    # simulated-machine-ok, checked again after the restart
 PLAIN="Authorization: Bearer $(skin_token)"
 commission
 # A 200 B 401 C 401 D 401 E 401 F 401 G 403 H 404
@@ -291,9 +377,9 @@ curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' "http://localhost:3000/
 SKIN_PORT=$(curl -sf "$BASE/api/v1/webui/server/status" | jq -r 'select(.serving) | .port')
 probe "http://localhost:$SKIN_PORT/"                                 # 200
 BEFORE=$(curl -sf "$BASE/api/v1/shots/latest" | jq -r '.id // empty')
-curl -sf -X PUT "$BASE/api/v1/machine/state/espresso" >/dev/null
+machine_state espresso                                               # 200
 sleep 6
-curl -sf -X PUT "$BASE/api/v1/machine/state/idle" >/dev/null
+machine_state idle                                                   # 200
 sleep 6
 AFTER=$(curl -sf "$BASE/api/v1/shots/latest" | jq -r '.id // empty')
 [ -n "$AFTER" ] && [ "$AFTER" != "$BEFORE" ] && echo shot-recorded   # shot-recorded
@@ -314,18 +400,36 @@ curl -s "$BASE/api/v1/webui/server/status" | jq -c '{serving, port}'
 # {"serving":true,"port":<SKIN_PORT>}
 LAN_IP=$( (ipconfig getifaddr en0 || ipconfig getifaddr en1) 2>/dev/null \
   || hostname -I | awk '{print $1}'; )
-for port in 8080 4001 3000 "$SKIN_PORT"; do
-  curl --max-time 5 -s -o /dev/null "http://$LAN_IP:$port/" \
-    && echo "$port OPEN" || echo "$port closed"
-done
-# 8080 OPEN, 4001 OPEN, 3000 OPEN, <SKIN_PORT> OPEN: every listener is on every IPv4 interface
-curl --max-time 5 -s -o /dev/null "http://[::1]:8080/" && echo "v6 OPEN" || echo "v6 closed"
-# v6 closed: Decaid does not listen on IPv6
+check() {
+  for port in 8080 4001 3000 "$2"; do
+    curl -g --max-time 5 -s -o /dev/null "http://$1:$port/"
+    case $? in
+      0)  echo "$port ANSWERED" ;;
+      7)  echo "$port refused" ;;
+      28) echo "$port timed out" ;;
+      *)  echo "$port TEST FAILED" ;;
+    esac
+  done
+}
+check "$LAN_IP" "$SKIN_PORT"                                         # check is the guide's function, verbatim
+# 8080 ANSWERED, 4001 ANSWERED, 3000 ANSWERED, <SKIN_PORT> ANSWERED:
+# the per-listener baseline, and every listener is on every IPv4 interface
+check "[::1]" "$SKIN_PORT"
+# four lines of "refused": Decaid does not listen on IPv6
+check "$LAN_IP" 9                                                    # last line: 9 refused
+check 192.0.2.1 9                                                    # four lines of "timed out": an address nothing answers at
+check "bad address" 9                                                # four lines of "TEST FAILED"
 ```
 
+The last three show the other outcomes the guide's table names: a port with no
+listener on a host that is there, an address that drops everything
+(`192.0.2.1` is reserved for documentation), and a request curl cannot make.
+The `192.0.2.1` run takes twenty seconds.
+
 **Honesty note:** the LAN address here is this machine's own, so this shows the
-listeners are not loopback-only. It says nothing about another device, a guest
-network or a firewall rule.
+listeners are not loopback-only and that the guide's function tells its four
+outcomes apart. It says nothing about another device, a guest network or a
+firewall rule.
 
 ## Postconditions
 
@@ -340,6 +444,7 @@ curl -sf "$BASE/api/v1/plugins" | jq -c '[.[] | select(.id|startswith("cafe-"))]
 # []
 rm -rf /tmp/cafe-prov
 scripts/sb-dev.sh stop
+unset TOKEN MANAGER PLAIN NAMED
 ```
 
 The simulated shot from section 8 stays in the shot history. Remove it with

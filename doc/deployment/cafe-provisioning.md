@@ -188,48 +188,98 @@ scale, has to be reachable from the tablet (see step 2).
 ### Check it
 
 A request that fails proves nothing by itself. A mistyped address, a tablet
-that is asleep and a Decaid that isn't running all fail the same way a
-firewall does. So the check has two halves: the tablet answers a host you
-trust, and at the same moment it does not answer anyone else.
+that is asleep, a Decaid that isn't running and a skin server that has stopped
+all fail the same way a firewall does. So the check has two halves: every
+listener answers a host you trust, and at the same moment none of them answers
+anyone else. A listener you could not get an answer from on the trusted host
+is not "closed". It is untested.
 
-1. **Get a baseline from a host you trust.** Use an exception host. If your
-   rules allow none, allow one laptop for the test and remove the exception
-   afterwards. With Decaid open on the tablet, run:
+Define this on every device you test from. It tries each listener once and
+says what happened. It takes the tablet's address and the skin port:
+
+```bash
+check() {
+  for port in 8080 4001 3000 "$2"; do
+    curl -g --max-time 5 -s -o /dev/null "http://$1:$port/"
+    case $? in
+      0)  echo "$port ANSWERED" ;;
+      7)  echo "$port refused" ;;
+      28) echo "$port timed out" ;;
+      *)  echo "$port TEST FAILED" ;;
+    esac
+  done
+}
+```
+
+| Line | What happened |
+|---|---|
+| `ANSWERED` | Something on that port replied. From a trusted host that is the baseline. From anywhere else it is an open port |
+| `refused` | The connection was turned away at once: by a firewall that rejects, by the tablet because nothing is listening on that port, or by a network with no route to that address |
+| `timed out` | Nothing came back in five seconds: a firewall that drops, a tablet that is off or asleep, or a wrong address |
+| `TEST FAILED` | curl could not make the request at all, for example because the address is malformed. Fix the command and run it again |
+
+`refused` and `timed out` cannot tell a firewall from a tablet that is not
+there. Only the baseline can, so read them together with it, as step 3 says.
+
+1. **Get a baseline for every listener from a host you trust.** The host has
+   to be allowed to reach all four ports for this, which an exception host
+   limited to port 8080 is not. Allow one laptop to every port on the tablet
+   for the test, and remove the exception afterwards. With Decaid open on the
+   tablet, run:
 
    ```bash
    curl --max-time 5 -s "http://<tablet address>:8080/api/v1/webui/server/status"
    ```
 
    It must answer with JSON such as
-   `{"serving":true,"path":"...","port":24837,"ip":"..."}`. That proves the
-   address is right and Decaid is running. Write down `port`: it is the port
-   the skin is served on now. Read it each time, because it can differ after a
-   restart.
-
-2. **Try every port from each network that must not reach the tablet.** That
-   is the guest Wi-Fi, the staff Wi-Fi, the office network, and a second
-   device on the tablets' own network, which tests isolation. Use the address
-   from step 1 and the skin port it gave you:
+   `{"serving":true,"path":"...","port":24837,"ip":"..."}`. Write down `port`:
+   it is the port the skin is served on now. Read it each time, because it can
+   differ after a restart. Then run:
 
    ```bash
-   for port in 8080 4001 3000 <skin port>; do
-     curl --max-time 5 -s -o /dev/null "http://<tablet address>:$port/" \
-       && echo "$port OPEN" || echo "$port closed"
-   done
+   check <tablet address> <skin port>
    ```
 
-   Every line must read `closed`. Skin pages also serve the skin's token, so a
-   rule written per port that leaves 3000 or the skin port open fails here.
+   All four lines must read `ANSWERED`. That proves the address is right,
+   Decaid is running, and each listener is up. If one does not answer, find
+   out why before going on (`"serving":false` means the skin server is
+   stopped, for example). If you go on without it, that listener's result is
+   inconclusive whatever the other networks show.
 
-3. **Repeat step 1 straight away.** If the tablet still answers the trusted
-   host, the `closed` lines came from your rules. If it does not, the test
-   proved nothing: wake the tablet, open Decaid and start again.
+2. **Run the same command from each network that must not reach the tablet.**
+   That is the guest Wi-Fi, the staff Wi-Fi, the office network, and a second
+   device on the tablets' own network, which tests isolation. First confirm
+   the test device is on the network you mean to test and that its connection
+   works, by loading any web page. Then use the address and skin port from
+   step 1:
+
+   ```bash
+   check <tablet address> <skin port>
+   ```
+
+   No line may read `ANSWERED`. Skin pages also serve the skin's token, so a
+   rule written per port that leaves 3000 or the skin port open fails here.
+   Write the four lines down for each network.
+
+3. **Repeat step 1 straight away, then judge each listener by itself.**
+
+   | Trusted host, before and after | Other networks | Verdict for that listener |
+   |---|---|---|
+   | `ANSWERED` both times | `refused` or `timed out` everywhere | Closed by your rules |
+   | Anything | `ANSWERED` anywhere | Open. Fix the rule and start again |
+   | Not `ANSWERED`, before or after | `refused` or `timed out` | Inconclusive. The listener was not up, or the tablet was not reachable, so nothing was tested. Wake the tablet, open Decaid and start again |
+   | Anything | `TEST FAILED` | Inconclusive. The test did not run |
+
+   The check passes only when all four listeners are closed. An inconclusive
+   listener is a failed check, not a pass.
 
 4. **Check IPv6 if your network carries it.** Decaid listens on IPv4 only
-   today, so nothing should answer on the tablet's IPv6 address from anywhere.
-   Apply the same deny rule to IPv6 anyway, and run step 2 against the
-   tablet's IPv6 address (`curl -g "http://[<address>]:8080/"`), so that a
-   later Decaid version cannot open a path your rules never covered.
+   today, so there is no IPv6 baseline to get, and a `refused` or `timed out`
+   on the tablet's IPv6 address shows only that nothing answered. Apply the
+   same deny rule to IPv6 anyway, and run step 2 against the tablet's IPv6
+   address in square brackets (`check "[<address>]" <skin port>`). An
+   `ANSWERED` there is an open port. This guards against a later Decaid
+   version opening a path your rules never covered.
 
 Keep a note of which networks you tested from. A port forward, a VPN and a
 second access point are each another way in, and this check only covers the
@@ -269,6 +319,10 @@ Rules that keep a token worth having:
   you revoke one name.
 - Never put a token in a skin, a plugin's source, a URL or a log. A page's
   JavaScript is readable by anyone who can load the page.
+- Don't type a token into a command either. The shell keeps it in its
+  history. Read it from a prompt, as
+  [Test it before service](#6-test-it-before-service) does, or from your
+  password manager's command-line tool.
 - Anyone who can watch the traffic can copy a token each time it is used. Send
   it only over a path you trust, such as a VPN that ends at the tablets'
   network, and never through a port forwarded from the internet. For a one-off
@@ -342,12 +396,14 @@ update or approval on a tablet in service.
 2. In **Settings → Security → API tokens**, create two tokens for the test:
    `commissioning-manager` with **Manage plugins and skins** on, and
    `commissioning-plain` with it off.
-3. On a host you trust (see [Check it](#check-it)), set:
+3. On a host you trust (see [Check it](#check-it)), set the address and
+   paste each token at its prompt. `read -rs` keeps a token off the screen and
+   out of the shell's history, which a token typed into a command is not:
 
    ```bash
    TABLET="http://<tablet address>:8080"
-   MANAGER="<the commissioning-manager token>"
-   PLAIN="<the commissioning-plain token>"
+   printf 'commissioning-manager token: '; read -rs MANAGER; echo
+   printf 'commissioning-plain token: '; read -rs PLAIN; echo
    probe() { curl --max-time 5 -s -o /dev/null -w '%{http_code}\n' "$@"; }
    ```
 
@@ -364,9 +420,23 @@ update or approval on a tablet in service.
 | G | `probe -X POST "$TABLET/api/v1/plugins/no-such-plugin/enable" -H "Authorization: Bearer $PLAIN"` | `403`. A token without **Manage plugins and skins** |
 | H | `probe -X POST "$TABLET/api/v1/plugins/no-such-plugin/enable" -H "Authorization: Bearer $MANAGER"` | `404`. The manager token was accepted, and there was nothing to enable |
 
-If any of B to F answers something other than `401` (`404`, or `500` for C),
-protected mode is off. If H answers
-`401`, the token was mistyped or already revoked.
+The test passes only if every row answers exactly what the table says. Any
+other answer is a failed test, whatever the cause turns out to be: keep the
+tablet out of service, find the cause, and run the whole table again.
+
+Where to look first:
+
+- A is not `200`, or any row answers `000`: the tablet did not answer this
+  host, so the other rows mean nothing. Check the address, wake the tablet
+  and open Decaid.
+- B to F answer `404`, or C answers `500`: the request was accepted without a
+  token. Open **Settings → Security** on the tablet. It most likely reads
+  **Compatibility mode (OFF)**, but confirm it there before you conclude that.
+- G or H answers `401`: the token was mistyped or is already revoked. G
+  answers `404`: `commissioning-plain` was created with **Manage plugins and
+  skins** on.
+- Anything else: don't guess. Save Decaid's log and compare the Decaid
+  version with the one this guide was last checked against.
 
 **Finish**
 
@@ -375,7 +445,7 @@ protected mode is off. If H answers
       shot appears in the history. Steam and hot water work if you use them.
 - [ ] Each plugin you rely on still does its job: a shot uploads, for example.
 - [ ] Both `commissioning-` tokens are revoked, and request H now answers
-      `401`.
+      `401`. Then run `unset MANAGER PLAIN` on the test host.
 
 ## 7. Keep it that way
 
@@ -442,32 +512,40 @@ manage extensions could run code on the tablet, and that code could have
 installed or changed other plugins and skins, approved permissions, read
 plugin settings and read through the linked account. So:
 
-1. **Isolate the tablet.** Take it off the network, or block it at the
-   router. The machine still makes coffee from the tablet without one.
-2. **Take it out of remote management.** Revoke every token on it. Unload any
+1. **Take the tablet out of service.** Stop making coffee with it now, and
+   keep it out of service until step 7. Taking it off the network is not
+   enough: a plugin already on the tablet needs no network to start the
+   machine, heat it or change its settings. Turn the machine off or
+   disconnect it from the tablet (unplug USB, or turn the tablet's Bluetooth
+   off) while you work through these steps. If you have to keep serving, use
+   another tablet that you have provisioned and trust.
+2. **Isolate the tablet.** Take it off the network, or block it at the
+   router, so that nothing can reach it and it can send nothing out.
+3. **Take it out of remote management.** Revoke every token on it. Unload any
    management plugin and turn its **Auto-load on startup** off. Removing a
    management plugin that came with the app is not enough, because it is
    copied back at the next start.
-3. **Look before you clean.** Save Decaid's log first. Then compare every
+4. **Look before you clean.** Save Decaid's log first. Then compare every
    plugin and skin, its version, its source and its permissions with your
    record, and look for plugin settings that changed, such as an upload
    address. One unknown plugin is a reason to distrust all of them.
-4. **Rotate what the tablet held or could reach.** That is every API token,
+5. **Rotate what the tablet held or could reach.** That is every API token,
    the passwords and keys stored in plugin settings (Visualizer, for
    example), and the Decent account password if an account was linked. If the
    tablets share tokens, accounts or a management plugin's server, do the same
    for the other tablets.
-5. **Rebuild if you cannot account for everything.** Uninstall Decaid or
+6. **Rebuild if you cannot account for everything.** Uninstall Decaid or
    clear its data, install the release you tested, and install plugins and
    skins again from their sources. Don't carry plugins over from the old
    install. A backup restores shots, beans and profiles; check restored
    plugin settings by hand.
-6. **Start again from [Set the tablet up](#1-set-the-tablet-up)**, pass
-   [Test it before service](#6-test-it-before-service), and only then put the
-   tablet back on the network.
+7. **Start again from [Set the tablet up](#1-set-the-tablet-up)** and pass
+   [Test it before service](#6-test-it-before-service). Only then reconnect
+   the machine, put the tablet back on the network and return it to service.
 
-Find out how it was reached before the tablet goes back: an open network
-path, a lost token, or someone at the screen.
+The tablet stays out of service until you can account for everything on it,
+or have rebuilt it. Find out how it was reached before it goes back: an open
+network path, a lost token, or someone at the screen.
 
 ## Related
 
