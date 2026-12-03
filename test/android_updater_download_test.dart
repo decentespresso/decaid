@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:logging/logging.dart';
 import 'package:reaprime/build_info.dart';
 import 'package:reaprime/src/services/account/decent_account_service.dart';
 import 'package:reaprime/src/services/android_updater.dart';
@@ -524,6 +526,41 @@ void main() {
       releaseNotes: '',
       isPrerelease: false,
       tagName: 'v1.2.3',
+    );
+
+    test(
+      'records downloaded byte count, declared length and bounded digest',
+      () async {
+        final records = <LogRecord>[];
+        final subscription = Logger.root.onRecord.listen(records.add);
+        addTearDown(subscription.cancel);
+        final previousLevel = Logger.root.level;
+        Logger.root.level = Level.ALL;
+        addTearDown(() => Logger.root.level = previousLevel);
+        final bytes = <int>[1, 2, 3, 4];
+        final updater = AndroidUpdater(
+          owner: 'tadelv',
+          repo: 'reaprime',
+          httpClient: MockClient.streaming((request, body) async {
+            return http.StreamedResponse(
+              Stream.value(bytes),
+              200,
+              contentLength: bytes.length,
+            );
+          }),
+        );
+
+        final path = await updater.downloadUpdate(info(), cacheDir: tmp);
+
+        expect(await File(path).readAsBytes(), bytes);
+        final message = records
+            .map((record) => record.message)
+            .firstWhere((value) => value.startsWith('Downloaded update:'));
+        expect(message, contains('bytes=4'));
+        expect(message, contains('declaredBytes=4'));
+        expect(message, contains('sha256=${sha256.convert(bytes)}'));
+        expect(message.length, lessThan(300));
+      },
     );
 
     test(
