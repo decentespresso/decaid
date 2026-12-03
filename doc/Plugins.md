@@ -1931,9 +1931,9 @@ it in Decaid UI.
   screen or from an `extensions:manage` credential; see
   [Replacing an installed plugin](#replacing-an-installed-plugin). What this
   does not cover in compatibility mode (protection OFF): a client on the LAN
-  can still replace the code of a plugin that holds no secrets, or replace
-  code and so clear a plugin's secrets. If the user then enters the
-  credentials again, they go to the replaced code. Check where a plugin came
+  can still replace the code of a plugin that holds no secrets, or remove a
+  plugin, which deletes its secrets, and install other code under its id. If
+  the user then enters the credentials again, they go to the replaced code. Check where a plugin came
   from before configuring it again; turning on
   **Settings → Security → "Require authorization for extension management"**
   closes this, because every replacement then needs a token
@@ -2120,6 +2120,10 @@ curl -X POST http://tablet:8080/api/v1/plugins/my.reaplugin/update/approve \
   -d '{"keepSecureSettings": true}'
 ```
 
+When the pending update has `handsOverSecureSettings`, the approval has to say
+`"keepSecureSettings": true` or `false`; without either it gets `409` with
+`"secureSettingsChoiceRequired": true` and the update keeps waiting.
+
 The scheduled check (the one that runs while automatic update checks are on)
 also skips plugins installed from a GitHub branch: a branch has no release to
 review, so a branch install only moves on a manual check.
@@ -2204,14 +2208,21 @@ Otherwise somebody allowed to decide has to:
 
 | Caller | Added permissions | Secure settings |
 |---|---|---|
-| Plugins screen (install over a plugin, **Review** of a pending update) | listed in a dialog; **Replace** or **Approve and update** grants them | kept only if **Let the new version use the stored passwords and tokens** is ticked; it starts unticked |
-| REST client with an `extensions:manage` credential | must be listed in `approvePermissions`, else `409` with `addedPermissions` | kept only with `"keepSecureSettings": true` |
-| REST client without a credential (compatibility mode) | `409` with `addedPermissions` and `"credentialRequired": true` | cleared before the new code loads; the response says `"secureSettingsCleared": true` |
+| Plugins screen (install over a plugin, **Review** of a pending update) | listed in a dialog; **Replace** or **Approve and update** grants them | the dialog has no plain approve button: the user picks **…, keep passwords** or **…, clear passwords**, or **Cancel** |
+| REST client with an `extensions:manage` credential | must be listed in `approvePermissions`, else `409` with `addedPermissions` | `"keepSecureSettings": true` keeps them, `false` clears them; without either, `409` with `"secureSettingsChoiceRequired": true` |
+| REST client without a credential (compatibility mode) | `409` with `addedPermissions` and `"credentialRequired": true` | `409` with `"secureSettingsChoiceRequired": true` and `"credentialRequired": true` |
 | Update check (scheduled, Plugins screen, `POST /api/v1/plugins/update`) | recorded as a `pendingUpdate` | recorded as a `pendingUpdate` with `handsOverSecureSettings` |
 
+A request without a credential never approves anything, and neither do
+`approvePermissions` or `keepSecureSettings` sent without one (`403`). Keeping
+or clearing the secrets is always a choice made by whoever approves; an attempt
+nobody approved neither hands them to the new code nor clears them.
+
 Ordinary settings and the auto-load preference are kept either way. A refused
-replacement changes nothing, and a replacement that fails to load restores the
-previous files, the running plugin and the cleared secure settings. The only
+or cancelled replacement changes nothing: the installed code, its permissions
+and its stored secrets stay as they were. A replacement that fails to load
+restores the previous files, the running plugin and any secure settings the
+approval cleared. The only
 path outside the review is the app's own bundled copy, which replaces an older
 installed copy at startup because it ships with the app.
 
@@ -2223,9 +2234,9 @@ keep their secure settings.
 
 What a user sees: an update of a plugin that holds passwords or tokens waits on
 the Plugins screen with **Review**, and installing a plugin over an existing
-one asks before it adds permissions or hands over stored secrets. Untick the
-choice, or answer a REST client's replacement, and the plugin has to be set up
-again.
+one asks before it adds permissions or hands over stored secrets. Choosing to
+clear the passwords means setting the plugin up again; nothing clears them
+without that choice.
 
 ## Plugin Lifecycle Management (REST API)
 
@@ -2375,10 +2386,11 @@ Rules:
   installed plugin goes through
   [the replacement review](#replacing-an-installed-plugin): a manifest that
   adds permissions needs an `extensions:manage` credential and
-  `approvePermissions` (409 otherwise), and a changed `plugin.js` clears the
-  plugin's secure settings unless the credentialed request sets
-  `keepSecureSettings`. The same rules apply in compatibility mode, where the
-  route itself needs no token.
+  `approvePermissions` (409 otherwise), and a changed `plugin.js` for a plugin
+  holding secure settings needs the credential and an explicit
+  `keepSecureSettings` (`true` keeps them, `false` clears them; 409 otherwise,
+  with nothing changed). The same rules apply in compatibility mode, where the
+  route itself needs no token but a request without one cannot approve.
 - Overwriting a bundled plugin holds only until the next app start, where the
   bundled copy wins if its version is higher.
 - Updates, installs, removals, loads, and unloads for one plugin id are

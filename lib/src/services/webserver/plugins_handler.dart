@@ -580,11 +580,12 @@ final class _ReplacementApproval {
 
   final bool credential;
   final Set<String> approvedPermissions;
-  final bool keepSecureSettings;
+  final bool? keepSecureSettings;
   bool clearedSecureSettings = false;
 
   Response? get refusal {
-    if (credential || (approvedPermissions.isEmpty && !keepSecureSettings)) {
+    if (credential ||
+        (approvedPermissions.isEmpty && keepSecureSettings == null)) {
       return null;
     }
     return jsonForbidden({
@@ -594,23 +595,25 @@ final class _ReplacementApproval {
     });
   }
 
-  PluginReplacementDecision decide(PluginReplacement replacement) {
-    final decision = credential
-        ? PluginReplacementDecision(
-            approvedPermissions: approvedPermissions,
-            keepSecureSettings: keepSecureSettings,
-          )
-        : PluginReplacementDecision.unattended;
+  PluginReplacementDecision? decide(PluginReplacement replacement) {
+    if (!credential) return null;
     clearedSecureSettings =
-        replacement.handsOverSecureSettings && !decision.keepSecureSettings;
-    return decision;
+        replacement.handsOverSecureSettings && keepSecureSettings == false;
+    return PluginReplacementDecision(
+      approvedPermissions: approvedPermissions,
+      keepSecureSettings: keepSecureSettings,
+    );
   }
 
   Response conflict(PluginReplacementApprovalRequiredException e) =>
       jsonConflict({
-        'error': e.message,
+        'error': credential
+            ? '${e.message}. Nothing was changed'
+            : '${e.message}. Nothing was changed; approve it in the app\'s '
+                  'Plugins screen or with an extensions:manage credential',
         'id': e.replacement.candidate.id,
         'addedPermissions': e.replacement.addedPermissions,
+        'secureSettingsChoiceRequired': e.replacement.handsOverSecureSettings,
         'credentialRequired': !credential,
       });
 
@@ -624,8 +627,8 @@ final class _ReplacementApproval {
     return value.cast<String>().toSet();
   }
 
-  static bool _flag(Object? value) {
-    if (value == null) return false;
+  static bool? _flag(Object? value) {
+    if (value == null) return null;
     if (value is! bool) {
       throw const FormatException('keepSecureSettings must be a boolean');
     }

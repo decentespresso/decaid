@@ -610,7 +610,7 @@ class PluginLoaderService {
     if (!replacement.needsReview) return !changesPrincipal;
 
     final decision = await approve?.call(replacement);
-    if (decision == null || !decision.approvesPermissionsOf(replacement)) {
+    if (decision == null || !decision.approves(replacement)) {
       _log.warning(
         'Replacement of ${candidate.id} refused without approval '
         '(added permissions: ${replacement.addedPermissions}, secure '
@@ -618,7 +618,7 @@ class PluginLoaderService {
       );
       throw PluginReplacementApprovalRequiredException(replacement);
     }
-    final keep = !changesPrincipal || decision.keepSecureSettings;
+    final keep = !changesPrincipal || decision.keepSecureSettings == true;
     if (!keep && replacement.holdsSecureSettings) {
       _log.warning(
         'Replacement of ${candidate.id} changes its code or source; clearing '

@@ -32,16 +32,15 @@ final class PluginReplacement {
 final class PluginReplacementDecision {
   const PluginReplacementDecision({
     this.approvedPermissions = const {},
-    this.keepSecureSettings = false,
+    this.keepSecureSettings,
   });
 
-  static const unattended = PluginReplacementDecision();
-
   final Set<String> approvedPermissions;
-  final bool keepSecureSettings;
+  final bool? keepSecureSettings;
 
-  bool approvesPermissionsOf(PluginReplacement replacement) =>
-      replacement.addedPermissions.every(approvedPermissions.contains);
+  bool approves(PluginReplacement replacement) =>
+      replacement.addedPermissions.every(approvedPermissions.contains) &&
+      (!replacement.handsOverSecureSettings || keepSecureSettings != null);
 }
 
 typedef PluginReplacementApprover =
@@ -57,14 +56,15 @@ class PluginReplacementApprovalRequiredException
 
   @override
   String get message {
-    final id = replacement.candidate.id;
     final added = replacement.addedPermissions;
-    if (added.isNotEmpty) {
-      return 'Replacing $id adds permissions that need approval: '
-          '${added.join(', ')}';
-    }
-    return 'Replacing $id hands its stored secure settings to new code and '
-        'needs approval';
+    final reasons = [
+      if (added.isNotEmpty)
+        'adds permissions that need approval: ${added.join(', ')}',
+      if (replacement.handsOverSecureSettings)
+        'gives new code its stored passwords and tokens, so approval has to '
+            'choose whether to keep or clear them',
+    ];
+    return 'Replacing ${replacement.candidate.id} ${reasons.join(' and ')}';
   }
 
   @override

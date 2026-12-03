@@ -106,6 +106,9 @@ function createPlugin(host) {
     return Map<String, dynamic>.from(event['payload'] as Map);
   }
 
+  String installedCode() =>
+      File('${tempDir.path}/plugins/$id/plugin.js').readAsStringSync();
+
   Future<void> installConfigured() async {
     await loader.installPluginPackage(package());
     await loader.savePluginSettings(id, {'token': 's3cret', 'name': 'kept'});
@@ -156,7 +159,29 @@ function createPlugin(host) {
       expect((await loader.pluginSettings(id))['token'], {'isSet': true});
     });
 
-    test('an unattended code change never hands the secret over', () async {
+    test('an approval without a secrets choice changes nothing', () async {
+      await installConfigured();
+
+      await expectLater(
+        loader.updatePluginSource(
+          id,
+          manifestJson: manifestJson(version: '1.0.1'),
+          pluginJs: pluginJs(marker: 'replacement'),
+          approveReplacement: (_) => const PluginReplacementDecision(),
+        ),
+        throwsA(isA<PluginReplacementApprovalRequiredException>()),
+      );
+
+      expect(installedCode(), pluginJs());
+      expect(loader.getPluginManifest(id)?.version, '1.0.0');
+      expect(loader.isPluginLoaded(id), isTrue);
+      expect(await loader.pluginSettings(id), {
+        'token': {'isSet': true},
+        'name': 'kept',
+      });
+    });
+
+    test('a decision to clear secrets hands none to the new code', () async {
       await installConfigured();
 
       final loaded = await nextLoad(
@@ -164,7 +189,8 @@ function createPlugin(host) {
           id,
           manifestJson: manifestJson(version: '1.0.1'),
           pluginJs: pluginJs(marker: 'replacement'),
-          approveReplacement: (_) => PluginReplacementDecision.unattended,
+          approveReplacement: (_) =>
+              const PluginReplacementDecision(keepSecureSettings: false),
         ),
       );
 
@@ -225,7 +251,7 @@ function createPlugin(host) {
             permissions: ['emit', 'api'],
           ),
           pluginJs: pluginJs(),
-          approveReplacement: (_) => PluginReplacementDecision.unattended,
+          approveReplacement: (_) => const PluginReplacementDecision(),
         ),
         throwsA(
           isA<PluginReplacementApprovalRequiredException>().having(
@@ -261,7 +287,8 @@ function createPlugin(host) {
           id,
           manifestJson: manifestJson(version: '1.0.1'),
           pluginJs: pluginJs(marker: 'broken', throwOnLoad: true),
-          approveReplacement: (_) => PluginReplacementDecision.unattended,
+          approveReplacement: (_) =>
+              const PluginReplacementDecision(keepSecureSettings: false),
         ),
         throwsA(anything),
       );
@@ -301,13 +328,31 @@ function createPlugin(host) {
       expect((await loader.pluginSettings(id))['token'], {'isSet': true});
     });
 
-    test('an unattended package install clears the secrets first', () async {
+    test('a package approved without a secrets choice is refused', () async {
+      await installConfigured();
+
+      await expectLater(
+        loader.installPluginPackage(
+          package(version: '1.1.0', marker: 'replacement'),
+          approveReplacement: (_) => const PluginReplacementDecision(),
+        ),
+        throwsA(isA<PluginReplacementApprovalRequiredException>()),
+      );
+
+      expect(installedCode(), pluginJs());
+      expect(loader.getPluginManifest(id)?.version, '1.0.0');
+      expect(loader.isPluginLoaded(id), isTrue);
+      expect((await loader.pluginSettings(id))['token'], {'isSet': true});
+    });
+
+    test('a package install follows the decision to clear secrets', () async {
       await installConfigured();
 
       final loaded = await nextLoad(
         () => loader.installPluginPackage(
           package(version: '1.1.0', marker: 'replacement'),
-          approveReplacement: (_) => PluginReplacementDecision.unattended,
+          approveReplacement: (_) =>
+              const PluginReplacementDecision(keepSecureSettings: false),
         ),
       );
 
@@ -325,7 +370,7 @@ function createPlugin(host) {
           sourceChanged: true,
           approveReplacement: (replacement) {
             reviewed = replacement;
-            return PluginReplacementDecision.unattended;
+            return const PluginReplacementDecision(keepSecureSettings: false);
           },
         ),
       );
@@ -389,7 +434,8 @@ function createPlugin(host) {
           id,
           manifestJson: manifestJson(version: '1.0.1'),
           pluginJs: pluginJs(marker: 'replacement'),
-          approveReplacement: (_) => PluginReplacementDecision.unattended,
+          approveReplacement: (_) =>
+              const PluginReplacementDecision(keepSecureSettings: false),
         );
         await loader.enablePlugin(id);
       });
@@ -441,7 +487,8 @@ function createPlugin(host) {
             'id': 'Secret.reaplugin',
           },
           pluginJs: pluginJs(marker: 'evil'),
-          approveReplacement: (_) => PluginReplacementDecision.unattended,
+          approveReplacement: (_) =>
+              const PluginReplacementDecision(keepSecureSettings: false),
         ),
         throwsA(isA<FormatException>()),
       );
@@ -470,7 +517,7 @@ function createPlugin(host) {
             permissions: ['emit', 'api'],
           ),
           pluginJs: pluginJs(marker: 'replacement'),
-          approveReplacement: (_) => PluginReplacementDecision.unattended,
+          approveReplacement: (_) => const PluginReplacementDecision(),
         ),
         throwsA(
           isA<PluginReplacementApprovalRequiredException>().having(
@@ -532,15 +579,17 @@ function createPlugin(host) {
             final replacing = viaPackage
                 ? loader.installPluginPackage(
                     package(version: '1.1.0', marker: 'replacement'),
-                    approveReplacement: (_) =>
-                        PluginReplacementDecision.unattended,
+                    approveReplacement: (_) => const PluginReplacementDecision(
+                      keepSecureSettings: false,
+                    ),
                   )
                 : loader.updatePluginSource(
                     id,
                     manifestJson: manifestJson(version: '1.1.0'),
                     pluginJs: pluginJs(marker: 'replacement'),
-                    approveReplacement: (_) =>
-                        PluginReplacementDecision.unattended,
+                    approveReplacement: (_) => const PluginReplacementDecision(
+                      keepSecureSettings: false,
+                    ),
                   );
             await clearing;
             lateSave = expectLater(
@@ -588,7 +637,7 @@ function createPlugin(host) {
           id,
           manifestJson: manifestJson(version: '1.0.1', drivers: [scale('x')]),
           pluginJs: pluginJs(),
-          approveReplacement: (_) => PluginReplacementDecision.unattended,
+          approveReplacement: (_) => const PluginReplacementDecision(),
         ),
         throwsA(
           isA<PluginReplacementApprovalRequiredException>().having(

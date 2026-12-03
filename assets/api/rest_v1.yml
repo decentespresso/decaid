@@ -4311,10 +4311,13 @@ paths:
         is refused with 409 unless the request carries an `extensions:manage`
         credential and lists every added permission in approvePermissions, and
         new code (a different plugin.js, or a package from another repository)
-        receives the plugin's stored secure settings only when the request
-        carries that credential and sets keepSecureSettings; otherwise they are
-        cleared before it loads and secureSettingsCleared is true. Without the
-        credential, approvePermissions or keepSecureSettings is refused with 403.
+        for a plugin holding stored secure settings is refused with 409
+        (secureSettingsChoiceRequired) unless the request carries that
+        credential and sets keepSecureSettings: true hands the secrets to the
+        new code, false clears them before it loads (secureSettingsCleared is
+        then true). A refused replacement leaves the installed code and secrets
+        untouched. Without the credential nothing is approved, and
+        approvePermissions or keepSecureSettings is refused with 403.
         Overwriting a bundled plugin is temporary: on the next app start the bundled copy wins
         whenever its version is higher. This path shadows a plugin-declared
         endpoint named "source", the same way /settings does.
@@ -4356,10 +4359,11 @@ paths:
                     installed plugin. Needs an `extensions:manage` credential.
                 keepSecureSettings:
                   type: boolean
-                  default: false
                   description: >
-                    Let replacement code keep the plugin's stored secure
-                    settings. Needs an `extensions:manage` credential.
+                    Whether replacement code keeps (true) or clears (false) the
+                    plugin's stored secure settings. Required when the
+                    replacement hands them to new code. Needs an
+                    `extensions:manage` credential.
       responses:
         "200":
           description: Plugin source updated
@@ -4402,8 +4406,10 @@ paths:
         "409":
           description: >
             The submitted version is lower than the installed version (remove
-            the plugin before installing an older version), or the manifest
-            adds permissions that the request did not approve
+            the plugin before installing an older version), or the replacement
+            adds permissions the request did not approve or reaches stored
+            secure settings without a keepSecureSettings choice; nothing was
+            changed
           content:
             application/json:
               schema:
@@ -4591,10 +4597,13 @@ paths:
         is refused with 409 unless the request carries an `extensions:manage`
         credential and lists every added permission in approvePermissions, and
         new code (a different plugin.js, or a package from another repository)
-        receives the plugin's stored secure settings only when the request
-        carries that credential and sets keepSecureSettings; otherwise they are
-        cleared before it loads and secureSettingsCleared is true. Without the
-        credential, approvePermissions or keepSecureSettings is refused with 403.
+        for a plugin holding stored secure settings is refused with 409
+        (secureSettingsChoiceRequired) unless the request carries that
+        credential and sets keepSecureSettings: true hands the secrets to the
+        new code, false clears them before it loads (secureSettingsCleared is
+        then true). A refused replacement leaves the installed code and secrets
+        untouched. Without the credential nothing is approved, and
+        approvePermissions or keepSecureSettings is refused with 403.
         When protection is ON, this operation needs `Authorization: Bearer
         <token>` scoped `extensions:manage` (see the extensionsManage
         security scheme). When protection is OFF (the default), it needs no
@@ -4629,10 +4638,11 @@ paths:
                     installed plugin. Needs an `extensions:manage` credential.
                 keepSecureSettings:
                   type: boolean
-                  default: false
                   description: >
-                    Let replacement code keep the plugin's stored secure
-                    settings. Needs an `extensions:manage` credential.
+                    Whether replacement code keeps (true) or clears (false) the
+                    plugin's stored secure settings. Required when the
+                    replacement hands them to new code. Needs an
+                    `extensions:manage` credential.
       responses:
         "200":
           description: Plugin installed
@@ -4670,7 +4680,9 @@ paths:
         "409":
           description: >
             The release is older than the installed version, or it adds
-            permissions to the installed plugin that the request did not approve
+            permissions to the installed plugin that the request did not
+            approve or reaches its stored secure settings without a
+            keepSecureSettings choice; nothing was changed
           content:
             application/json:
               schema:
@@ -4699,10 +4711,13 @@ paths:
         is refused with 409 unless the request carries an `extensions:manage`
         credential and lists every added permission in approvePermissions, and
         new code (a different plugin.js, or a package from another repository)
-        receives the plugin's stored secure settings only when the request
-        carries that credential and sets keepSecureSettings; otherwise they are
-        cleared before it loads and secureSettingsCleared is true. Without the
-        credential, approvePermissions or keepSecureSettings is refused with 403.
+        for a plugin holding stored secure settings is refused with 409
+        (secureSettingsChoiceRequired) unless the request carries that
+        credential and sets keepSecureSettings: true hands the secrets to the
+        new code, false clears them before it loads (secureSettingsCleared is
+        then true). A refused replacement leaves the installed code and secrets
+        untouched. Without the credential nothing is approved, and
+        approvePermissions or keepSecureSettings is refused with 403.
         When protection is ON, this operation needs `Authorization: Bearer
         <token>` scoped `extensions:manage` (see the extensionsManage
         security scheme). When protection is OFF (the default), it needs no
@@ -4734,10 +4749,11 @@ paths:
                     installed plugin. Needs an `extensions:manage` credential.
                 keepSecureSettings:
                   type: boolean
-                  default: false
                   description: >
-                    Let replacement code keep the plugin's stored secure
-                    settings. Needs an `extensions:manage` credential.
+                    Whether replacement code keeps (true) or clears (false) the
+                    plugin's stored secure settings. Required when the
+                    replacement hands them to new code. Needs an
+                    `extensions:manage` credential.
       responses:
         "200":
           description: Plugin installed
@@ -4776,7 +4792,8 @@ paths:
           description: >
             The branch carries an older version than the installed one, or it
             adds permissions to the installed plugin that the request did not
-            approve
+            approve or reaches its stored secure settings without a
+            keepSecureSettings choice; nothing was changed
           content:
             application/json:
               schema:
@@ -4870,9 +4887,12 @@ paths:
         Installs the exact candidate recorded in pendingUpdate - the stored
         release tag or commit - accepting its added permissions. If the source
         moved since detection, the fetched candidate is refused, recorded as
-        the new pendingUpdate and has to be approved again. The new code
-        receives the plugin's stored secure settings only when
-        keepSecureSettings is true; otherwise they are cleared before it loads.
+        the new pendingUpdate and has to be approved again. When the update
+        hands the plugin's stored secure settings to new code, the approval has
+        to choose: keepSecureSettings true gives them to the new code, false
+        clears them before it loads. Without that choice it is refused with
+        409 (secureSettingsChoiceRequired) and the update keeps waiting with the
+        installed code and secrets untouched.
         When the update adds permissions or the plugin has stored secure
         settings, approval needs an `extensions:manage` credential in both
         modes (or the native Plugins screen); without one it is refused with
@@ -4900,10 +4920,11 @@ paths:
               properties:
                 keepSecureSettings:
                   type: boolean
-                  default: false
                   description: >
-                    Let the approved version keep the plugin's stored secure
-                    settings. Needs an `extensions:manage` credential.
+                    Whether the approved version keeps (true) or clears (false)
+                    the plugin's stored secure settings. Required when the
+                    update hands them to new code. Needs an
+                    `extensions:manage` credential.
       responses:
         "200":
           description: Plugin updated
@@ -4947,12 +4968,13 @@ paths:
                 $ref: "#/components/schemas/Error"
         "409":
           description: >
-            No update is awaiting approval, or the candidate no longer matches
-            the approved one
+            No update is awaiting approval, the candidate no longer matches
+            the approved one, or the update reaches stored secure settings and
+            the request made no keepSecureSettings choice
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Error"
+                $ref: "#/components/schemas/PluginReplacementConflict"
         "500":
           description: Installation failed and the previous version was restored
           content:
@@ -9870,8 +9892,8 @@ components:
         secureSettingsCleared:
           type: boolean
           description: >
-            True when the plugin's stored secure settings were cleared because
-            new code replaced the code they were configured for
+            True when the approval chose to clear the plugin's stored secure
+            settings for the new code
 
     PluginReplacementConflict:
       type: object
@@ -9890,11 +9912,17 @@ components:
             Permissions the replacement adds, plus `driver:<id>` for each
             device driver that is new or whose type or BLE matcher changed;
             resend with these in approvePermissions to approve them
+        secureSettingsChoiceRequired:
+          type: boolean
+          description: >
+            True when the replacement would hand the plugin's stored secure
+            settings to new code; an approval has to send keepSecureSettings
+            true or false
         credentialRequired:
           type: boolean
           description: >
             True when the request carried no `extensions:manage` credential and
-            therefore cannot approve the added permissions
+            therefore cannot approve the replacement
 
     PluginSource:
       type: object

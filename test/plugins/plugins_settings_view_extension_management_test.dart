@@ -337,6 +337,8 @@ void main() {
       );
       expect(find.text('• log'), findsOneWidget);
       expect(find.byKey(const Key('keep-secure-settings')), findsOneWidget);
+      expect(find.byKey(const Key('clear-secure-settings')), findsOneWidget);
+      expect(find.byKey(const Key('approve-plugin-replacement')), findsNothing);
 
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
@@ -346,8 +348,6 @@ void main() {
       await startReleaseInstall(tester);
       await tester.tap(find.byKey(const Key('keep-secure-settings')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('approve-plugin-replacement')));
-      await tester.pumpAndSettle();
 
       expect(loader.installed.map((m) => m.id), [_pluginId]);
       final decision = loader.decisions.single!;
@@ -355,7 +355,7 @@ void main() {
       expect(decision.keepSecureSettings, isTrue);
     });
 
-    testWidgets('clears the secrets unless the user keeps them', (
+    testWidgets('clears the secrets only when the user says so', (
       tester,
     ) async {
       final loader = _InstallingLoader(tempDir, [_manifest()])
@@ -368,7 +368,7 @@ void main() {
 
       await startReleaseInstall(tester);
       expect(find.textContaining('requests new permissions'), findsNothing);
-      await tester.tap(find.byKey(const Key('approve-plugin-replacement')));
+      await tester.tap(find.byKey(const Key('clear-secure-settings')));
       await tester.pumpAndSettle();
 
       expect(loader.installed.map((m) => m.id), [_pluginId]);
