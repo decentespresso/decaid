@@ -477,7 +477,6 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
     );
     if (candidate.transport == "Bluetooth") return null;
     if (_portPathToTransport[id]?._disposed == true) return null;
-    final port = _createPort(candidate.path);
 
     final vid = candidate.vid;
     final pid = candidate.pid;
@@ -493,6 +492,7 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
         "Bengle EBus tap on interface $interfaceNumber ($id)"
         " — no protocol probe",
       );
+      final port = _createPort(candidate.path);
       final transport = _registerTransport(
         port,
         candidate,
@@ -504,6 +504,31 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
       return device;
     }
 
+    if (productName == "Bengle" &&
+        interfaceNumber != null &&
+        interfaceNumber > 0) {
+      if (interfaceNumber == 4) {
+        _log.warning(
+          "Ignoring Bengle Microprint interface 4 ($id)"
+          " — metadata identifies a debug endpoint",
+        );
+      } else {
+        _log.warning(
+          "Ignoring Bengle auxiliary interface $interfaceNumber ($id)"
+          " — metadata identifies a non-machine endpoint",
+        );
+      }
+      return null;
+    }
+    if (productName == "Bengle" &&
+        (interfaceNumber == null || interfaceNumber < 0)) {
+      _log.warning(
+        "Bengle interface metadata is ambiguous for $id"
+        " (interface=$interfaceNumber); using the legacy machine fallback",
+      );
+    }
+
+    final port = _createPort(candidate.path);
     final transport = _registerTransport(port, candidate);
     if (productName == "DE1") {
       final device = UnifiedDe1(transport: transport);

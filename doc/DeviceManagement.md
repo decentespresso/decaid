@@ -131,7 +131,13 @@ Discovery services are responsible for scanning and creating device instances. E
      identified through the normal `v13Model` MMR read. Bengle model values
      create `Bengle`; stock-DE1 values create `UnifiedDe1`.
 
-  USB VID/PID values do not participate in Bengle recognition. Devices whose
+  USB VID/PID values do not participate in Bengle machine recognition. For a
+  Bengle product descriptor, interface 0 is the machine; interface 2 is exposed
+  as the existing EBus Tap only when its strict Bengle VID/PID/interface/product
+  predicate matches; interface 4 (Microprint) and every other known nonzero
+  interface are ignored before a transport is allocated. Missing, negative, or
+  unreadable interface metadata retains the legacy exact-product machine
+  fallback and logs the ambiguity. Devices whose
   descriptors match neither a known product name nor the generic serial-name
   rules are outside the current discovery policy.
 
