@@ -12,13 +12,28 @@ void main() {
   late PluginManager manager;
   late List<String> hits;
   late Set<String> granted;
+  late StreamController<String> frames;
 
   setUp(() async {
     hits = [];
     granted = {};
+    frames = StreamController<String>();
     api = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     api.listen((request) async {
       hits.add('${request.method} ${request.uri.path}');
+      if (request.uri.path == '/hop') {
+        request.response
+          ..statusCode = HttpStatus.found
+          ..persistentConnection = false
+          ..headers.set('location', '/ws/v1/machine/raw');
+        await request.response.close();
+        return;
+      }
+      if (WebSocketTransformer.isUpgradeRequest(request)) {
+        final socket = await WebSocketTransformer.upgrade(request);
+        socket.listen((frame) => frames.add('$frame'));
+        return;
+      }
       await request.drain<void>();
       request.response.write('{}');
       await request.response.close();
@@ -239,7 +254,7 @@ void main() {
     });
     for (final (id, host) in [
       ('ws.plugin', '127.0.0.1'),
-      ('wsname.plugin', 'rebind.example'),
+      ('wsname.plugin', 'localhost'),
     ]) {
       final ws = await run(
         id,
@@ -254,5 +269,66 @@ void main() {
       }, reason: host);
     }
     expect(hits, isEmpty);
+  });
+
+  group('a plugin WebSocket follows no redirect', () {
+    const transport = {
+      PluginPermissions.emit,
+      PluginPermissions.networkWebsocket,
+    };
+
+    Future<Object?> openAndSend(String id, String url) => run(
+      id,
+      'host.transport.open({ kind: "websocket", url: "$url" })'
+      '.then((opened) => host.transport.send(opened.handle, '
+      '{ type: "text", data: "raw-write" }).then(() => report("opened")), '
+      '(e) => report({ error: e.message, code: e.code }));',
+      permissions: transport,
+    );
+
+    test('from another server to the raw machine socket', () async {
+      granted.add('hop.plugin');
+      final redirector = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => redirector.close(force: true));
+      redirector.listen((request) async {
+        request.response
+          ..statusCode = HttpStatus.found
+          ..headers.set(
+            'location',
+            'http://127.0.0.1:${api.port}/ws/v1/machine/raw',
+          );
+        await request.response.close();
+      });
+
+      final result = await openAndSend(
+        'hop.plugin',
+        'ws://127.0.0.1:${redirector.port}/x',
+      );
+
+      expect(result, {'error': contains('not upgraded')});
+      expect(hits, isEmpty);
+    });
+
+    test('from the host itself to the raw machine socket', () async {
+      granted.add('selfhop.plugin');
+      final result = await openAndSend(
+        'selfhop.plugin',
+        'ws://127.0.0.1:${api.port}/hop',
+      );
+
+      expect(result, {'error': contains('not upgraded')});
+      expect(hits, ['GET /hop']);
+    });
+
+    test('while a WebSocket elsewhere on the host still opens', () async {
+      final result = await openAndSend(
+        'other.plugin',
+        'ws://127.0.0.1:${api.port}/ws/v1/plugins/other.plugin/feed',
+      );
+
+      expect(result, 'opened');
+      expect(await frames.stream.first, 'raw-write');
+      expect(hits, ['GET /ws/v1/plugins/other.plugin/feed']);
+    });
   });
 }

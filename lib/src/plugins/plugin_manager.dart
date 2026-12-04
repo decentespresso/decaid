@@ -334,7 +334,7 @@ class PluginManager {
     );
     _transportService = PluginTransportService(
       eventSink: _dispatchTransportEvent,
-      connectWebSocket: connectWebSocket,
+      connectWebSocket: connectWebSocket ?? _connectPluginWebSocket,
       connectSocket: (host, port) async => _refuseHostApiSocket(
         await (connectSocket ?? Socket.connect)(host, port),
       ),
@@ -2733,17 +2733,6 @@ class PluginManager {
             );
             return;
           }
-          if (kind == 'websocket' &&
-              await _isRawMachineSocketUrl(payload['url'])) {
-            _replyTransport(
-              pluginId,
-              requestId,
-              bridgeToken,
-              error: 'Plugins cannot open the raw machine socket on the host',
-              code: 'machine_control_forbidden',
-            );
-            return;
-          }
           if (restricted && !ownsDeviceConnect && !cleanupTransportClose) {
             throw const PluginTransportException(
               'Restore-triggered action is restricted',
@@ -4799,19 +4788,40 @@ class PluginManager {
     );
   }
 
-  Future<bool> _isRawMachineSocketUrl(Object? url) async {
-    final uri = url is String ? Uri.tryParse(url) : null;
-    if (uri == null ||
-        uri.scheme.toLowerCase() != 'ws' ||
-        uri.port != hostApiPort() ||
-        !_routePath(uri).toLowerCase().startsWith('/ws/v1/machine/raw')) {
-      return false;
+  /// Opens a plugin WebSocket without following redirects, as browsers do,
+  /// and refuses it once connected when it reached the raw machine socket on
+  /// the host.
+  Future<WebSocket> _connectPluginWebSocket(
+    String url, {
+    Iterable<String>? protocols,
+  }) async {
+    final client = HttpClient();
+    try {
+      return await WebSocket.connect(
+        url,
+        protocols: protocols,
+        customClient: _CheckedWebSocketClient(client, _refuseRawMachineSocket),
+      );
+    } finally {
+      client.close();
     }
-    // A WebSocket gives no peer to check before its upgrade is sent, and a
-    // host name may resolve elsewhere when checked than when connecting, so
-    // only another device's numeric address is let through.
-    final literal = InternetAddress.tryParse(uri.host);
-    return literal == null || await _isHostApiPeer(literal, uri.port);
+  }
+
+  Future<void> _refuseRawMachineSocket(
+    Uri url,
+    HttpConnectionInfo? peer,
+  ) async {
+    if (!_routePath(url).toLowerCase().startsWith('/ws/v1/machine/raw')) {
+      return;
+    }
+    if (peer != null &&
+        !await _isHostApiPeer(peer.remoteAddress, peer.remotePort)) {
+      return;
+    }
+    throw const PluginTransportException(
+      'Plugins cannot open the raw machine socket on the host',
+      code: 'machine_control_forbidden',
+    );
   }
 
   Future<T> _refuseHostApiSocket<T extends Socket>(T socket) async {
@@ -4956,4 +4966,30 @@ class PluginManager {
       'body': utf8.decode(bytes, allowMalformed: true),
     };
   }
+}
+
+/// The client `WebSocket.connect` uses for plugins: it only ever opens the
+/// handshake request, which this client sends without following redirects
+/// and only after [_check] accepts the peer it connected to.
+class _CheckedWebSocketClient implements HttpClient {
+  _CheckedWebSocketClient(this._inner, this._check);
+
+  final HttpClient _inner;
+  final Future<void> Function(Uri url, HttpConnectionInfo? peer) _check;
+
+  @override
+  Future<HttpClientRequest> openUrl(String method, Uri url) async {
+    final request = await _inner.openUrl(method, url);
+    request.followRedirects = false;
+    try {
+      await _check(url, request.connectionInfo);
+    } catch (_) {
+      request.abort();
+      rethrow;
+    }
+    return request;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
