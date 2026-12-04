@@ -186,6 +186,10 @@ class PluginManager {
   final Duration fetchTimeout;
   final int maxFetchResponseBytes;
   final Duration pluginHttpTimeout;
+
+  /// Port of the host's own REST API, the target of the checks on plugin
+  /// `fetch` and `host.transport`.
+  int hostApiPort;
   final Duration decentProxyTimeout;
   final Duration localApiTimeout;
   final Duration transportCloseTimeout;
@@ -272,6 +276,7 @@ class PluginManager {
     this.fetchTimeout = const Duration(seconds: 30),
     this.maxFetchResponseBytes = 10 * 1024 * 1024,
     this.pluginHttpTimeout = const Duration(seconds: 30),
+    this.hostApiPort = 8080,
     this.decentProxyTimeout = const Duration(seconds: 30),
     this.localApiTimeout = const Duration(seconds: 60),
     JavascriptRuntime Function()? createJsRuntime,
@@ -302,8 +307,12 @@ class PluginManager {
     _transportService = PluginTransportService(
       eventSink: _dispatchTransportEvent,
       connectWebSocket: connectWebSocket,
-      connectSocket: connectSocket,
-      connectSecureSocket: connectSecureSocket,
+      connectSocket: (host, port) async => _refuseHostApiSocket(
+        await (connectSocket ?? Socket.connect)(host, port),
+      ),
+      connectSecureSocket: (host, port) async => _refuseHostApiSocket(
+        await (connectSecureSocket ?? SecureSocket.connect)(host, port),
+      ),
       closeTimeout: transportCloseTimeout,
     );
     bleService = PluginBleService(
@@ -4491,6 +4500,114 @@ class PluginManager {
     }
   }
 
+  static final _pluginManagementRoutes = ExtensionManagementRouteMatcher(
+    extensionManagementRoutes.where(
+      (route) => route.path.startsWith('/api/v1/plugins/'),
+    ),
+  );
+  static final _ownPluginManagementRoutes = ExtensionManagementRouteMatcher(
+    const [
+      ExtensionManagementRoute('POST', '/api/v1/plugins/<id>/settings'),
+      ExtensionManagementRoute('POST', '/api/v1/plugins/<id>/enable'),
+      ExtensionManagementRoute('POST', '/api/v1/plugins/<id>/disable'),
+      ExtensionManagementRoute('DELETE', '/api/v1/plugins/<id>'),
+    ],
+  );
+
+  /// The error a plugin `fetch` gets instead of reaching the host API, or
+  /// null when the request may go out.
+  Future<Map<String, String>?> _hostApiFetchRefusal(
+    String pluginId,
+    String method,
+    Uri uri,
+    HttpConnectionInfo? peer,
+  ) async {
+    final path = _routePath(uri);
+    if (!await _managesPlugins(pluginId, method, path)) return null;
+    if (peer != null &&
+        !await _isHostApiPeer(peer.remoteAddress, peer.remotePort)) {
+      return null;
+    }
+    return {
+      'error':
+          'Plugin $pluginId cannot manage other plugins, or install, update '
+          'or rewrite plugins, through fetch; a plugin with manage.extensions '
+          'uses host.localApi',
+      'code': 'plugin_management_forbidden',
+    };
+  }
+
+  /// Whether [method] [path] is a plugin-management write a plugin's `fetch`
+  /// may not make: anything but its own settings, enabled state or removal,
+  /// so that it can neither reach another plugin nor change its own code or
+  /// permissions.
+  static Future<bool> _managesPlugins(
+    String pluginId,
+    String method,
+    String path,
+  ) async {
+    final target = shelf.Request(
+      method,
+      Uri(scheme: 'http', host: 'localhost', path: path.toLowerCase()),
+    );
+    if (!await _pluginManagementRoutes.matches(target)) return false;
+    return !await _ownPluginManagementRoutes.matches(target) ||
+        path.split('/')[4] != pluginId;
+  }
+
+  Future<T> _refuseHostApiSocket<T extends Socket>(T socket) async {
+    if (await _isHostApiPeer(socket.remoteAddress, socket.remotePort)) {
+      socket.destroy();
+      throw const PluginTransportException(
+        'Plugins cannot open raw connections to the host API',
+        code: 'host_api_forbidden',
+      );
+    }
+    return socket;
+  }
+
+  /// Percent-decoded path with dot segments and repeated slashes removed, so
+  /// spelling variants of a route compare equal.
+  static String _routePath(Uri uri) {
+    var path = uri.path;
+    try {
+      path = Uri.decodeFull(path);
+    } on ArgumentError {
+      // Keep the raw path; the server will not route it either.
+    }
+    path = path.replaceAll(RegExp('/+'), '/');
+    return Uri(path: path).normalizePath().path;
+  }
+
+  /// Whether [address]:[port] is this device's own API: the API port on
+  /// loopback, the unspecified address or one of this device's interfaces.
+  Future<bool> _isHostApiPeer(InternetAddress address, int port) async {
+    if (port != hostApiPort) return false;
+    var raw = address.rawAddress;
+    if (raw.length == 16 &&
+        raw.take(10).every((byte) => byte == 0) &&
+        raw[10] == 0xff &&
+        raw[11] == 0xff) {
+      raw = raw.sublist(12);
+      address = InternetAddress.fromRawAddress(raw);
+    }
+    if (address.isLoopback || raw.every((byte) => byte == 0)) return true;
+    try {
+      final interfaces = await NetworkInterface.list(
+        includeLoopback: true,
+        includeLinkLocal: true,
+      );
+      return interfaces.any(
+        (interface) => interface.addresses.any(
+          (own) => own.rawAddress.join('.') == raw.join('.'),
+        ),
+      );
+    } catch (error) {
+      _log.fine('Could not list network interfaces: $error');
+      return true;
+    }
+  }
+
   Future<Map<String, dynamic>> _performFetch(
     _PendingOp op,
     Map<String, dynamic> msg,
@@ -4502,6 +4619,24 @@ class PluginManager {
 
     final request = await _getHttpClient().openUrl(method, uri);
     op.request = request;
+    // Checked against the peer this request is connected to, before any
+    // header is sent, so no host name can resolve one way here and another
+    // way for the connection.
+    final refusal = await _hostApiFetchRefusal(
+      op.pluginId,
+      method,
+      uri,
+      request.connectionInfo,
+    );
+    if (refusal != null) {
+      request.abort();
+      return {
+        'id': int.parse(op.requestId),
+        'status': 403,
+        'headers': {'content-type': 'application/json'},
+        'body': jsonEncode(refusal),
+      };
+    }
     headers.forEach((k, v) {
       request.headers.set(k.toString(), v.toString());
     });

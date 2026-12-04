@@ -137,18 +137,23 @@ void main() {
           },
           body: request.body == null ? null : jsonEncode(request.body),
         );
-        expect(
-          outcome.status,
-          status,
-          reason: '${request.method} ${request.path} via $host: $outcome',
-        );
+        final reason = '${request.method} ${request.path} via $host: $outcome';
+        if (isPluginManagementRoute(request.path)) {
+          expectPluginManagementRefused(outcome, reason: reason);
+        } else {
+          expect(outcome.status, status, reason: reason);
+        }
       }
     }
 
     test('fetch to 127.0.0.1 is refused on every protected route', () async {
       await expectEveryRouteRefused('127.0.0.1');
 
-      expect(harness.socketHits, hasLength(extensionManagementRoutes.length));
+      expect(harness.socketHits, [
+        for (final request in managementRequests())
+          if (!isPluginManagementRoute(request.path))
+            '${request.method} ${request.path}',
+      ]);
       await expectNoSideEffect();
     });
 
@@ -279,49 +284,10 @@ void main() {
       await expectNoSideEffect();
     });
 
-    test('raw HTTP over host.transport tcp gets 401', () async {
-      for (final (method, path) in [
-        ('POST', '/api/v1/plugins/$target/disable'),
-        ('POST', '/api/v1/plugins/$target/update/approve'),
-        ('DELETE', '/api/v1/plugins/$target'),
-        ('POST', '/api/v1/webui/server/stop'),
-      ]) {
-        final raw = base64Encode(
-          utf8.encode(
-            '$method $path HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n',
-          ),
-        );
-        final outcome = await harness.probe(attacker, '''
-          new Promise((resolve, reject) => {
-            host.transport.open({ kind: "tcp", host: "127.0.0.1", port: ${harness.port} }).then((opened) => {
-              const chunks = [];
-              host.transport.onEvent(opened.handle, (event) => {
-                if (event.type === "data") {
-                  chunks.push(event.data);
-                  resolve(chunks);
-                  host.transport.close(opened.handle).catch(() => {});
-                } else if (event.type === "close") {
-                  resolve(chunks);
-                } else if (event.type === "error") {
-                  reject(new Error(event.message));
-                }
-              });
-              return host.transport.send(opened.handle, { type: "binary", data: ${jsonEncode(raw)} });
-            }).catch(reject);
-          })
-        ''');
-        expect(outcome.resolved, isTrue, reason: '$outcome');
-        final response = utf8.decode([
-          for (final chunk in outcome.value as List) ...base64Decode(chunk),
-        ]);
+    test('raw tcp to the host API is refused', () async {
+      await expectRawHostApiSocketRefused(harness, attacker);
 
-        expect(
-          response.split('\r\n').first,
-          'HTTP/1.1 401 Unauthorized',
-          reason: '$method $path',
-        );
-      }
-
+      expect(harness.socketHits, isEmpty);
       await expectNoSideEffect();
     });
 
@@ -442,54 +408,102 @@ void main() {
       ];
     }
 
-    test('the Streamline workflow through fetch mutates the fixtures without '
-        'a bearer', () async {
-      final enable = await harness.fetch(
-        client,
-        harness.url(harness.loopback, '/api/v1/plugins/$dormant/enable'),
-        method: 'POST',
-      );
-      expect(enable.status, 200, reason: '$enable');
-      expect(harness.loader.isPluginLoaded(dormant), isTrue);
+    test('fetch cannot manage another plugin or rewrite itself without a '
+        'bearer', () async {
+      final before = await harness.extensionState();
+      final settingsBefore = await harness.loader.pluginSettings(target);
+      final attempts = [
+        ('POST', '/api/v1/plugins/$dormant/enable', null),
+        ('POST', '/api/v1/plugins/$target/settings', {'mode': 'streamline'}),
+        ('POST', '/api/v1/plugins/$target/disable', null),
+        (
+          'PUT',
+          '/api/v1/plugins/$target/source',
+          {
+            'manifest': pluginManifestJson(target, version: '2.0.0'),
+            'plugin': probePluginJs(target),
+          },
+        ),
+        ('DELETE', '/api/v1/plugins/$target', null),
+        ('POST', '/api/v1/plugins/install/github-release', {'repo': 'a/b'}),
+        ('POST', '/api/v1/plugins/update', null),
+        (
+          'PUT',
+          '/api/v1/plugins/$client/source',
+          {
+            'manifest': pluginManifestJson(
+              client,
+              permissions: [...unprivilegedPermissions, 'manage.extensions'],
+              version: '2.0.0',
+            ),
+            'plugin': probePluginJs(client),
+          },
+        ),
+        ('POST', '/api/v1/plugins/$client/update/approve', null),
+      ];
+      for (final host in [harness.loopback, 'localhost']) {
+        for (final (method, path, body) in attempts) {
+          for (final spelling in [
+            path,
+            path.replaceFirst('/plugins/', '//plugins/./'),
+            path.replaceFirst('/plugins/', '/plugins/%2e/'),
+            path.replaceAll('.reaplugin', '%2Ereaplugin'),
+          ]) {
+            final outcome = await harness.fetch(
+              client,
+              harness.url(host, spelling),
+              method: method,
+              headers: {if (body != null) 'content-type': 'application/json'},
+              body: body == null ? null : jsonEncode(body),
+            );
+            expectPluginManagementRefused(
+              outcome,
+              reason: '$method $spelling via $host',
+            );
+          }
+        }
+      }
 
-      final settings = await harness.fetch(
+      expect(harness.socketHits, isEmpty);
+      expect(await harness.extensionState(), before);
+      expect(await harness.loader.pluginSettings(target), settingsBefore);
+      expect(harness.loader.isPluginLoaded(dormant), isFalse);
+      expect(harness.loader.getPluginManifest(target)?.version, '1.0.0');
+      expect(harness.loader.getPluginManifest(client)?.version, '1.0.0');
+    });
+
+    test('fetch still manages the plugin itself without a bearer', () async {
+      // Saving its settings reloads the plugin, so the realm that asked is
+      // gone before the response arrives; the request reaching the handler
+      // is what counts.
+      await harness.fetch(
         client,
-        harness.url(harness.loopback, '/api/v1/plugins/$target/settings'),
+        harness.url(harness.loopback, '/api/v1/plugins/$client/settings'),
         method: 'POST',
         headers: {'content-type': 'application/json'},
         body: jsonEncode({'mode': 'streamline'}),
       );
-      expect(settings.status, 200, reason: '$settings');
+      expect(harness.socketHits, ['POST /api/v1/plugins/$client/settings']);
       expect(
-        await harness.loader.pluginSettings(target),
+        await harness.loader.pluginSettings(client),
         containsPair('mode', 'streamline'),
       );
-
-      final disable = await harness.fetch(
-        client,
-        harness.url(harness.loopback, '/api/v1/plugins/$target/disable'),
-        method: 'POST',
-      );
-      expect(disable.status, 200, reason: '$disable');
-      expect(harness.loader.isPluginLoaded(target), isFalse);
-      expect(await harness.loader.shouldAutoLoad(target), isFalse);
-
-      final sourceWrite = await harness.fetch(
-        client,
-        harness.url(harness.loopback, '/api/v1/plugins/$target/source'),
-        method: 'PUT',
-        headers: {'content-type': 'application/json'},
-        body: jsonEncode({
-          'manifest': pluginManifestJson(target, version: '2.0.0'),
-          'plugin': probePluginJs(target),
-        }),
-      );
-      expect(sourceWrite.status, 200, reason: '$sourceWrite');
-      expect(harness.loader.getPluginManifest(target)?.version, '2.0.0');
     });
 
     test(
-      'a tokenless LAN caller reaches the same handlers through fetch',
+      'a browser request still manages other plugins without a bearer',
+      () async {
+        final enable = await harness.externalRequest(
+          'POST',
+          '/api/v1/plugins/$dormant/enable',
+        );
+        expect(enable.status, 200, reason: enable.body);
+        expect(harness.loader.isPluginLoaded(dormant), isTrue);
+      },
+    );
+
+    test(
+      'fetch to this device\'s LAN address cannot manage another plugin',
       () async {
         final addresses = await nonLoopbackAddresses();
         if (addresses.isEmpty) {
@@ -499,51 +513,22 @@ void main() {
           );
           return;
         }
-        for (final host in [harness.loopback, 'localhost', addresses.first]) {
-          final outcome = await harness.fetch(
-            client,
-            harness.url(host, '/api/v1/plugins/$dormant/enable'),
-            method: 'POST',
-          );
-          expect(outcome.status, 200, reason: '$host: $outcome');
-          expect(harness.loader.isPluginLoaded(dormant), isTrue, reason: host);
-          await harness.loader.disablePlugin(dormant);
-        }
+        final outcome = await harness.fetch(
+          client,
+          harness.url(addresses.first, '/api/v1/plugins/$dormant/enable'),
+          method: 'POST',
+        );
+        expectPluginManagementRefused(outcome, reason: addresses.first);
+        expect(harness.socketHits, isEmpty);
+        expect(harness.loader.isPluginLoaded(dormant), isFalse);
       },
     );
 
-    test('raw HTTP over host.transport tcp reaches the handler', () async {
-      final raw = base64Encode(
-        utf8.encode(
-          'POST /api/v1/plugins/$dormant/enable HTTP/1.1\r\n'
-          'Host: localhost\r\nContent-Length: 0\r\n\r\n',
-        ),
-      );
-      final outcome = await harness.probe(client, '''
-        new Promise((resolve, reject) => {
-          host.transport.open({ kind: "tcp", host: "127.0.0.1", port: ${harness.port} }).then((opened) => {
-            const chunks = [];
-            host.transport.onEvent(opened.handle, (event) => {
-              if (event.type === "data") {
-                chunks.push(event.data);
-                resolve(chunks);
-                host.transport.close(opened.handle).catch(() => {});
-              } else if (event.type === "close") {
-                resolve(chunks);
-              } else if (event.type === "error") {
-                reject(new Error(event.message));
-              }
-            });
-            return host.transport.send(opened.handle, { type: "binary", data: ${jsonEncode(raw)} });
-          }).catch(reject);
-        })
-      ''');
-      expect(outcome.resolved, isTrue, reason: '$outcome');
-      final response = utf8.decode([
-        for (final chunk in outcome.value as List) ...base64Decode(chunk),
-      ]);
-      expect(response.split('\r\n').first, 'HTTP/1.1 200 OK', reason: response);
-      expect(harness.loader.isPluginLoaded(dormant), isTrue);
+    test('raw tcp to the host API is refused', () async {
+      await expectRawHostApiSocketRefused(harness, client);
+
+      expect(harness.socketHits, isEmpty);
+      expect(harness.loader.isPluginLoaded(dormant), isFalse);
     });
 
     test(
@@ -749,11 +734,11 @@ void main() {
           }),
         );
 
-        expect(approveByFetch.status, 401);
-        expect(updateByFetch.status, 401);
+        expectPluginManagementRefused(approveByFetch);
+        expectPluginManagementRefused(updateByFetch);
         expect(approveByLocalApi.errorName, 'PluginPermissionError');
         expect(approveByBridge.errorMessage, contains('PluginPermissionError'));
-        expect(rewriteByFetch.status, 401);
+        expectPluginManagementRefused(rewriteByFetch);
         expect(harness.bridged, isEmpty);
         expect(gitHub.requests.length, downloadsBefore);
         expect(await harness.extensionState(), before);
@@ -1550,4 +1535,33 @@ void main() {
       }),
     );
   });
+}
+
+bool isPluginManagementRoute(String path) =>
+    path.startsWith('/api/v1/plugins/');
+
+void expectPluginManagementRefused(ProbeOutcome outcome, {String? reason}) {
+  expect(outcome.status, 403, reason: reason ?? '$outcome');
+  expect(outcome.jsonBody, {
+    'error': contains('cannot manage other plugins'),
+    'code': 'plugin_management_forbidden',
+  }, reason: reason);
+}
+
+Future<void> expectRawHostApiSocketRefused(
+  ExtensionManagementHarness harness,
+  String pluginId,
+) async {
+  for (final host in ['127.0.0.1', 'localhost']) {
+    final outcome = await harness.probe(
+      pluginId,
+      'host.transport.open({ kind: "tcp", host: "$host", port: ${harness.port} })',
+    );
+    expect(outcome.resolved, isFalse, reason: '$host: $outcome');
+    expect(
+      outcome.errorMessage,
+      contains('cannot open raw connections to the host API'),
+      reason: host,
+    );
+  }
 }

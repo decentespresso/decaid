@@ -313,6 +313,15 @@ section, or for development and automation from `--extensions-token` or the
   plugin source and approve updates can install one holding `api`, or add
   `api` to itself with one source write, which issue #1031 accepts as the
   delegated authority of the permission.
+- The server cannot tell a plugin's `fetch` from any other client on loopback or
+  the LAN, so a plugin managing another plugin, or rewriting its own code or
+  permissions to gain `manage.extensions`, is refused in the runtime:
+  `PluginManager._hostApiFetchRefusal` checks the request after it connects and
+  before any header is sent, against `request.connectionInfo`, so a host name
+  cannot resolve one way for the check and another for the connection. Raw
+  `tcp`/`tls` to the API port is refused for the same reason: raw bytes cannot
+  be attributed to a route. Pages a plugin serves are browser requests and stay
+  under the browser-origin and credential rules.
 - A bearer the token service recognises is removed from the request before
   handlers run, so plugin-defined endpoints never see it.
 - The scope is independent of `account:proxy`; each middleware checks its own.

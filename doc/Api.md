@@ -147,9 +147,12 @@ any client that can reach the API, by default. Decaid ships with **Settings →
 Security → "Require authorization for extension management" OFF**, which is
 compatibility mode: those operations behave as they did before decaid#1031,
 including requests from other devices on the LAN (Home Assistant, MCP
-clients), skins such as Streamline, and plugins calling the API with `fetch` or
-`host.transport`. A stale, revoked or wrong-scope `Authorization` header makes
-no difference there either.
+clients), skins such as Streamline, and plugins calling the API with `fetch` for
+their own settings, enabled state or removal or the skin routes. Every other
+plugin route is refused to a plugin's `fetch` in both modes, and
+`host.transport` cannot open raw `tcp` or `tls` to the API port (see
+`doc/Plugins.md#http-requests`). A stale, revoked or wrong-scope
+`Authorization` header makes no difference there either.
 
 Turning the setting ON puts the decaid#1031 scoped-token policy in front of the
 same operations: each then needs `Authorization: Bearer <token>` with the scope
@@ -371,7 +374,8 @@ for a shared or commercial deployment.
 | Tokenless localhost client | Legacy behaviour, no credential | Needs `extensions:manage` on every protected operation |
 | Tokenless LAN client, including Home Assistant and MCP | Legacy behaviour, no credential | Needs `extensions:manage` |
 | Skin or DYE2 page using `fetch`, no bearer | Legacy behaviour | 401 on protected operations |
-| Plugin with ordinary `api`, using `fetch` or `host.transport` | Legacy behaviour | 401/403 on protected operations |
+| Plugin with ordinary `api`, using `fetch` for its own settings, enable, disable or removal, or the skin routes | Legacy behaviour | 401/403 on protected operations |
+| Plugin with ordinary `api`, using `fetch` for any other plugin route (another plugin's id, its own source or update approval, install, update), or raw `host.transport` to the API port | 403, refused before the request is sent | 403, refused before the request is sent |
 | Named token with `extensions:manage` | Allowed | Allowed |
 | Approved `manage.extensions` plugin via `host.localApi` | Allowed | Allowed |
 | Trusted native Flutter controls | Allowed | Allowed |

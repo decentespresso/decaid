@@ -248,7 +248,8 @@ void main() {
           expect(text, isNot(contains(token)));
         }
       }
-      expect(ownFetch.status, 401, reason: '$ownFetch');
+      expect(ownFetch.status, 403, reason: '$ownFetch');
+      expect(ownFetch.jsonBody['code'], 'plugin_management_forbidden');
       expect(harness.loader.isPluginLoaded(target), isTrue);
     });
 
