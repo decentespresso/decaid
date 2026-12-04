@@ -271,3 +271,81 @@ copy system or navigation is introduced.
 Rationale lives in this document and in
 `doc/plans/archive/1179-onboarding-progress/design.md` rather than as comments in
 the orchestration code.
+
+## Presentation shell (welcome slice, #1327)
+
+`GuidedOnboardingShell` is the reusable composition for native onboarding steps
+that adopt the v31 photo-led layout. It owns layout only: no navigation, no
+`PopScope`, no Back control, no persistence. Slots are `eyebrow`, `header`,
+`heroBuilder`, `title`, `subtitle`, `supportingCopy`, `content`, `status`,
+`primaryAction` and `secondaryAction`.
+
+- **Wide/landscape** (`width >= 720`, width greater than a bounded height): two
+  columns. The 5/12 hero column uses the portrait crop and fills the available
+  body height; the 7/12 content column scrolls the eyebrow, header, title, copy,
+  content and status together. The footer is pinned below both.
+- **Phone/portrait tablet**: one scroll containing the eyebrow, header, a compact
+  banner (140-230 logical px) using the wide crop and the copy, then the pinned
+  footer.
+- **Short viewport or scaled text** (usable height below 420, text scaled above
+  130%, or a parent that leaves the height unbounded): one scroll containing the
+  header band, hero, copy and footer, and no `Expanded`, so nothing overflows and
+  no illegal flex is measured in an unbounded parent. Joining the three regions
+  when text is scaled keeps a tall scaled header plus a banner hero plus two
+  scaled actions from exceeding a phone viewport; the footer is then reached by
+  scrolling rather than pinned over the copy.
+- The header never pins above the body. A dense step list (`showStepList`) is
+  about 370 logical px tall, so pinning it on a 1280x800 landscape window that
+  also carries an app toolbar left a 36 logical px photograph and a single
+  visible title row on hardware. Scrolling the header with the copy keeps the
+  body usable at every size instead of relying on a header-height heuristic; the
+  regression case is
+  `GuidedOnboardingShell usable body keeps a usable body under a fixture toolbar
+  and a dense step list at 1280x800` in
+  `test/onboarding/guided_onboarding_shell_test.dart`.
+- `SafeArea` plus `viewInsets.bottom` padding; a step that wraps the shell in a
+  `Scaffold` sets `resizeToAvoidBottomInset: false` so the keyboard inset is
+  applied once.
+- `reserveBackButtonSpace` keeps a top band clear for the wizard's single Back
+  overlay instead of reserving a horizontal gutter that a scaled Back label can
+  outgrow. On the stacked and split layouts the band is a fixed top inset outside
+  the scroll, so the hero and the scrolled header both start below the overlay; on
+  the single-scroll layouts the band scrolls with the content. Its height follows
+  the ambient text scale, so the progress label never starts under the Back
+  overlay. The welcome step passes `controller.canGoBack`, which is false on the
+  first step, so the band is only paid for when Back can appear.
+- Footer actions are constrained to at least 48 logical px. Steps should build
+  their buttons with the shadcn child-sizing idiom (`height: 0`) so multi-line
+  labels at 200% text grow instead of clipping.
+- No animation is added, so reduced-motion needs no branch.
+
+`welcome_step.dart` is the first real step on the shell. Its copy, semantics
+label, primary action label and artwork metadata live in
+`onboarding_presentation.dart` (`onboardingPresentationFor('welcome')`), so a copy
+edit does not touch layout. The view captures `controller.currentVisit` when the
+builder runs and calls `advance(visit: visit)`; a double tap, a stale queued tap
+or a tap after Back is rejected by the controller lease rather than advancing
+twice. Mounting the step writes no progress and requests no startup. Other steps
+still render through `OnboardingScaffold`, and both presentation styles coexist
+under the same `OnboardingView` Back owner.
+
+`OnboardingProgressHeader` derives its label, bar value, statuses and jump
+affordances from `activeSteps`, `currentStepId`, `statusOf` and `canGoToStepId`;
+it never counts a fixed prototype list. Step rows wrap (`Column` plus `Wrap`
+instead of an ellipsised row), keep at least 48 logical px, and are only enabled
+when `canGoToStepId` permits. The header rebinds its controller subscriptions in
+`didUpdateWidget` and cancels them on dispose, so it can be reused with a
+replacement controller. The step list stays optional and is used by preview
+fixtures and tests, not by the production welcome step.
+
+Visual fixtures live in `preview/guided_onboarding_fixtures.dart` (loading,
+body-only, error and dense states, each labelled as a visual preview). Golden
+coverage is in `test/onboarding/guided_onboarding_golden_test.dart`: portrait
+800x1340, landscape 1280x800, phone 393x852 at 200% text, phone body-only in dark,
+and a scrolled dense desktop case. Flutter rasterises goldens on the host that
+generated them, so the comparison runs on macOS and is skipped elsewhere; the
+files are generated with `flutter test test/onboarding/guided_onboarding_golden_test.dart --update-goldens`.
+
+Photographs stay out of the repository. See `doc/onboarding-visual-assets.md` for
+the 14-entry reference catalogue, focal points, provenance and the local-only
+build procedure that registers real artwork outside version control.

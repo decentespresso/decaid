@@ -1,50 +1,62 @@
 import 'package:flutter/material.dart';
-import 'package:reaprime/src/onboarding_feature/widgets/onboarding_scaffold.dart';
 import 'package:reaprime/src/widgets/accessible_button.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
 import '../onboarding_controller.dart';
+import '../onboarding_presentation.dart';
+import '../widgets/guided_onboarding_shell.dart';
+import '../widgets/onboarding_hero.dart';
+import '../widgets/onboarding_progress_header.dart';
 
 OnboardingStep createWelcomeStep() {
   return OnboardingStep(
     id: 'welcome',
     shouldShow: () async => true,
-    builder: (controller) => _WelcomeStepView(controller: controller),
+    builder: (controller) => _WelcomeStepView(
+      controller: controller,
+      visit: controller.currentVisit,
+    ),
   );
 }
 
 class _WelcomeStepView extends StatelessWidget {
-  final OnboardingController controller;
+  const _WelcomeStepView({required this.controller, required this.visit});
 
-  const _WelcomeStepView({required this.controller});
+  final OnboardingController controller;
+  final StepVisit visit;
+
+  Future<void> _advance() async {
+    await controller.advance(visit: visit);
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = ShadTheme.of(context);
-    final visit = controller.currentVisit;
+    final presentation = onboardingPresentationFor('welcome')!;
+    final primaryLabel = presentation.primaryActionLabel!;
 
-    return OnboardingScaffold(
-      title: 'Welcome to Decaid',
-      semanticsLabel: 'Welcome screen',
-      body: [
-        Text(
-          'Control your Decent espresso machine, manage profiles, and track your shots — right here or from any device on your network.',
-          style: theme.textTheme.p,
-          textAlign: TextAlign.center,
-        ),
-        const SizedBox(height: 12),
-        Text(
-          'Coming from De1App? You can import your data next.',
-          style: theme.textTheme.muted,
-          textAlign: TextAlign.center,
-        ),
-      ],
-      primaryAction: AccessibleButton(
-        label: 'Get Started',
-        onTap: () => controller.advance(visit: visit),
-        child: ShadButton(
-          onPressed: () => controller.advance(visit: visit),
-          child: const Text('Get Started'),
+    return Scaffold(
+      backgroundColor: theme.colorScheme.background,
+      resizeToAvoidBottomInset: false,
+      body: GuidedOnboardingShell(
+        semanticsLabel: presentation.semanticsLabel!,
+        header: OnboardingProgressHeader(controller: controller),
+        reserveBackButtonSpace: controller.canGoBack,
+        heroBuilder: (context, variant) =>
+            OnboardingHero(variant: variant, art: presentation.art),
+        title: presentation.title!,
+        supportingCopy: [
+          Text(presentation.body!, style: theme.textTheme.p),
+          Text(presentation.support!, style: theme.textTheme.muted),
+        ],
+        primaryAction: AccessibleButton(
+          label: primaryLabel,
+          onTap: _advance,
+          child: ShadButton(
+            height: 0,
+            onPressed: _advance,
+            child: Text(primaryLabel),
+          ),
         ),
       ),
     );
