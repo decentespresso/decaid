@@ -131,6 +131,7 @@ final class PluginsHandler {
         request,
         body.trim().isEmpty ? const {} : _jsonObject(body),
         acceptsPermissions: false,
+        nativeAlternative: 'approve it in the app\'s Plugins screen',
       );
     } on RequestBodyReadException {
       rethrow;
@@ -280,7 +281,11 @@ final class PluginsHandler {
   ) async {
     final _ReplacementApproval approval;
     try {
-      approval = _ReplacementApproval(request, json);
+      approval = _ReplacementApproval(
+        request,
+        json,
+        nativeAlternative: 'install it from the app\'s Plugins screen',
+      );
     } on FormatException catch (e) {
       return jsonBadRequest({'error': e.message});
     }
@@ -568,6 +573,7 @@ final class _ReplacementApproval {
     Request request,
     Map<String, dynamic> json, {
     bool acceptsPermissions = true,
+    this.nativeAlternative,
   }) : credential = holdsExtensionManagementCredential(request),
        approvedPermissions = acceptsPermissions
            ? _permissionNames(json['approvePermissions'])
@@ -577,6 +583,9 @@ final class _ReplacementApproval {
   final bool credential;
   final Set<String> approvedPermissions;
   final bool? keepSecureSettings;
+
+  /// How a user approves this request natively; a source write has no way.
+  final String? nativeAlternative;
 
   /// Set when the approved replacement deleted stored secure settings.
   bool clearedSecureSettings = false;
@@ -602,17 +611,19 @@ final class _ReplacementApproval {
     );
   }
 
-  Response conflict(PluginReplacementApprovalRequiredException e) =>
-      jsonConflict({
-        'error': credential
-            ? '${e.message}. Nothing was changed'
-            : '${e.message}. Nothing was changed; approve it in the app\'s '
-                  'Plugins screen or with an extensions:manage credential',
-        'id': e.replacement.candidate.id,
-        'addedPermissions': e.replacement.addedPermissions,
-        'secureSettingsChoiceRequired': e.replacement.handsOverSecureSettings,
-        'credentialRequired': !credential,
-      });
+  Response conflict(
+    PluginReplacementApprovalRequiredException e,
+  ) => jsonConflict({
+    'error': credential
+        ? '${e.message}. Nothing was changed'
+        : '${e.message}. Nothing was changed; retry with an '
+              'extensions:manage credential'
+              '${nativeAlternative == null ? '' : ', or $nativeAlternative'}',
+    'id': e.replacement.candidate.id,
+    'addedPermissions': e.replacement.addedPermissions,
+    'secureSettingsChoiceRequired': e.replacement.handsOverSecureSettings,
+    'credentialRequired': !credential,
+  });
 
   static Set<String> _permissionNames(Object? value) {
     if (value == null) return const {};
