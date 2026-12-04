@@ -25,6 +25,7 @@ class _Peer implements HttpConnectionInfo {
 
 const _connectionInfoKey = 'shelf.io.connection_info';
 const _deviceAddress = '192.168.12.64';
+const _vpnAddress = '100.64.0.5';
 const _skinPort = 25707;
 const _managerToken = 'manager-token';
 const _crossOriginError =
@@ -123,7 +124,7 @@ void main() {
       browserOrigins: ExtensionManagementBrowserOrigins(
         apiListenerPort: () => 8080,
         pagePorts: () => const {_skinPort},
-        deviceAddresses: () async => const {_deviceAddress},
+        deviceAddresses: () async => const {_deviceAddress, _vpnAddress},
         allowedHostNames: () => allowedNames,
       ),
     );
@@ -310,6 +311,66 @@ void main() {
         },
       );
     }
+
+    test(
+      'a page on one device address cannot call the API on another',
+      () async {
+        const host = '$_vpnAddress:8080';
+        const peer = '100.64.0.9';
+        for (final origin in [
+          'http://$_deviceAddress:8080',
+          'http://$_deviceAddress:$_skinPort',
+        ]) {
+          final write = await send(
+            'PUT',
+            '/api/v1/machine/state/espresso',
+            origin: origin,
+            peer: peer,
+            host: host,
+          );
+          expect(write.statusCode, 403, reason: origin);
+          expect(await errorOf(write), _crossOriginError);
+          final read = await send(
+            'GET',
+            '/api/v1/machine/state',
+            origin: origin,
+            peer: peer,
+            host: host,
+          );
+          expect(read.statusCode, 403, reason: origin);
+          expect(read.headers['access-control-allow-origin'], isNull);
+          final socket = await send(
+            'GET',
+            '/ws/v1/machine/raw',
+            origin: origin,
+            peer: peer,
+            host: host,
+            headers: websocket,
+          );
+          expect(socket.statusCode, 403, reason: origin);
+        }
+        final navigation = await send(
+          'GET',
+          '/api/v1/devices/scan',
+          peer: peer,
+          host: host,
+          headers: {'referer': 'http://$_deviceAddress:$_skinPort/'},
+        );
+        expect(navigation.statusCode, 403);
+        expect(await errorOf(navigation), _crossSiteError);
+        expect(reached, isEmpty);
+
+        final own = await send(
+          'PUT',
+          '/api/v1/machine/state/espresso',
+          origin: 'http://$_vpnAddress:$_skinPort',
+          peer: peer,
+          host: host,
+        );
+        expect(own.statusCode, 200);
+        expect(reached, ['PUT state']);
+      },
+    );
 
     test('a localhost origin from another machine is foreign', () async {
       final response = await send(
@@ -654,14 +715,24 @@ void main() {
         '/api/v1/devices/scan',
         host: 'decaid.lan:8080',
         peer: '192.168.12.20',
-        headers: {'referer': 'http://$_deviceAddress:$_skinPort/'},
+        headers: {'sec-fetch-site': 'none'},
       );
       expect(
         browser.statusCode,
         200,
-        reason:
-            'a native client that sends a Referer under an allow-listed '
-            'name is admitted',
+        reason: 'a browser under an allow-listed name passes the host rule',
+      );
+      final fromNumericPage = await send(
+        'GET',
+        '/api/v1/devices/scan',
+        host: 'decaid.lan:8080',
+        peer: '192.168.12.20',
+        headers: {'referer': 'http://$_deviceAddress:$_skinPort/'},
+      );
+      expect(
+        fromNumericPage.statusCode,
+        403,
+        reason: 'a Referer on another host than the request does not vouch',
       );
       allowedNames = {};
       expect(await status(), 403);

@@ -404,6 +404,12 @@ section, or for development and automation from `--extensions-token` or the
   `sideEffectGetRoutes` entry (`GET /api/v1/devices/scan`) for an
   `extensions:manage` credential unless it carries that mark, which closes the
   header-less `<img>` GET over plain HTTP. Each such route has a `POST` form.
+- `classify` gets the raw `Host` address as `requestHost` and trusts a
+  non-loopback Origin or Referer only when its host equals it. Membership in
+  the device's addresses alone is not enough: on a network that reuses one of
+  them (overlapping private ranges, a VPN or second interface), a page at that
+  address belongs to another host and would otherwise get a CORS grant for the
+  device's other address.
 - An admitted origin is recorded in the request context.
   `browserCorsMiddleware`, which replaced the reflecting `shelf_cors_headers`
   middleware at the same pipeline position, emits CORS headers only for that
