@@ -12,6 +12,7 @@ final class PluginReplacement {
     required this.codeChanged,
     required this.sourceChanged,
     required this.holdsSecureSettings,
+    this.dropsSecureSettings = false,
   });
 
   final PluginManifest installed;
@@ -22,8 +23,16 @@ final class PluginReplacement {
   final bool sourceChanged;
   final bool holdsSecureSettings;
 
+  /// The candidate manifest no longer declares, as a secure setting of the
+  /// same type, a secret the installed plugin holds, so loading it would
+  /// delete that secret.
+  final bool dropsSecureSettings;
+
+  /// Stored secure settings that only an explicit keep/clear choice may hand
+  /// to the candidate or delete.
   bool get handsOverSecureSettings =>
-      holdsSecureSettings && (codeChanged || sourceChanged);
+      holdsSecureSettings &&
+      (codeChanged || sourceChanged || dropsSecureSettings);
 
   bool get needsReview =>
       addedPermissions.isNotEmpty || handsOverSecureSettings;
@@ -35,6 +44,7 @@ final class PluginReplacement {
     codeChanged: codeChanged,
     sourceChanged: sourceChanged,
     holdsSecureSettings: true,
+    dropsSecureSettings: dropsSecureSettings,
   );
 }
 
@@ -42,10 +52,15 @@ final class PluginReplacementDecision {
   const PluginReplacementDecision({
     this.approvedPermissions = const {},
     this.keepSecureSettings,
+    this.onSecureSettingsCleared,
   });
 
   final Set<String> approvedPermissions;
   final bool? keepSecureSettings;
+
+  /// Called when the replacement this decision approved deleted stored
+  /// secure settings.
+  final void Function()? onSecureSettingsCleared;
 
   bool approves(PluginReplacement replacement) =>
       replacement.addedPermissions.every(approvedPermissions.contains) &&
@@ -70,8 +85,11 @@ class PluginReplacementApprovalRequiredException
       if (added.isNotEmpty)
         'adds permissions that need approval: ${added.join(', ')}',
       if (replacement.handsOverSecureSettings)
-        'gives new code its stored passwords and tokens, so approval has to '
-            'choose whether to keep or clear them',
+        replacement.codeChanged || replacement.sourceChanged
+            ? 'gives new code its stored passwords and tokens, so approval has '
+                  'to choose whether to keep or clear them'
+            : 'drops stored passwords or tokens from its manifest, so approval '
+                  'has to choose whether to keep or clear them',
     ];
     return 'Replacing ${replacement.candidate.id} ${reasons.join(' and ')}';
   }

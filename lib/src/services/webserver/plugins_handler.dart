@@ -142,21 +142,17 @@ final class PluginsHandler {
     if (refusal != null) return refusal;
 
     try {
-      final heldSecureSettings = await pluginService.hasStoredSecureSettings(
-        id,
-      );
       final manifest = await pluginSourceService.approvePendingUpdate(
         id,
         keepSecureSettings: approval.keepSecureSettings,
+        onSecureSettingsCleared: () => approval.clearedSecureSettings = true,
       );
       return jsonOk({
         'message': 'Plugin updated',
         'id': id,
         'version': manifest.version,
         'loaded': pluginService.isPluginLoaded(id),
-        'secureSettingsCleared':
-            heldSecureSettings &&
-            !await pluginService.hasStoredSecureSettings(id),
+        'secureSettingsCleared': approval.clearedSecureSettings,
       });
     } on PluginApprovalRequiredException catch (e) {
       return jsonConflict({'error': e.message});
@@ -581,6 +577,8 @@ final class _ReplacementApproval {
   final bool credential;
   final Set<String> approvedPermissions;
   final bool? keepSecureSettings;
+
+  /// Set when the approved replacement deleted stored secure settings.
   bool clearedSecureSettings = false;
 
   Response? get refusal {
@@ -597,11 +595,10 @@ final class _ReplacementApproval {
 
   PluginReplacementDecision? decide(PluginReplacement replacement) {
     if (!credential) return null;
-    clearedSecureSettings =
-        replacement.handsOverSecureSettings && keepSecureSettings == false;
     return PluginReplacementDecision(
       approvedPermissions: approvedPermissions,
       keepSecureSettings: keepSecureSettings,
+      onSecureSettingsCleared: () => clearedSecureSettings = true,
     );
   }
 

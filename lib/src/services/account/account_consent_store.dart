@@ -33,6 +33,15 @@ class AccountConsentStore {
         _decisions = updated;
       });
 
+  /// Drops the remembered decision for [key], so the next request asks again.
+  Future<void> forget(String key) => _serialize(() async {
+    await _loadIfNeeded();
+    if (!_decisions!.containsKey(key)) return;
+    final updated = {..._decisions!}..remove(key);
+    await _persist(updated);
+    _decisions = updated;
+  });
+
   Future<bool> writeIfCurrent(
     String key,
     AccountConsentDecision decision, {

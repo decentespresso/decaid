@@ -126,6 +126,7 @@ class _FakeSourceService extends PluginSourceService {
   Future<PluginManifest> approvePendingUpdate(
     String pluginId, {
     bool? keepSecureSettings,
+    void Function()? onSecureSettingsCleared,
   }) async {
     approvals++;
     keptSecureSettings.add(keepSecureSettings);

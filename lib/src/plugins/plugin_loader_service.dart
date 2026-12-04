@@ -25,6 +25,7 @@ import 'package:reaprime/src/plugins/plugin_replacement.dart';
 import 'package:reaprime/src/plugins/plugin_source.dart';
 import 'package:reaprime/src/plugins/plugin_runtime.dart';
 import 'package:reaprime/src/plugins/plugin_version.dart';
+import 'package:reaprime/src/services/account/account_consent_store.dart';
 import 'package:reaprime/src/services/account/decent_account_service.dart'
     show CredentialStore;
 import 'package:reaprime/src/services/account/decent_proxy_service.dart';
@@ -78,7 +79,16 @@ class PluginDowngradeException implements UserFacingException {
 
 enum PluginLoaderLifecycle { active, disposing, disposed }
 
-typedef _SecureSettingsPlan = ({bool? keep, PluginReplacement? replacement});
+typedef _SecureSettingsPlan = ({
+  bool? keep,
+  PluginReplacement? replacement,
+  PluginReplacementDecision? decision,
+});
+
+typedef _PersistedSettings = ({
+  Map<String, dynamic> ordinary,
+  Map<String, dynamic> secure,
+});
 
 /// Ids a new plugin may take. Existing installs with other ids keep working.
 final _newPluginIdPattern = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$');
@@ -95,6 +105,7 @@ class PluginLoaderService {
   final KeyValueStoreService pluginStorageStore;
   final PluginStorageOwnershipRegistry ownershipRegistry;
   final CredentialStore? _credentialStore;
+  final AccountConsentStore? _accountConsentStore;
   late final StreamSubscription<void>? _accountSubscription;
   final _log = Logger('PluginLoaderService');
 
@@ -116,6 +127,7 @@ class PluginLoaderService {
     PluginStorageOwnershipRegistry? ownershipRegistry,
     DecentProxyService? decentProxyService,
     this._credentialStore,
+    this._accountConsentStore,
     PluginDeviceService? deviceService,
     Stream<void>? decentAccountChanges,
     DeviceOperationAdmission? admission,
@@ -322,15 +334,16 @@ class PluginLoaderService {
 
       final backupDir = Directory('${pluginDir.path}$_backupSuffix');
       final previousManifest = _availablePluginsCache[pluginId];
+      final installed = previousManifest ?? _manifestOnDisk(pluginDir);
       final secureSettings = await _reviewReplacement(
-        installed: previousManifest ?? _manifestOnDisk(pluginDir),
+        installed: installed,
+        installedPresent: pluginDir.existsSync(),
         candidate: manifest,
         installedCode: _readText(File('${pluginDir.path}/plugin.js')),
         candidateCode: _readText(File('${package.root.path}/plugin.js')),
         sourceChanged: sourceChanged,
         approve: approveReplacement,
       );
-      final settingsSnapshot = await _capturePersistedSettings(pluginId);
       final wasLoaded = isPluginLoaded(pluginId);
 
       if (wasLoaded) {
@@ -341,10 +354,12 @@ class PluginLoaderService {
       final hadPrevious = pluginDir.existsSync();
       if (hadPrevious) pluginDir.renameSync(backupDir.path);
 
+      _PersistedSettings? settingsSnapshot;
       try {
-        await _cutOver(
+        settingsSnapshot = await _cutOver(
           manifest,
           secureSettings: secureSettings,
+          changesPrincipal: sourceChanged || installed == null,
           install: () async {
             pluginDir.createSync(recursive: true);
             await _copyDirectory(package.root, pluginDir);
@@ -360,7 +375,7 @@ class PluginLoaderService {
         _log.warning('Rolling back failed install of plugin $pluginId', e);
         // Restore settings before the previous version reloads: the reload
         // re-reads reconciled settings under the settings lock.
-        if (e is! PluginReplacementApprovalRequiredException) {
+        if (settingsSnapshot != null) {
           await _restorePersistedSettings(pluginId, settingsSnapshot);
         }
         if (pluginDir.existsSync()) pluginDir.deleteSync(recursive: true);
@@ -448,13 +463,13 @@ class PluginLoaderService {
       final previousProvenance = _readText(provenanceFile);
       final secureSettings = await _reviewReplacement(
         installed: previousManifest ?? _manifestOnDisk(pluginDir),
+        installedPresent: directoryExisted,
         candidate: manifest,
         installedCode: previousSource,
         candidateCode: pluginJs,
         sourceChanged: false,
         approve: approveReplacement,
       );
-      final settingsSnapshot = await _capturePersistedSettings(pluginId);
       final wasLoaded = isPluginLoaded(pluginId);
 
       pluginDir.createSync(recursive: true);
@@ -476,10 +491,12 @@ class PluginLoaderService {
         await _unloadPlugin(pluginId, preserveNotifications: true);
       }
 
+      _PersistedSettings? settingsSnapshot;
       try {
-        await _cutOver(
+        settingsSnapshot = await _cutOver(
           manifest,
           secureSettings: secureSettings,
+          changesPrincipal: true,
           install: () async {
             _writeLocalProvenance(provenanceFile);
             stagedManifest.renameSync(manifestFile.path);
@@ -498,7 +515,7 @@ class PluginLoaderService {
         _deleteQuietly(stagedSource);
         // Restore settings before the previous version reloads: the reload
         // re-reads reconciled settings under the settings lock.
-        if (e is! PluginReplacementApprovalRequiredException) {
+        if (settingsSnapshot != null) {
           await _restorePersistedSettings(pluginId, settingsSnapshot);
         }
         if (directoryExisted) {
@@ -585,37 +602,46 @@ class PluginLoaderService {
     file.writeAsStringSync(contents);
   }
 
+  /// Reviews replacing [installed] with [candidate]. [installedPresent] says
+  /// the plugin's directory exists: one whose manifest cannot be read is an
+  /// unknown installed plugin, not a removed one, so its secrets are not
+  /// cleared without a choice.
   Future<_SecureSettingsPlan> _reviewReplacement({
     required PluginManifest? installed,
+    required bool installedPresent,
     required PluginManifest candidate,
     required String? installedCode,
     required String? candidateCode,
     required bool sourceChanged,
     required PluginReplacementApprover? approve,
   }) async {
-    final holdsSecureSettings = await _holdsSecureSettings(
-      candidate.id,
-      installed,
-    );
-    if (installed == null) {
-      if (holdsSecureSettings) {
+    final held = await _heldSecureSettings(candidate.id, installed);
+    if (installed == null && (held.isEmpty || !installedPresent)) {
+      if (held.isNotEmpty) {
         _log.warning(
           'Clearing secure settings left behind by a removed ${candidate.id}',
         );
       }
-      return (keep: false, replacement: null);
+      return (keep: false, replacement: null, decision: null);
     }
     final replacement = PluginReplacement(
-      installed: installed,
+      installed: installed ?? candidate,
       candidate: candidate,
-      addedPermissions: addedPluginPermissions(installed, candidate),
-      codeChanged: installedCode != candidateCode,
+      addedPermissions: installed == null
+          ? const []
+          : addedPluginPermissions(installed, candidate),
+      codeChanged: installed == null || installedCode != candidateCode,
       sourceChanged: sourceChanged,
-      holdsSecureSettings: holdsSecureSettings,
+      holdsSecureSettings: held.isNotEmpty,
+      dropsSecureSettings: !_keepsSecureSettings(candidate, held),
     );
     final changesPrincipal = replacement.codeChanged || sourceChanged;
     if (!replacement.needsReview) {
-      return (keep: changesPrincipal ? null : true, replacement: replacement);
+      return (
+        keep: changesPrincipal ? null : true,
+        replacement: replacement,
+        decision: null,
+      );
     }
 
     final decision = await approve?.call(replacement);
@@ -627,11 +653,15 @@ class PluginLoaderService {
       );
       throw PluginReplacementApprovalRequiredException(replacement);
     }
-    if (!changesPrincipal) return (keep: true, replacement: replacement);
+    if (!changesPrincipal && !replacement.dropsSecureSettings) {
+      return (keep: true, replacement: replacement, decision: decision);
+    }
     final keep = decision.keepSecureSettings;
-    if (keep == null && await _holdsSecureSettings(candidate.id, installed)) {
+    if (keep == null &&
+        (await _heldSecureSettings(candidate.id, installed)).isNotEmpty) {
       return _reviewReplacement(
         installed: installed,
+        installedPresent: installedPresent,
         candidate: candidate,
         installedCode: installedCode,
         candidateCode: candidateCode,
@@ -645,7 +675,21 @@ class PluginLoaderService {
         'its stored secure settings',
       );
     }
-    return (keep: keep, replacement: replacement);
+    return (keep: keep, replacement: replacement, decision: decision);
+  }
+
+  /// Whether loading [candidate] keeps every secret in [held]: each is still
+  /// a secure setting whose type accepts the stored value.
+  bool _keepsSecureSettings(
+    PluginManifest candidate,
+    Map<String, dynamic> held,
+  ) {
+    final secureKeys = _secureSettingKeys(candidate);
+    final kept = _reconcileSecureSettings(candidate, {
+      for (final entry in held.entries)
+        if (secureKeys.contains(entry.key)) entry.key: entry.value,
+    });
+    return mapEquals(kept, held);
   }
 
   static void _writeLocalProvenance(File file) {
@@ -742,20 +786,40 @@ class PluginLoaderService {
     }
   }
 
-  Future<void> _cutOver(
+  /// Swaps in [manifest] under the settings lock and returns the settings it
+  /// found there, for a rollback if the new code then fails to load. A
+  /// replacement that [changesPrincipal] - new code from another source -
+  /// loses the plugin's remembered account consent.
+  Future<_PersistedSettings> _cutOver(
     PluginManifest manifest, {
     required _SecureSettingsPlan secureSettings,
+    required bool changesPrincipal,
     required Future<void> Function() install,
   }) => _withPluginSettingsLock(manifest.id, () async {
+    final id = manifest.id;
+    final secure = await _readSecureSettings(id);
     final keep = secureSettings.keep;
-    if (keep == null && (await _readSecureSettings(manifest.id)).isNotEmpty) {
+    if (keep == null && secure.isNotEmpty) {
       throw PluginReplacementApprovalRequiredException(
         secureSettings.replacement!.holdingSecureSettings(),
       );
     }
-    if (keep != true) await _deleteSecureSettings(manifest.id);
-    await install();
-    _availablePluginsCache[manifest.id] = manifest;
+    final snapshot = (ordinary: _readOrdinarySettings(id), secure: secure);
+    if (changesPrincipal) await _accountConsentStore?.forget('plugin:$id');
+    if (keep != true) {
+      await _deleteSecureSettings(id);
+      if (secure.isNotEmpty) {
+        secureSettings.decision?.onSecureSettingsCleared?.call();
+      }
+    }
+    try {
+      await install();
+    } catch (_) {
+      await _writeSecureSettings(id, secure);
+      rethrow;
+    }
+    _availablePluginsCache[id] = manifest;
+    return snapshot;
   });
 
   static String? _readText(File file) =>
@@ -794,6 +858,7 @@ class PluginLoaderService {
 
   Future<void> _removePluginState(String pluginId) async {
     await _withPluginSettingsLock(pluginId, () async {
+      await _accountConsentStore?.forget('plugin:$pluginId');
       await _deleteSecureSettings(pluginId);
       await _prefs.remove('plugin.settings.$pluginId');
       await _prefs.remove('plugin.autoload.$pluginId');
@@ -1003,15 +1068,18 @@ class PluginLoaderService {
         };
       });
 
-  Future<bool> hasStoredSecureSettings(String pluginId) =>
-      _holdsSecureSettings(pluginId, _availablePluginsCache[pluginId]);
+  Future<bool> hasStoredSecureSettings(String pluginId) async =>
+      (await _heldSecureSettings(
+        pluginId,
+        _availablePluginsCache[pluginId],
+      )).isNotEmpty;
 
-  Future<bool> _holdsSecureSettings(
+  Future<Map<String, dynamic>> _heldSecureSettings(
     String pluginId,
     PluginManifest? manifest,
   ) => _withPluginSettingsLock(pluginId, () async {
     if (manifest != null) await _storedSettings(manifest);
-    return (await _readSecureSettings(pluginId)).isNotEmpty;
+    return _readSecureSettings(pluginId);
   });
 
   Future<void> savePluginSettings(
@@ -1469,18 +1537,9 @@ class PluginLoaderService {
     );
   }
 
-  Future<({Map<String, dynamic> ordinary, Map<String, dynamic> secure})>
-  _capturePersistedSettings(String pluginId) =>
-      _withPluginSettingsLock(pluginId, () async {
-        return (
-          ordinary: _readOrdinarySettings(pluginId),
-          secure: await _readSecureSettings(pluginId),
-        );
-      });
-
   Future<void> _restorePersistedSettings(
     String pluginId,
-    ({Map<String, dynamic> ordinary, Map<String, dynamic> secure}) settings,
+    _PersistedSettings settings,
   ) => _withPluginSettingsLock(pluginId, () async {
     await _writeOrdinarySettings(pluginId, settings.ordinary);
     await _writeSecureSettings(pluginId, settings.secure);
