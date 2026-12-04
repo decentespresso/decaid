@@ -4321,8 +4321,10 @@ paths:
         An id that reaches an installed plugin's directory only through case
         or Unicode folding, and a new id outside ASCII letters, digits, ".",
         "_" and "-", is refused with 400.
-        Overwriting a bundled plugin is temporary: on the next app start the bundled copy wins
-        whenever its version is higher. This path shadows a plugin-declared
+        Overwriting a bundled plugin is not undone by a restart: at the next
+        app start the bundled copy replaces it only if the bundled version is
+        higher, so an overwrite with an equal or higher version stays. This
+        path shadows a plugin-declared
         endpoint named "source", the same way /settings does.
         When protection is ON, this operation needs `Authorization: Bearer
         <token>` scoped `extensions:manage` (see the extensionsManage

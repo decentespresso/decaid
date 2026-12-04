@@ -228,7 +228,10 @@ function createPlugin() {
       final response = await send('PUT', path, body: sourceWrite());
 
       expectPendingChoice(response, credentialRequired: true);
-      expect(response.body['error'], contains('Plugins screen'));
+      expect(
+        response.body['error'],
+        endsWith('retry with an extensions:manage credential'),
+      );
       expect(installedCode(), pluginJs('original'));
       expect(loader.getPluginManifest(id)?.version, '1.0.0');
       expect(await tokenIsSet(), isTrue);
@@ -406,6 +409,10 @@ function createPlugin() {
         );
 
         expectPendingChoice(response, credentialRequired: true);
+        expect(
+          response.body['error'],
+          contains("or install it from the app's Plugins screen"),
+        );
         expect(installedCode(), pluginJs('original'));
         expect(loader.getPluginManifest(id)?.version, '1.0.0');
         expect(await tokenIsSet(), isTrue);

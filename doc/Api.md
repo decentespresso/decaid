@@ -254,7 +254,7 @@ modes:
 
   ```json
   {
-    "error": "Replacing my.reaplugin adds permissions that need approval: api. Nothing was changed; approve it in the app's Plugins screen or with an extensions:manage credential",
+    "error": "Replacing my.reaplugin adds permissions that need approval: api. Nothing was changed; retry with an extensions:manage credential, or install it from the app's Plugins screen",
     "id": "my.reaplugin",
     "addedPermissions": ["api"],
     "secureSettingsChoiceRequired": false,
@@ -264,7 +264,10 @@ modes:
 
   `credentialRequired` is `true` when the request had no credential, so
   resending with `approvePermissions` cannot help; a credentialed client resends
-  the same request with `"approvePermissions": ["api"]`.
+  the same request with `"approvePermissions": ["api"]`. The error names the
+  ways that can approve it: a REST install can also be repeated from the app's
+  Plugins screen, a source write only with a credential, and an update approval
+  also in the Plugins screen.
 - **Stored secure settings** stay with the code they were configured for. When
   a plugin holding them gets a different `plugin.js`, or a package from another
   repository than the installed copy, the replacement waits for an approval

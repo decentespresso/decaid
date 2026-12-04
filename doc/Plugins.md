@@ -2415,8 +2415,10 @@ Rules:
   `keepSecureSettings` (`true` keeps them, `false` clears them; 409 otherwise,
   with nothing changed). The same rules apply in compatibility mode, where the
   route itself needs no token but a request without one cannot approve.
-- Overwriting a bundled plugin holds only until the next app start, where the
-  bundled copy wins if its version is higher.
+- Overwriting a bundled plugin is not undone by a restart: at the next app
+  start the bundled copy replaces it only if the bundled version is higher, so
+  an overwrite that declares an equal or higher version stays until it is
+  removed or replaced.
 - Updates, installs, removals, loads, and unloads for one plugin id are
   serialized against each other.
 - Like `/settings`, this path shadows a plugin-declared endpoint named
