@@ -1154,10 +1154,16 @@ class WebUIService implements SkinServingSelectionSource {
     }
   }
 
-  Future<Set<String>> currentBrowserOriginAddresses() async => {
-    for (final address in await _listLocalAddresses())
-      ?_numericAddress(address),
-  };
+  Future<Set<String>> currentBrowserOriginAddresses() async {
+    List<String> addresses;
+    try {
+      addresses = await _listLocalAddresses();
+    } catch (e) {
+      _log.fine('Failed to enumerate network interfaces: $e');
+      addresses = [?_localIP];
+    }
+    return {for (final address in addresses) ?_numericAddress(address)};
+  }
 
   String? _numericAddress(String address) {
     if (address.contains('%')) return null;

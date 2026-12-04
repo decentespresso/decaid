@@ -573,7 +573,9 @@ allocated port, the API port is the one the listener actually bound, the docs
 viewer port is the one the docs listener actually bound (and is trusted only
 while that bind succeeded), and the address set is enumerated when a comparison
 needs it, so a moved or retired address is picked up without a restart or a skin
-serve. A port that is not live is not trusted, so `http://localhost:3000` is
+serve. When the platform cannot list its interfaces, the set falls back to the
+Wi-Fi address cached at the last skin serve, as the skin server's own address
+check does. A port that is not live is not trusted, so `http://localhost:3000` is
 refused while the skin server is on another port. The port 3000 entry point only
 redirects to the active origin and an inactive skin's alias port only serves a
 redirect, so a skin page always runs, and posts, from its live origin. `Host`,
