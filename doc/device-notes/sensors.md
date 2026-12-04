@@ -49,5 +49,33 @@ in arrival order, and only the tail is retained between chunks.
 - `disconnect()`, transport errors and stream completion discard the incomplete
   record, so a reconnect never prepends bytes from the previous session.
 
+## Serial connection sessions
+
+A serial transport can report `disconnected` on its `connectionState` stream
+while the consumer-facing read stream stays open: on desktop the port reader
+isolate exits and disconnects the transport, and on Android the USB input stream
+fails while the transport closes the port. Each successful connect therefore
+owns a session holding its own framing buffer and both subscriptions.
+
+- A transport-initiated `disconnected` invalidates the session immediately:
+  the incomplete record, including oversized-discard state, is dropped and the
+  sensor publishes `disconnected`. The next connect starts a clean session.
+- Cleanup is idempotent and ownership-checked, so explicit disconnect, read
+  errors/completion and repeated transport-state notifications collapse into one
+  cleanup. A transport that reported the loss is never disconnected again, and
+  overlapping disconnects share a single transport close that later callers
+  await instead of repeating. A session that already ended cannot reset the
+  buffer, publish stale data or disconnect its replacement, even while its
+  subscription cancellation is still pending.
+- Both subscriptions of an ending session are cancelled without awaiting either
+  cancellation first, so a pending transport-state cancellation cannot keep the
+  read subscription alive.
+- Overlapping connect requests share one session, so a record is never published
+  twice. A connect waits for a transport close that is still pending before it
+  opens the port. A disconnect during an in-flight connect, or a transport lost
+  while connecting, cancels it: the connect fails with `StateError` instead of
+  reporting `connected` and leaves no subscriptions behind, so the caller can
+  retry. A genuine open failure also clears the session.
+
 The transport still returns available bytes immediately; framing lives in the
 consumers and is shared by the desktop and Android serial services.
