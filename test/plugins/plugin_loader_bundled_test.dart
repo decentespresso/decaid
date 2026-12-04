@@ -207,6 +207,28 @@ void main() {
     },
   );
 
+  test(
+    'a bundled copy never writes into another plugin\'s directory',
+    () async {
+      assets[manifestAsset] = manifest('1.0.4', 'Bundled');
+      assets[scriptAsset] = '// bundled script\n';
+      final directory = Directory('${tempDir.path}/plugins/$id')
+        ..createSync(recursive: true);
+      File('${directory.path}/manifest.json').writeAsStringSync(
+        jsonEncode({
+          ...jsonDecode(manifest('0.0.1', 'Other')) as Map<String, dynamic>,
+          'id': 'other.reaplugin',
+        }),
+      );
+      final script = File('${directory.path}/plugin.js')
+        ..writeAsStringSync('// other\n');
+
+      await service.initialize();
+
+      expect(script.readAsStringSync(), '// other\n');
+    },
+  );
+
   for (final provenance in ['local_source', 'github_release']) {
     test(
       'a bundled upgrade over source-written code '

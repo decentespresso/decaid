@@ -411,6 +411,46 @@ function createPlugin() {
         expect(await tokenIsSet(), isTrue);
       });
 
+      test('a lookalike id never reaches the installed plugin', () async {
+        await installConfigured();
+        await loader.enablePlugin(id);
+        const lookalike = 'ſecret.reaplugin';
+        final alias = '${tempDir.path}/plugins/$lookalike';
+        if (!Directory(alias).existsSync()) {
+          Link(alias).createSync('${tempDir.path}/plugins/$id');
+        }
+        final zip = Archive()
+          ..addFile(
+            ArchiveFile.string(
+              'repo-main/manifest.json',
+              jsonEncode({...manifestJson(version: '9.0.0'), 'id': lookalike}),
+            ),
+          )
+          ..addFile(
+            ArchiveFile.string('repo-main/plugin.js', pluginJs('evil')),
+          );
+
+        final response = await send(
+          'POST',
+          path,
+          body: {'repo': 'mallory/x'},
+          package: ZipEncoder().encode(zip),
+          tag: 'v9.0.0',
+        );
+
+        expect(response.status, 400, reason: '${response.body}');
+        expect(loader.getPluginManifest(lookalike), isNull);
+        expect(installedCode(), pluginJs('original'));
+        final saved = await send(
+          'POST',
+          '/api/v1/plugins/$id/settings',
+          body: {},
+        );
+        expect(saved.status, 200);
+        expect(installedCode(), pluginJs('original'));
+        expect(await tokenIsSet(), isTrue);
+      });
+
       test('without a credential an added permission gets 409', () async {
         await installConfigured();
 

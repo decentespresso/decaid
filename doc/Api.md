@@ -289,7 +289,10 @@ modes:
   `pendingUpdate` (`handsOverSecureSettings: true` for the latter).
 
 A write that leaves `plugin.js` unchanged from the same source, and a first
-install of a plugin id, need no review. A source write also records the
+install of a plugin id, need no review. An id that only reaches an installed
+plugin's directory through case or Unicode folding is refused with `400`, and a
+new plugin id must use ASCII letters, digits, `.`, `_` and `-`. A source write
+also records the
 plugin's provenance as `local_source`, replacing any GitHub record, so update
 checks stop tracking the previous repository. See doc/Plugins.md,
 "Replacing an installed plugin", for the full lifecycle.

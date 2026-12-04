@@ -72,7 +72,7 @@ A Decaid plugin consists of two required files:
 
 ### 1. `manifest.json` - Plugin metadata and configuration
 
-> **`id` restrictions:** The plugin id becomes a directory name under the app's `plugins/` folder, so it must be a single safe filesystem path component: no `/` or `\` separators, no `.` or `..`, no leading drive letter or NUL byte, and no Windows-reserved characters. Unsafe ids are rejected with a clear error and the plugin is not installed.
+> **`id` restrictions:** The plugin id becomes a directory name under the app's `plugins/` folder, so it must be a single safe filesystem path component: no `/` or `\` separators, no `.` or `..`, no leading drive letter or NUL byte, and no Windows-reserved characters. Unsafe ids are rejected with a clear error and the plugin is not installed. A plugin id that is not installed yet must also match `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` (ASCII letters, digits, `.`, `_` and `-`, the rule driver ids already follow); plugins installed before this rule keep loading and updating under their existing ids.
 
 ```json
 {
@@ -2190,9 +2190,14 @@ The review compares the installed plugin with the candidate:
   BLE matcher changed, counts as an added grant too, because it gives the
   plugin access to devices it could not claim before. It is listed as
   `driver:<id>` next to the permissions and approved the same way.
-- **Letter case**: an id that differs from an installed plugin's id only in
-  letter case is refused (400 on REST), because the plugin directory resolves
-  case-insensitively on macOS, iOS and Windows.
+- **Lookalike ids**: the plugin directory resolves case-insensitively on
+  macOS, iOS and Windows, with Unicode case folding and normalization (`ſ`
+  reaches `s`, the Kelvin sign reaches `K`) and, on Windows, 8.3 short names.
+  An install or update only uses a directory that is listed under exactly its
+  id and whose manifest, when readable, declares exactly that id; anything else
+  is refused before the review (400 on REST). An id that differs from an
+  installed one only in ASCII letter case is refused on every platform. The
+  bundled copies at startup go through the same check.
 - **Secure settings handed over**: the plugin has stored secure settings and the
   candidate's `plugin.js` differs from the installed one, or the candidate comes
   from a different repository than the one the plugin was installed from. A

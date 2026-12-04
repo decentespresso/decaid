@@ -755,5 +755,108 @@ function createPlugin(host) {
         ),
       );
     });
+
+    for (final viaPackage in [true, false]) {
+      final route = viaPackage ? 'package install' : 'source update';
+      test('a lookalike id never reaches another plugin through a '
+          '$route', () async {
+        await installConfigured();
+        // U+017F folds to "s" on macOS, iOS and Windows, so the path reaches
+        // secret.reaplugin there. Case-sensitive filesystems get the same
+        // alias from a link.
+        const lookalike = 'ſecret.reaplugin';
+        final alias = '${tempDir.path}/plugins/$lookalike';
+        if (!Directory(alias).existsSync()) {
+          Link(alias).createSync('${tempDir.path}/plugins/$id');
+        }
+        final manifest = {...manifestJson(version: '9.0.0'), 'id': lookalike};
+        var asked = 0;
+        PluginReplacementDecision approve(PluginReplacement _) {
+          asked++;
+          return const PluginReplacementDecision(keepSecureSettings: true);
+        }
+
+        final Future<PluginManifest> replacing;
+        if (viaPackage) {
+          final dir = Directory('${tempDir.path}/pkg_lookalike')
+            ..createSync(recursive: true);
+          File('${dir.path}/manifest.json')
+              .writeAsStringSync(jsonEncode(manifest));
+          File('${dir.path}/plugin.js')
+              .writeAsStringSync(pluginJs(marker: 'evil'));
+          replacing = loader.installPluginPackage(
+            dir,
+            sourceChanged: true,
+            approveReplacement: approve,
+          );
+        } else {
+          replacing = loader.updatePluginSource(
+            lookalike,
+            manifestJson: manifest,
+            pluginJs: pluginJs(marker: 'evil'),
+            approveReplacement: approve,
+          );
+        }
+        await expectLater(replacing, throwsA(isA<PluginPackageException>()));
+
+        expect(asked, 0);
+        expect(loader.getPluginManifest(lookalike), isNull);
+        final loaded = await nextLoad(
+          () => loader.savePluginSettings(id, {'name': 'x'}),
+        );
+        expect(loaded['marker'], 'original');
+        expect(loaded['settings'], containsPair('token', 's3cret'));
+
+        final updated = await nextLoad(
+          () => viaPackage
+              ? loader.installPluginPackage(
+                  package(version: '1.1.0', marker: 'replacement'),
+                  approveReplacement: approve,
+                )
+              : loader.updatePluginSource(
+                  id,
+                  manifestJson: manifestJson(version: '1.1.0'),
+                  pluginJs: pluginJs(marker: 'replacement'),
+                  approveReplacement: approve,
+                ),
+        );
+        expect(asked, 1);
+        expect(updated['marker'], 'replacement');
+        expect(updated['settings'], containsPair('token', 's3cret'));
+      });
+    }
+
+    test('a new id must be ASCII; an installed one keeps updating', () async {
+      const installedId = 'café.reaplugin';
+      Map<String, dynamic> named(String pluginId, String version) => {
+        ...manifestJson(version: version),
+        'id': pluginId,
+      };
+      final dir = Directory('${tempDir.path}/plugins/$installedId')
+        ..createSync(recursive: true);
+      File('${dir.path}/manifest.json')
+          .writeAsStringSync(jsonEncode(named(installedId, '1.0.0')));
+      File('${dir.path}/plugin.js').writeAsStringSync(pluginJs());
+      await loader.dispose();
+      loader = PluginLoaderService(kvStore: FakeKeyValueStoreService());
+      await loader.initialize();
+
+      await loader.updatePluginSource(
+        installedId,
+        manifestJson: named(installedId, '1.0.1'),
+        pluginJs: pluginJs(marker: 'replacement'),
+      );
+      expect(loader.getPluginManifest(installedId)?.version, '1.0.1');
+
+      await expectLater(
+        loader.updatePluginSource(
+          'naïve.reaplugin',
+          manifestJson: named('naïve.reaplugin', '1.0.0'),
+          pluginJs: pluginJs(),
+        ),
+        throwsA(isA<PluginPackageException>()),
+      );
+      expect(loader.getPluginManifest('naïve.reaplugin'), isNull);
+    });
   });
 }
