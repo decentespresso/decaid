@@ -20,6 +20,7 @@ import 'package:reaprime/src/models/device/transport/data_transport.dart';
 import 'package:reaprime/src/models/device/remembered_device.dart';
 
 import 'mmr_codec.dart';
+import 'serial_read_session.dart';
 import 'serial_reconcile.dart';
 import 'serial_writer.dart';
 import 'usb_ids.dart';
@@ -878,11 +879,7 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
       final combined = rawData.expand((e) => e).toList();
       List<String> strings = [];
       try {
-        strings = rawData
-            .map((e) => utf8.decode(e, allowMalformed: true))
-            .toList()
-            .join()
-            .split('\n');
+        strings = decodeSerialDiscoveryText(rawData);
       } catch (e) {
         _log.warning("failed to decode:", e);
       }
@@ -1045,6 +1042,7 @@ class _DesktopSerialPort implements SerialTransport {
   Future<void>? _disposeFuture;
   Future<void>? _joiningWorkers;
   SerialPortReader? _reader;
+  SerialReadSession? _readSession;
   SerialWriter? _writer;
 
   Future<void> _serialize(Future<void> Function() operation) async {
@@ -1093,6 +1091,8 @@ class _DesktopSerialPort implements SerialTransport {
     final writer = _writer;
     final subscription = _portSubscription;
     _reader = null;
+    _readSession?.close();
+    _readSession = null;
     _writer = null;
     _portSubscription = null;
     await Future.wait([
@@ -1230,6 +1230,15 @@ class _DesktopSerialPort implements SerialTransport {
       final reader = SerialPortReader(_port);
       _reader = reader;
       _writer = SerialWriter(_port);
+      final session = SerialReadSession(
+        onRaw: _rawStreamController.add,
+        onText: (input) {
+          _log.finest("received serial input: $input");
+          _readController.add(input);
+        },
+        decodeUtf8Text: _decodeUtf8Text,
+      );
+      _readSession = session;
       final readerTag = "reader=${identityHashCode(reader).toRadixString(16)}";
       _log.info("subscribing reader (id=$id $instanceTag $readerTag)");
       _portSubscription = reader.stream.listen(
@@ -1239,15 +1248,7 @@ class _DesktopSerialPort implements SerialTransport {
               _disconnectRequests > 0) {
             return;
           }
-          _rawStreamController.add(data);
-          if (!_decodeUtf8Text) return;
-          try {
-            final input = utf8.decode(data);
-            _log.finest("received serial input: $input");
-            _readController.add(input);
-          } catch (e) {
-            _log.finest("unable to parse serial input to string", e);
-          }
+          session.add(data);
         },
         onError: (error) {
           if (!identical(_reader, reader) ||
