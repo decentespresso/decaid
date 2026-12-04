@@ -10,14 +10,22 @@ import 'plugin_test_helpers.dart';
 /// Delays openUrl for "/slow-connect" so the request is not yet open
 /// (op.request == null) when the plugin is unloaded.
 class _SlowConnectClient implements HttpClient {
-  _SlowConnectClient(this.inner, this.gate);
+  _SlowConnectClient(this.inner, this.gate, this.entered, this.opened);
   final HttpClient inner;
   final Completer<void> gate;
+  final Completer<void> entered;
+  final Completer<void> opened;
 
   @override
   Future<HttpClientRequest> openUrl(String method, Uri url) async {
-    if (url.path == '/slow-connect') await gate.future;
-    return inner.openUrl(method, url);
+    if (url.path != '/slow-connect') return inner.openUrl(method, url);
+    entered.complete();
+    await gate.future;
+    try {
+      return await inner.openUrl(method, url);
+    } finally {
+      opened.complete();
+    }
   }
 
   @override
@@ -31,11 +39,17 @@ class _SlowConnectClient implements HttpClient {
 }
 
 class _Overrides extends HttpOverrides {
-  _Overrides(this.gate);
+  _Overrides(this.gate, this.entered, this.opened);
   final Completer<void> gate;
+  final Completer<void> entered;
+  final Completer<void> opened;
   @override
-  HttpClient createHttpClient(SecurityContext? context) =>
-      _SlowConnectClient(super.createHttpClient(context), gate);
+  HttpClient createHttpClient(SecurityContext? context) => _SlowConnectClient(
+    super.createHttpClient(context),
+    gate,
+    entered,
+    opened,
+  );
 }
 
 void main() {
@@ -45,13 +59,19 @@ void main() {
         'fetch with the same id on $engine', () async {
       final connectGate = Completer<void>();
       final holdGen2 = Completer<void>();
-      HttpOverrides.global = _Overrides(connectGate);
+      final gen1Entered = Completer<void>();
+      final gen1Opened = Completer<void>();
+      final gen2Received = Completer<void>();
+      HttpOverrides.global = _Overrides(connectGate, gen1Entered, gen1Opened);
       addTearDown(() => HttpOverrides.global = null);
 
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => server.close(force: true));
       server.listen((request) async {
-        if (request.uri.path == '/gen2') await holdGen2.future;
+        if (request.uri.path == '/gen2') {
+          gen2Received.complete();
+          await holdGen2.future;
+        }
         request.response.write(request.uri.path);
         await request.response.close();
       });
@@ -94,18 +114,19 @@ void main() {
       );
 
       await load('/slow-connect'); // gen 1, fetch id 1, stuck in openUrl
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await gen1Entered.future;
       await load('/gen2'); // reload: gen 2, fetch id 1, held by server
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await gen2Received.future;
 
       connectGate.complete(); // gen 1 request now completes
-      await Future<void>.delayed(const Duration(milliseconds: 200));
+      await gen1Opened.future;
+      await pumpEventQueue();
       holdGen2.complete(); // gen 2 response arrives
 
-      for (var i = 0; i < 100; i++) {
-        if (emits.any((e) => e['event'] == 'fetched')) break;
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+      if (!emits.any((e) => e['event'] == 'fetched')) {
+        await manager.emitStream.firstWhere((e) => e['event'] == 'fetched');
       }
+      await pumpEventQueue();
       expect(
         [
           for (final e in emits)
