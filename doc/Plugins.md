@@ -916,7 +916,17 @@ on.
   reports it as `machineControl`.
 - No plugin can change a grant: `host.localApi` refuses the route, and a plugin
   `fetch` to it on the host answers 403 `machine_control_forbidden`, whatever
-  the protection mode.
+  the protection mode. Nor can a page a plugin serves: the route answers 403
+  `machine_control_forbidden` in both modes to a request whose `Origin` is the
+  API origin itself (only plugin endpoints serve pages there) or whose `Referer`
+  is a plugin page under `/api/v1/plugins/`. Skins, other clients and the
+  native Plugins screen are unaffected.
+- The grant constrains the plugin's JavaScript runtime only. A page the plugin
+  serves (see [Serving HTTP Endpoints](#serving-http-endpoints)) runs in a
+  browser on the API origin, and its own requests are browser requests under
+  the normal rules, like a skin's: its writes to `/api/v1/machine/*` work with
+  or without the grant, in both modes. Opening a plugin's page therefore gives
+  that page the same machine control as any skin; the grant does not cover it.
 - The host checks the grant of the plugin whose realm sent the request (see
   [Plugin isolation](#plugin-isolation)); nothing in the request names the
   plugin, so one plugin cannot use another plugin's grant.

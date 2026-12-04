@@ -4505,8 +4505,12 @@ paths:
         and cleared when the plugin is removed or its plugin.js changes (source
         write, install or update). Plugins cannot call this route: a plugin
         `fetch` to it on the host answers 403 `machine_control_forbidden`
-        and `host.localApi` refuses it. The current value is the
-        `machineControl` field of GET /api/v1/plugins.
+        and `host.localApi` refuses it. Nor can a page a plugin serves: a
+        request whose `Origin` is the API origin itself (only plugin
+        endpoints serve pages there) or whose `Referer` is a plugin page
+        (`/api/v1/plugins/...`) answers 403 `machine_control_forbidden` in
+        both modes. The current value is the `machineControl` field of GET
+        /api/v1/plugins.
         When protection is ON, this operation needs `Authorization: Bearer
         <token>` scoped `extensions:manage` (see the extensionsManage
         security scheme). When protection is OFF (the default), it needs no
@@ -4564,7 +4568,10 @@ paths:
             When protection is ON, the token is not scoped for
             `extensions:manage`; the request is refused before any change.
             A browser `Origin` that is not the device's own origin is refused
-            with this status in both modes, before any change.
+            with this status in both modes, before any change. In both modes,
+            a request from a page served on the API origin or with a plugin
+            page as its `Referer` is refused with `code`
+            `machine_control_forbidden`.
           content:
             application/json:
               schema:
