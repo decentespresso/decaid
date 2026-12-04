@@ -78,6 +78,8 @@ class PluginDowngradeException implements UserFacingException {
 
 enum PluginLoaderLifecycle { active, disposing, disposed }
 
+typedef _SecureSettingsPlan = ({bool? keep, PluginReplacement? replacement});
+
 class PluginLoaderService {
   static const _loadTimeout = Duration(seconds: 1);
   static const _maxConsecutiveLoadFailures = 3;
@@ -318,7 +320,7 @@ class PluginLoaderService {
       final pluginDir = Directory('${_pluginsDir.path}/$pluginId');
       final backupDir = Directory('${pluginDir.path}$_backupSuffix');
       final previousManifest = _availablePluginsCache[pluginId];
-      final keepSecureSettings = await _reviewReplacement(
+      final secureSettings = await _reviewReplacement(
         installed: previousManifest ?? _manifestOnDisk(pluginDir),
         candidate: manifest,
         installedCode: _readText(File('${pluginDir.path}/plugin.js')),
@@ -340,7 +342,7 @@ class PluginLoaderService {
       try {
         await _cutOver(
           manifest,
-          keepSecureSettings: keepSecureSettings,
+          secureSettings: secureSettings,
           install: () async {
             pluginDir.createSync(recursive: true);
             await _copyDirectory(package.root, pluginDir);
@@ -356,7 +358,9 @@ class PluginLoaderService {
         _log.warning('Rolling back failed install of plugin $pluginId', e);
         // Restore settings before the previous version reloads: the reload
         // re-reads reconciled settings under the settings lock.
-        await _restorePersistedSettings(pluginId, settingsSnapshot);
+        if (e is! PluginReplacementApprovalRequiredException) {
+          await _restorePersistedSettings(pluginId, settingsSnapshot);
+        }
         if (pluginDir.existsSync()) pluginDir.deleteSync(recursive: true);
         if (hadPrevious) {
           backupDir.renameSync(pluginDir.path);
@@ -441,7 +445,7 @@ class PluginLoaderService {
       final previousManifestSource = _readText(manifestFile);
       final previousSource = _readText(sourceFile);
       final previousProvenance = _readText(provenanceFile);
-      final keepSecureSettings = await _reviewReplacement(
+      final secureSettings = await _reviewReplacement(
         installed: previousManifest ?? _manifestOnDisk(pluginDir),
         candidate: manifest,
         installedCode: previousSource,
@@ -474,7 +478,7 @@ class PluginLoaderService {
       try {
         await _cutOver(
           manifest,
-          keepSecureSettings: keepSecureSettings,
+          secureSettings: secureSettings,
           install: () async {
             _writeLocalProvenance(provenanceFile);
             stagedManifest.renameSync(manifestFile.path);
@@ -493,7 +497,9 @@ class PluginLoaderService {
         _deleteQuietly(stagedSource);
         // Restore settings before the previous version reloads: the reload
         // re-reads reconciled settings under the settings lock.
-        await _restorePersistedSettings(pluginId, settingsSnapshot);
+        if (e is! PluginReplacementApprovalRequiredException) {
+          await _restorePersistedSettings(pluginId, settingsSnapshot);
+        }
         if (directoryExisted) {
           _writeOrDelete(provenanceFile, previousProvenance);
         }
@@ -578,7 +584,7 @@ class PluginLoaderService {
     file.writeAsStringSync(contents);
   }
 
-  Future<bool> _reviewReplacement({
+  Future<_SecureSettingsPlan> _reviewReplacement({
     required PluginManifest? installed,
     required PluginManifest candidate,
     required String? installedCode,
@@ -596,7 +602,7 @@ class PluginLoaderService {
           'Clearing secure settings left behind by a removed ${candidate.id}',
         );
       }
-      return false;
+      return (keep: false, replacement: null);
     }
     final replacement = PluginReplacement(
       installed: installed,
@@ -607,7 +613,9 @@ class PluginLoaderService {
       holdsSecureSettings: holdsSecureSettings,
     );
     final changesPrincipal = replacement.codeChanged || sourceChanged;
-    if (!replacement.needsReview) return !changesPrincipal;
+    if (!replacement.needsReview) {
+      return (keep: changesPrincipal ? null : true, replacement: replacement);
+    }
 
     final decision = await approve?.call(replacement);
     if (decision == null || !decision.approves(replacement)) {
@@ -618,14 +626,25 @@ class PluginLoaderService {
       );
       throw PluginReplacementApprovalRequiredException(replacement);
     }
-    final keep = !changesPrincipal || decision.keepSecureSettings == true;
-    if (!keep && replacement.holdsSecureSettings) {
+    if (!changesPrincipal) return (keep: true, replacement: replacement);
+    final keep = decision.keepSecureSettings;
+    if (keep == null && await _holdsSecureSettings(candidate.id, installed)) {
+      return _reviewReplacement(
+        installed: installed,
+        candidate: candidate,
+        installedCode: installedCode,
+        candidateCode: candidateCode,
+        sourceChanged: sourceChanged,
+        approve: approve,
+      );
+    }
+    if (keep == false && replacement.holdsSecureSettings) {
       _log.warning(
         'Replacement of ${candidate.id} changes its code or source; clearing '
         'its stored secure settings',
       );
     }
-    return keep;
+    return (keep: keep, replacement: replacement);
   }
 
   static void _writeLocalProvenance(File file) {
@@ -680,10 +699,16 @@ class PluginLoaderService {
 
   Future<void> _cutOver(
     PluginManifest manifest, {
-    required bool keepSecureSettings,
+    required _SecureSettingsPlan secureSettings,
     required Future<void> Function() install,
   }) => _withPluginSettingsLock(manifest.id, () async {
-    if (!keepSecureSettings) await _deleteSecureSettings(manifest.id);
+    final keep = secureSettings.keep;
+    if (keep == null && (await _readSecureSettings(manifest.id)).isNotEmpty) {
+      throw PluginReplacementApprovalRequiredException(
+        secureSettings.replacement!.holdingSecureSettings(),
+      );
+    }
+    if (keep != true) await _deleteSecureSettings(manifest.id);
     await install();
     _availablePluginsCache[manifest.id] = manifest;
   });

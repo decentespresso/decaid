@@ -272,9 +272,11 @@ modes:
   sets `"keepSecureSettings": true` (the new code gets them) or `false` (they
   are cleared before it loads). Without that choice, or without the credential,
   it is refused with `409` and `"secureSettingsChoiceRequired": true`; the
-  installed code and its secrets stay as they were. The `200` response reports
-  `"secureSettingsCleared": true` when an approval cleared them. Ordinary
-  settings are kept.
+  installed code and its secrets stay as they were. Secure settings saved while
+  the request waited count too: they are checked again when the files are
+  swapped, and a request without a choice is then refused the same way. The
+  `200` response reports `"secureSettingsCleared": true` when an approval
+  cleared them. Ordinary settings are kept.
 - `approvePermissions` or `keepSecureSettings` sent without a credential is
   refused with `403`.
 - `POST /api/v1/plugins/:id/update/approve` approves the recorded

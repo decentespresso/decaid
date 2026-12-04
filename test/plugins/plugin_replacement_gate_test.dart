@@ -18,6 +18,17 @@ class _MemoryCredentialStore implements CredentialStore {
   final Map<String, String> values = {};
   Completer<void>? _deleteStarted;
   Completer<void>? _deleteMayFinish;
+  Completer<void>? _readStarted;
+  Completer<void>? _readMayFinish;
+  var _readsBeforePause = 0;
+
+  Future<void> pauseRead({int after = 0}) {
+    _readsBeforePause = after;
+    _readMayFinish = Completer<void>();
+    return (_readStarted = Completer<void>()).future;
+  }
+
+  void resumeRead() => _readMayFinish?.complete();
 
   Future<void> pauseNextDelete() {
     _deleteMayFinish = Completer<void>();
@@ -27,7 +38,14 @@ class _MemoryCredentialStore implements CredentialStore {
   void resumeDelete() => _deleteMayFinish?.complete();
 
   @override
-  Future<String?> read({required String key}) async => values[key];
+  Future<String?> read({required String key}) async {
+    if (_readStarted != null && _readsBeforePause-- == 0) {
+      _readStarted!.complete();
+      _readStarted = null;
+      await _readMayFinish!.future;
+    }
+    return values[key];
+  }
 
   @override
   Future<void> write({required String key, required String value}) async =>
@@ -529,35 +547,124 @@ function createPlugin(host) {
       );
     });
 
-    test(
-      'secrets saved while the approver runs do not reach new code',
-      () async {
-        await loader.installPluginPackage(package());
+    for (final viaPackage in [true, false]) {
+      final route = viaPackage ? 'package install' : 'source update';
 
-        final loaded = await nextLoad(() async {
-          await loader.updatePluginSource(
-            id,
-            manifestJson: manifestJson(
-              version: '1.0.1',
-              permissions: ['emit', 'api'],
-            ),
-            pluginJs: pluginJs(marker: 'replacement'),
-            approveReplacement: (replacement) async {
-              expect(replacement.holdsSecureSettings, isFalse);
-              unawaited(loader.savePluginSettings(id, {'token': 'late'}));
-              expect(await loader.hasStoredSecureSettings(id), isTrue);
-              return const PluginReplacementDecision(
-                approvedPermissions: {'api'},
+      Future<PluginManifest> replace(PluginReplacementApprover approve) =>
+          viaPackage
+          ? loader.installPluginPackage(
+              package(
+                version: '1.0.1',
+                permissions: ['emit', 'api'],
+                marker: 'replacement',
+              ),
+              approveReplacement: approve,
+            )
+          : loader.updatePluginSource(
+              id,
+              manifestJson: manifestJson(
+                version: '1.0.1',
+                permissions: ['emit', 'api'],
+              ),
+              pluginJs: pluginJs(marker: 'replacement'),
+              approveReplacement: approve,
+            );
+
+      for (final (first, second) in const [
+        (null, null),
+        (null, true),
+        (null, false),
+        (true, null),
+        (false, null),
+      ]) {
+        test(
+          'a secret saved while a $route approval is open is kept unless '
+          'the approval chose otherwise (keep: $first, then $second)',
+          () async {
+            await loader.installPluginPackage(package());
+            final asked = <bool>[];
+            late Future<void> saving;
+
+            final replacing = replace((replacement) async {
+              asked.add(replacement.holdsSecureSettings);
+              if (asked.length == 1) {
+                saving = loader.savePluginSettings(id, {'token': 'late'});
+                expect(await loader.hasStoredSecureSettings(id), isTrue);
+              }
+              return PluginReplacementDecision(
+                approvedPermissions: const {'api'},
+                keepSecureSettings: asked.length == 1 ? first : second,
               );
-            },
-          );
-          await loader.enablePlugin(id);
-        });
+            });
+            final chosen = first ?? second;
+            if (chosen == null) {
+              await expectLater(
+                replacing,
+                throwsA(
+                  isA<PluginReplacementApprovalRequiredException>().having(
+                    (e) => e.replacement.handsOverSecureSettings,
+                    'handsOverSecureSettings',
+                    isTrue,
+                  ),
+                ),
+              );
+            } else {
+              await replacing;
+            }
+            await saving;
 
-        expect(loaded['marker'], 'replacement');
-        expect(loaded['settings'], isNot(contains('token')));
-      },
-    );
+            expect(asked, first == null ? [false, true] : [false]);
+            expect(await loader.hasStoredSecureSettings(id), chosen != false);
+            expect(
+              installedCode(),
+              contains(chosen == null ? '// original' : '// replacement'),
+            );
+          },
+        );
+      }
+
+      for (final (window, readsFirst) in const [
+        ('it is rechecked', 0),
+        ('its settings are captured', 2),
+      ]) {
+        test('a secret saved after a $route approval while $window stops the '
+            'cutover and is kept', () async {
+          final store = _MemoryCredentialStore();
+          await loader.dispose();
+          loader = PluginLoaderService(
+            kvStore: FakeKeyValueStoreService(),
+            credentialStore: store,
+          );
+          await loader.initialize();
+          await loader.installPluginPackage(package());
+          final paused = Completer<void>();
+
+          final replacing = replace((_) {
+            paused.complete(store.pauseRead(after: readsFirst));
+            return const PluginReplacementDecision(
+              approvedPermissions: {'api'},
+            );
+          });
+          await paused.future;
+          final saving = loader.savePluginSettings(id, {'token': 'late'});
+          store.resumeRead();
+
+          await expectLater(
+            replacing,
+            throwsA(
+              isA<PluginReplacementApprovalRequiredException>().having(
+                (e) => e.replacement.handsOverSecureSettings,
+                'handsOverSecureSettings',
+                isTrue,
+              ),
+            ),
+          );
+          await saving;
+          expect(store.values.values.single, contains('late'));
+          expect(installedCode(), contains('// original'));
+        });
+      }
+    }
 
     for (final viaPackage in [true, false]) {
       final route = viaPackage ? 'package install' : 'source update';

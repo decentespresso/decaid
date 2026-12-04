@@ -2218,6 +2218,15 @@ A request without a credential never approves anything, and neither do
 or clearing the secrets is always a choice made by whoever approves; an attempt
 nobody approved neither hands them to the new code nor clears them.
 
+The choice covers the secrets stored when the new code is swapped in, not only
+the ones present when the review started. A password or token saved while the
+approval was open is noticed when the approval returns, and the approver is
+asked again with the keep/clear choice (the Plugins screen shows the dialog
+again; a REST request without a choice gets the `409` above). The check is
+repeated under the settings lock at the moment of the swap, so a save that lands
+after that still refuses a replacement without a choice before anything is
+cleared or installed.
+
 Ordinary settings and the auto-load preference are kept either way. A refused
 or cancelled replacement changes nothing: the installed code, its permissions
 and its stored secrets stay as they were. A replacement that fails to load
