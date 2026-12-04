@@ -329,6 +329,14 @@ final class PluginsHandler {
     Request request,
     String id,
   ) async {
+    if (_fromPluginPage(request)) {
+      return jsonForbidden({
+        'error':
+            'A plugin page cannot change machine-control grants; the user '
+            'changes them in Settings > Plugins',
+        'code': 'machine_control_forbidden',
+      });
+    }
     final Object? json;
     try {
       json = jsonDecode(
@@ -352,6 +360,21 @@ final class PluginsHandler {
     }
     await pluginService.setMachineControlGrant(id, granted);
     return jsonOk({'id': id, 'machineControl': granted});
+  }
+
+  /// Whether [request] comes from a page served on the API origin, which
+  /// only plugin endpoints serve, or names a plugin page as its referrer.
+  static bool _fromPluginPage(Request request) {
+    final origin = request.headers['origin'];
+    final originUri = origin == null ? null : Uri.tryParse(origin);
+    if (originUri != null &&
+        originUri.hasAuthority &&
+        originUri.port == request.requestedUri.port) {
+      return true;
+    }
+    final referer = Uri.tryParse(request.headers['referer'] ?? '');
+    return referer != null &&
+        referer.path.toLowerCase().startsWith('/api/v1/plugins/');
   }
 
   Future<Response> _handlePluginSourceWrite(Request request, String id) async {

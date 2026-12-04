@@ -631,6 +631,67 @@ void main() {
     );
   });
 
+  group('a machine-control grant from a browser in compatibility mode', () {
+    late ExtensionManagementHarness harness;
+    late String plugin;
+
+    setUp(() async {
+      harness = await ExtensionManagementHarness.start(
+        requireExtensionManagementAuthorization: false,
+      );
+      plugin = uniqueId('pagegrant');
+      await harness.install(plugin);
+    });
+
+    tearDown(() async {
+      await harness.dispose();
+    });
+
+    Future<({int status, String body, Map<String, String> headers})> grant(
+      Map<String, String> headers, {
+      bool granted = true,
+    }) => harness.externalRequest(
+      'PUT',
+      '/api/v1/plugins/$plugin/machine-control',
+      body: {'granted': granted},
+      headers: headers,
+    );
+
+    test('is refused from a page served on the API origin', () async {
+      final api = 'http://${harness.loopback}:${harness.port}';
+      final page = '$api/api/v1/plugins/$plugin/ui';
+      for (final headers in [
+        {'origin': api},
+        {'origin': 'http://localhost:${harness.port}'},
+        {'origin': api, 'referer': page},
+        {'referer': page},
+        {'referer': '$api/api/v1/plugins/other.reaplugin/ui'},
+      ]) {
+        final response = await grant(headers);
+        expect(response.status, 403, reason: '$headers ${response.body}');
+        expect(jsonDecode(response.body), {
+          'error': contains('plugin page cannot change machine-control'),
+          'code': 'machine_control_forbidden',
+        }, reason: '$headers');
+      }
+      expect(harness.loader.machineControlGranted(plugin), isFalse);
+    });
+
+    test('still works from a skin page and from a client', () async {
+      final skin = 'http://${harness.loopback}:${harness.skinServer.port}';
+      for (final headers in [
+        <String, String>{},
+        {'origin': skin, 'referer': '$skin/index.html'},
+      ]) {
+        final allowed = await grant(headers);
+        expect(allowed.status, 200, reason: '$headers ${allowed.body}');
+        expect(harness.loader.machineControlGranted(plugin), isTrue);
+        expect((await grant(headers, granted: false)).status, 200);
+        expect(harness.loader.machineControlGranted(plugin), isFalse);
+      }
+    });
+  });
+
   group('app data and other plugins\' storage in both modes', () {
     for (final required in [true, false]) {
       group(required ? 'protected mode' : 'compatibility mode', () {
