@@ -8,6 +8,7 @@ import 'package:reaprime/src/plugins/plugin_loader_service.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
 import 'package:reaprime/src/plugins/plugin_package.dart';
 import 'package:reaprime/src/plugins/plugin_replacement.dart';
+import 'package:reaprime/src/services/account/account_consent_store.dart';
 import 'package:reaprime/src/services/account/decent_account_service.dart'
     show CredentialStore;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -625,7 +626,7 @@ function createPlugin(host) {
 
       for (final (window, readsFirst) in const [
         ('it is rechecked', 0),
-        ('its settings are captured', 2),
+        ('the cutover waits', 1),
       ]) {
         test('a secret saved after a $route approval while $window stops the '
             'cutover and is kept', () async {
@@ -857,6 +858,225 @@ function createPlugin(host) {
         throwsA(isA<PluginPackageException>()),
       );
       expect(loader.getPluginManifest('naïve.reaplugin'), isNull);
+    });
+
+    test('a manifest change that drops a secret asks first', () async {
+      await installConfigured();
+      final insecure = manifestJson(version: '1.0.1');
+      (insecure['settings'] as Map)['token'] = {'type': 'string'};
+
+      await expectLater(
+        loader.updatePluginSource(
+          id,
+          manifestJson: insecure,
+          pluginJs: pluginJs(),
+          approveReplacement: (_) => null,
+        ),
+        throwsA(
+          isA<PluginReplacementApprovalRequiredException>()
+              .having(
+                (e) => e.replacement.handsOverSecureSettings,
+                'handsOverSecureSettings',
+                isTrue,
+              )
+              .having((e) => e.replacement.codeChanged, 'codeChanged', isFalse),
+        ),
+      );
+      expect(loader.getPluginManifest(id)?.version, '1.0.0');
+      expect((await loader.pluginSettings(id))['token'], {'isSet': true});
+
+      final retyped = manifestJson(version: '1.0.1');
+      (retyped['settings'] as Map)['token'] = {
+        'type': 'number',
+        'secure': true,
+      };
+      await loader.updatePluginSource(
+        id,
+        manifestJson: retyped,
+        pluginJs: pluginJs(),
+        approveReplacement: (_) =>
+            const PluginReplacementDecision(keepSecureSettings: false),
+      );
+      expect(loader.getPluginManifest(id)?.version, '1.0.1');
+      expect((await loader.pluginSettings(id))['token'], {'isSet': false});
+    });
+
+    test('an unreadable installed manifest does not clear secrets', () async {
+      final store = _MemoryCredentialStore();
+      await loader.dispose();
+      loader = PluginLoaderService(
+        kvStore: FakeKeyValueStoreService(),
+        credentialStore: store,
+      );
+      await loader.initialize();
+      await installConfigured();
+      await loader.dispose();
+      File('${tempDir.path}/plugins/$id/manifest.json').writeAsStringSync('{');
+      loader = PluginLoaderService(
+        kvStore: FakeKeyValueStoreService(),
+        credentialStore: store,
+      );
+      await loader.initialize();
+      expect(loader.getPluginManifest(id), isNull);
+
+      await expectLater(
+        loader.installPluginPackage(package(marker: 'fixed')),
+        throwsA(
+          isA<PluginReplacementApprovalRequiredException>().having(
+            (e) => e.replacement.handsOverSecureSettings,
+            'handsOverSecureSettings',
+            isTrue,
+          ),
+        ),
+      );
+      expect(store.values, isNotEmpty);
+
+      final loaded = await nextLoad(() async {
+        await loader.installPluginPackage(
+          package(marker: 'fixed'),
+          approveReplacement: (_) =>
+              const PluginReplacementDecision(keepSecureSettings: true),
+        );
+        await loader.enablePlugin(id);
+      });
+      expect(loaded['marker'], 'fixed');
+      expect(loaded['settings'], containsPair('token', 's3cret'));
+    });
+
+    test('the decision hears only of secrets the cutover deleted', () async {
+      await loader.installPluginPackage(package());
+      final cleared = <bool>[];
+      Future<void> saving = Future.value();
+      for (final saveLate in [false, true]) {
+        var wasCleared = false;
+        await loader.updatePluginSource(
+          id,
+          manifestJson: manifestJson(
+            version: saveLate ? '1.0.2' : '1.0.1',
+            permissions: saveLate ? ['emit', 'api', 'log'] : ['emit', 'api'],
+          ),
+          pluginJs: pluginJs(marker: 'v$saveLate'),
+          approveReplacement: (replacement) async {
+            if (saveLate) {
+              saving = loader.savePluginSettings(id, {'token': 'x'});
+              expect(await loader.hasStoredSecureSettings(id), isTrue);
+            }
+            return PluginReplacementDecision(
+              approvedPermissions: replacement.addedPermissions.toSet(),
+              keepSecureSettings: false,
+              onSecureSettingsCleared: () => wasCleared = true,
+            );
+          },
+        );
+        cleared.add(wasCleared);
+      }
+      await saving;
+
+      expect(cleared, [false, true]);
+      expect(await loader.hasStoredSecureSettings(id), isFalse);
+    });
+
+    test('a failed replacement restores a secret saved before its cutover, '
+        'never an older one', () async {
+      final store = _MemoryCredentialStore();
+      await loader.dispose();
+      loader = PluginLoaderService(
+        kvStore: FakeKeyValueStoreService(),
+        credentialStore: store,
+      );
+      await loader.initialize();
+      await installConfigured();
+      final paused = Completer<void>();
+
+      final replacing = loader.updatePluginSource(
+        id,
+        manifestJson: manifestJson(version: '1.0.1'),
+        pluginJs: pluginJs(marker: 'broken', throwOnLoad: true),
+        approveReplacement: (_) {
+          paused.complete(store.pauseRead());
+          return const PluginReplacementDecision(keepSecureSettings: false);
+        },
+      );
+      await paused.future;
+      Object? saveError;
+      final saving = () async {
+        try {
+          await loader.savePluginSettings(id, {'token': 'newest'});
+        } catch (e) {
+          saveError = e;
+        }
+      }();
+      store.resumeRead();
+
+      await expectLater(replacing, throwsA(anything));
+      await saving;
+
+      final stored = store.values.values.single;
+      expect(stored, contains(saveError == null ? 'newest' : 's3cret'));
+      expect(installedCode(), contains('// original'));
+    });
+  });
+
+  group('remembered account consent', () {
+    const key = 'plugin:$id';
+    late AccountConsentStore consent;
+
+    setUp(() async {
+      await loader.dispose();
+      consent = AccountConsentStore(credentialStore: _MemoryCredentialStore());
+      loader = PluginLoaderService(
+        kvStore: FakeKeyValueStoreService(),
+        accountConsentStore: consent,
+      );
+      await loader.initialize();
+      await loader.installPluginPackage(package());
+      await consent.write(key, AccountConsentDecision.allowed);
+    });
+
+    test('survives an update from the same source', () async {
+      await loader.installPluginPackage(
+        package(version: '1.1.0', marker: 'update'),
+      );
+
+      expect(await consent.read(key), AccountConsentDecision.allowed);
+    });
+
+    test('survives a replacement nobody approved', () async {
+      await loader.savePluginSettings(id, {'token': 's3cret'});
+      await expectLater(
+        loader.installPluginPackage(
+          package(version: '1.1.0', marker: 'other'),
+          sourceChanged: true,
+        ),
+        throwsA(isA<PluginReplacementApprovalRequiredException>()),
+      );
+
+      expect(await consent.read(key), AccountConsentDecision.allowed);
+    });
+
+    test('is revoked by code from another source', () async {
+      await loader.installPluginPackage(
+        package(version: '1.1.0', marker: 'other'),
+        sourceChanged: true,
+      );
+
+      expect(await consent.read(key), isNull);
+    });
+
+    test('is revoked by a source write', () async {
+      await loader.updatePluginSource(
+        id,
+        manifestJson: manifestJson(version: '1.0.1'),
+        pluginJs: pluginJs(marker: 'local'),
+      );
+
+      expect(await consent.read(key), isNull);
+    });
+
+    test('is revoked when the plugin is removed', () async {
+      await loader.removePlugin(id);
+
+      expect(await consent.read(key), isNull);
     });
   });
 }

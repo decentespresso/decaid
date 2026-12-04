@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:reaprime/src/plugins/plugin_loader_service.dart';
+import 'package:reaprime/src/plugins/plugin_replacement.dart';
 import 'package:reaprime/src/services/account/decent_account_service.dart'
     show CredentialStore;
 import 'package:reaprime/src/services/storage/kv_store_service.dart';
@@ -1107,13 +1108,15 @@ function createPlugin(host) {
         );
         await service.savePluginSettings(id, {'Token': 'secret'});
 
-        await service.addPlugin(
+        await service.installPluginPackage(
           makePluginSource(
             id,
             settings: {
               'Token': {'type': 'string'},
             },
-          ).path,
+          ),
+          approveReplacement: (_) =>
+              const PluginReplacementDecision(keepSecureSettings: true),
         );
 
         expect(await service.pluginSettings(id), isEmpty);
@@ -1400,7 +1403,7 @@ function createPlugin() {
         );
         await service.savePluginSettings(id, {'Roast': 'Medium'});
 
-        await service.addPlugin(
+        await service.installPluginPackage(
           makePluginSource(
             id,
             settings: {
@@ -1411,7 +1414,9 @@ function createPlugin() {
                 'default': 'Dark',
               },
             },
-          ).path,
+          ),
+          approveReplacement: (_) =>
+              const PluginReplacementDecision(keepSecureSettings: true),
         );
 
         expect(await service.pluginSettings(id), {

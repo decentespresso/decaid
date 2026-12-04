@@ -275,8 +275,12 @@ modes:
   installed code and its secrets stay as they were. Secure settings saved while
   the request waited count too: they are checked again when the files are
   swapped, and a request without a choice is then refused the same way. The
-  `200` response reports `"secureSettingsCleared": true` when an approval
-  cleared them. Ordinary settings are kept.
+  `200` response reports `"secureSettingsCleared": true` when the swap deleted
+  stored secure settings under the approval, whenever they were saved.
+  Ordinary settings are kept. A manifest that keeps `plugin.js` but no longer
+  declares a stored secret as a secure setting of the same type needs the same
+  choice, and so does a reinstall over a plugin whose manifest can no longer be
+  read.
 - `approvePermissions` or `keepSecureSettings` sent without a credential is
   refused with `403`.
 - `POST /api/v1/plugins/:id/update/approve` approves the recorded
@@ -288,11 +292,13 @@ modes:
   would hand stored secure settings to new code is recorded as a
   `pendingUpdate` (`handsOverSecureSettings: true` for the latter).
 
-A write that leaves `plugin.js` unchanged from the same source, and a first
-install of a plugin id, need no review. An id that only reaches an installed
-plugin's directory through case or Unicode folding is refused with `400`, and a
-new plugin id must use ASCII letters, digits, `.`, `_` and `-`. A source write
-also records the
+A write that leaves `plugin.js` and the stored secrets unchanged from the same
+source, and a first install of a plugin id, need no review. An id that only
+reaches an installed plugin's directory through case or Unicode folding is
+refused with `400`, and a new plugin id must use ASCII letters, digits, `.`,
+`_` and `-`. A replacement from another source and every source write forget
+the plugin's remembered Decent account decision when they are swapped in;
+removing the plugin forgets it too. A source write also records the
 plugin's provenance as `local_source`, replacing any GitHub record, so update
 checks stop tracking the previous repository. See doc/Plugins.md,
 "Replacing an installed plugin", for the full lifecycle.

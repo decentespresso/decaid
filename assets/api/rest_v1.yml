@@ -9901,8 +9901,9 @@ components:
         secureSettingsCleared:
           type: boolean
           description: >
-            True when the approval chose to clear the plugin's stored secure
-            settings for the new code
+            True when the approved replacement deleted the plugin's stored
+            secure settings when the new code was swapped in, including any
+            saved while the approval was open
 
     PluginReplacementConflict:
       type: object

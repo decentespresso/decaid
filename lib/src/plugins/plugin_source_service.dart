@@ -514,6 +514,7 @@ class PluginSourceService {
   Future<PluginManifest> approvePendingUpdate(
     String pluginId, {
     bool? keepSecureSettings,
+    void Function()? onSecureSettingsCleared,
   }) async {
     final source = sourceFor(pluginId);
     final pending = source?.pendingUpdate;
@@ -543,6 +544,7 @@ class PluginSourceService {
       return PluginReplacementDecision(
         approvedPermissions: pending.addedPermissions.toSet(),
         keepSecureSettings: keepSecureSettings,
+        onSecureSettingsCleared: onSecureSettingsCleared,
       );
     }
 

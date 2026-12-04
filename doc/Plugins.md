@@ -470,7 +470,7 @@ Bounds and ordering apply to legacy and version 2 commands alike:
   normally, but cannot perform maintenance-time cleanup through that context.
 
 ### `host.decentProxy(path, options)`
-Call the Decent account proxy without exposing stored credentials to plugin code. `GET` requires the read-only `proxy.decent_api` permission. `POST` requires the distinct write permission `proxy.decent_api.write` **and** is restricted to an explicit path allowlist (currently only `support/api/shot_upload`); other methods/paths are rejected and logged. The first request from each plugin id pauses for approval in Decaid's native UI. Explicit allow and deny decisions are remembered; denial or timeout rejects the call before any upstream request.
+Call the Decent account proxy without exposing stored credentials to plugin code. `GET` requires the read-only `proxy.decent_api` permission. `POST` requires the distinct write permission `proxy.decent_api.write` **and** is restricted to an explicit path allowlist (currently only `support/api/shot_upload`); other methods/paths are rejected and logged. The first request from each plugin id pauses for approval in Decaid's native UI. Explicit allow and deny decisions are remembered; denial or timeout rejects the call before any upstream request. The remembered decision belongs to the plugin's code, not only its id: removing the plugin forgets it, and so does replacing its code from another source (another repository, a local ZIP or folder, or `PUT /api/v1/plugins/:id/source`), so the new code is asked again. Updates from the repository the plugin was installed from keep it.
 
 ```javascript
 const response = await host.decentProxy("support/api/sn", {
@@ -2202,12 +2202,17 @@ The review compares the installed plugin with the candidate:
   candidate's `plugin.js` differs from the installed one, or the candidate comes
   from a different repository than the one the plugin was installed from. A
   plugin's identity is its code and where that code came from; the same id from
-  another owner is a new plugin as far as its secrets are concerned.
+  another owner is a new plugin as far as its secrets are concerned. A
+  candidate with the same code whose manifest no longer declares a stored
+  secret as a secure setting of the same type would delete it, so it needs the
+  same choice.
 
 A replacement that does neither installs without a question, so reloading the
 same code and same-code version bumps stay frictionless, and a first install of
 an id is never reviewed. Secure settings that a removed plugin left behind are
-cleared before a first install of the same id loads.
+cleared before a first install of the same id loads. A plugin whose directory
+is still there but whose manifest can no longer be read is not a removed one:
+reinstalling it while it holds secure settings needs the keep/clear choice.
 
 Otherwise somebody allowed to decide has to:
 
@@ -2232,11 +2237,15 @@ repeated under the settings lock at the moment of the swap, so a save that lands
 after that still refuses a replacement without a choice before anything is
 cleared or installed.
 
+A replacement from another source, or a source write, also forgets the
+plugin's remembered Decent account decision once it is approved and swapped
+in, so the new code is asked again before it can use the account proxy.
+
 Ordinary settings and the auto-load preference are kept either way. A refused
 or cancelled replacement changes nothing: the installed code, its permissions
 and its stored secrets stay as they were. A replacement that fails to load
-restores the previous files, the running plugin and any secure settings the
-approval cleared. The only
+restores the previous files, the running plugin and the secure settings
+present at the swap, including any saved while the approval was open. The only
 path outside the review is the app's own bundled copy, which replaces an older
 installed copy at startup because it ships with the app.
 
@@ -2244,7 +2253,8 @@ What a plugin author sees: a new version can start without the passwords and
 tokens the previous one was given. Treat a missing secure setting as "not set
 up yet", ask for it, and do not assume an update inherits it. Releases that
 keep `plugin.js` byte-for-byte unchanged (for example a manifest-only change)
-keep their secure settings.
+keep their secure settings, as long as the manifest still declares each of
+them as a secure setting of the same type.
 
 What a user sees: an update of a plugin that holds passwords or tokens waits on
 the Plugins screen with **Review**, and installing a plugin over an existing

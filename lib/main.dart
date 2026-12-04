@@ -1049,6 +1049,7 @@ Future<void> startDecaidNormalServices({
     ownershipRegistry: ownershipRegistry,
     decentProxyService: decentProxyService,
     credentialStore: credentialStore,
+    accountConsentStore: accountConsentStore,
     deviceService: pluginDeviceService,
     admission: deviceOperationAdmission,
     decentAccountChanges: decentAccountService?.identityAuthorityChanges,
