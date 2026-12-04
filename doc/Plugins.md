@@ -519,10 +519,13 @@ Call the plugin and skin management routes of Decaid's own REST API in-process,
 with the authority to manage plugins and skins. Requires the `manage.extensions`
 permission. It is the only way a plugin reaches the management routes listed in
 [Plugin Lifecycle Management](#plugin-lifecycle-management-rest-api) with an
-authority of its own: `fetch` and `host.transport` reach the same server without
-that authority, so they are refused (401/403) while extension management
-protection is ON, even though those calls work in compatibility mode where no
-credential is needed.
+authority of its own. A plugin's `fetch` to the plugin routes on this device
+is refused in both modes except for its own settings, enabled state and removal
+(see [HTTP Requests](#http-requests)), and `host.transport` cannot open a raw
+`tcp` or `tls` connection to the API port. Those own-id routes and the skin
+routes are reached by `fetch` without authority, so they are refused (401/403)
+while extension management protection is ON, even though those calls work in
+compatibility mode where no credential is needed.
 
 `path` is a path under `/api/v1/`, optionally with a query string. A scheme, a
 host, a port or a fragment is refused.
@@ -832,11 +835,30 @@ Plugin `fetch` requires `api`. Declared HTTP endpoints also require `api` before
 Decaid dispatches a request to the plugin.
 
 `fetch` can reach Decaid's own API at `localhost:8080` or the device address,
-but it does so as an ordinary network client with no authority: the plugin and
-skin management routes answer 401 to it, whatever headers the plugin sets. Use
+but it does so as an ordinary network client with no authority. Use
 [`host.localApi`](#hostlocalapipath-options) with the `manage.extensions`
-permission for those routes. The rest of the API stays open to `fetch`, as it is
-to any client on the network.
+permission for the plugin and skin management routes.
+
+- These writes never leave the device: any plugin route for another plugin's
+  id (`enable`, `disable`, `settings`, `source`, `update/approve`, `DELETE`);
+  the plugin's own `source` and `update/approve`, which would change its code
+  or permissions (a source write applies a manifest with new permissions
+  directly); and the install and update routes, which can replace any plugin.
+  `fetch` resolves with `403` and
+  `{"error":"Plugin <id> cannot manage other plugins, or install, update or rewrite plugins, through fetch; ...","code":"plugin_management_forbidden"}`.
+  This holds in both modes and for every spelling of the path. The check runs
+  against the peer the request is connected to, before any header is sent, so
+  it covers `localhost`, `127.0.0.1`, `[::1]` and this device's own addresses.
+- The plugin's own `settings`, `enable`, `disable` and `DELETE`, and the skin
+  routes, answer 401 while extension management protection is ON, whatever
+  headers the plugin sets, and work in compatibility mode.
+- `host.transport` cannot open a raw `tcp` or `tls` connection to the API port
+  on this device (`host_api_forbidden`).
+
+The rest of the API stays open to `fetch`, as it is to any client on the
+network. These rules apply to the plugin's JavaScript runtime. A page the
+plugin serves runs in a browser and is an ordinary browser request, not a
+plugin request.
 
 ```javascript
 // Basic GET request
@@ -1664,6 +1686,17 @@ bookkeeping for timers, `fetch`, `host.transport`, `host.devices`,
 the host to the plugin that owns the realm, so a plugin can only act with its
 own manifest permissions, whatever identifiers or tokens it puts in a message.
 
+The same attribution keeps a plugin from managing another plugin through
+Decaid's REST API: its `fetch` cannot write another plugin's settings, source,
+enabled state or pending update, install or update plugins, remove one, or
+rewrite or approve an update of its own code to gain permissions, and
+`host.transport` cannot reach the API port (see [HTTP Requests](#http-requests)).
+Only `host.localApi` with `manage.extensions` manages other plugins. Pages a
+plugin serves are not covered: when the user opens one in a browser, its
+requests are browser requests, and in compatibility mode a browser request can
+manage any plugin without a credential, as before. Turn extension management
+protection ON to require a token for them.
+
 Inside its realm a plugin sees the same API as before, and its built-ins
 behave as in any JavaScript engine: a plugin may override, subclass or
 polyfill them, which affects only its own realm. The host's own globals
@@ -1850,9 +1883,12 @@ it in Decaid UI.
 - No filesystem access beyond the plugin's own directory
 - `fetch` and `host.transport` are not limited by destination, so they can
   reach Decaid's own API like any client on the network. They carry no
-  authority: the plugin and skin management routes answer 401 to them. Only
-  `host.localApi`, with the `manage.extensions` permission, carries that
-  authority, and only for the plugin's current loaded generation
+  authority: in both modes `fetch` is refused on the plugin routes except the
+  plugin's own settings, enabled state and removal, and `host.transport` cannot
+  open raw `tcp` or `tls` to the API port; those own-id routes and the skin
+  routes answer 401 while protection is ON. Only `host.localApi`, with the
+  `manage.extensions` permission, carries management authority, and only for
+  the plugin's current loaded generation
 - Each loaded plugin runs in its own JavaScript realm: a separate engine
   instance with its own global object, built-ins, host bridge, timers and
   pending requests (see [Plugin isolation](#plugin-isolation)). A plugin cannot
@@ -2274,9 +2310,12 @@ A page served by a plugin must not ask for or hold a management token. All
 plugin pages are served from the API origin, so a page from one plugin can
 open, script and read a page from another.
 
-Calls from plugin JavaScript to these routes through `fetch` or `host.transport`
-work in compatibility mode. With protection ON they need a token the page must
-not hold, so switch them to `host.localApi`. Reading routes such as
+Calls from plugin JavaScript through `fetch` work in compatibility mode only for
+the plugin's own settings, enabled state and removal and the skin routes; every
+other plugin route is refused in both modes, and raw `host.transport`
+connections to the API port are refused. With protection ON
+the remaining calls need a token the plugin must not hold, so switch them to
+`host.localApi`. Reading routes such as
 `GET /api/v1/plugins` and `GET /api/v1/plugins/:id/settings` are unchanged in
 both modes.
 
