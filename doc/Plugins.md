@@ -927,10 +927,13 @@ on.
 - Firmware (`/api/v1/machine/firmware`, `/api/v1/machine/firmware/apply`) is
   refused for every plugin, with or without the grant, as 403
   `{"code": "machine_control_forbidden"}`. So is a `fetch` to the raw machine
-  socket `/ws/v1/machine/raw`. `host.transport` refuses a WebSocket to
-  `/ws/v1/machine/raw` on the API port when the host is this device or a host
-  name, for every plugin (`machine_control_forbidden`); raw `tcp`/`tls` to the
-  API port is refused for every plugin anyway (see [HTTP Requests](#http-requests)).
+  socket `/ws/v1/machine/raw`. `host.transport` refuses a WebSocket that
+  connects to `/ws/v1/machine/raw` on this device's API port, by any host name
+  or address, for every plugin (`machine_control_forbidden`). Plugin WebSockets
+  never follow redirects, as in a browser: a `3xx` answer to the handshake fails
+  the `open()`, so a redirect cannot lead one to the raw socket. Raw `tcp`/`tls`
+  to the API port is refused for every plugin anyway (see
+  [HTTP Requests](#http-requests)).
 - The target counts as the host when the connection it opened goes to loopback,
   `0.0.0.0` or an address of this device, on the API port. The check uses the
   peer address of the open connection, before the request is sent, so a host
@@ -1254,7 +1257,8 @@ const { handle: tlsHandle } = await host.transport.open({
 
 WebSocket options: `kind: "websocket"`, `url` (required, `ws://` or `wss://`),
 `protocols` (optional array of subprotocol strings). Arbitrary custom WebSocket
-headers are not supported.
+headers are not supported. The handshake does not follow redirects: a `3xx`
+answer rejects `open()`, as a browser WebSocket fails.
 
 TCP/TLS options: `kind: "tcp"`/`"tls"`, `host` (required hostname/IP),
 `port` (required integer 1..65535). Custom CA material and client
