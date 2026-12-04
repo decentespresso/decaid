@@ -10,7 +10,8 @@ import '../../helpers/fake_sensor_serial_transport.dart';
 
 const _record = '24 24.69 0.04 0.00 0.00 bat:4.28V chg:Y usb:Y 1 ms';
 const _channelKeys = ['temperature', 'pressure', 'weight', 'weightFlow'];
-const _recoveryRecord = '7 18.2 2.0 3.0 4.0\n';
+const _recoveryBody = '7 18.2 2.0 3.0 4.0';
+const _recoveryRecord = '$_recoveryBody\n';
 const _validPrefix = '24 24.69 0.04 0.00 0.00 ';
 
 String _paddedLine(int length) =>
@@ -32,12 +33,19 @@ class _BasketHarness {
   final FakeSensorSerialTransport transport = FakeSensorSerialTransport();
   late final SensorBasket sensor;
   final List<Map<String, dynamic>> snapshots = [];
+  final List<ConnectionState> states = [];
   StreamSubscription<Map<String, dynamic>>? _subscription;
+  StreamSubscription<ConnectionState>? _stateSubscription;
 
   Future<void> connect() async {
     await sensor.onConnect();
-    _subscription ??= sensor.data.listen(snapshots.add);
+    observe();
     await _settle();
+  }
+
+  void observe() {
+    _subscription ??= sensor.data.listen(snapshots.add);
+    _stateSubscription ??= sensor.connectionState.listen(states.add);
   }
 
   Future<void> reconnect() async {
@@ -59,6 +67,7 @@ class _BasketHarness {
 
   Future<void> dispose() async {
     await _subscription?.cancel();
+    await _stateSubscription?.cancel();
     await transport.dispose();
   }
 }
@@ -595,6 +604,701 @@ void main() {
       pressure: 2.0,
       weight: 3.0,
       weightFlow: 4.0,
+    );
+    await harness.dispose();
+  });
+
+  test('transport disconnection discards the incomplete record before reconnecting', () async {
+    final harness = _BasketHarness();
+    await harness.connect();
+
+    await harness.inject('123 93.5 9.');
+    harness.transport.dropTransportConnection();
+    await _settle();
+
+    expect(
+      await harness.currentState(),
+      ConnectionState.disconnected,
+      reason: 'TRANSPORT-LOSS-1309: a transport-initiated disconnect must invalidate the session',
+    );
+    expect(
+      harness.transport.disconnectCalls,
+      0,
+      reason: 'TRANSPORT-LOSS-1309: a transport that reported the loss is not disconnected again',
+    );
+    expect(
+      harness.snapshots,
+      isEmpty,
+      reason: 'TRANSPORT-LOSS-1309: the retained bytes carry no snapshot',
+    );
+
+    await harness.reconnect();
+    await harness.inject('7 18.2 2.0 3.0 4.0\n');
+
+    expect(
+      harness.snapshots,
+      hasLength(1),
+      reason:
+          'TRANSPORT-LOSS-1309: the new session publishes exactly one snapshot',
+    );
+    _expectSnapshot(
+      harness.snapshots.single,
+      temperature: 18.2,
+      pressure: 2.0,
+      weight: 3.0,
+      weightFlow: 4.0,
+    );
+    await harness.dispose();
+  });
+
+  test('transport disconnection during an oversized discard recovers at the next record', () async {
+    final harness = _BasketHarness();
+    await harness.connect();
+
+    await harness.inject('x' * (1 << 16));
+    harness.transport.dropTransportConnection();
+    await _settle();
+    expect(await harness.currentState(), ConnectionState.disconnected);
+
+    await harness.reconnect();
+    await harness.inject(_recoveryRecord);
+
+    expect(
+      harness.snapshots,
+      hasLength(1),
+      reason: 'TRANSPORT-LOSS-1309: oversized discard state must not survive the session',
+    );
+    _expectSnapshot(
+      harness.snapshots.single,
+      temperature: 18.2,
+      pressure: 2.0,
+      weight: 3.0,
+      weightFlow: 4.0,
+    );
+    await harness.dispose();
+  });
+
+  test(
+    'repeated transport disconnection notifications clean up once',
+    () async {
+      final harness = _BasketHarness();
+      await harness.connect();
+
+      await harness.inject('123 93.5 9.');
+      harness.transport.dropTransportConnection();
+      harness.transport.dropTransportConnection();
+      harness.transport.dropTransportConnection();
+      await _settle();
+
+      expect(await harness.currentState(), ConnectionState.disconnected);
+      expect(
+        harness.transport.disconnectCalls,
+        0,
+        reason: 'TRANSPORT-LOSS-1309: repeated loss notifications must not disconnect the transport',
+      );
+      expect(harness.snapshots, isEmpty);
+
+      await harness.reconnect();
+      await harness.inject(_recoveryRecord);
+
+      expect(harness.snapshots, hasLength(1));
+      _expectSnapshot(
+        harness.snapshots.single,
+        temperature: 18.2,
+        pressure: 2.0,
+        weight: 3.0,
+        weightFlow: 4.0,
+      );
+      await harness.dispose();
+    },
+  );
+
+  test('concurrent connect attempts install one session', () async {
+    final harness = _BasketHarness();
+    await Future.wait([harness.sensor.onConnect(), harness.sensor.onConnect()]);
+    harness.observe();
+    await _settle();
+
+    expect(
+      harness.transport.connectCalls,
+      1,
+      reason:
+          'CONNECT-SESSION-1309: overlapping connects must share one session',
+    );
+
+    await harness.inject(_recoveryRecord);
+
+    expect(
+      harness.snapshots,
+      hasLength(1),
+      reason:
+          'CONNECT-SESSION-1309: one record must publish exactly one snapshot',
+    );
+    _expectSnapshot(
+      harness.snapshots.single,
+      temperature: 18.2,
+      pressure: 2.0,
+      weight: 3.0,
+      weightFlow: 4.0,
+    );
+
+    harness.transport.dropTransportConnection();
+    await _settle();
+    expect(
+      await harness.currentState(),
+      ConnectionState.disconnected,
+      reason: 'CONNECT-SESSION-1309: the single session is the one that ends',
+    );
+    await harness.dispose();
+  });
+
+  test(
+    'disconnect during connect fails and a later connect recovers',
+    () async {
+      final harness = _BasketHarness();
+      harness.observe();
+      harness.transport.holdConnect();
+
+      final connecting = harness.sensor.onConnect();
+      await harness.transport.connectStarted;
+
+      await harness.sensor.disconnect();
+      harness.transport.releaseConnect();
+
+      await expectLater(
+        connecting,
+        throwsA(isA<StateError>()),
+        reason:
+            'CONNECT-CANCEL-1309: a cancelled connect must not report success',
+      );
+      await _settle();
+      expect(await harness.currentState(), ConnectionState.disconnected);
+
+      await harness.reconnect();
+      await harness.inject(_recoveryRecord);
+
+      expect(harness.snapshots, hasLength(1));
+      _expectSnapshot(
+        harness.snapshots.single,
+        temperature: 18.2,
+        pressure: 2.0,
+        weight: 3.0,
+        weightFlow: 4.0,
+      );
+      await harness.dispose();
+    },
+  );
+
+  test('overlapping disconnects share one transport close', () async {
+    final harness = _BasketHarness();
+    await harness.connect();
+
+    harness.transport.holdDisconnect();
+    final first = harness.sensor.disconnect();
+    final second = harness.sensor.disconnect();
+    harness.transport.releaseDisconnect();
+    await Future.wait([first, second]);
+    await _settle();
+
+    expect(
+      harness.transport.disconnectCalls,
+      1,
+      reason: 'CLEANUP-IDEMPOTENT-1309: overlapping disconnects must share one transport close',
+    );
+    expect(await harness.currentState(), ConnectionState.disconnected);
+
+    await harness.reconnect();
+    await harness.inject(_recoveryRecord);
+
+    expect(
+      harness.snapshots,
+      hasLength(1),
+      reason: 'CLEANUP-IDEMPOTENT-1309: the shared close must not block reconnecting',
+    );
+    _expectSnapshot(
+      harness.snapshots.single,
+      temperature: 18.2,
+      pressure: 2.0,
+      weight: 3.0,
+      weightFlow: 4.0,
+    );
+    await harness.dispose();
+  });
+
+  test('explicit disconnect after a transport loss does not close the transport again', () async {
+    final harness = _BasketHarness();
+    await harness.connect();
+
+    harness.transport.dropTransportConnection();
+    await _settle();
+    expect(await harness.currentState(), ConnectionState.disconnected);
+
+    await harness.disconnect();
+
+    expect(
+      harness.transport.disconnectCalls,
+      0,
+      reason: 'CLEANUP-IDEMPOTENT-1309: a transport that reported the loss is never disconnected again',
+    );
+    await harness.dispose();
+  });
+
+  test(
+    'explicit disconnect after a read error shares the transport close',
+    () async {
+      final harness = _BasketHarness();
+      await harness.connect();
+
+      harness.transport.failSerial(StateError('serial read failed'));
+      await _settle();
+      expect(
+        harness.transport.disconnectCalls,
+        1,
+        reason:
+            'CLEANUP-IDEMPOTENT-1309: a read error closes the transport once',
+      );
+
+      await harness.sensor.disconnect();
+      await _settle();
+
+      expect(
+        harness.transport.disconnectCalls,
+        1,
+        reason: 'CLEANUP-IDEMPOTENT-1309: read-error cleanup and the explicit disconnect share one close',
+      );
+      await harness.dispose();
+    },
+  );
+
+  test(
+    'read subscription is cancelled while state cancellation is pending',
+    () async {
+      final harness = _BasketHarness();
+      await harness.connect();
+
+      harness.transport.holdConnectionStateCancel();
+      final ending = harness.sensor.disconnect();
+
+      expect(
+        harness.transport.activeConnectionStateSubscriptions,
+        1,
+        reason:
+            'CLEANUP-DETACH-1309: the state cancellation is held by the gate',
+      );
+      expect(
+        harness.transport.activeReadSubscriptions,
+        0,
+        reason: 'CLEANUP-DETACH-1309: the read subscription is cancelled without awaiting the state cancellation',
+      );
+
+      harness.transport.releaseConnectionStateCancel();
+      await ending;
+      await _settle();
+
+      expect(harness.transport.activeReadSubscriptions, 0);
+      expect(harness.transport.activeConnectionStateSubscriptions, 0);
+      await harness.dispose();
+    },
+  );
+
+  test('reconnect waits for the pending transport close', () async {
+    final harness = _BasketHarness();
+    await harness.connect();
+
+    harness.transport.holdDisconnect();
+    final ending = harness.sensor.disconnect();
+
+    Object? connectError;
+    final connecting = harness.sensor.onConnect().catchError((Object error) {
+      connectError = error;
+    });
+    await _settle();
+
+    expect(
+      harness.transport.connectCalls,
+      1,
+      reason: 'CONNECT-CLOSE-1309: a connect must not race a transport close that is still pending',
+    );
+
+    harness.transport.releaseDisconnect();
+    await ending;
+    await connecting;
+    await _settle();
+
+    expect(connectError, isNull);
+    expect(harness.transport.connectCalls, 2);
+    expect(await harness.currentState(), ConnectionState.connected);
+
+    await harness.inject(_recoveryRecord);
+    expect(
+      harness.snapshots,
+      hasLength(1),
+      reason: 'CONNECT-CLOSE-1309: the waited reconnect publishes exactly one snapshot',
+    );
+    _expectSnapshot(
+      harness.snapshots.single,
+      temperature: 18.2,
+      pressure: 2.0,
+      weight: 3.0,
+      weightFlow: 4.0,
+    );
+    await harness.dispose();
+  });
+
+  test(
+    'a transport loss while the connection is in flight fails the connect',
+    () async {
+      final harness = _BasketHarness();
+      harness.observe();
+      harness.transport.holdConnect();
+
+      final connecting = harness.sensor.onConnect();
+      await harness.transport.connectStarted;
+      harness.transport.reportTransportDisconnected();
+      await _settle();
+      harness.transport.releaseConnect();
+
+      await expectLater(
+        connecting,
+        throwsA(isA<StateError>()),
+        reason: 'CONNECT-LOSS-1309: a transport lost while connecting must not report success',
+      );
+      await _settle();
+
+      expect(
+        harness.states,
+        isNot(contains(ConnectionState.connected)),
+        reason: 'CONNECT-LOSS-1309: no stale connected state reaches consumers',
+      );
+      expect(await harness.currentState(), ConnectionState.disconnected);
+      expect(
+        harness.transport.disconnectCalls,
+        0,
+        reason: 'CONNECT-LOSS-1309: the transport that reported the loss is not disconnected again',
+      );
+      expect(
+        harness.transport.activeReadSubscriptions,
+        0,
+        reason: 'CONNECT-LOSS-1309: the cancelled connect installs no read subscription',
+      );
+
+      await harness.reconnect();
+      await harness.inject(_recoveryRecord);
+
+      expect(
+        harness.snapshots,
+        hasLength(1),
+        reason: 'CONNECT-LOSS-1309: the retried connect publishes exactly one snapshot',
+      );
+      _expectSnapshot(
+        harness.snapshots.single,
+        temperature: 18.2,
+        pressure: 2.0,
+        weight: 3.0,
+        weightFlow: 4.0,
+      );
+      await harness.dispose();
+    },
+  );
+
+  test(
+    'a failed transport connection leaves no session and a retry connects',
+    () async {
+      final harness = _BasketHarness();
+      harness.observe();
+
+      harness.transport.failNextConnect(
+        StateError('Failed to open serial port'),
+      );
+      await expectLater(
+        harness.sensor.onConnect(),
+        throwsA(isA<StateError>()),
+        reason: 'CONNECT-RETRY-1309: a genuine open failure reaches the caller',
+      );
+      await _settle();
+
+      expect(harness.states, isNot(contains(ConnectionState.connected)));
+      expect(
+        harness.transport.activeConnectionStateSubscriptions,
+        0,
+        reason: 'CONNECT-RETRY-1309: a failed connect leaves no transport-state subscription',
+      );
+      expect(harness.transport.activeReadSubscriptions, 0);
+
+      await harness.reconnect();
+      await harness.inject(_recoveryRecord);
+
+      expect(
+        harness.snapshots,
+        hasLength(1),
+        reason: 'CONNECT-RETRY-1309: the retried connect publishes exactly one snapshot',
+      );
+      _expectSnapshot(
+        harness.snapshots.single,
+        temperature: 18.2,
+        pressure: 2.0,
+        weight: 3.0,
+        weightFlow: 4.0,
+      );
+      expect(harness.transport.activeReadSubscriptions, 1);
+      await harness.dispose();
+    },
+  );
+
+  test(
+    'transport loss during an in-flight connection fails the connect',
+    () async {
+      final harness = _BasketHarness();
+      harness.observe();
+      harness.transport.holdConnect();
+
+      final connecting = harness.sensor.onConnect();
+      await harness.transport.connectStarted;
+      harness.transport.dropTransportConnection();
+      harness.transport.releaseConnect();
+
+      await expectLater(
+        connecting,
+        throwsA(isA<StateError>()),
+        reason: 'CONNECT-LOSS-1309: a transport lost while connecting must not report success',
+      );
+      await _settle();
+
+      expect(harness.states, isNot(contains(ConnectionState.connected)));
+      expect(
+        harness.transport.activeReadSubscriptions,
+        0,
+        reason: 'CONNECT-LOSS-1309: the cancelled connect installs no read subscription',
+      );
+      expect(harness.transport.activeConnectionStateSubscriptions, 0);
+
+      await harness.reconnect();
+      await harness.inject(_recoveryRecord);
+
+      expect(
+        harness.snapshots,
+        hasLength(1),
+        reason: 'CONNECT-LOSS-1309: the retried connect publishes exactly one snapshot',
+      );
+      _expectSnapshot(
+        harness.snapshots.single,
+        temperature: 18.2,
+        pressure: 2.0,
+        weight: 3.0,
+        weightFlow: 4.0,
+      );
+      await harness.dispose();
+    },
+  );
+
+  test('stale read callbacks from an ending session publish nothing', () async {
+    final harness = _BasketHarness();
+    await harness.connect();
+    await harness.inject('123 93.5 9.');
+
+    harness.transport.holdReadCancel();
+    harness.transport.holdConnectionStateCancel();
+    final ending = harness.sensor.disconnect();
+
+    harness.transport.injectSerial('0 18.2 1.5\n');
+    harness.transport.failSerial(StateError('stale read failure'));
+    await harness.transport.closeSerial();
+    await _settle();
+
+    expect(
+      harness.snapshots,
+      isEmpty,
+      reason: 'STALE-CALLBACK-1309: an ended session publishes no stale data or retained bytes',
+    );
+    expect(
+      harness.transport.disconnectCalls,
+      1,
+      reason: 'STALE-CALLBACK-1309: stale error and completion do not close the transport again',
+    );
+
+    harness.transport.releaseReadCancel();
+    harness.transport.releaseConnectionStateCancel();
+    await ending;
+    await _settle();
+    expect(harness.snapshots, isEmpty);
+    await harness.dispose();
+  });
+
+  test('delayed cancellation and stale state callbacks keep the replacement session', () async {
+    final harness = _BasketHarness();
+    await harness.connect();
+    await harness.inject('123 93.5 9.');
+
+    harness.transport.holdReadCancel();
+    harness.transport.holdConnectionStateCancel();
+    final ending = harness.sensor.disconnect();
+    expect(await harness.currentState(), ConnectionState.disconnected);
+
+    harness.transport.dropTransportConnection();
+    await _settle();
+    expect(
+      harness.snapshots,
+      isEmpty,
+      reason: 'STALE-CALLBACK-1309: a stale state callback publishes nothing',
+    );
+    expect(
+      harness.transport.disconnectCalls,
+      1,
+      reason: 'STALE-CALLBACK-1309: a stale state callback does not close the transport again',
+    );
+
+    await harness.reconnect();
+    expect(await harness.currentState(), ConnectionState.connected);
+
+    await harness.inject(_recoveryRecord);
+    expect(
+      harness.snapshots,
+      hasLength(1),
+      reason: 'STALE-CALLBACK-1309: ended-session bytes are not prepended to the replacement',
+    );
+    _expectSnapshot(
+      harness.snapshots.single,
+      temperature: 18.2,
+      pressure: 2.0,
+      weight: 3.0,
+      weightFlow: 4.0,
+    );
+
+    harness.transport.releaseReadCancel();
+    harness.transport.releaseConnectionStateCancel();
+    await ending;
+    await _settle();
+
+    expect(
+      await harness.currentState(),
+      ConnectionState.connected,
+      reason: 'STALE-CALLBACK-1309: delayed cancellation completion must not publish disconnected',
+    );
+    expect(
+      harness.transport.disconnectCalls,
+      1,
+      reason: 'STALE-CALLBACK-1309: delayed cancellation must not close the replacement transport',
+    );
+    expect(harness.snapshots, hasLength(1));
+    expect(
+      harness.transport.activeReadSubscriptions,
+      1,
+      reason:
+          'STALE-CALLBACK-1309: only the replacement read subscription remains',
+    );
+    expect(harness.transport.activeConnectionStateSubscriptions, 1);
+
+    await harness.inject(_recoveryRecord);
+    expect(
+      harness.snapshots,
+      hasLength(2),
+      reason: 'STALE-CALLBACK-1309: the replacement session still publishes',
+    );
+    await harness.dispose();
+  });
+
+  test('stale session callbacks delivered after a replacement exists are ignored', () async {
+    final harness = _BasketHarness();
+    await harness.connect();
+    await harness.inject('123 93.5 9.');
+
+    final staleRead = harness.transport.capturedReadHandlers.first;
+    final staleState = harness.transport.capturedConnectionStateHandlers.first;
+
+    harness.transport.holdReadCancel();
+    harness.transport.holdConnectionStateCancel();
+    final ending = harness.sensor.disconnect();
+    expect(await harness.currentState(), ConnectionState.disconnected);
+    expect(
+      harness.transport.disconnectCalls,
+      1,
+      reason: 'STALE-REPLACEMENT-1309: the ending session closes the transport once',
+    );
+
+    await harness.reconnect();
+    expect(await harness.currentState(), ConnectionState.connected);
+    await harness.inject(_recoveryBody);
+    expect(
+      harness.snapshots,
+      isEmpty,
+      reason: 'STALE-REPLACEMENT-1309: an incomplete replacement record publishes nothing',
+    );
+
+    staleRead.deliverData('0 99.9 8.8 7.7 6.6\n');
+    staleRead.deliverError(StateError('stale read failure'));
+    staleRead.deliverDone();
+    staleState.deliverData(ConnectionState.disconnected);
+    await _settle();
+
+    expect(
+      harness.snapshots,
+      isEmpty,
+      reason: 'STALE-REPLACEMENT-1309: stale session data, error and completion publish nothing',
+    );
+    expect(
+      await harness.currentState(),
+      ConnectionState.connected,
+      reason: 'STALE-REPLACEMENT-1309: a stale state callback does not publish disconnected',
+    );
+    expect(
+      harness.transport.disconnectCalls,
+      1,
+      reason: 'STALE-REPLACEMENT-1309: stale error, completion and state do not close the replacement transport',
+    );
+    expect(
+      harness.transport.activeReadSubscriptions,
+      2,
+      reason:
+          'STALE-REPLACEMENT-1309: the ending read subscription is still live',
+    );
+    expect(harness.transport.activeConnectionStateSubscriptions, 2);
+
+    await harness.inject('\n');
+    expect(
+      harness.snapshots,
+      hasLength(1),
+      reason: 'STALE-REPLACEMENT-1309: the replacement completes exactly one fresh record',
+    );
+    _expectSnapshot(
+      harness.snapshots.single,
+      temperature: 18.2,
+      pressure: 2.0,
+      weight: 3.0,
+      weightFlow: 4.0,
+    );
+
+    harness.transport.releaseReadCancel();
+    harness.transport.releaseConnectionStateCancel();
+    await ending;
+    await _settle();
+
+    expect(
+      await harness.currentState(),
+      ConnectionState.connected,
+      reason: 'STALE-REPLACEMENT-1309: delayed cancellation completion keeps the replacement connected',
+    );
+    expect(
+      harness.transport.disconnectCalls,
+      1,
+      reason: 'STALE-REPLACEMENT-1309: delayed cancellation completion closes no transport',
+    );
+    expect(
+      harness.snapshots,
+      hasLength(1),
+      reason: 'STALE-REPLACEMENT-1309: delayed cancellation completion publishes nothing stale',
+    );
+    expect(
+      harness.transport.activeReadSubscriptions,
+      1,
+      reason: 'STALE-REPLACEMENT-1309: only the replacement read subscription remains',
+    );
+    expect(harness.transport.activeConnectionStateSubscriptions, 1);
+
+    await harness.inject(_recoveryRecord);
+    expect(
+      harness.snapshots,
+      hasLength(2),
+      reason: 'STALE-REPLACEMENT-1309: the replacement session still publishes its own records',
     );
     await harness.dispose();
   });
