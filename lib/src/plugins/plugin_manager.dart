@@ -3734,11 +3734,22 @@ class PluginManager {
         break;
 
       case 'notificationDismiss':
-        if (payload == null || payload is String) {
+        final ids = payload is String
+            ? [payload]
+            : payload == null
+            ? [
+                for (final notice in notifications.value)
+                  if (notice.namespace == NotificationNamespace.plugin &&
+                      notice.sourceId == pluginId)
+                    notice.id,
+              ]
+            : const <String>[];
+        for (final id in ids) {
+          if (isHostNoticeId(id)) continue;
           await notifications.removeSource(
             NotificationNamespace.plugin,
             pluginId,
-            payload as String?,
+            id,
           );
         }
         break;
