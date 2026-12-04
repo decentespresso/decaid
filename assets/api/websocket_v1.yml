@@ -645,13 +645,18 @@ components:
           additionalProperties: true
           description: >
             Complete workflow JSON (`WorkflowController.currentWorkflow`), the
-            same shape as the workflow resource in the REST API.
+            same shape as the workflow resource in the REST API. That includes
+            the top-level derived `profileHash` documented on
+            `WorkflowRequest` in `rest_v1.yml`: the host-computed content hash
+            of the workflow's own embedded profile, recomputed for every
+            occurrence and never taken from a client-supplied value.
       examples:
         - revision: 7
           workflow:
             id: 0f9c2f04-6ce1-4d3c-9d5f-2c9a44d0f0f4
             name: Morning espresso
             description: ''
+            profileHash: profile:a3f2c8b4d1e6f9a21c7d
     WebuiServerReadyData:
       type: object
       description: >

@@ -157,6 +157,19 @@ Profiles use three SHA-256 hashes:
 - Detects ANY changes to the profile
 - Useful for sync conflict detection
 
+#### Where profile hashes surface
+
+The workflow exposes the profile hash (the primary ID), not the metadata or
+compound hash. Current workflow JSON carries it as a top-level `profileHash`,
+derived on every response from the `profile` embedded in that same object: `GET` and
+`PUT /api/v1/workflow`, the `/ws/v1/app/events` `workflow` payload and the
+plugin `workflowUpdated` event all carry the same value. It is read-only and
+never stored as authority — the host ignores any `profileHash` supplied by a
+client and recomputes it — and it is not a workflow ID, a metadata hash, a
+compound hash or a lookup of a stored record, so unsaved and edited workflows
+are covered too. Presentation edits keep it and execution edits change it; see
+[Api.md](Api.md#workflow-profile-hash).
+
 #### How It Works
 
 ```dart

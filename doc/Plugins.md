@@ -510,7 +510,11 @@ Machine broadcasts require `events.machine`. Shot lifecycle broadcasts require
   returned by `WorkflowController.currentWorkflow.toJson()`. A permitted plugin
   receives the current workflow when a controller is attached or replaced and
   after each successful load or reload. Later events are delivered when the
-  workflow revision changes.
+  workflow revision changes. The payload is the same serialization
+  `GET /api/v1/workflow` returns and includes its top-level `profileHash`, the
+  host-computed content hash of the payload's own embedded `profile`. Read that
+  field for profile identity instead of re-deriving a hash or matching on a
+  title; see [Api.md](Api.md#workflow-profile-hash).
 
   ```javascript
   {
@@ -519,6 +523,7 @@ Machine broadcasts require `events.machine`. Shot lifecycle broadcasts require
       id: "workflow-id",
       name: "Espresso",
       description: "",
+      profileHash: "profile:a3f2c8b4d1e6f9a21c7d",
       profile: { /* profile fields */ },
       context: {
         targetDoseWeight: 18.0,

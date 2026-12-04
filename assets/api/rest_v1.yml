@@ -1818,6 +1818,12 @@ paths:
         coffee information, and all machine settings (steam, hot water, rinse).
         
         This is the recommended way to get all brewing parameters in a single call.
+
+        The response also carries a top-level `profileHash`: the host-computed content
+        hash of the embedded `profile` in this same response, in the existing
+        `profile:<20 lowercase hex>` identity format. The same field appears in the
+        shared workflow serialization published by the app-events WebSocket and by the
+        plugin `workflowUpdated` event, so all three observations agree.
       tags: [Workflow]
       responses:
         "200":
@@ -1853,6 +1859,10 @@ paths:
 
         Bodies are limited to 1 MiB. At most eight workflow requests may be active or queued,
         and a request that waits more than 30 seconds for its turn is skipped.
+
+        A `profileHash` supplied in the request body is ignored: the response hash is
+        always derived from the `profile` this request leaves in the workflow, never
+        from the supplied value or from a stored profile record.
 
         You can update the complete workflow or just specific fields:
         - **context**: Set dose, grinder, coffee, and people metadata (recommended)
@@ -8274,6 +8284,25 @@ components:
           type: string
         description:
           type: string
+        profileHash:
+          type: string
+          readOnly: true
+          description: |
+            Content hash of the `profile` embedded in this same object, derived by
+            the host on every response with the existing profile identity
+            algorithm and in the same format as `ProfileRecord.id`:
+            `profile:` followed by 20 lowercase hexadecimal characters. It is not
+            a workflow ID, not a metadata or compound hash, and not a stored-record
+            lookup; unsaved, edited and imported workflows are described by the
+            profile content they currently carry. Title, author and notes edits
+            keep the value; any execution-field edit (steps, temperatures, targets,
+            version, beverage type) changes it. The host never stores it as
+            authority or trusts one supplied by a client: a `profileHash` in a `PUT` body is
+            ignored and recomputed. Stored shot and steam workflows may carry the
+            value captured with them, and older records omit it, so readers must
+            tolerate its absence. A consumer that needs the exact profile identity
+            reads this field rather than matching on a title.
+          example: "profile:a3f2c8b4d1e6f9a21c7d"
         profile:
           $ref: "#/components/schemas/Profile"
         context:
@@ -8304,6 +8333,8 @@ components:
         explicit `null`. The `context` object is non-nullable as well; inside it,
         only `targetYield` is non-nullable, and every other context field still
         accepts an explicit `null` to clear it. See `WorkflowContextPatch`.
+        `profileHash` is not part of the patch contract: it is derived on every
+        response, so a supplied value is ignored rather than applied.
       properties:
         name:
           type: string

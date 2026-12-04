@@ -796,6 +796,31 @@ those encoding limits are not API validity claims. See
 [workflow-numeric-limits.md](workflow-numeric-limits.md) for the field inventory
 and evidence.
 
+#### Workflow profile hash
+
+The workflow JSON returned by `GET` and `PUT /api/v1/workflow`, by the
+`/ws/v1/app/events` `workflow` payload, and by the plugin `workflowUpdated`
+event is one serialization, so all of them agree. It carries a top-level
+`profileHash`: the content hash of the `profile` embedded in that same object,
+computed by the host with the existing profile identity algorithm and in the
+existing record-ID format (`profile:` plus 20 lowercase hexadecimal characters,
+see [Profiles.md](Profiles.md#hash-types)). It is not a workflow ID, not the
+metadata or compound hash, and not a lookup of a stored profile record: an
+unsaved, edited or imported workflow is described by the profile content it
+currently carries.
+
+Because the hash covers execution fields only, renaming the profile or editing
+its `title`, `author` or `notes` keeps the value, while changing `steps`,
+temperatures, targets, `version` or `beverage_type` changes it. Two workflows
+whose profiles differ only in presentation therefore share one `profileHash`.
+The value is derived, never stored as authority: hosts ignore a `profileHash`
+supplied in a `PUT` body and recompute it from the resulting `profile`, and a
+missing or malformed `profile` still fails the existing validation instead of
+producing a hash. Stored shot and steam records may carry the value captured
+with them, and older records omit it, so readers must tolerate its absence.
+A consumer that needs the exact profile identity reads this field instead of
+matching on a title or guessing a stored-record identity.
+
 ### Beans
 
 Bean, bean-batch, and grinder updates use tri-state patch semantics: omitted
