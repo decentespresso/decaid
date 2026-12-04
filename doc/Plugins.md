@@ -1597,7 +1597,8 @@ The `request` object:
 
 Change state only on `POST` (or `PUT`/`DELETE`), never on `GET`. Over plain
 HTTP a page on another site can send a `GET` to the device with no browser
-headers at all (an `<img>` with `referrerpolicy="no-referrer"`), which Decaid
+headers at all (any link or `<img>` on an HTTPS site, or one with
+`referrerpolicy="no-referrer"`), which Decaid
 cannot tell from a non-browser client, so a `GET` that uploads, saves or
 connects something can be triggered blind. A browser always sends `Origin` on a
 `POST`, and Decaid refuses foreign origins. Check `request.method` and answer

@@ -402,12 +402,16 @@ including routes added later and plugin-defined routes:
   admitted by the rule above passes; a name that resolves to the device is
   still never a trusted *origin* (see the table below).
 - **Cross-site requests without an `Origin`.** Browsers omit `Origin` on
-  navigations, link prefetches and `<img>`/`<script>` loads, but send
-  `Sec-Fetch-Site`. Such a request is refused with `403` and
+  navigations, link prefetches and `<img>`/`<script>` loads. They send
+  `Sec-Fetch-Site` only to a potentially trustworthy URL, which for this API
+  means a loopback address (`localhost`, `127.0.0.1`, `::1`); see
+  **What remains** below for the device's LAN address. A request that carries
+  it is refused with `403` and
   `{"error":"This API does not accept browser requests started by another site"}`
   for every method when `Sec-Fetch-Site` is `cross-site` or any unknown value, so
   a page elsewhere cannot trigger a side-effecting `GET` (for example
-  `GET /api/v1/devices/scan`) by navigating to it. `same-site` is admitted only
+  `GET /api/v1/devices/scan`) on `localhost` by navigating to it. A `Referer`
+  from a foreign page is refused the same way. `same-site` is admitted only
   when the `Referer` belongs to one of the device's own origins on the
   requested address, because the device's other ports share its site; a page
   that sends no referrer
@@ -435,13 +439,22 @@ and is held to the browser rules as well.
 
 **What remains.** The policy is a browser boundary, not authentication:
 
-- Over plain HTTP no browser sends Fetch Metadata, so a page elsewhere can
-  still make a header-less `GET` to the device's *numeric* address, for example
+- Over plain HTTP to a LAN address no browser sends Fetch Metadata, and the
+  default referrer policy (`strict-origin-when-cross-origin`) drops the
+  `Referer` when an HTTPS page links to an `http` URL. So a link, a
+  `location` assignment, a `GET` form or an `<img>` on **any HTTPS site**
+  reaches the device's *numeric* address with no `Origin`, `Referer` or
+  `Sec-Fetch-*` header, with no special markup needed; an `http` page gets the
+  same with `referrerpolicy="no-referrer"`, for example
   `<img referrerpolicy="no-referrer" src="http://192.168.1.5:8080/api/v1/devices/scan">`.
-  Such a request is indistinguishable from `curl`, and the browser does not
-  let the page read the response. Reading needs a same-origin page, and a
-  rebound page's origin is its DNS name, which the host name rule refuses.
-  What such a request can still do is limited to
+  Such a request is indistinguishable from `curl` or a typed URL and is handled
+  as a non-browser client, and the browser does not let the page read the
+  response. Reading needs a same-origin page, and a rebound page's origin is
+  its DNS name, which the host name rule refuses. Such a navigation can land
+  the browser on HTML the API port serves (a plugin's `ui` page, a skin asset
+  under `/api/v1/webui/skin-assets/`) with a query string of the other site's
+  choosing, so a script injection flaw in a plugin page or a skin is reachable
+  without a click. What such a request can still change is limited to
   [side-effecting `GET` routes](#side-effecting-get-routes):
   in protected mode they need an `extensions:manage` credential unless the
   browser rule admitted the request as one of the device's own pages, so a
@@ -476,8 +489,8 @@ a `POST` form that takes the same query parameters:
   (`401`/`403` as on the extension management routes) unless the browser rule
   admitted the request as coming from one of the device's own pages (an own
   `Origin`, a `Referer` from an own origin, or `Sec-Fetch-Site` `none` or
-  `same-origin`). A request with none of those headers, which is what an
-  `<img>` on another site sends, needs the token. The `POST` form is as open as
+  `same-origin`). A request with none of those headers, which is what a link
+  or an `<img>` on an HTTPS site sends to a LAN address, needs the token. The `POST` form is as open as
   the device's other control routes (`PUT /api/v1/devices/connect`): a browser
   always sends `Origin` on a `POST`, so the browser rule already covers it.
 - **Compatibility mode:** the `GET` form still runs for every client, and so
