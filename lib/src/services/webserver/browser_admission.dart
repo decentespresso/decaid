@@ -43,7 +43,12 @@ Middleware browserAdmissionMiddleware(
       final connectionInfo = request.context[_shelfConnectionInfoKey];
       final origin = request.headers['origin'];
       if (origin == null) {
-        if (await _isDeviceInitiated(request, policy, connectionInfo)) {
+        if (await _isDeviceInitiated(
+          request,
+          policy,
+          connectionInfo,
+          host.host,
+        )) {
           return inner(
             request.change(context: {admittedBrowserRequestContextKey: true}),
           );
@@ -54,6 +59,7 @@ Middleware browserAdmissionMiddleware(
       final verdict = await policy.classify(
         origin,
         connectionInfo: connectionInfo,
+        requestHost: host.host,
       );
       if (verdict != BrowserOriginVerdict.trusted) {
         log.warning('$action refused (403) for an untrusted browser origin');
@@ -82,6 +88,7 @@ Future<bool> _isDeviceInitiated(
   Request request,
   ExtensionManagementBrowserOrigins origins,
   Object? connectionInfo,
+  String requestHost,
 ) async {
   switch (request.headers['sec-fetch-site']) {
     case 'none' || 'same-origin':
@@ -89,7 +96,11 @@ Future<bool> _isDeviceInitiated(
     case 'same-site' || null:
       final initiator = _refererOrigin(request.headers['referer']);
       return initiator != null &&
-          await origins.classify(initiator, connectionInfo: connectionInfo) ==
+          await origins.classify(
+                initiator,
+                connectionInfo: connectionInfo,
+                requestHost: requestHost,
+              ) ==
               BrowserOriginVerdict.trusted;
     default:
       return false;

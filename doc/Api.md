@@ -408,8 +408,9 @@ including routes added later and plugin-defined routes:
   for every method when `Sec-Fetch-Site` is `cross-site` or any unknown value, so
   a page elsewhere cannot trigger a side-effecting `GET` (for example
   `GET /api/v1/devices/scan`) by navigating to it. `same-site` is admitted only
-  when the `Referer` belongs to one of the device's own origins, because the
-  device's other ports share its site; a page that sends no referrer
+  when the `Referer` belongs to one of the device's own origins on the
+  requested address, because the device's other ports share its site; a page
+  that sends no referrer
   (`Referrer-Policy: no-referrer`) is refused. A browser that sends a `Referer`
   but no Fetch Metadata is held to the same rule. `none` (a typed URL or
   bookmark) and `same-origin` are admitted. A form or `no-cors` `POST` from a
@@ -525,7 +526,14 @@ What counts as the device's own origin:
 
 | Trusted | Rejected |
 |---|---|
-| Scheme `http`, host `localhost`, `127.0.0.1`, `::1`, or a numeric address currently assigned to a local network interface, and a port equal to the live skin page port, the actual API listener port or the built-in API docs viewer port while its listener is bound | `Origin: null`, an empty value, `https` or any other scheme, a hostname such as `decaid.local`, another device's address, `user@host`, a path, query or fragment, a comma or a space in the value |
+| Scheme `http`, host `localhost`, `127.0.0.1`, `::1`, or a numeric address currently assigned to a local network interface that is also the address in the request's `Host`, and a port equal to the live skin page port, the actual API listener port or the built-in API docs viewer port while its listener is bound | `Origin: null`, an empty value, `https` or any other scheme, a hostname such as `decaid.local`, another device's address, another of this device's addresses than the one the request was sent to, `user@host`, a path, query or fragment, a comma or a space in the value |
+
+A numeric origin must name the address the request itself was sent to. A
+device that holds several addresses (Wi-Fi and Ethernet, a VPN, a second
+interface) does not let a page on one of them call the API on another: on a
+network where one of those addresses belongs to someone else (overlapping
+private ranges are common), that page is not the device's. Device pages build
+API URLs from `location.hostname`, so they always match.
 
 A loopback origin is trusted only while the request's TCP socket peer is
 loopback or is exactly one of the addresses this device currently holds. A

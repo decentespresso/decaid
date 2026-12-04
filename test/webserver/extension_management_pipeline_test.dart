@@ -1696,6 +1696,11 @@ void main() {
 
       String? bearer() => required ? 'Bearer $managerToken' : null;
 
+      Map<String, String> fromPage(String origin) => {
+        'origin': origin,
+        'host': Uri(host: Uri.parse(origin).host, port: server.port).authority,
+      };
+
       List<String> untrustedOrigins() => [
         _untrustedOrigin,
         'http://$_untrustedLanAddress:$_trustedPagePort',
@@ -1751,7 +1756,7 @@ void main() {
             'POST',
             '/api/v1/plugins/$_idleId/enable',
             authorization: bearer(),
-            headers: {'origin': origin},
+            headers: fromPage(origin),
           );
           expect(reply.status, 200, reason: '$origin: $reply');
           expect(reply.error, isNull, reason: origin);
@@ -1785,7 +1790,7 @@ void main() {
           'POST',
           '/api/v1/plugins/$_idleId/enable',
           authorization: bearer(),
-          headers: {'origin': origin},
+          headers: fromPage(origin),
         )).status;
 
         expect(await attempt(live), 200);

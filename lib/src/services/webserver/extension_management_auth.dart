@@ -68,6 +68,7 @@ final class ExtensionManagementBrowserOrigins {
   Future<BrowserOriginVerdict> classify(
     String? origin, {
     Object? connectionInfo,
+    String? requestHost,
   }) async {
     if (origin == null) return BrowserOriginVerdict.originless;
     if (origin.isEmpty || origin.contains(',') || origin.contains(' ')) {
@@ -89,6 +90,9 @@ final class ExtensionManagementBrowserOrigins {
     if (host == null) return BrowserOriginVerdict.untrusted;
     if (_loopbackHostKeys.contains(host)) {
       return _classifyLoopbackOrigin(origin, connectionInfo);
+    }
+    if (requestHost != null && _hostKey(requestHost) != host) {
+      return BrowserOriginVerdict.untrusted;
     }
     final Set<String> addresses;
     try {

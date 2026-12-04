@@ -1750,6 +1750,7 @@ void main() {
       String method,
       String path, {
       String? origin,
+      String host = 'localhost',
       Map<String, String> headers = const {},
       Object? connectionInfo = const _NoPeer(),
     }) async {
@@ -1759,8 +1760,8 @@ void main() {
       return guarded()(
         Request(
           method,
-          Uri.parse('http://localhost$path'),
-          headers: {'host': 'localhost', 'origin': ?origin, ...headers},
+          Uri.parse('http://$host$path'),
+          headers: {'host': host, 'origin': ?origin, ...headers},
           context: context,
         ),
       );
@@ -1804,6 +1805,7 @@ void main() {
         final response = await send(
           method,
           path,
+          host: '192.168.12.64:8080',
           origin: origin,
           headers: const {
             'referer': 'http://192.168.12.64:25707/',
@@ -1823,6 +1825,7 @@ void main() {
         final mutation = send(
           'POST',
           '/api/v1/plugins/install',
+          host: '192.168.12.64:8080',
           origin: 'http://192.168.12.64:25707',
         );
         await readStarted.future;
@@ -1843,6 +1846,7 @@ void main() {
       final response = await send(
         'POST',
         '/api/v1/plugins/install',
+        host: '192.168.12.64:8080',
         origin: 'http://192.168.12.64:25707',
       );
 
@@ -1855,6 +1859,7 @@ void main() {
       final response = await send(
         'POST',
         '/api/v1/settings',
+        host: '192.168.12.64:8080',
         origin: 'http://192.168.12.64:25707',
       );
 
@@ -1866,6 +1871,7 @@ void main() {
       final response = await send(
         'OPTIONS',
         '/api/v1/plugins/install',
+        host: '192.168.12.64:8080',
         origin: 'http://192.168.12.64:25707',
         headers: const {'access-control-request-method': 'POST'},
       );
@@ -1962,6 +1968,7 @@ void main() {
       final response = await send(
         'OPTIONS',
         '/api/v1/machine/state/espresso',
+        host: '192.168.12.64:8080',
         origin: 'http://192.168.12.64:25707',
       );
 

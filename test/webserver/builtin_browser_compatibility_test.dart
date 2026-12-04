@@ -2119,6 +2119,7 @@ void main() {
         'POST',
         _skinUpdatePath,
         origin: 'http://$_managedInterfaceAddress:${surface.apiPort}',
+        hostHeader: _managedInterfaceAddress,
       );
       expect(
         reply.status,
