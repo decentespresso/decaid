@@ -80,6 +80,9 @@ enum PluginLoaderLifecycle { active, disposing, disposed }
 
 typedef _SecureSettingsPlan = ({bool? keep, PluginReplacement? replacement});
 
+/// Ids a new plugin may take. Existing installs with other ids keep working.
+final _newPluginIdPattern = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$');
+
 class PluginLoaderService {
   static const _loadTimeout = Duration(seconds: 1);
   static const _maxConsecutiveLoadFailures = 3;
@@ -314,10 +317,9 @@ class PluginLoaderService {
 
     return _withPluginMutationLock(pluginId, () async {
       _ensureActive();
-      _ensureNoCaseVariant(pluginId);
+      final pluginDir = _pluginDirectory(pluginId);
       if (!allowDowngrade) _ensureNotDowngrade(manifest);
 
-      final pluginDir = Directory('${_pluginsDir.path}/$pluginId');
       final backupDir = Directory('${pluginDir.path}$_backupSuffix');
       final previousManifest = _availablePluginsCache[pluginId];
       final secureSettings = await _reviewReplacement(
@@ -431,10 +433,9 @@ class PluginLoaderService {
 
     return _withPluginMutationLock(pluginId, () async {
       _ensureActive();
-      _ensureNoCaseVariant(pluginId);
+      final pluginDir = _pluginDirectory(pluginId);
       _ensureNotDowngrade(manifest);
 
-      final pluginDir = Directory('${_pluginsDir.path}/$pluginId');
       final previousManifest = _availablePluginsCache[pluginId];
       final manifestFile = File('${pluginDir.path}/manifest.json');
       final sourceFile = File('${pluginDir.path}/plugin.js');
@@ -667,6 +668,50 @@ class PluginLoaderService {
         file.deleteSync();
       }
     } catch (_) {}
+  }
+
+  /// The directory [pluginId] is installed in, after refusing any other
+  /// directory the path would reach.
+  ///
+  /// On macOS, iOS and Windows the path resolves case-insensitively, with
+  /// Unicode case folding and normalization (`ſ` reaches `s`) and Windows
+  /// short names, so an id can open another plugin's directory. Only a
+  /// directory listed under exactly this id, whose manifest (when readable)
+  /// declares exactly this id, belongs to it. Every install and update path
+  /// goes through here before it reviews or writes anything.
+  Directory _pluginDirectory(String pluginId) {
+    _ensureNoCaseVariant(pluginId);
+    final dir = Directory('${_pluginsDir.path}/$pluginId');
+    final listed =
+        _pluginsDir.existsSync() &&
+        _pluginsDir.listSync().any((e) => p.basename(e.path) == pluginId);
+    if (dir.existsSync() &&
+        (!listed || (_manifestIdOnDisk(dir) ?? pluginId) != pluginId)) {
+      throw PluginPackageException(
+        'The plugin directory for "$pluginId" belongs to another plugin; '
+        'use that plugin\'s exact id',
+      );
+    }
+    if (!listed &&
+        !_availablePluginsCache.containsKey(pluginId) &&
+        !_newPluginIdPattern.hasMatch(pluginId)) {
+      throw PluginPackageException(
+        'Plugin id "$pluginId" is not allowed: new plugin ids use only ASCII '
+        'letters, digits, ".", "_" and "-"',
+      );
+    }
+    return dir;
+  }
+
+  static Object? _manifestIdOnDisk(Directory pluginDir) {
+    try {
+      final decoded = jsonDecode(
+        _readText(File('${pluginDir.path}/manifest.json')) ?? 'null',
+      );
+      return decoded is Map ? decoded['id'] : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   void _ensureNoCaseVariant(String pluginId) {
@@ -1478,7 +1523,7 @@ class PluginLoaderService {
     for (final pluginPath in bundledPlugins) {
       try {
         final pluginName = pluginPath.split('/').last;
-        final destDir = Directory('${_pluginsDir.path}/$pluginName');
+        final destDir = _pluginDirectory(pluginName);
 
         final isNewPlugin = !destDir.existsSync() || destDir.listSync().isEmpty;
 
