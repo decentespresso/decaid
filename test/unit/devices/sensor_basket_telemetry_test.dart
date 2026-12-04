@@ -1300,6 +1300,29 @@ void main() {
       hasLength(2),
       reason: 'STALE-REPLACEMENT-1309: the replacement session still publishes its own records',
     );
+
+    await harness.disconnect();
+    expect(
+      await harness.currentState(),
+      ConnectionState.disconnected,
+      reason:
+          'STALE-REPLACEMENT-1309: the replacement session disconnects cleanly',
+    );
+    expect(
+      harness.transport.disconnectCalls,
+      2,
+      reason: 'STALE-REPLACEMENT-1309: the replacement close reaches the transport a second time',
+    );
+    expect(
+      harness.transport.activeReadSubscriptions,
+      0,
+      reason: 'STALE-REPLACEMENT-1309: the replacement close releases its read subscription',
+    );
+    expect(
+      harness.transport.activeConnectionStateSubscriptions,
+      0,
+      reason: 'STALE-REPLACEMENT-1309: the replacement close releases its state subscription',
+    );
     await harness.dispose();
   });
 }
