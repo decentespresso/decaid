@@ -86,9 +86,10 @@ void main() {
     String method,
     String path, {
     String host = '127.0.0.1',
+    int? port,
   }) => run(
     id,
-    'fetch("http://$host:${api.port}$path", { method: "$method" })'
+    'fetch("http://$host:${port ?? api.port}$path", { method: "$method" })'
     '.then((r) => r.text().then((t) => report({ status: r.status, '
     'body: t ? JSON.parse(t) : null })), fail);',
   );
@@ -216,10 +217,7 @@ void main() {
     expect(hits, ['GET /api/v1/machine/info', 'PUT /api/v1/workflow']);
   });
 
-  test('another server on the API port number is not the host', () async {
-    // Same port, different peer: only this device's addresses count. The
-    // loopback server stands in for "this device", so the check is
-    // exercised from the other side: another port is never the host API.
+  test('a server on another port is not the host API', () async {
     final other = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => other.close(force: true));
     other.listen((request) async {
@@ -233,6 +231,71 @@ void main() {
     );
     expect(result, {'status': 200});
     expect(hits, ['other PUT /api/v1/machine/state/idle']);
+  });
+
+  test('the host API is recognised over [::1]', () async {
+    final HttpServer v6;
+    try {
+      v6 = await HttpServer.bind(InternetAddress.loopbackIPv6, 0);
+    } on SocketException {
+      markTestSkipped('No IPv6 loopback; the [::1] case was not exercised');
+      return;
+    }
+    addTearDown(() => v6.close(force: true));
+    v6.listen((request) async {
+      hits.add('v6 ${request.method} ${request.uri.path}');
+      await request.response.close();
+    });
+    manager.hostApiPort = () => v6.port;
+
+    final result = await fetchAs(
+      'six.plugin',
+      'PUT',
+      '/api/v1/machine/state/espresso',
+      host: '[::1]',
+      port: v6.port,
+    );
+
+    expect(
+      (result as Map)['body'],
+      containsPair('code', 'machine_control_not_granted'),
+    );
+    expect(hits, isEmpty);
+  });
+
+  test('the host API is recognised on this device\'s LAN address', () async {
+    final interfaces = await NetworkInterface.list(
+      type: InternetAddressType.IPv4,
+      includeLoopback: false,
+    );
+    final addresses = [
+      for (final interface in interfaces) ...interface.addresses,
+    ];
+    if (addresses.isEmpty) {
+      markTestSkipped('No non-loopback IPv4 address; LAN case not exercised');
+      return;
+    }
+    final lan = await HttpServer.bind(InternetAddress.anyIPv4, 0);
+    addTearDown(() => lan.close(force: true));
+    lan.listen((request) async {
+      hits.add('lan ${request.method} ${request.uri.path}');
+      await request.response.close();
+    });
+    manager.hostApiPort = () => lan.port;
+
+    final result = await fetchAs(
+      'lan.plugin',
+      'PUT',
+      '/api/v1/machine/state/espresso',
+      host: addresses.first.address,
+      port: lan.port,
+    );
+
+    expect(
+      (result as Map)['body'],
+      containsPair('code', 'machine_control_not_granted'),
+    );
+    expect(hits, isEmpty);
   });
 
   test('raw TCP to the host API and the raw machine socket are refused', () async {
