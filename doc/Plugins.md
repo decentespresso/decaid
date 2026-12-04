@@ -1534,6 +1534,10 @@ drivers use the separate binding contract below.
 Declare a BLE matcher and `transport.ble` permission, then bind its factory from
 `onLoad()`. Binding does not open a connection or register a synthetic device.
 The existing scanner selects physical candidates before invoking the factory.
+A driver never receives a machine: an advertisement the native matcher
+recognises as a DE1 or Bengle (by name, or by the machine's advertised `ffff` or
+`a000` service) always goes to the native driver, whatever the plugin's matcher
+says, so no plugin gets GATT access to the machine.
 
 ```json
 {

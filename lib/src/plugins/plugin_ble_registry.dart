@@ -1,7 +1,11 @@
 import 'dart:async';
 
 import 'package:clock/clock.dart';
+import 'package:reaprime/src/models/device/device.dart';
+import 'package:reaprime/src/models/device/device_implementation.dart';
+import 'package:reaprime/src/models/device/impl/de1/de1.models.dart';
 import 'package:reaprime/src/services/ble/ble_lifecycle_gate.dart';
+import 'package:reaprime/src/services/device_matcher.dart';
 
 import 'plugin_ble_matcher.dart';
 import 'plugin_manifest.dart';
@@ -191,7 +195,42 @@ class PluginBleRegistry {
   bool isCurrent(PluginBleDriver driver) =>
       !_closed && identical(_drivers[driver.pluginId], driver);
 
+  static final _machineServiceUuids = {
+    for (final uuid in [
+      ...DeviceMatcher.serviceUuidsFor(DeviceType.machine),
+      de1ServiceUUID,
+    ])
+      normalizePluginBleUuid(uuid),
+  };
+
+  /// Whether [evidence] is a machine the native matcher drives. No plugin
+  /// driver may own one, so a plugin never reaches the machine's GATT.
+  static bool isMachineAdvertisement(BleAdvertisementEvidence evidence) {
+    final implementation = DeviceMatcher.implementationForName(
+      evidence.name ?? '',
+    );
+    if (implementation == DeviceImplementation.unifiedDe1 ||
+        implementation == DeviceImplementation.bengle) {
+      return true;
+    }
+    return evidence.serviceUuids?.any((uuid) {
+          try {
+            return _machineServiceUuids.contains(normalizePluginBleUuid(uuid));
+          } on FormatException {
+            return false;
+          }
+        }) ??
+        false;
+  }
+
   PluginBleDecision decide(BleAdvertisementEvidence evidence) {
+    if (isMachineAdvertisement(evidence)) {
+      return PluginBleDecision._(
+        PluginBleOwnership.native,
+        const [],
+        _revision,
+      );
+    }
     final matches = <PluginBleDriver>[];
     final unresolved = <PluginBleDriver>[];
     for (final driver in _drivers.values) {
