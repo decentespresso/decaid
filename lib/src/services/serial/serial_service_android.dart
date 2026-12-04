@@ -23,6 +23,7 @@ import 'package:reaprime/src/models/device/remembered_device.dart';
 import 'package:reaprime/src/models/device/usb_attach_probe.dart';
 
 import 'mmr_codec.dart';
+import 'serial_read_session.dart';
 import 'usb_ids.dart';
 import 'utils.dart';
 
@@ -950,7 +951,7 @@ class SerialServiceAndroid
       final combined = rawData.expand((e) => e).toList();
       List<String> strings = [];
       try {
-        strings = rawData.map(utf8.decode).toList().join().split('\n');
+        strings = decodeSerialDiscoveryText(rawData);
       } catch (_) {}
       _log.info(
         "Collected serial data: ${combined.map((e) => e.toRadixString(16).padLeft(2, '0'))}",
@@ -1086,6 +1087,8 @@ class AndroidSerialPort implements SerialTransport, CanonicalDeviceIdentity {
   Future<void> disconnect() async {
     if (_disposed) return;
     _connectionRevision++;
+    _readSession?.close();
+    _readSession = null;
     _log.info("disconnecting (id=$id, path=${_device.deviceName})");
     if (!_open.isClosed) _open.add(ConnectionState.disconnected);
     _portSubscription?.cancel();
@@ -1131,6 +1134,7 @@ class AndroidSerialPort implements SerialTransport, CanonicalDeviceIdentity {
   TransportType get transportType => TransportType.serial;
 
   StreamSubscription<Uint8List>? _portSubscription;
+  SerialReadSession? _readSession;
   Future<void>? _connecting;
   int _connectionRevision = 0;
 
@@ -1153,6 +1157,8 @@ class AndroidSerialPort implements SerialTransport, CanonicalDeviceIdentity {
       await _openPort(revision);
     } catch (_) {
       if (!_disposed && revision == _connectionRevision) {
+        _readSession?.close();
+        _readSession = null;
         _open.add(ConnectionState.disconnected);
       }
       rethrow;
@@ -1182,33 +1188,42 @@ class AndroidSerialPort implements SerialTransport, CanonicalDeviceIdentity {
       UsbPort.PARITY_NONE,
     );
 
+    final session = SerialReadSession(
+      onRaw: _rawController.add,
+      onText: (input) {
+        _log.finest("received serial input: $input");
+        _outputController.add(input);
+      },
+      decodeUtf8Text: _decodeUtf8Text,
+    );
+    _readSession = session;
+    bool ownsSession() =>
+        !_disposed &&
+        revision == _connectionRevision &&
+        identical(_readSession, session);
     final inputStream = _port.inputStream;
     if (inputStream == null) {
       _log.warning("inputStream is null after port.open() — no data will flow");
     }
     _portSubscription = inputStream?.listen(
       (Uint8List event) {
-        _rawController.add(event);
-        if (!_decodeUtf8Text) return;
-        try {
-          final input = utf8.decode(event);
-          _log.finest("received serial input: $input");
-          _outputController.add(input);
-        } catch (e) {
-          _log.fine("unable to parse to string", e);
-        }
+        if (ownsSession()) session.add(event);
       },
       onError: (error) {
+        if (!ownsSession()) return;
         _log.severe("port read failed", error);
         disconnect();
       },
       onDone: () {
+        if (!ownsSession()) return;
         _log.warning("inputStream closed (onDone) — USB pipe may be dead");
         disconnect();
       },
     );
-    _log.info("port connected (id=$id, path=${_device.deviceName})");
-    _open.add(ConnectionState.connected);
+    if (ownsSession()) {
+      _log.info("port connected (id=$id, path=${_device.deviceName})");
+      _open.add(ConnectionState.connected);
+    }
   }
 
   final StreamController<Uint8List> _rawController =
@@ -1241,6 +1256,8 @@ class AndroidSerialPort implements SerialTransport, CanonicalDeviceIdentity {
     if (_disposed) return;
     _disposed = true;
     _connectionRevision++;
+    _readSession?.close();
+    _readSession = null;
     await _portSubscription?.cancel();
     _portSubscription = null;
     try {
