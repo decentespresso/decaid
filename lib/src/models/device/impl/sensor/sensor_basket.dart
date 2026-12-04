@@ -7,6 +7,7 @@ import 'package:reaprime/src/models/device/sensor.dart';
 
 import 'package:logging/logging.dart';
 import 'package:reaprime/src/models/device/device_implementation.dart';
+import 'package:reaprime/src/models/device/impl/sensor/serial_line_buffer.dart';
 import 'package:reaprime/src/models/device/transport/serial_port.dart';
 import 'package:reaprime/src/models/device/transport/data_transport.dart';
 
@@ -39,6 +40,7 @@ class SensorBasket implements Sensor {
   @override
   disconnect() async {
     _connectionSubject.add(ConnectionState.disconnected);
+    _lines.reset();
     _transportSubscription.cancel();
     await _transport.disconnect();
   }
@@ -49,6 +51,7 @@ class SensorBasket implements Sensor {
   late StreamSubscription<String> _transportSubscription;
   final BehaviorSubject<Map<String, dynamic>> _streamSubject =
       BehaviorSubject();
+  final SerialLineBuffer _lines = SerialLineBuffer();
 
   @override
   Future<void> onConnect() async {
@@ -57,6 +60,7 @@ class SensorBasket implements Sensor {
     }
     _log.info("on connect");
     await _transport.connect();
+    _lines.reset();
     _transportSubscription = _transport.readStream.listen(
       onData,
       onError: (error) {
@@ -74,7 +78,13 @@ class SensorBasket implements Sensor {
   DeviceType get type => DeviceType.sensor;
 
   void onData(String data) {
-    final elements = data.trim().split(RegExp(r'\s+'));
+    for (final line in _lines.add(data)) {
+      _publish(line);
+    }
+  }
+
+  void _publish(String line) {
+    final elements = line.trim().split(RegExp(r'\s+'));
     if (elements.length < 5) {
       return;
     }

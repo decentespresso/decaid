@@ -5,16 +5,30 @@ import 'package:logging/logging.dart';
 final _log = Logger('SerialUtils');
 
 final _hdsRegex = RegExp(r'\d+ Weight: .*');
+const int _hdsSignatureLength = 6;
+
+bool _isHdsSignatureAt(List<int> bytes, int offset) =>
+    bytes[offset] == 0x03 &&
+    bytes[offset + 1] == 0xCE &&
+    bytes[offset + 4] == 0x00 &&
+    bytes[offset + 5] == 0x00;
+
+bool _containsHdsSignature(List<Uint8List> captures) {
+  final window = <int>[];
+  for (final capture in captures) {
+    for (var i = 0; i < capture.length; i++) {
+      window.add(capture[i]);
+      if (window.length < _hdsSignatureLength) continue;
+      if (_isHdsSignatureAt(window, 0)) return true;
+      window.removeAt(0);
+    }
+  }
+  return false;
+}
+
 bool isDecentScale(List<String> messages, List<Uint8List> captures) {
   _log.finer("is HDS: checking ${messages.length}, $messages");
-  return captures.any(
-        (Uint8List bytes) =>
-            bytes.length > 5 &&
-            bytes[0] == 0x03 &&
-            bytes[1] == 0xCE &&
-            bytes[4] == 0 &&
-            bytes[5] == 0,
-      ) ||
+  return _containsHdsSignature(captures) ||
       messages.any((t) => _hdsRegex.hasMatch(t));
 }
 

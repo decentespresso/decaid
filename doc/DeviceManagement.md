@@ -160,6 +160,15 @@ Discovery services are responsible for scanning and creating device instances. E
     four telemetry slots and firmware whitespace variants. Invalid channel
     readings remain present as `null` in sensor snapshots; valid values and
     channel keys are unchanged.
+  - Serial read chunks are not protocol records. `SensorBasket` and `DebugPort`
+    frame newline-terminated records before parsing, publish every complete
+    record once in arrival order, keep only the incomplete tail and drop it on
+    disconnect, transport error or stream completion. A record longer than
+    `serialLineLengthLimit` (4096 code units) is discarded through its next
+    newline so per-consumer buffering stays bounded. HDS fallback discovery
+    searches the existing six-byte binary marker across capture boundaries and
+    offsets within one probe, with no state shared between probes. See
+    [`device-notes/sensors.md`](device-notes/sensors.md#serial-record-framing).
   - A DE1 pushes `K` (shot settings) only when the settings change, and
     hardware verification on a stock DE1 over USB showed it never pushes a
     `[K]` on connect, re-arm or write. The app therefore owns the frame on
