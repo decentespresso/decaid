@@ -952,9 +952,24 @@ on.
   `0.0.0.0` or an address of this device, on the API port. The check uses the
   peer address of the open connection, before the request is sent, so a host
   name that resolves differently on a second lookup cannot slip past it.
-- Other routes that act on the machine indirectly, such as `PUT /api/v1/workflow`
-  (which uploads the workflow's profile) or the scale and grinder routes, are
-  not machine routes and need no grant.
+- The grant covers `/api/v1/machine/*` only. These routes also affect the
+  machine or a shot in progress, stay open to any plugin with `api` (and to any
+  client on the network) and need no grant:
+  - `PUT /api/v1/workflow`, which uploads the workflow's profile and shot
+    settings to the machine;
+  - `POST /api/v1/settings` with `chargingMode` or the night-mode keys
+    (`nightModeEnabled`, `nightModeSleepTime`, `nightModeMorningTime`), which
+    switch the machine's USB charger, and with `gatewayMode`, which changes how
+    Decaid drives shots;
+  - `POST /api/v1/presence/settings` and the `/api/v1/presence/schedules`
+    routes, which wake the machine or let it sleep on a schedule;
+  - `PUT /api/v1/devices/connect`, `PUT /api/v1/devices/disconnect` and
+    `PUT /api/v1/devices/forget`, and the `connect` and `disconnect` commands
+    on the `/ws/v1/devices` WebSocket, which can drop the machine connection,
+    also during a shot;
+  - the scale routes (`/api/v1/scale/*`, `/api/v1/scales/<id>/tare`), whose
+    tare and timer commands feed stop-at-weight during a shot, and the grinder
+    routes (`/api/v1/grinder/*`).
 
 ```javascript
 // Basic GET request
