@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:network_info_plus/network_info_plus.dart';
+import 'package:reaprime/src/services/webserver/extension_management_auth.dart';
+import 'package:reaprime/src/services/webserver_service.dart';
 import 'package:reaprime/src/webui_support/webui_service.dart';
 
 Future<int> reservePort() async {
@@ -349,6 +351,33 @@ const bodyExample = "</body>";
       expect(body, contains('content="$token"'));
       expect(body, contains(skinApiScriptPath));
     });
+
+    test(
+      'API browser origins use the cached WiFi address when enumeration fails',
+      () async {
+        const wifiIp = '192.168.50.20';
+        WebUIService.resolveWifiIP = () async => wifiIp;
+        service = WebUIService(
+          listLocalAddresses: () async => throw Exception('unavailable'),
+        );
+        await service.serveFolderAtPath(tempDir.path, port: entryPort);
+        final origins = extensionManagementBrowserOrigins(
+          service,
+          apiListenerPort: () => 8080,
+        );
+
+        expect(await service.currentBrowserOriginAddresses(), {wifiIp});
+        expect(await origins.admitsBrowserHost(wifiIp), isTrue);
+        expect(
+          await origins.classify(
+            'http://$wifiIp:${service.port}',
+            requestHost: wifiIp,
+          ),
+          BrowserOriginVerdict.trusted,
+        );
+        expect(await origins.admitsBrowserHost('192.168.50.21'), isFalse);
+      },
+    );
 
     test('rejects an arbitrary host', () async {
       WebUIService.resolveWifiIP = () async => '192.168.50.20';
