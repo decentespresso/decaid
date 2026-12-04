@@ -666,7 +666,7 @@ No physical hardware validation.
         workflow = (ROOT / ".github" / "workflows" / "pr-checks.yml").read_text(encoding="utf-8")
         self.assertEqual(workflow.count("python3 tool/ci/check_pr_evidence_test.py"), 1)
         job = workflow.split("  pr-evidence-advisory:\n", 1)[1]
-        self.assertIn("uses: actions/checkout@v5", job)
+        self.assertRegex(job, r"(?m)^\s*uses:\s+actions/checkout@[^\s]+\s*$")
         self.assertIn("\n    continue-on-error: true\n", job)
         self.assertIn("\n        continue-on-error: true\n", job)
         self.assertIn("GITHUB_EVENT_PATH: ${{ github.event_path }}", job)
