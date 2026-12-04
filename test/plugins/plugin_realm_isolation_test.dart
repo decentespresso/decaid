@@ -65,8 +65,23 @@ class _Harness {
         emit['payload'],
   ];
 
-  Future<void> settle([int milliseconds = 20]) =>
-      Future<void>.delayed(Duration(milliseconds: milliseconds));
+  /// Lets queued bridge messages and emits run without waiting on real time.
+  Future<void> settle() => pumpEventQueue();
+
+  /// Waits until [pluginId] has emitted [event] [count] times, then settles
+  /// so that anything sent alongside it has been handled too.
+  Future<void> emittedTimes(
+    String pluginId,
+    String event, [
+    int count = 1,
+  ]) async {
+    while (emitted(pluginId, event).length < count) {
+      await manager.emitStream.firstWhere(
+        (emit) => emit['pluginId'] == pluginId && emit['event'] == event,
+      );
+    }
+    await settle();
+  }
 
   Future<void> dispose() async {
     await subscription.cancel();
@@ -208,7 +223,7 @@ void main() {
           if (!victimFirst) await harness.load(_victimId, _victimBody);
 
           harness.manager.dispatchEvent(_victimId, 'probe', null);
-          await harness.settle();
+          await harness.emittedTimes(_victimId, 'result');
 
           expect(harness.emitted(_victimId, 'result'), [_expectedVictimResult]);
           final stolen = jsonDecode(
@@ -303,7 +318,7 @@ void main() {
 
         harness.manager.jsRealmOf(_attackerId).evaluate('runForged()');
         for (var i = 0; i < 100; i++) {
-          await harness.settle(10);
+          await harness.settle();
           final settled =
               jsonDecode(harness.eval(_attackerId, 'results')) as Map;
           if (settled.length >= 6) break;
@@ -348,7 +363,7 @@ void main() {
         ''');
 
         harness.manager.dispatchEvent(_victimId, 'probe', null);
-        await harness.settle();
+        await harness.emittedTimes(_victimId, 'result');
 
         expect(harness.eval(_attackerId, 'attempts'), '["threw","ok","ok"]');
         expect(harness.emitted(_victimId, 'result'), [_expectedVictimResult]);
@@ -372,17 +387,20 @@ void main() {
             __fireTimer(id);
           }
         ''');
-        await harness.settle(60);
+        await harness.emittedTimes(_victimId, 'fired');
 
         expect(harness.emitted(_victimId, 'fired'), [_victimId]);
+        // The attacker's own timer was cancelled, not merely still pending.
+        expect(harness.manager.activeTimerCount, 0);
         expect(harness.emitted(_attackerId, 'fired'), isEmpty);
       });
 
       test('fetch replies reach only the realm that asked', () async {
+        final release = Completer<void>();
         final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
         addTearDown(() => server.close(force: true));
         server.listen((request) async {
-          await Future<void>.delayed(const Duration(milliseconds: 20));
+          await release.future;
           request.response.write(request.uri.path);
           await request.response.close();
         });
@@ -408,11 +426,10 @@ void main() {
             __handleFetchResponse({ id, status: 200, headers: {}, body: "forged" });
           }
         ''');
+        release.complete();
 
-        for (var i = 0; i < 200; i++) {
-          if (harness.emitted(_victimId, 'fetched').isNotEmpty) break;
-          await harness.settle(10);
-        }
+        await harness.emittedTimes(_victimId, 'fetched');
+        await harness.emittedTimes(_attackerId, 'fetched');
 
         expect(harness.emitted(_victimId, 'fetched'), ['/$_victimId']);
         expect(harness.emitted(_attackerId, 'fetched'), ['forged']);
@@ -432,7 +449,7 @@ void main() {
             }
           };
         ''');
-        await harness.settle();
+        await harness.emittedTimes(_attackerId, 'result');
 
         expect(harness.emitted(_attackerId, 'result'), ['from attacker']);
         expect(harness.emitted(_victimId, 'result'), isEmpty);
@@ -544,7 +561,7 @@ void main() {
             }
           };
         ''');
-        await harness.settle();
+        await harness.emittedTimes(_victimId, 'ok');
 
         expect(harness.emitted(_victimId, 'ok'), [
           {
@@ -587,7 +604,7 @@ void main() {
         ''',
           settings: const {'mode': 'fast'},
         );
-        await harness.settle();
+        await harness.emittedTimes(_victimId, 'ready');
 
         expect(harness.emitted(_victimId, 'ready'), [
           {
@@ -656,7 +673,10 @@ void main() {
           final runtime = harness.manager.jsRealmOf(_victimId);
 
           await harness.manager.unloadPlugin(_victimId);
-          await harness.settle(80);
+          // flutter_js owns the engine setTimeout timers, so only real time
+          // past their 30 ms deadline shows that they never fire.
+          // real-time-test: engine-owned JS timers run outside fake time
+          await Future<void>.delayed(const Duration(milliseconds: 80));
 
           expect(runtime.isRuntimeActive, isFalse);
           expect(harness.manager.liveRealmCount, 0);
@@ -676,10 +696,10 @@ void main() {
           ''';
           await harness.load(_victimId, body);
           final first = harness.manager.jsRealmOf(_victimId);
-          await harness.settle();
+          await harness.emittedTimes(_victimId, 'loads');
           await harness.load(_victimId, body);
           final second = harness.manager.jsRealmOf(_victimId);
-          await harness.settle();
+          await harness.emittedTimes(_victimId, 'loads', 2);
 
           expect(identical(first, second), isFalse);
           expect(first.isRuntimeActive, isFalse);

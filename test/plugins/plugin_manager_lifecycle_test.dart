@@ -504,8 +504,11 @@ void main() {
 
       expect(events, isEmpty);
 
+      final fresh = manager.emitStream.firstWhere(
+        (event) => event['event'] == 'fresh',
+      );
       send(newGeneration, 'fresh');
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await fresh;
 
       expect(events, ['fresh']);
     },
