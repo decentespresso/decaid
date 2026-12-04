@@ -415,6 +415,14 @@ section, or for development and automation from `--extensions-token` or the
   them (overlapping private ranges, a VPN or second interface), a page at that
   address belongs to another host and would otherwise get a CORS grant for the
   device's other address.
+- `frameAncestorsMiddleware` (`request_host.dart`) stamps
+  `frame-ancestors` on every response of the API, skin and docs listeners,
+  appending to a route's own CSP rather than replacing it. The API lists
+  `'self'` plus `http://<raw Host>:<port>` for every trusted page port because
+  bundled skins (Insight, Streamline) embed `/api/v1/plugins/<id>/ui` from the
+  skin port; skin and docs pages get `'self'`. CSP host sources cannot spell an
+  IPv6 literal, so an IPv6 `Host` (or a forwarded request) gets `'self'` only.
+  The in-app WebView loads skins top level, so it is unaffected.
 - An admitted origin is recorded in the request context.
   `browserCorsMiddleware`, which replaced the reflecting `shelf_cors_headers`
   middleware at the same pipeline position, emits CORS headers only for that

@@ -75,7 +75,10 @@ info:
     listener is bound. A literal loopback host is
     trusted only from a request whose TCP socket peer is loopback or one of
     the device's current addresses, so a page on a second computer cannot
-    borrow `localhost`. Requests without any of these headers (native apps,
+    borrow `localhost`. Every response carries
+    `Content-Security-Policy: frame-ancestors` limited to `'self'` and the
+    device's own origins on the requested host, so only device pages can
+    frame API-origin pages. Requests without any of these headers (native apps,
     Home Assistant, scripts) are unaffected. This is a browser boundary, not
     authentication: a non-browser client can omit or forge these headers.
 

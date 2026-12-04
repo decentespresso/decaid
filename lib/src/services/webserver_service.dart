@@ -808,9 +808,16 @@ Handler buildWebServerHandler(
   AdmissionGate? admissionGate,
   BuiltinPageListener? pageListener,
 }) {
-  var pipeline = const Pipeline().addMiddleware(
-    admittedHostMiddleware(browserOrigins.allowedHostNames),
-  );
+  var pipeline = const Pipeline()
+      .addMiddleware(admittedHostMiddleware(browserOrigins.allowedHostNames))
+      .addMiddleware(
+        frameAncestorsMiddleware(
+          () => {
+            ...browserOrigins.pagePorts(),
+            ?browserOrigins.apiListenerPort(),
+          },
+        ),
+      );
   final listener = pageListener;
   if (listener != null) {
     pipeline = pipeline.addMiddleware(
@@ -973,10 +980,12 @@ Handler createApiDocsHandler(
   String apiDirectory, {
   BuiltinPageListener? pageListener,
 }) {
-  final handler = createStaticHandler(
-    apiDirectory,
-    defaultDocument: 'index.html',
-    listDirectories: true,
+  final handler = frameAncestorsMiddleware(() => const <int>[])(
+    createStaticHandler(
+      apiDirectory,
+      defaultDocument: 'index.html',
+      listDirectories: true,
+    ),
   );
   final listener = pageListener;
   if (listener == null) return handler;

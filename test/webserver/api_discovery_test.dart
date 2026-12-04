@@ -177,6 +177,22 @@ void main() {
     }
   });
 
+  test('the docs viewer may only be framed by itself', () async {
+    final apiDirectory = Directory('${tempDirectory.path}/api')
+      ..createSync(recursive: true);
+    File('${apiDirectory.path}/index.html').writeAsStringSync('<html></html>');
+
+    final response = await createApiDocsHandler(apiDirectory.path)(
+      Request('GET', Uri.parse('http://localhost:4001/')),
+    );
+
+    expect(response.statusCode, 200);
+    expect(
+      response.headers['content-security-policy'],
+      "frame-ancestors 'self'",
+    );
+  });
+
   test('existing successful routes and CORS remain available', () async {
     final success = await createHandler()(
       Request('GET', Uri.parse('http://localhost/api/v1/info')),
