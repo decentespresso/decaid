@@ -232,10 +232,11 @@ const privilegedMachineRoutes = <ExtensionManagementRoute>[
 ];
 
 /// GET routes that change state. Their GET form is deprecated: a page on
-/// another site can fire it blind, with no browser headers at all (an
-/// `<img src>` with `referrerpolicy="no-referrer"`). In protected mode a
-/// request to one of them that the browser rule did not admit as coming from
-/// one of the device's own pages needs an `extensions:manage` credential.
+/// another site can fire it blind, with no browser headers at all (any link
+/// or `<img src>` on an HTTPS site, or one with `referrerpolicy="no-referrer"`).
+/// In protected mode a request to one of them that the browser rule did not
+/// admit as coming from one of the device's own pages needs an
+/// `extensions:manage` credential.
 /// Each has a POST form, as open as the device's other control routes.
 const sideEffectGetRoutes = <ExtensionManagementRoute>[
   ExtensionManagementRoute('GET', '/api/v1/devices/scan'),

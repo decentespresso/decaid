@@ -397,13 +397,18 @@ section, or for development and automation from `--extensions-token` or the
   `Sec-Fetch-Site`: `none` and `same-origin` pass, `same-site` and a missing
   value (a `Referer` without Fetch Metadata) pass only with a `Referer` whose
   origin `classify` trusts (the device's other ports share its site), and
-  `cross-site` or an unknown value is refused. This closes navigation,
-  prefetch and `<img>`-triggered GETs, which carry no `Origin`. A request the
+  `cross-site` or an unknown value is refused. That closes navigation,
+  prefetch and `<img>`-triggered GETs to loopback, the only potentially
+  trustworthy URL a browser reaches the API on. To a plain-HTTP LAN address
+  browsers send no Fetch Metadata, and the default referrer policy drops the
+  `Referer` from an HTTPS page, so those arrive header-less and pass as
+  non-browser clients under the host name rule alone. A request the
   rule admits is marked with `admittedBrowserRequestContextKey`; in protected
   mode `extensionManagementAuthMiddleware` asks a request to a
   `sideEffectGetRoutes` entry (`GET /api/v1/devices/scan`) for an
   `extensions:manage` credential unless it carries that mark, which closes the
-  header-less `<img>` GET over plain HTTP. Each such route has a `POST` form.
+  header-less navigation or `<img>` GET over plain HTTP. Each such route has a
+  `POST` form.
 - `classify` gets the raw `Host` address as `requestHost` and trusts a
   non-loopback Origin or Referer only when its host equals it. Membership in
   the device's addresses alone is not enough: on a network that reuses one of

@@ -64,6 +64,9 @@ info:
       with a `Referer` on a device origin, and `cross-site` or an unknown
       value is refused with 403 and
       `{"error":"This API does not accept browser requests started by another site"}`.
+      Browsers send `Sec-Fetch-*` only to loopback here; to a plain-HTTP LAN
+      address a navigation from an HTTPS site carries none of these headers
+      and is handled like a non-browser client.
 
     A device origin is scheme `http` on localhost, 127.0.0.1, ::1 or a
     numeric address currently assigned to a local network interface that is
@@ -294,9 +297,9 @@ paths:
       description: >
         Deprecated: use POST /api/v1/devices/scan, which takes the same query
         parameters and behaves the same. A page on another site can send this
-        GET blind, with no browser headers (an `<img>` with
-        `referrerpolicy="no-referrer"`), so the GET form is a side-effecting
-        GET route. When protection is ON, this operation needs
+        GET blind, with no browser headers (a link or `<img>` on any HTTPS
+        site, or one with `referrerpolicy="no-referrer"`), so the GET form is a
+        side-effecting GET route. When protection is ON, this operation needs
         `Authorization: Bearer <token>` scoped `extensions:manage` (see the
         extensionsManage security scheme) unless the browser rule admitted the
         request as coming from one of the device's own pages (an own `Origin`,

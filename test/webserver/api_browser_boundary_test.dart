@@ -539,6 +539,7 @@ void main() {
   group('browser requests without an Origin', () {
     const host = '$_deviceAddress:8080';
     const lanPeer = '192.168.12.20';
+    const loopbackHost = 'localhost:8080';
     const navigation = {
       'sec-fetch-site': 'cross-site',
       'sec-fetch-mode': 'navigate',
@@ -550,8 +551,7 @@ void main() {
         final response = await send(
           method,
           '/api/v1/devices/scan',
-          host: host,
-          peer: lanPeer,
+          host: loopbackHost,
           headers: navigation,
         );
         expect(response.statusCode, 403, reason: method);
@@ -560,12 +560,34 @@ void main() {
       final refused = await send(
         'GET',
         '/api/v1/devices/scan',
-        host: host,
-        peer: lanPeer,
+        host: loopbackHost,
         headers: navigation,
       );
       expect(await errorOf(refused), _crossSiteError);
       expect(reached, isEmpty);
+    });
+
+    test('a navigation from an HTTPS site to the LAN address is a non-browser '
+        'client', () async {
+      final admitted = await send(
+        'GET',
+        '/api/v1/devices/scan',
+        host: host,
+        peer: lanPeer,
+      );
+      expect(admitted.statusCode, 200);
+      expect(admitted.headers['access-control-allow-origin'], isNull);
+      expect(reached, ['GET scan']);
+
+      protectedMode = true;
+      final gated = await send(
+        'GET',
+        '/api/v1/devices/scan',
+        host: host,
+        peer: lanPeer,
+      );
+      expect(gated.statusCode, 401);
+      expect(reached, ['GET scan']);
     });
 
     test('cross-site subresources and prefetches are refused', () async {
@@ -591,8 +613,7 @@ void main() {
         final response = await send(
           'GET',
           '/api/v1/devices/scan',
-          host: host,
-          peer: lanPeer,
+          host: loopbackHost,
           headers: headers,
         );
         expect(response.statusCode, 403, reason: '$headers');
