@@ -250,6 +250,10 @@ whether or not the page sends a token, on every API route; see
 `GET` requests carry no `Origin` and pass, and non-browser clients are
 unaffected. A skin is trusted with full API control, so a cross-site scripting
 flaw in a skin is equivalent to API control: do not render untrusted HTML.
+Skin pages are served with `Content-Security-Policy: frame-ancestors 'self'`,
+so only the skin itself can frame them; a skin may still embed a plugin's `ui`
+page from the API port on the same host (see
+[Browser origins](Api.md#browser-origins)).
 
 Skins get no implicit management authority. The account-proxy token Decaid
 injects into served skin pages has only the `account:proxy` scope, and the

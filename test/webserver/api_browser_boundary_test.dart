@@ -73,6 +73,16 @@ void main() {
         reached.add('GET raw');
         return Response.ok('upgraded');
       })
+      ..get(
+        '/api/v1/plugins/<id>/ui',
+        (Request r, String id) => Response.ok(
+          '<html></html>',
+          headers: {
+            'content-type': 'text/html',
+            'content-security-policy': "script-src 'self'",
+          },
+        ),
+      )
       ..get('/ws/v1/machine/snapshot', (Request r) {
         reached.add('GET snapshot');
         return Response.ok('upgraded');
@@ -927,6 +937,52 @@ void main() {
       final response = await blindGet();
       expect(response.statusCode, 200);
       expect(reached, ['GET scan']);
+    });
+  });
+
+  group('framing', () {
+    Future<String?> policy(String host, [Map<String, String>? headers]) async =>
+        (await send(
+          'GET',
+          '/api/v1/machine/state',
+          host: host,
+          peer: '192.168.12.20',
+          headers: headers ?? const {},
+        )).headers['content-security-policy'];
+
+    test('only the device pages on the requested host may frame', () async {
+      expect(
+        await policy('$_deviceAddress:8080'),
+        "frame-ancestors 'self' http://$_deviceAddress:$_skinPort "
+        'http://$_deviceAddress:8080',
+      );
+      expect(
+        await policy('localhost:8080'),
+        "frame-ancestors 'self' http://localhost:$_skinPort "
+        'http://localhost:8080',
+      );
+    });
+
+    test('a forwarded request or an IPv6 host gets self only', () async {
+      expect(
+        await policy('$_deviceAddress:8080', {'x-forwarded-host': 'evil'}),
+        "frame-ancestors 'self'",
+      );
+      expect(await policy('[::1]:8080'), "frame-ancestors 'self'");
+    });
+
+    test('a plugin page keeps its own policy', () async {
+      final response = await send(
+        'GET',
+        '/api/v1/plugins/x.reaplugin/ui',
+        host: '$_deviceAddress:8080',
+        peer: '192.168.12.20',
+      );
+      expect(
+        response.headers['content-security-policy'],
+        "script-src 'self', frame-ancestors 'self' "
+        'http://$_deviceAddress:$_skinPort http://$_deviceAddress:8080',
+      );
     });
   });
 

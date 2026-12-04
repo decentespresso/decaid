@@ -430,6 +430,16 @@ including routes added later and plugin-defined routes:
 Every API response carries `Vary: Origin`, so a cache never serves one
 origin's answer to another.
 
+**Framing.** Every response on the API port carries
+`Content-Security-Policy: frame-ancestors 'self' http://<host>:<port> ...`,
+listing the device's own origins on the host the request was sent to (the live
+skin page port, the API port and the docs viewer port), so a skin can embed a
+plugin's `ui` page in an `<iframe>` but a page elsewhere cannot frame an
+API-origin page to trick a click. A policy the route sets itself is kept and
+this one added to it. Skin pages and the docs viewer carry
+`frame-ancestors 'self'`. A request under an IPv6 literal, which a CSP source
+cannot name, or with forwarding headers gets `'self'` only.
+
 Requests without `Origin`, `Referer` and `Sec-Fetch-*` are only subject to the
 host name rule: Home Assistant, `curl`, MCP clients, native app code and
 `host.localApi` keep working in both modes, by IP address, `localhost`, a

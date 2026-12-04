@@ -449,6 +449,7 @@ class WebUIService implements SkinServingSelectionSource {
 
     final handler = const Pipeline()
         .addMiddleware(_hostAdmission)
+        .addMiddleware(frameAncestorsMiddleware(() => const <int>[]))
         .addMiddleware(logRequests())
         .addMiddleware(expirationModifier)
         .addMiddleware(skinApiInjector)

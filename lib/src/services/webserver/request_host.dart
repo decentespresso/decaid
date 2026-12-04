@@ -133,6 +133,31 @@ Middleware admittedHostMiddleware(Set<String> Function() allowedNames) {
   };
 }
 
+Middleware frameAncestorsMiddleware(Iterable<int> Function() pagePorts) {
+  return (Handler inner) {
+    return (Request request) async {
+      final response = await inner(request);
+      final host = directRequestHost(request)?.host;
+      final sources = [
+        "'self'",
+        if (host != null && _cspHost.hasMatch(host))
+          for (final port in pagePorts()) 'http://$host:$port',
+      ];
+      final policy = 'frame-ancestors ${sources.join(' ')}';
+      final existing = response.headers['content-security-policy'];
+      return response.change(
+        headers: {
+          'content-security-policy': existing == null
+              ? policy
+              : '$existing, $policy',
+        },
+      );
+    };
+  };
+}
+
+final _cspHost = RegExp(r'^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*$');
+
 String? canonicalPageHost({
   required InternetAddress peer,
   required Set<String> addresses,

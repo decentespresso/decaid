@@ -314,6 +314,27 @@ const bodyExample = "</body>";
       expect(body, isNot(contains(skinApiScriptPath)));
     });
 
+    test('skin pages may only be framed by their own origin', () async {
+      const lanIp = '192.168.50.20';
+      service = WebUIService(listLocalAddresses: () async => [lanIp]);
+      await service.serveFolderAtPath(tempDir.path, port: entryPort);
+
+      final client = HttpClient();
+      addTearDown(client.close);
+      final request = await client.getUrl(
+        Uri.parse('http://localhost:${service.port}/'),
+      );
+      request.headers.set(HttpHeaders.hostHeader, '$lanIp:${service.port}');
+      final response = await request.close();
+      await response.drain<void>();
+
+      expect(response.statusCode, 200);
+      expect(
+        response.headers.value('content-security-policy'),
+        "frame-ancestors 'self'",
+      );
+    });
+
     test('accepts the cached WiFi address when enumeration fails', () async {
       const wifiIp = '192.168.50.20';
       WebUIService.resolveWifiIP = () async => wifiIp;
