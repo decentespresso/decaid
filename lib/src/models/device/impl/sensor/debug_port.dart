@@ -5,6 +5,7 @@ import 'package:logging/logging.dart';
 import 'package:reaprime/src/models/device/device.dart';
 import 'package:reaprime/src/models/device/sensor.dart';
 import 'package:reaprime/src/models/device/device_implementation.dart';
+import 'package:reaprime/src/models/device/impl/sensor/serial_line_buffer.dart';
 import 'package:reaprime/src/models/device/transport/serial_port.dart';
 import 'package:reaprime/src/models/device/transport/data_transport.dart';
 import 'package:rxdart/rxdart.dart';
@@ -43,6 +44,7 @@ class DebugPort implements Sensor {
   @override
   disconnect() async {
     _connectionSubject.add(ConnectionState.disconnected);
+    _lines.reset();
     _transportSubscription.cancel();
     await _transport.disconnect();
   }
@@ -97,6 +99,7 @@ class DebugPort implements Sensor {
     }
     _log.info("on connect");
     await _transport.connect();
+    _lines.reset();
     _transportSubscription = _transport.readStream.listen(
       onData,
       onError: (error) {
@@ -110,21 +113,16 @@ class DebugPort implements Sensor {
     _connectionSubject.add(ConnectionState.connected);
   }
 
-  String _buffer = "";
+  final SerialLineBuffer _lines = SerialLineBuffer();
 
   void onData(String data) {
-    final split = data.split('\n');
-    if (split.length == 1) {
-      _buffer += split.first;
-      return;
+    for (final line in _lines.add(data)) {
+      final values = <String, dynamic>{
+        'timestamp': DateTime.now().toIso8601String(),
+        'output': Parser(line).removeAll(),
+      };
+      _streamSubject.add(values);
     }
-    Map<String, dynamic> values = {};
-    values['timestamp'] = DateTime.now().toIso8601String();
-
-    values['output'] = Parser(_buffer + split.first).removeAll();
-    _streamSubject.add(values);
-
-    _buffer = split[1].replaceAll('\n', '');
   }
 
   @override
