@@ -276,8 +276,12 @@ confirmation" and disable actions until the current generation republishes them.
 At most five notices per plugin and twenty plugin notices overall fit in the
 center. The host reserves two separate entries, one per source, for app updates
 and account migration. These do not consume plugin capacity. Capacity rejection
-does not evict existing notices. Omit the ID when dismissing to remove only the calling
-plugin's notices. Shutdown and reload retain messages but retire action bindings;
+does not evict existing notices. Omit the ID when dismissing to remove only the
+calling plugin's notices. IDs starting with `host.` (any case) are reserved for
+notices the host posts under the plugin's name, such as the
+[machine control](#machine-control-grant) prompt: `host.notify` rejects them
+(`validation`) and `host.dismissNotification` leaves them in place, with or
+without an ID. Shutdown and reload retain messages but retire action bindings;
 explicit unload, disable, uninstall, removal of the notification permission,
 programmatic resolution remove the relevant messages. Startup also removes
 retained notices from missing or disabled plugins.
