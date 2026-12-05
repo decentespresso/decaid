@@ -1154,10 +1154,15 @@ class WebUIService implements SkinServingSelectionSource {
     }
   }
 
+  /// Bounds the interface read that every LAN browser API request waits on.
+  static const Duration _browserOriginAddressTimeout = Duration(seconds: 1);
+
   Future<Set<String>> currentBrowserOriginAddresses() async {
     List<String> addresses;
     try {
-      addresses = await _listLocalAddresses();
+      addresses = await _listLocalAddresses().timeout(
+        _browserOriginAddressTimeout,
+      );
     } catch (e) {
       _log.fine('Failed to enumerate network interfaces: $e');
       addresses = [?_localIP];

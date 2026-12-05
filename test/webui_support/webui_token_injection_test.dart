@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:network_info_plus/network_info_plus.dart';
 import 'package:reaprime/src/services/webserver/extension_management_auth.dart';
 import 'package:reaprime/src/services/webserver_service.dart';
 import 'package:reaprime/src/webui_support/webui_service.dart';
+import 'package:shelf/shelf.dart';
 
 Future<int> reservePort() async {
   final server = await ServerSocket.bind(InternetAddress.anyIPv4, 0);
@@ -378,6 +380,35 @@ const bodyExample = "</body>";
         expect(await origins.admitsBrowserHost('192.168.50.21'), isFalse);
       },
     );
+
+    test('LAN browser API requests complete while enumeration hangs', () async {
+      const wifiIp = '192.168.50.20';
+      WebUIService.resolveWifiIP = () async => wifiIp;
+      service = WebUIService(
+        listLocalAddresses: () => Completer<List<String>>().future,
+      );
+      await service.serveFolderAtPath(tempDir.path, port: entryPort);
+      final handler = browserAdmissionMiddleware(
+        extensionManagementBrowserOrigins(service, apiListenerPort: () => 8080),
+      )((_) => Response.ok('reached'));
+      final request = Request(
+        'GET',
+        Uri.parse('http://$wifiIp:8080/api/v1/machine/state'),
+        headers: {
+          'host': '$wifiIp:8080',
+          'origin': 'http://$wifiIp:${service.port}',
+          'referer': 'http://$wifiIp:${service.port}/',
+          'sec-fetch-site': 'same-site',
+        },
+      );
+
+      fakeAsync((async) {
+        Response? response;
+        Future.sync(() => handler(request)).then((r) => response = r);
+        async.elapse(const Duration(seconds: 1));
+        expect(response?.statusCode, 200);
+      });
+    });
 
     test('rejects an arbitrary host', () async {
       WebUIService.resolveWifiIP = () async => '192.168.50.20';
