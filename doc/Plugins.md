@@ -954,6 +954,11 @@ on.
   `0.0.0.0` or an address of this device, on the API port. The check uses the
   peer address of the open connection, before the request is sent, so a host
   name that resolves differently on a second lookup cannot slip past it.
+  Plugin `fetch` and WebSockets connect directly, never through a proxy from
+  the environment. The check covers direct connections only: a relay on the
+  network that forwards to this device's API port (a reverse proxy, or a
+  router's hairpin NAT) is a different peer and is outside it, like any other
+  client on the network.
 - The grant covers `/api/v1/machine/*` only. These routes also affect the
   machine or a shot in progress, stay open to any plugin with `api` (and to any
   client on the network) and need no grant:
