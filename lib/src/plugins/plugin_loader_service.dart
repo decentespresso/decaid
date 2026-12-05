@@ -77,6 +77,22 @@ class PluginDowngradeException implements UserFacingException {
   String toString() => message;
 }
 
+/// An update was prepared against provenance that an install, source write or
+/// removal has replaced since.
+class PluginSourceChangedException implements UserFacingException {
+  PluginSourceChangedException(this.pluginId);
+
+  final String pluginId;
+
+  @override
+  String get message =>
+      'Plugin $pluginId changed while this update was prepared; nothing was '
+      'installed. Check for updates again';
+
+  @override
+  String toString() => message;
+}
+
 enum PluginLoaderLifecycle { active, disposing, disposed }
 
 typedef _SecureSettingsPlan = ({
@@ -304,16 +320,26 @@ class PluginLoaderService {
     await installPluginPackage(sourceDir);
   }
 
+  /// Installs the package in [stagedDir], replacing any installed copy.
+  ///
+  /// [source] is recorded as the plugin's provenance with the new files, and
+  /// the review compares it with the installed one. [replacing] is the
+  /// provenance an update was prepared against: the install is refused with
+  /// [PluginSourceChangedException] when the plugin no longer has it.
   Future<PluginManifest> installPluginPackage(
     Directory stagedDir, {
     bool allowDowngrade = false,
     bool sourceChanged = false,
+    PluginSource? source,
+    PluginSource? replacing,
     PluginReplacementApprover? approveReplacement,
   }) => _withLifecycleAdmission(
     () => _installPluginPackage(
       stagedDir,
       allowDowngrade: allowDowngrade,
       sourceChanged: sourceChanged,
+      source: source,
+      replacing: replacing,
       approveReplacement: approveReplacement,
     ),
   );
@@ -322,6 +348,8 @@ class PluginLoaderService {
     Directory stagedDir, {
     bool allowDowngrade = false,
     bool sourceChanged = false,
+    PluginSource? source,
+    PluginSource? replacing,
     PluginReplacementApprover? approveReplacement,
   }) async {
     final package = resolvePluginPackage(stagedDir);
@@ -333,6 +361,15 @@ class PluginLoaderService {
       final pluginDir = _pluginDirectory(pluginId);
       if (!allowDowngrade) _ensureNotDowngrade(manifest);
 
+      final installedSource = _sourceOnDisk(pluginDir);
+      if (replacing != null &&
+          installedSource?.sameInstallAs(replacing) != true) {
+        throw PluginSourceChangedException(pluginId);
+      }
+      final changesSource =
+          sourceChanged ||
+          (source != null && (installedSource?.changedBy(source) ?? true));
+
       final backupDir = _backupDirectory(pluginId);
       final previousManifest = _availablePluginsCache[pluginId];
       final installed = previousManifest ?? _manifestOnDisk(pluginDir);
@@ -342,7 +379,7 @@ class PluginLoaderService {
         candidate: manifest,
         installedCode: _readText(File('${pluginDir.path}/plugin.js')),
         candidateCode: _readText(File('${package.root.path}/plugin.js')),
-        sourceChanged: sourceChanged,
+        sourceChanged: changesSource,
         approve: approveReplacement,
       );
       final wasLoaded = isPluginLoaded(pluginId);
@@ -360,10 +397,16 @@ class PluginLoaderService {
         settingsSnapshot = await _cutOver(
           manifest,
           secureSettings: secureSettings,
-          changesPrincipal: sourceChanged || installed == null,
+          changesPrincipal: changesSource || installed == null,
           install: () async {
             pluginDir.createSync(recursive: true);
             await _copyDirectory(package.root, pluginDir);
+            if (source != null) {
+              _writeProvenance(
+                File('${pluginDir.path}/$pluginSourceMetadataFileName'),
+                source,
+              );
+            }
           },
         );
         await _reconcileStorageOwnership(manifest);
@@ -499,7 +542,13 @@ class PluginLoaderService {
           secureSettings: secureSettings,
           changesPrincipal: true,
           install: () async {
-            _writeLocalProvenance(provenanceFile);
+            _writeProvenance(
+              provenanceFile,
+              PluginSource(
+                kind: PluginSourceKind.localSource,
+                installedAt: DateTime.now(),
+              ),
+            );
             stagedManifest.renameSync(manifestFile.path);
             stagedSource.renameSync(sourceFile.path);
           },
@@ -693,15 +742,19 @@ class PluginLoaderService {
     return mapEquals(kept, held);
   }
 
-  static void _writeLocalProvenance(File file) {
-    file.writeAsStringSync(
-      jsonEncode(
-        PluginSource(
-          kind: PluginSourceKind.localSource,
-          installedAt: DateTime.now(),
-        ).toJson(),
-      ),
-    );
+  static void _writeProvenance(File file, PluginSource source) =>
+      file.writeAsStringSync(jsonEncode(source.toJson()));
+
+  static PluginSource? _sourceOnDisk(Directory pluginDir) {
+    try {
+      final text = _readText(
+        File('${pluginDir.path}/$pluginSourceMetadataFileName'),
+      );
+      if (text == null) return null;
+      return PluginSource.fromJson(jsonDecode(text) as Map<String, dynamic>);
+    } catch (_) {
+      return null;
+    }
   }
 
   static void _forgetLocalProvenance(Directory pluginDir) {
@@ -1369,6 +1422,14 @@ class PluginLoaderService {
     String pluginId,
     Future<T> Function() action,
   ) => _withLock(_pluginSettingsLocks, pluginId, action);
+
+  /// Runs [action] once no install, update or removal of [pluginId] is in
+  /// progress, and holds them off until it finishes. [action] must not start
+  /// one of them itself.
+  Future<T> withPluginMutationLock<T>(
+    String pluginId,
+    Future<T> Function() action,
+  ) => _withPluginMutationLock(pluginId, action);
 
   Future<T> _withPluginMutationLock<T>(
     String pluginId,

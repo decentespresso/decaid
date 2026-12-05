@@ -135,6 +135,17 @@ class PluginSource {
     return installed == null || installed != candidate.origin;
   }
 
+  /// Whether [other] records the same install as this one, ignoring what
+  /// update checks add to it (last check, last error, pending update).
+  bool sameInstallAs(PluginSource other) =>
+      kind == other.kind &&
+      origin == other.origin &&
+      commit == other.commit &&
+      releaseTag == other.releaseTag &&
+      assetName == other.assetName &&
+      includePrerelease == other.includePrerelease &&
+      installedAt == other.installedAt;
+
   Map<String, dynamic> toJson() => {
     'kind': kind.wireName,
     'repo': repo,

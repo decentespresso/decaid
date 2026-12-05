@@ -292,7 +292,9 @@ modes:
   `pendingUpdate` and takes a `{"keepSecureSettings": true}` or `false` body,
   which an update with `handsOverSecureSettings` requires (`409` without it).
   Without a credential it is refused with `403` when the update adds
-  permissions or the plugin has stored secure settings.
+  permissions or the plugin has stored secure settings. If the plugin was
+  reinstalled, source-written or removed while the update was being fetched,
+  it gets `409` and nothing is installed.
 - Update checks never decide on their own: an update that adds permissions or
   would hand stored secure settings to new code is recorded as a
   `pendingUpdate` (`handsOverSecureSettings: true` for the latter).

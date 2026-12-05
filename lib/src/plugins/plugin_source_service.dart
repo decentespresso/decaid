@@ -95,6 +95,32 @@ class PluginSourceService {
         .writeAsStringSync(jsonEncode(source.toJson()));
   }
 
+  /// Records [change] of [pluginId]'s provenance under the plugin's mutation
+  /// lock, unless an install, source write or removal replaced [read], the
+  /// record the change was worked out from.
+  Future<void> _updateSource(
+    String pluginId,
+    PluginSource read,
+    PluginSource Function(PluginSource current) change,
+  ) => _loader.withPluginMutationLock(
+    pluginId,
+    () async => _updateSourceLocked(pluginId, read, change),
+  );
+
+  /// [_updateSource] for a caller already holding the mutation lock.
+  void _updateSourceLocked(
+    String pluginId,
+    PluginSource read,
+    PluginSource Function(PluginSource current) change,
+  ) {
+    final current = sourceFor(pluginId);
+    if (current == null || !current.sameInstallAs(read)) {
+      _log.info('Provenance of $pluginId changed meanwhile; not recording');
+      return;
+    }
+    _writeSource(pluginId, change(current));
+  }
+
   Future<PluginManifest> installFromGitHubRelease(
     String repo, {
     String? assetName,
@@ -215,6 +241,7 @@ class PluginSourceService {
     PluginSource source, {
     ExtensionManagementApproval? approveExtensionManagement,
     PluginReplacementApprover? approveReplacement,
+    PluginSource? replacing,
   }) async {
     final candidate = package.manifest;
     final installed = _loader.getPluginManifest(candidate.id);
@@ -227,17 +254,13 @@ class PluginSourceService {
         !await approveExtensionManagement(candidate)) {
       throw PluginInstallDeclinedException(candidate.id);
     }
-    final manifest = await _loader.installPluginPackage(
+    return _loader.installPluginPackage(
       package.root,
-      sourceChanged: _changesSource(candidate.id, source),
+      source: source,
+      replacing: replacing,
       approveReplacement: approveReplacement,
     );
-    _writeSource(manifest.id, source);
-    return manifest;
   }
-
-  bool _changesSource(String pluginId, PluginSource candidate) =>
-      sourceFor(pluginId)?.changedBy(candidate) ?? true;
 
   /// Gives a bundled plugin the provenance of the repo it is published from,
   /// so it takes part in update checks like any other release-backed plugin.
@@ -341,9 +364,10 @@ class PluginSourceService {
           ),
         );
         try {
-          _writeSource(
+          await _updateSource(
             manifest.id,
-            source.copyWith(
+            source,
+            (current) => current.copyWith(
               lastChecked: DateTime.now(),
               lastError: remoteErrorMessage(e, action: 'update the plugin'),
             ),
@@ -377,9 +401,10 @@ class PluginSourceService {
         credentials: credentials,
       );
       if (release.tag == source.releaseTag) {
-        _writeSource(
+        await _updateSource(
           installed.id,
-          source.copyWith(lastChecked: now, clearLastError: true),
+          source,
+          (current) => current.copyWith(lastChecked: now, clearLastError: true),
         );
         return RemoteUpdateStatus.alreadyCurrent;
       }
@@ -417,9 +442,10 @@ class PluginSourceService {
       credentials: credentials,
     );
     if (commit == source.commit) {
-      _writeSource(
+      await _updateSource(
         installed.id,
-        source.copyWith(lastChecked: now, clearLastError: true),
+        source,
+        (current) => current.copyWith(lastChecked: now, clearLastError: true),
       );
       return RemoteUpdateStatus.alreadyCurrent;
     }
@@ -459,6 +485,7 @@ class PluginSourceService {
       await _install(
         package,
         candidateSource,
+        replacing: source,
         approveReplacement: (replacement) =>
             _approveUnattendedReplacement(pluginId, source, replacement),
       );
@@ -471,9 +498,10 @@ class PluginSourceService {
         '${replacement.addedPermissions.join(', ')}; secure settings handed '
         'over: ${replacement.handsOverSecureSettings})',
       );
-      _writeSource(
+      await _updateSource(
         pluginId,
-        source.copyWith(
+        source,
+        (current) => current.copyWith(
           lastChecked: now,
           clearLastError: true,
           pendingUpdate: PluginPendingUpdate(
@@ -516,12 +544,15 @@ class PluginSourceService {
         'Plugin $pluginId has no update awaiting approval',
       );
     }
+    // Runs inside the loader's mutation lock, after it checked that [source]
+    // is still the installed provenance.
     PluginReplacementDecision approval(PluginReplacement replacement) {
       final handsOver = replacement.handsOverSecureSettings;
       if (handsOver != pending.handsOverSecureSettings) {
-        _writeSource(
+        _updateSourceLocked(
           pluginId,
-          source.copyWith(
+          source,
+          (current) => current.copyWith(
             pendingUpdate: PluginPendingUpdate(
               version: pending.version,
               releaseTag: pending.releaseTag,
@@ -563,7 +594,7 @@ class PluginSourceService {
         final package = resolvePluginPackage(staging);
         _requireSamePlugin(installed, package);
         _requireTagMatchesManifest(release.tag, package.manifest.version);
-        _requireApprovedCandidate(
+        await _requireApprovedCandidate(
           installed,
           source,
           pending,
@@ -583,6 +614,7 @@ class PluginSourceService {
             installedAt: now,
             lastChecked: now,
           ),
+          replacing: source,
           approveReplacement: approval,
         );
       });
@@ -604,7 +636,7 @@ class PluginSourceService {
       _extractArchive(bytes, staging);
       final package = resolvePluginPackage(staging);
       _requireSamePlugin(installed, package);
-      _requireApprovedCandidate(
+      await _requireApprovedCandidate(
         installed,
         source,
         pending,
@@ -623,6 +655,7 @@ class PluginSourceService {
           installedAt: now,
           lastChecked: now,
         ),
+        replacing: source,
         approveReplacement: approval,
       );
     });
@@ -631,14 +664,14 @@ class PluginSourceService {
   /// Rejects a candidate that is not the one whose permission delta the user
   /// approved, and records the candidate as the new pending update so the
   /// fresh delta is what gets reviewed next.
-  void _requireApprovedCandidate(
+  Future<void> _requireApprovedCandidate(
     PluginManifest installed,
     PluginSource source,
     PluginPendingUpdate approved,
     PluginPackage package, {
     String? releaseTag,
     String? commit,
-  }) {
+  }) async {
     final added = addedPluginPermissions(installed, package.manifest);
     final unapproved = added
         .where((p) => !approved.addedPermissions.contains(p))
@@ -647,9 +680,10 @@ class PluginSourceService {
       return;
     }
 
-    _writeSource(
+    await _updateSource(
       installed.id,
-      source.copyWith(
+      source,
+      (current) => current.copyWith(
         pendingUpdate: PluginPendingUpdate(
           version: package.manifest.version,
           releaseTag: releaseTag,

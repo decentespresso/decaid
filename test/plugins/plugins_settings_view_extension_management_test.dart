@@ -68,9 +68,17 @@ class _InstallingLoader extends Fake implements PluginLoaderService {
     Directory stagedDir, {
     bool allowDowngrade = false,
     bool sourceChanged = false,
+    PluginSource? source,
+    PluginSource? replacing,
     PluginReplacementApprover? approveReplacement,
   }) async {
     final manifest = resolvePluginPackage(stagedDir).manifest;
+    final provenance = File(
+      '${getPluginDirectory(manifest.id)}/$pluginSourceMetadataFileName',
+    );
+    final installedSource = provenance.existsSync()
+        ? PluginSource.fromJson(jsonDecode(provenance.readAsStringSync()))
+        : null;
     final existing = getPluginManifest(manifest.id);
     if (existing != null) {
       final replacement = PluginReplacement(
@@ -78,7 +86,9 @@ class _InstallingLoader extends Fake implements PluginLoaderService {
         candidate: manifest,
         addedPermissions: addedPluginPermissions(existing, manifest),
         codeChanged: true,
-        sourceChanged: sourceChanged,
+        sourceChanged:
+            sourceChanged ||
+            (source != null && (installedSource?.changedBy(source) ?? true)),
         holdsSecureSettings: holdsSecureSettings,
       );
       if (replacement.needsReview) {
@@ -90,6 +100,9 @@ class _InstallingLoader extends Fake implements PluginLoaderService {
       }
     }
     Directory(getPluginDirectory(manifest.id)).createSync(recursive: true);
+    if (source != null) {
+      provenance.writeAsStringSync(jsonEncode(source.toJson()));
+    }
     installed.add(manifest);
     plugins
       ..removeWhere((plugin) => plugin.id == manifest.id)
