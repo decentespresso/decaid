@@ -314,8 +314,11 @@ section, or for development and automation from `--extensions-token` or the
   `api` to itself with one source write, which issue #1031 accepts as the
   delegated authority of the permission.
 - The server cannot tell a plugin's `fetch` from any other client on loopback or
-  the LAN, so a plugin managing another plugin, or rewriting its own code or
-  permissions to gain `manage.extensions`, is refused in the runtime:
+  the LAN, so a plugin managing another plugin, rewriting its own code or
+  permissions to gain `manage.extensions`, or installing, picking or serving a
+  skin (whose trusted page origin would then manage plugins for it, including
+  through `webUiPath`, `defaultSkinId` and `automaticUpdateCheck` in
+  `POST /api/v1/settings`) is refused in the runtime:
   `PluginManager._hostApiFetchRefusal` checks the request after it connects and
   before any header is sent, against `request.connectionInfo`, so a host name
   cannot resolve one way for the check and another for the connection. Raw
