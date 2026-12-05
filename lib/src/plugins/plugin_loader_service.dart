@@ -245,6 +245,7 @@ class PluginLoaderService {
       _log.info('Created plugins directory: ${_pluginsDir.path}');
     }
 
+    _settleBackups();
     await _copyBundledPlugins();
     await _scanAvailablePlugins();
     await ownershipRegistry.reconcileInstalled(
@@ -332,7 +333,7 @@ class PluginLoaderService {
       final pluginDir = _pluginDirectory(pluginId);
       if (!allowDowngrade) _ensureNotDowngrade(manifest);
 
-      final backupDir = Directory('${pluginDir.path}$_backupSuffix');
+      final backupDir = _backupDirectory(pluginId);
       final previousManifest = _availablePluginsCache[pluginId];
       final installed = previousManifest ?? _manifestOnDisk(pluginDir);
       final secureSettings = await _reviewReplacement(
@@ -724,6 +725,11 @@ class PluginLoaderService {
   /// declares exactly this id, belongs to it. Every install and update path
   /// goes through here before it reviews or writes anything.
   Directory _pluginDirectory(String pluginId) {
+    if (_isBackupName(pluginId)) {
+      throw PluginPackageException(
+        'Plugin id "$pluginId" is reserved for install backups',
+      );
+    }
     _ensureNoCaseVariant(pluginId);
     final dir = Directory('${_pluginsDir.path}/$pluginId');
     final listed =
@@ -745,6 +751,47 @@ class PluginLoaderService {
       );
     }
     return dir;
+  }
+
+  /// Where an install keeps the previous copy of [pluginId] until the new one
+  /// has loaded. The leading dot keeps it out of the plugin id namespace, so no
+  /// operation on another plugin can reach it.
+  Directory _backupDirectory(String pluginId) =>
+      Directory('${_pluginsDir.path}/.$pluginId$_backupSuffix');
+
+  static bool _isBackupName(String name) =>
+      name.startsWith('.') && name.toLowerCase().endsWith(_backupSuffix);
+
+  /// Settles backups an interrupted install left behind: one whose plugin
+  /// directory is missing is restored, any other is deleted. Older builds kept
+  /// the backup at `<id>.previous`, a name a plugin can have, so such a
+  /// directory counts as a backup only while its manifest declares `<id>`.
+  void _settleBackups() {
+    for (final dir in _pluginsDir.listSync().whereType<Directory>()) {
+      final name = p.basename(dir.path);
+      if (!name.endsWith(_backupSuffix)) continue;
+      final legacyId = name.substring(0, name.length - _backupSuffix.length);
+      final pluginId = legacyId.startsWith('.')
+          ? legacyId.substring(1)
+          : legacyId;
+      if (!isSafePathComponent(pluginId) ||
+          (pluginId == legacyId && _manifestIdOnDisk(dir) != pluginId)) {
+        continue;
+      }
+      try {
+        final pluginDir = Directory('${_pluginsDir.path}/$pluginId');
+        if (pluginDir.existsSync()) {
+          dir.deleteSync(recursive: true);
+        } else {
+          dir.renameSync(pluginDir.path);
+          _log.warning(
+            'Restored plugin $pluginId after an interrupted install',
+          );
+        }
+      } catch (e) {
+        _log.warning('Failed to settle plugin backup $name', e);
+      }
+    }
   }
 
   static Object? _manifestIdOnDisk(Directory pluginDir) {
