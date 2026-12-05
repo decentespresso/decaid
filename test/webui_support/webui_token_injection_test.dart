@@ -412,12 +412,16 @@ const bodyExample = "</body>";
 
     test('rejects an arbitrary host', () async {
       WebUIService.resolveWifiIP = () async => '192.168.50.20';
+      WebUIService.resolveHost = (_) async =>
+          throw const SocketException('unresolvable');
       service = WebUIService(listLocalAddresses: () async => ['10.0.0.7']);
+      service.allowedHostNamesProvider = () => ['example.invalid'];
       service.skinProxyToken = token;
       await service.serveFolderAtPath(tempDir.path, port: entryPort);
 
       final body = await getBodyForHost('example.invalid');
 
+      expect(body, contains('<body>test</body>'));
       expect(body, isNot(contains('reaprime-proxy-token')));
       expect(body, isNot(contains(skinApiScriptPath)));
     });
@@ -600,11 +604,13 @@ const bodyExample = "</body>";
         InternetAddress('93.184.216.34'),
       ];
       service = WebUIService(listLocalAddresses: () async => ['10.0.0.7']);
+      service.allowedHostNamesProvider = () => ['rebound.example'];
       service.skinProxyToken = token;
       await service.serveFolderAtPath(tempDir.path, port: entryPort);
 
       final body = await getBodyForHost('rebound.example');
 
+      expect(body, contains('<body>test</body>'));
       expect(body, isNot(contains('reaprime-proxy-token')));
       expect(body, isNot(contains(skinApiScriptPath)));
     });
