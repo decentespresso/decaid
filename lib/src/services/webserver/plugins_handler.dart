@@ -157,6 +157,8 @@ final class PluginsHandler {
       });
     } on PluginApprovalRequiredException catch (e) {
       return jsonConflict({'error': e.message});
+    } on PluginSourceChangedException catch (e) {
+      return jsonConflict({'error': e.message});
     } on PluginReplacementApprovalRequiredException catch (e) {
       return approval.conflict(e);
     } on FormatException catch (e, st) {

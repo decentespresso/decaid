@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -394,7 +395,9 @@ function createPlugin() {
         () => service.checkForPluginUpdates(automatic: automatic),
         () => MockClient((request) {
           if (request.url.toString().contains('acme/plugin')) repoRequests++;
-          return client.send(request).then(http.Response.fromStream);
+          return client
+              .send(http.Request(request.method, request.url))
+              .then(http.Response.fromStream);
         }),
       );
       return (report: report, repoRequests: repoRequests);
@@ -460,6 +463,102 @@ function createPlugin() {
       final check = await countedCheck();
       expect(check.repoRequests, greaterThan(0));
       expect(check.report.results.single.item, id);
+    });
+
+    /// Runs [body] against GitHub serving a 2.0.0 upstream release and holds
+    /// the package download until [meanwhile] has run.
+    Future<T> withDownloadHeld<T>(
+      Future<T> Function() body,
+      Future<void> Function() meanwhile,
+    ) async {
+      final held = Completer<void>();
+      final release = Completer<void>();
+      final client = gitHub(
+        tag: 'v2.0.0',
+        package: archive(version: '2.0.0', marker: 'upstream'),
+      );
+      final result = http.runWithClient(
+        body,
+        () => MockClient((request) async {
+          if (request.url.host == 'example.test') {
+            held.complete();
+            await release.future;
+          }
+          // MockClient hands over a finalized request; send a fresh copy.
+          return client
+              .send(http.Request(request.method, request.url))
+              .then(http.Response.fromStream);
+        }),
+      );
+      await held.future;
+      await meanwhile();
+      release.complete();
+      return result;
+    }
+
+    Future<void> writeLocalSource() => loader.updatePluginSource(
+      id,
+      manifestJson: manifestJson('1.0.1'),
+      pluginJs: localJs(),
+      approveReplacement: (_) =>
+          const PluginReplacementDecision(keepSecureSettings: true),
+    );
+
+    test('an update check never records over a newer install', () async {
+      await installConfiguredRelease();
+
+      final report = await withDownloadHeld(
+        () => service.checkForPluginUpdates(),
+        writeLocalSource,
+      );
+
+      expect(report.results.single.status, RemoteUpdateStatus.failed);
+      expect(installedCode(), contains('// local'));
+      final source = service.sourceFor(id)!;
+      expect(source.kind, PluginSourceKind.localSource);
+      expect(source.pendingUpdate, isNull);
+      expect(source.lastError, isNull);
+    });
+
+    test('an update check never installs over a newer install', () async {
+      await withGitHub(() => service.installFromGitHubRelease('acme/plugin'));
+
+      final report = await withDownloadHeld(
+        () => service.checkForPluginUpdates(),
+        () => loader.updatePluginSource(
+          id,
+          manifestJson: manifestJson('1.0.1'),
+          pluginJs: localJs(),
+        ),
+      );
+
+      expect(report.results.single.status, RemoteUpdateStatus.failed);
+      expect(installedCode(), contains('// local'));
+      expect(service.sourceFor(id)?.kind, PluginSourceKind.localSource);
+    });
+
+    test('an approval never installs over a newer install', () async {
+      await installConfiguredRelease();
+      await withGitHub(
+        () => service.checkForPluginUpdates(),
+        tag: 'v2.0.0',
+        package: archive(version: '2.0.0', marker: 'upstream'),
+      );
+      expect(service.sourceFor(id)?.pendingUpdate?.version, '2.0.0');
+
+      await expectLater(
+        withDownloadHeld(
+          () => service.approvePendingUpdate(id, keepSecureSettings: true),
+          writeLocalSource,
+        ),
+        throwsA(isA<PluginSourceChangedException>()),
+      );
+
+      expect(installedCode(), contains('// local'));
+      final source = service.sourceFor(id)!;
+      expect(source.kind, PluginSourceKind.localSource);
+      expect(source.pendingUpdate, isNull);
+      expect(await tokenIsSet(), isTrue);
     });
 
     test('a failed source write keeps the GitHub provenance', () async {
@@ -776,7 +875,9 @@ function createPlugin() {
                 service.installFromGitHubBranch('acme/plugin', branch: branch),
             () => MockClient((request) {
               requests++;
-              return client.send(request).then(http.Response.fromStream);
+              return client
+                  .send(http.Request(request.method, request.url))
+                  .then(http.Response.fromStream);
             }),
           ),
           throwsA(isA<FormatException>()),

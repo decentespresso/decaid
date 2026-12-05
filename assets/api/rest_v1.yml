@@ -4992,8 +4992,10 @@ paths:
         "409":
           description: >
             No update is awaiting approval, the candidate no longer matches
-            the approved one, or the update reaches stored secure settings and
-            the request made no keepSecureSettings choice
+            the approved one, the plugin was reinstalled, source-written or
+            removed while the update was being fetched (nothing is installed),
+            or the update reaches stored secure settings and the request made
+            no keepSecureSettings choice
           content:
             application/json:
               schema:

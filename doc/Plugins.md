@@ -2066,6 +2066,12 @@ skin updates, and on demand from the Plugins settings screen or
 - the swap is transactional. The plugin is unloaded only once the replacement is
   ready, and a failed copy or a failed reload restores the previous files,
   manifest and running plugin;
+- an update installs only over the install it was worked out from. If the
+  plugin is reinstalled, source-written or removed while an update check or an
+  approval is fetching the candidate, nothing is installed or recorded: the
+  check reports the plugin as failed and the approval gets `409`. The
+  provenance record is written with the new files, so it always describes the
+  installed code;
 - settings and the auto-load preference survive an update. Secure settings
   survive an update that keeps `plugin.js` unchanged, or one approved with the
   choice to keep them; see
