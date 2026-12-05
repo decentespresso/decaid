@@ -427,10 +427,14 @@ including routes added later and plugin-defined routes:
   policy did not admit is refused with `403` even if it reaches a socket handler
   some other way.
 
-Every API response carries `Vary: Origin`, so a cache never serves one
-origin's answer to another.
+API responses carry `Vary: Origin`, so a cache never serves one origin's answer
+to another. The two answers that do not depend on the origin lack it: the host
+name rule's `403` and the `302` or `403` of the
+[built-in page entry](#opening-a-built-in-page-through-a-name). Both are
+`no-store`.
 
-**Framing.** Every response on the API port carries
+**Framing.** Every response on the API port that passes the host name rule
+carries
 `Content-Security-Policy: frame-ancestors 'self' http://<host>:<port> ...`,
 listing the device's own origins on the host the request was sent to (the live
 skin page port, the API port and the docs viewer port), so a skin can embed a
@@ -526,14 +530,23 @@ a `POST` form that takes the same query parameters:
   client (at least /16 for IPv4, /64 for IPv6). Only when none fits does the
   redirect keep the name. So `http://decent.local:3000` lands on a working skin.
   A reverse proxy in front
-  of the device must enforce its own origin check and must not forward the
-  browser's `Origin`, `Referer` and `Sec-Fetch-*` headers; browser requests that
-  arrive with `Forwarded` or `X-Forwarded-*` headers are refused, and the skin
-  server injects neither the skin API script nor the account-proxy token into a
-  page requested with them.
+  of the device must enforce its own origin check: refuse a request whose
+  `Origin` is not the proxy's own page, then remove `Origin`. Forward `Referer`
+  and `Sec-Fetch-*` unchanged. A request from the proxy's page then carries
+  `Sec-Fetch-Site: same-origin` and is admitted as same-origin, while a request
+  another site starts without an `Origin` (an image or a link) still carries
+  `Sec-Fetch-Site: cross-site` and is refused. Do not strip `Referer` or
+  `Sec-Fetch-*` too: such a request would arrive without browser headers and be
+  admitted like any non-browser client. A browser that sends a `Referer` but no
+  Fetch Metadata gets `403` through a proxy, because the `Referer` names the
+  proxy's origin, not one of the device's. Browser requests that arrive with
+  `Forwarded` or `X-Forwarded-*` headers are refused, and the skin server
+  injects neither the skin API script nor the account-proxy token into a page
+  requested with them.
 - **Skin development servers** on another computer or port are foreign origins.
   Proxy the API through the dev server so the browser only talks to the dev
-  server's own origin, and drop the `Origin` header on the proxied requests; see
+  server's own origin, and drop the `Origin` header on the proxied requests
+  while keeping `Referer` and `Sec-Fetch-*`; see
   [Developing against a device](Skins.md#3-connect-to-gateway-during-development).
 - **Protected mode and skins.** With protection ON the
   [privileged machine routes](#privileged-machine-routes) need an
