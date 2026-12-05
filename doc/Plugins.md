@@ -470,7 +470,7 @@ Bounds and ordering apply to legacy and version 2 commands alike:
   normally, but cannot perform maintenance-time cleanup through that context.
 
 ### `host.decentProxy(path, options)`
-Call the Decent account proxy without exposing stored credentials to plugin code. `GET` requires the read-only `proxy.decent_api` permission. `POST` requires the distinct write permission `proxy.decent_api.write` **and** is restricted to an explicit path allowlist (currently only `support/api/shot_upload`); other methods/paths are rejected and logged. The first request from each plugin id pauses for approval in Decaid's native UI. Explicit allow and deny decisions are remembered; denial or timeout rejects the call before any upstream request. The remembered decision belongs to the plugin's code, not only its id: removing the plugin forgets it, and so does replacing its code from another source (another repository, a local ZIP or folder, or `PUT /api/v1/plugins/:id/source`), so the new code is asked again. Updates from the repository the plugin was installed from keep it.
+Call the Decent account proxy without exposing stored credentials to plugin code. `GET` requires the read-only `proxy.decent_api` permission. `POST` requires the distinct write permission `proxy.decent_api.write` **and** is restricted to an explicit path allowlist (currently only `support/api/shot_upload`); other methods/paths are rejected and logged. The first request from each plugin id pauses for approval in Decaid's native UI. Explicit allow and deny decisions are remembered; denial or timeout rejects the call before any upstream request. The remembered decision belongs to the plugin's code, not only its id: removing the plugin forgets it, and so does replacing its code from another source (another repository, another branch, a switch between release and branch installs, a local ZIP or folder, or `PUT /api/v1/plugins/:id/source`), so the new code is asked again. Updates from the repository and branch the plugin was installed from keep it.
 
 ```javascript
 const response = await host.decentProxy("support/api/sn", {
@@ -2022,7 +2022,14 @@ For a GitHub release install:
 
 Branch installs have no tag rule. The resolved commit is the update signal, so a
 branch-backed plugin updates when the branch moves even if `version` never
-changes.
+changes. The branch must be a plain branch name of the repository: segments of
+ASCII letters, digits, `.`, `_` and `-` separated by `/`, with no `refs/`
+prefix, no empty segment, no segment starting with `.` or `-`, no `..` and no
+trailing `.` or `.lock`. Anything else is refused with `400` before GitHub is
+asked. The name is resolved through the repository's own branches
+(`GET /repos/{owner}/{repo}/branches/{branch}`), so a pull request ref or a
+commit that only a fork has cannot be installed as if the repository had
+published it.
 
 Both install routes need an `extensions:manage` bearer token while extension
 management protection is ON, and need none while it is OFF (the default); see
@@ -2200,7 +2207,8 @@ The review compares the installed plugin with the candidate:
   bundled copies at startup go through the same check.
 - **Secure settings handed over**: the plugin has stored secure settings and the
   candidate's `plugin.js` differs from the installed one, or the candidate comes
-  from a different repository than the one the plugin was installed from. A
+  from a different source than the installed copy: another repository, another
+  branch, or a release install replaced by a branch install or the reverse. A
   plugin's identity is its code and where that code came from; the same id from
   another owner is a new plugin as far as its secrets are concerned. A
   candidate with the same code whose manifest no longer declares a stored

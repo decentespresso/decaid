@@ -179,8 +179,13 @@ void main() {
         const branchId = 'branch.reaplugin';
         final releaseClient = MockClient((request) async {
           final url = request.url.toString();
-          if (url.contains('/commits/')) {
-            return http.Response(jsonEncode({'sha': 'abc123'}), 200);
+          if (url.contains('/branches/')) {
+            return http.Response(
+              jsonEncode({
+                'commit': {'sha': 'abc123'},
+              }),
+              200,
+            );
           }
           if (url.contains('/archive/')) {
             return http.Response.bytes(pluginArchive(branchId), 200);

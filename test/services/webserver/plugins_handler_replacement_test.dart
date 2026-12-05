@@ -94,8 +94,13 @@ function createPlugin() {
             200,
           );
         }
-        if (url.contains('/commits/')) {
-          return http.Response(jsonEncode({'sha': 'commit-$tag'}), 200);
+        if (url.contains('/branches/')) {
+          return http.Response(
+            jsonEncode({
+              'commit': {'sha': 'commit-$tag'},
+            }),
+            200,
+          );
         }
         return http.Response.bytes(package, 200);
       });

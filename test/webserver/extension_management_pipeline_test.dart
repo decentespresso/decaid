@@ -439,8 +439,13 @@ void main() {
         200,
       );
     }
-    if (url.contains('/commits/')) {
-      return http.Response(jsonEncode({'sha': 'commit-1'}), 200);
+    if (url.contains('/branches/')) {
+      return http.Response(
+        jsonEncode({
+          'commit': {'sha': 'commit-1'},
+        }),
+        200,
+      );
     }
     return http.Response.bytes(releaseArchive, 200);
   });

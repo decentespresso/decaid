@@ -270,12 +270,14 @@ modes:
   also in the Plugins screen.
 - **Stored secure settings** stay with the code they were configured for. When
   a plugin holding them gets a different `plugin.js`, or a package from another
-  repository than the installed copy, the replacement waits for an approval
-  that decides what happens to them: the request carries the credential and
-  sets `"keepSecureSettings": true` (the new code gets them) or `false` (they
-  are cleared before it loads). Without that choice, or without the credential,
-  it is refused with `409` and `"secureSettingsChoiceRequired": true`; the
-  installed code and its secrets stay as they were. Secure settings saved while
+  source than the installed copy (another repository or branch, or a release
+  install replaced by a branch install or the reverse), the replacement waits
+  for an approval that decides what happens to them: the request carries the
+  credential and sets `"keepSecureSettings": true` (the new code gets them) or
+  `false` (they are cleared before it loads). Without that choice, or without
+  the credential, it is refused with `409` and
+  `"secureSettingsChoiceRequired": true`; the installed code and its secrets
+  stay as they were. Secure settings saved while
   the request waited count too: they are checked again when the files are
   swapped, and a request without a choice is then refused the same way. The
   `200` response reports `"secureSettingsCleared": true` when the swap deleted

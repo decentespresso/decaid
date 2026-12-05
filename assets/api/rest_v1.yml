@@ -4310,7 +4310,9 @@ paths:
         review described in doc/Plugins.md: a manifest that adds permissions
         is refused with 409 unless the request carries an `extensions:manage`
         credential and lists every added permission in approvePermissions, and
-        new code (a different plugin.js, or a package from another repository)
+        new code (a different plugin.js, or a package from another source:
+        another repository or branch, or a release install replaced by a branch
+        install or the reverse)
         for a plugin holding stored secure settings is refused with 409
         (secureSettingsChoiceRequired) unless the request carries that
         credential and sets keepSecureSettings: true hands the secrets to the
@@ -4601,7 +4603,9 @@ paths:
         review described in doc/Plugins.md: a manifest that adds permissions
         is refused with 409 unless the request carries an `extensions:manage`
         credential and lists every added permission in approvePermissions, and
-        new code (a different plugin.js, or a package from another repository)
+        new code (a different plugin.js, or a package from another source:
+        another repository or branch, or a release install replaced by a branch
+        install or the reverse)
         for a plugin holding stored secure settings is refused with 409
         (secureSettingsChoiceRequired) unless the request carries that
         credential and sets keepSecureSettings: true hands the secrets to the
@@ -4710,6 +4714,12 @@ paths:
         package, and installs it. The resolved commit is stored and later drives
         updates, so a branch-backed plugin updates even when its manifest
         version does not change.
+        The branch must be a plain branch name: segments of ASCII letters,
+        digits, ".", "_" and "-" separated by "/", with no "refs/" prefix, no
+        empty segment, no segment starting with "." or "-", no ".." and no
+        trailing "." or ".lock". Anything else is refused with 400 before
+        GitHub is asked. The name is resolved through the repository's own
+        branches, so a pull request ref or a commit only a fork has is refused.
         Download failures use plain-language error messages rather than raw
         transport exceptions.
         Invalid GitHub commit response structures return HTTP 400 with
@@ -4718,7 +4728,9 @@ paths:
         review described in doc/Plugins.md: a manifest that adds permissions
         is refused with 409 unless the request carries an `extensions:manage`
         credential and lists every added permission in approvePermissions, and
-        new code (a different plugin.js, or a package from another repository)
+        new code (a different plugin.js, or a package from another source:
+        another repository or branch, or a release install replaced by a branch
+        install or the reverse)
         for a plugin holding stored secure settings is refused with 409
         (secureSettingsChoiceRequired) unless the request carries that
         credential and sets keepSecureSettings: true hands the secrets to the

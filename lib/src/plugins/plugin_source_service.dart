@@ -236,16 +236,8 @@ class PluginSourceService {
     return manifest;
   }
 
-  bool _changesSource(String pluginId, PluginSource candidate) {
-    final installed = _principalOf(sourceFor(pluginId));
-    return installed == null || installed != _principalOf(candidate);
-  }
-
-  static String? _principalOf(PluginSource? source) {
-    final repo = source?.repo;
-    if (source == null || !source.kind.isManaged || repo == null) return null;
-    return repo.toLowerCase();
-  }
+  bool _changesSource(String pluginId, PluginSource candidate) =>
+      sourceFor(pluginId)?.changedBy(candidate) ?? true;
 
   /// Gives a bundled plugin the provenance of the repo it is published from,
   /// so it takes part in update checks like any other release-backed plugin.
@@ -596,6 +588,7 @@ class PluginSourceService {
       });
     }
 
+    validateGitHubBranch(source.branch ?? 'main');
     final commit = pending.commit;
     if (commit == null) {
       throw PluginApprovalRequiredException(
