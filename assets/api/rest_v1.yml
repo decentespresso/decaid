@@ -9917,9 +9917,11 @@ components:
         secureSettingsCleared:
           type: boolean
           description: >
-            True when the approved replacement deleted the plugin's stored
-            secure settings when the new code was swapped in, including any
-            saved while the approval was open
+            True when the approved replacement deleted any of the plugin's
+            stored secure settings when the new code was swapped in, including
+            any saved while the approval was open. Keeping them still deletes
+            those the new manifest no longer declares as secure settings of a
+            matching type, and reports it here
 
     PluginReplacementConflict:
       type: object

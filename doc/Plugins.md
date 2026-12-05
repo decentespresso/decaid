@@ -2251,6 +2251,15 @@ repeated under the settings lock at the moment of the swap, so a save that lands
 after that still refuses a replacement without a choice before anything is
 cleared or installed.
 
+Keeping hands over the secrets the new manifest still declares as secure
+settings of a matching type. One it no longer declares, or whose type no longer
+fits, cannot be handed over: the swap deletes it and reports that like a clear
+(`"secureSettingsCleared": true` on REST). A replacement that would delete a
+secret without an explicit keep/clear choice, for example one saved after a
+review that found nothing to ask about, is refused before anything changes. A
+plaintext secret stored by an older version counts like any other secret, also
+when the installed manifest can no longer be read.
+
 A replacement from another source, or a source write, also forgets the
 plugin's remembered Decent account decision once it is approved and swapped
 in, so the new code is asked again before it can use the account proxy.

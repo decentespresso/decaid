@@ -976,6 +976,114 @@ function createPlugin(host) {
       expect(await loader.hasStoredSecureSettings(id), isFalse);
     });
 
+    test('keeping secrets through a manifest that retypes one reports it '
+        'cleared', () async {
+      await installConfigured();
+      final retyped = manifestJson(version: '1.0.1');
+      (retyped['settings'] as Map)['token'] = {
+        'type': 'number',
+        'secure': true,
+      };
+      var cleared = false;
+
+      await loader.updatePluginSource(
+        id,
+        manifestJson: retyped,
+        pluginJs: pluginJs(),
+        approveReplacement: (_) => PluginReplacementDecision(
+          keepSecureSettings: true,
+          onSecureSettingsCleared: () => cleared = true,
+        ),
+      );
+
+      expect(cleared, isTrue);
+      expect(await loader.hasStoredSecureSettings(id), isFalse);
+      expect((await loader.pluginSettings(id))['name'], 'kept');
+    });
+
+    test('a secret saved before the cutover under a key the new manifest '
+        'drops is not deleted without a choice', () async {
+      final store = _MemoryCredentialStore();
+      await loader.dispose();
+      loader = PluginLoaderService(
+        kvStore: FakeKeyValueStoreService(),
+        credentialStore: store,
+      );
+      await loader.initialize();
+      await loader.installPluginPackage(package());
+      final dropped = manifestJson(version: '1.0.1');
+      (dropped['settings'] as Map).remove('token');
+
+      // The review reads the store twice; hold its second read.
+      final paused = store.pauseRead(after: 1);
+      final replacing = loader.updatePluginSource(
+        id,
+        manifestJson: dropped,
+        pluginJs: pluginJs(),
+      );
+      await paused;
+      final saving = loader.savePluginSettings(id, {'token': 'late'});
+      store.resumeRead();
+
+      await expectLater(
+        replacing,
+        throwsA(
+          isA<PluginReplacementApprovalRequiredException>().having(
+            (e) => e.replacement.handsOverSecureSettings,
+            'handsOverSecureSettings',
+            isTrue,
+          ),
+        ),
+      );
+      await saving;
+      expect(store.values.values.single, contains('late'));
+      expect(loader.getPluginManifest(id)?.version, '1.0.0');
+    });
+
+    test('a plaintext secret under an unreadable installed manifest needs '
+        'the choice and is cleared by it', () async {
+      await loader.installPluginPackage(package());
+      await loader.dispose();
+      File('${tempDir.path}/plugins/$id/manifest.json').writeAsStringSync('{');
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        'plugin.settings.$id',
+        jsonEncode({'token': 'legacy', 'name': 'n'}),
+      );
+      loader = PluginLoaderService(kvStore: FakeKeyValueStoreService());
+      await loader.initialize();
+      expect(loader.getPluginManifest(id), isNull);
+
+      await expectLater(
+        loader.installPluginPackage(package(marker: 'fixed')),
+        throwsA(
+          isA<PluginReplacementApprovalRequiredException>().having(
+            (e) => e.replacement.handsOverSecureSettings,
+            'handsOverSecureSettings',
+            isTrue,
+          ),
+        ),
+      );
+      expect(prefs.getString('plugin.settings.$id'), contains('legacy'));
+
+      var cleared = false;
+      final loaded = await nextLoad(() async {
+        await loader.installPluginPackage(
+          package(marker: 'fixed'),
+          approveReplacement: (_) => PluginReplacementDecision(
+            keepSecureSettings: false,
+            onSecureSettingsCleared: () => cleared = true,
+          ),
+        );
+        await loader.enablePlugin(id);
+      });
+      expect(cleared, isTrue);
+      expect(loaded['marker'], 'fixed');
+      expect(loaded['settings'], isNot(contains('token')));
+      expect(loaded['settings'], containsPair('name', 'n'));
+      expect(prefs.getString('plugin.settings.$id'), isNot(contains('legacy')));
+    });
+
     test('a failed replacement restores a secret saved before its cutover, '
         'never an older one', () async {
       final store = _MemoryCredentialStore();
