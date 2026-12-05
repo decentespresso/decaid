@@ -32,6 +32,9 @@ class _SlowConnectClient implements HttpClient {
   set connectionTimeout(Duration? value) => inner.connectionTimeout = value;
 
   @override
+  set findProxy(String Function(Uri url)? value) => inner.findProxy = value;
+
+  @override
   void close({bool force = false}) => inner.close(force: force);
 
   @override

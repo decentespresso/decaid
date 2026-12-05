@@ -3854,8 +3854,11 @@ class PluginManager {
   }
 
   HttpClient _getHttpClient() {
+    // Direct, never through a proxy from the environment, so the peer
+    // _hostApiFetchRefusal checks is the server the request goes to.
     return _httpClient ??= HttpClient()
-      ..connectionTimeout = const Duration(seconds: 10);
+      ..connectionTimeout = const Duration(seconds: 10)
+      ..findProxy = (_) => 'DIRECT';
   }
 
   void _rejectOpsForPlugin(String pluginId) {
