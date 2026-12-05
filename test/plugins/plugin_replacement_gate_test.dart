@@ -1017,6 +1017,100 @@ function createPlugin(host) {
     });
   });
 
+  group('install backups', () {
+    String pluginsPath(String name) => '${tempDir.path}/plugins/$name';
+
+    Directory writePlugin(
+      String path,
+      String manifestId, {
+      String marker = 'x',
+    }) {
+      final dir = Directory(path)..createSync(recursive: true);
+      File('$path/manifest.json')
+          .writeAsStringSync(jsonEncode({...manifestJson(), 'id': manifestId}));
+      File('$path/plugin.js').writeAsStringSync(pluginJs(marker: marker));
+      return dir;
+    }
+
+    test('a plugin whose id ends in .previous is not another plugin\'s '
+        'backup', () async {
+      const sibling = '$id.previous';
+      await loader.installPluginPackage(
+        writePlugin('${tempDir.path}/pkg_sibling', sibling, marker: 'sibling'),
+      );
+      await loader.installPluginPackage(package());
+
+      await loader.installPluginPackage(
+        package(version: '1.1.0', marker: 'update'),
+      );
+
+      expect(loader.getPluginManifest(sibling), isNotNull);
+      expect(
+        File('${pluginsPath(sibling)}/plugin.js').readAsStringSync(),
+        contains('// sibling'),
+      );
+      expect(installedCode(), contains('// update'));
+      expect(Directory(pluginsPath('.$id.previous')).existsSync(), isFalse);
+    });
+
+    test('a backup name is not a plugin id', () async {
+      const backup = '.$id.previous';
+      Directory(pluginsPath(backup)).createSync(recursive: true);
+
+      await expectLater(
+        loader.updatePluginSource(
+          backup,
+          manifestJson: {...manifestJson(), 'id': backup},
+          pluginJs: pluginJs(marker: 'planted'),
+        ),
+        throwsA(isA<PluginPackageException>()),
+      );
+      expect(File('${pluginsPath(backup)}/plugin.js').existsSync(), isFalse);
+    });
+
+    test('startup settles backups an interrupted install left', () async {
+      await loader.dispose();
+      // Current backups, and backups older builds kept at <id>.previous.
+      for (final (dir, manifestId, marker) in const [
+        ('kept.reaplugin', 'kept.reaplugin', 'current'),
+        ('.kept.reaplugin.previous', 'kept.reaplugin', 'old'),
+        ('lost.reaplugin', 'lost.reaplugin', 'current'),
+        ('lost.reaplugin.previous', 'lost.reaplugin', 'old'),
+        ('.gone.reaplugin.previous', 'gone.reaplugin', 'old'),
+        ('old.reaplugin.previous', 'old.reaplugin', 'old'),
+        ('own.reaplugin.previous', 'own.reaplugin.previous', 'own'),
+      ]) {
+        writePlugin(pluginsPath(dir), manifestId, marker: marker);
+      }
+
+      loader = PluginLoaderService(kvStore: FakeKeyValueStoreService());
+      await loader.initialize();
+
+      final names = Directory('${tempDir.path}/plugins')
+          .listSync()
+          .map((e) => e.path.split('/').last)
+          .toSet();
+      expect(names, isNot(contains('.kept.reaplugin.previous')));
+      expect(names, isNot(contains('lost.reaplugin.previous')));
+      expect(names, isNot(contains('.gone.reaplugin.previous')));
+      expect(names, isNot(contains('old.reaplugin.previous')));
+      for (final restored in ['gone.reaplugin', 'old.reaplugin']) {
+        expect(loader.getPluginManifest(restored), isNotNull);
+        expect(
+          File('${pluginsPath(restored)}/plugin.js').readAsStringSync(),
+          contains('// old'),
+        );
+      }
+      for (final current in ['kept.reaplugin', 'lost.reaplugin']) {
+        expect(
+          File('${pluginsPath(current)}/plugin.js').readAsStringSync(),
+          contains('// current'),
+        );
+      }
+      expect(loader.getPluginManifest('own.reaplugin.previous'), isNotNull);
+    });
+  });
+
   group('remembered account consent', () {
     const key = 'plugin:$id';
     late AccountConsentStore consent;
