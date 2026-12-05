@@ -4500,11 +4500,18 @@ class PluginManager {
     }
   }
 
-  static final _pluginManagementRoutes = ExtensionManagementRouteMatcher(
-    extensionManagementRoutes.where(
-      (route) => route.path.startsWith('/api/v1/plugins/'),
-    ),
+  static final _extensionManagementRoutes = ExtensionManagementRouteMatcher(
+    extensionManagementRoutes,
   );
+  static final _settingsRoute = ExtensionManagementRouteMatcher(const [
+    extensionManagementSettingsRoute,
+  ]);
+
+  /// Settings that pick, serve or update the skins and plugins the app runs.
+  static const _extensionSettingsKeys = {
+    ...extensionManagementSettingsKeys,
+    'webUiPath',
+  };
   static final _ownPluginManagementRoutes = ExtensionManagementRouteMatcher(
     const [
       ExtensionManagementRoute('POST', '/api/v1/plugins/<id>/settings'),
@@ -4520,10 +4527,11 @@ class PluginManager {
     String pluginId,
     String method,
     Uri uri,
+    Object? body,
     HttpConnectionInfo? peer,
   ) async {
     final path = _routePath(uri);
-    if (!await _managesPlugins(pluginId, method, path)) return null;
+    if (!await _managesExtensions(pluginId, method, path, body)) return null;
     if (peer != null &&
         !await _isHostApiPeer(peer.remoteAddress, peer.remotePort)) {
       return null;
@@ -4531,28 +4539,50 @@ class PluginManager {
     return {
       'error':
           'Plugin $pluginId cannot manage other plugins, or install, update '
-          'or rewrite plugins, through fetch; a plugin with manage.extensions '
-          'uses host.localApi',
+          'or rewrite plugins or skins, through fetch; a plugin with '
+          'manage.extensions uses host.localApi',
       'code': 'plugin_management_forbidden',
     };
   }
 
-  /// Whether [method] [path] is a plugin-management write a plugin's `fetch`
-  /// may not make: anything but its own settings, enabled state or removal,
-  /// so that it can neither reach another plugin nor change its own code or
-  /// permissions.
-  static Future<bool> _managesPlugins(
+  /// Whether [method] [path] with [body] is an extension-management write a
+  /// plugin's `fetch` may not make: any plugin or skin management route but
+  /// its own settings, enabled state or removal, and any settings write that
+  /// names a skin, the served web UI folder or automatic updates. So it can
+  /// neither reach another plugin, directly or through a skin it installs,
+  /// nor change its own code or permissions.
+  static Future<bool> _managesExtensions(
     String pluginId,
     String method,
     String path,
+    Object? body,
   ) async {
     final target = shelf.Request(
       method,
       Uri(scheme: 'http', host: 'localhost', path: path.toLowerCase()),
     );
-    if (!await _pluginManagementRoutes.matches(target)) return false;
+    if (await _settingsRoute.matches(target)) {
+      return _namesExtensionSettings(body);
+    }
+    if (!await _extensionManagementRoutes.matches(target)) return false;
     return !await _ownPluginManagementRoutes.matches(target) ||
         path.split('/')[4] != pluginId;
+  }
+
+  /// Whether a settings [body] holds any of [_extensionSettingsKeys]. The
+  /// server decodes the same UTF-8 JSON, so a body this cannot decode does
+  /// not change settings either.
+  static bool _namesExtensionSettings(Object? body) {
+    Object? settings = body;
+    if (body is String) {
+      try {
+        settings = jsonDecode(body);
+      } on FormatException {
+        return false;
+      }
+    }
+    return settings is Map &&
+        settings.keys.any(_extensionSettingsKeys.contains);
   }
 
   Future<T> _refuseHostApiSocket<T extends Socket>(T socket) async {
@@ -4626,6 +4656,7 @@ class PluginManager {
       op.pluginId,
       method,
       uri,
+      body,
       request.connectionInfo,
     );
     if (refusal != null) {

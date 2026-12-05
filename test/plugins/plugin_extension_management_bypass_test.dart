@@ -124,7 +124,6 @@ void main() {
     Future<void> expectEveryRouteRefused(
       String host, {
       Map<String, String> headers = const {},
-      int status = 401,
     }) async {
       for (final request in managementRequests()) {
         final outcome = await harness.fetch(
@@ -137,23 +136,17 @@ void main() {
           },
           body: request.body == null ? null : jsonEncode(request.body),
         );
-        final reason = '${request.method} ${request.path} via $host: $outcome';
-        if (isPluginManagementRoute(request.path)) {
-          expectPluginManagementRefused(outcome, reason: reason);
-        } else {
-          expect(outcome.status, status, reason: reason);
-        }
+        expectPluginManagementRefused(
+          outcome,
+          reason: '${request.method} ${request.path} via $host: $outcome',
+        );
       }
     }
 
     test('fetch to 127.0.0.1 is refused on every protected route', () async {
       await expectEveryRouteRefused('127.0.0.1');
 
-      expect(harness.socketHits, [
-        for (final request in managementRequests())
-          if (!isPluginManagementRoute(request.path))
-            '${request.method} ${request.path}',
-      ]);
+      expect(harness.socketHits, isEmpty);
       await expectNoSideEffect();
     });
 
@@ -206,7 +199,6 @@ void main() {
       await expectEveryRouteRefused(
         '127.0.0.1',
         headers: {'authorization': 'Bearer $accountToken'},
-        status: 403,
       );
 
       await expectNoSideEffect();
@@ -470,6 +462,91 @@ void main() {
       expect(harness.loader.isPluginLoaded(dormant), isFalse);
       expect(harness.loader.getPluginManifest(target)?.version, '1.0.0');
       expect(harness.loader.getPluginManifest(client)?.version, '1.0.0');
+    });
+
+    test(
+      'fetch cannot install, pick or serve a skin without a bearer',
+      () async {
+        final before = await harness.extensionState();
+        final skinRoutes = [
+          for (final route in extensionManagementRoutes)
+            if (route.path.startsWith('/api/v1/webui/'))
+              concreteManagementRequest(
+                route,
+                targetId: target,
+                dormantId: dormant,
+              ),
+        ];
+        expect(
+          skinRoutes.map((request) => '${request.method} ${request.path}'),
+          containsAll([
+            'POST /api/v1/webui/skins/install/url',
+            'PUT /api/v1/webui/skins/default',
+            'POST /api/v1/webui/server/start',
+          ]),
+        );
+        for (final host in [harness.loopback, 'localhost']) {
+          for (final (:method, :path, :body) in skinRoutes) {
+            for (final spelling in [
+              path,
+              path.replaceFirst('/webui/', '//webui/./'),
+              path.replaceFirst('/skins/', '/sk%69ns/'),
+            ]) {
+              final outcome = await harness.fetch(
+                client,
+                harness.url(host, spelling),
+                method: method,
+                headers: {if (body != null) 'content-type': 'application/json'},
+                body: body == null ? null : jsonEncode(body),
+              );
+              expectPluginManagementRefused(
+                outcome,
+                reason: '$method $spelling via $host',
+              );
+            }
+          }
+        }
+
+        expect(harness.socketHits, isEmpty);
+        expect(await harness.extensionState(), before);
+      },
+    );
+
+    test('fetch cannot change the skin or update settings', () async {
+      for (final settings in [
+        {'webUiPath': harness.tempDir.path},
+        {'defaultSkinId': recordedSkinId},
+        {'automaticUpdateCheck': true},
+        {'logLevel': 'INFO', 'defaultSkinId': recordedSkinId},
+      ]) {
+        for (final path in ['/api/v1/settings', '/api/v1//./settings']) {
+          for (final body in [jsonEncode(settings), settings]) {
+            final outcome = await harness.fetch(
+              client,
+              harness.url(harness.loopback, path),
+              method: 'POST',
+              headers: {'content-type': 'application/json'},
+              body: body,
+            );
+            expectPluginManagementRefused(
+              outcome,
+              reason: '$path ${jsonEncode(settings)}',
+            );
+          }
+        }
+      }
+      expect(harness.socketHits, isEmpty);
+      expect(harness.settingsPosts, isEmpty);
+
+      final other = await harness.fetch(
+        client,
+        harness.url(harness.loopback, '/api/v1/settings'),
+        method: 'POST',
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode({'logLevel': 'INFO'}),
+      );
+      expect(other.status, 200, reason: '$other');
+      expect(harness.settingsPosts.single.body, '{"logLevel":"INFO"}');
     });
 
     test('fetch still manages the plugin itself without a bearer', () async {
@@ -1536,9 +1613,6 @@ void main() {
     );
   });
 }
-
-bool isPluginManagementRoute(String path) =>
-    path.startsWith('/api/v1/plugins/');
 
 void expectPluginManagementRefused(ProbeOutcome outcome, {String? reason}) {
   expect(outcome.status, 403, reason: reason ?? '$outcome');
