@@ -856,6 +856,11 @@ permission for the plugin and skin management routes.
   `manage.extensions`, and for every spelling of the path. The check runs
   against the peer the request is connected to, before any header is sent, so
   it covers `localhost`, `127.0.0.1`, `[::1]` and this device's own addresses.
+  Plugin `fetch` connects directly and ignores any HTTP proxy configured in the
+  environment, so the peer is the server itself. The check covers direct
+  connections only: a relay on the network that forwards to this device's API
+  port (a reverse proxy, or a router's hairpin NAT) is a different peer and is
+  outside it, like any other client on the network.
 - The plugin's own `settings`, `enable`, `disable` and `DELETE` answer 401
   while extension management protection is ON, whatever headers the plugin
   sets, and work in compatibility mode. Reading routes such as
