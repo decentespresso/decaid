@@ -1707,6 +1707,14 @@ requests are browser requests, and in compatibility mode a browser request can
 manage any plugin without a credential, as before. Turn extension management
 protection ON to require a token for them.
 
+Realms do not separate `host.storage`. Its values live in one store that the
+REST API exposes at `/api/v1/store/<pluginId>/<key>`. With extension management
+protection ON those routes need an extension-management token for a plugin's
+namespace, so another plugin's `fetch` cannot reach them; in compatibility mode
+they are open to any client, another plugin's `fetch` included, as before. Keep
+secrets in secure plugin settings, and do not let stored values decide what a
+plugin does with its permissions.
+
 Inside its realm a plugin sees the same API as before, and its built-ins
 behave as in any JavaScript engine: a plugin may override, subclass or
 polyfill them, which affects only its own realm. The host's own globals
