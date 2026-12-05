@@ -4813,7 +4813,8 @@ class PluginManager {
     String url, {
     Iterable<String>? protocols,
   }) async {
-    final client = HttpClient();
+    // Direct, like plugin fetch, so the peer checked is the server itself.
+    final client = HttpClient()..findProxy = (_) => 'DIRECT';
     try {
       return await WebSocket.connect(
         url,
