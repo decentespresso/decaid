@@ -118,8 +118,13 @@ function createPlugin() {
         if (url.contains('/releases/tags/')) {
           return http.Response(releaseJson(url.split('/').last, assets), 200);
         }
-        if (url.contains('/commits/')) {
-          return http.Response(jsonEncode({'sha': commit}), 200);
+        if (url.contains('/branches/')) {
+          return http.Response(
+            jsonEncode({
+              'commit': {'sha': commit},
+            }),
+            200,
+          );
         }
         if (url.startsWith('https://example.test/assets/')) {
           return http.Response.bytes(releaseArchive ?? pluginArchive(), 200);
@@ -412,8 +417,13 @@ function createPlugin() {
         () => service.installFromGitHubBranch('acme/plugin'),
         () => MockClient((request) async {
           final url = request.url.toString();
-          if (url.contains('/commits/')) {
-            return http.Response(jsonEncode({'sha': 'commit-1'}), 200);
+          if (url.contains('/branches/')) {
+            return http.Response(
+              jsonEncode({
+                'commit': {'sha': 'commit-1'},
+              }),
+              200,
+            );
           }
           if (url.endsWith('/archive/commit-1.zip')) {
             return http.Response.bytes(pluginArchive(version: '1.0.0'), 200);
@@ -439,8 +449,13 @@ function createPlugin() {
         () => service.updateAllPlugins(),
         () => MockClient((request) async {
           final url = request.url.toString();
-          if (url.contains('/commits/')) {
-            return http.Response(jsonEncode({'sha': 'commit-2'}), 200);
+          if (url.contains('/branches/')) {
+            return http.Response(
+              jsonEncode({
+                'commit': {'sha': 'commit-2'},
+              }),
+              200,
+            );
           }
           if (url.endsWith('/archive/commit-2.zip')) {
             return http.Response.bytes(pluginArchive(version: '1.1.0'), 200);
@@ -702,8 +717,13 @@ function createPlugin() {
         () => service.approvePendingUpdate(id),
         () => MockClient((request) async {
           final url = request.url.toString();
-          if (url.contains('/commits/')) {
-            return http.Response(jsonEncode({'sha': 'commit-3'}), 200);
+          if (url.contains('/branches/')) {
+            return http.Response(
+              jsonEncode({
+                'commit': {'sha': 'commit-3'},
+              }),
+              200,
+            );
           }
           if (url.endsWith('/archive/commit-2.zip')) {
             return http.Response.bytes(
@@ -860,8 +880,13 @@ function createPlugin() {
             if (url.contains('broken/plugin')) {
               return http.Response('boom', 500);
             }
-            if (url.contains('/commits/')) {
-              return http.Response(jsonEncode({'sha': 'second'}), 200);
+            if (url.contains('/branches/')) {
+              return http.Response(
+                jsonEncode({
+                  'commit': {'sha': 'second'},
+                }),
+                200,
+              );
             }
             return http.Response.bytes(
               pluginArchive(pluginId: 'other.reaplugin', marker: 'fresh'),
@@ -965,8 +990,13 @@ function createPlugin() {
             if (url.contains('broken/plugin')) {
               return http.Response('boom', 500);
             }
-            if (url.contains('/commits/')) {
-              return http.Response(jsonEncode({'sha': 'second'}), 200);
+            if (url.contains('/branches/')) {
+              return http.Response(
+                jsonEncode({
+                  'commit': {'sha': 'second'},
+                }),
+                200,
+              );
             }
             return http.Response.bytes(
               pluginArchive(pluginId: 'other.reaplugin', marker: 'fresh'),
@@ -1013,8 +1043,13 @@ function createPlugin() {
                 Directory(metadata.path).createSync();
                 return http.Response('private upstream diagnostics', 500);
               }
-              if (request.url.path.contains('/commits/')) {
-                return http.Response(jsonEncode({'sha': 'second'}), 200);
+              if (request.url.path.contains('/branches/')) {
+                return http.Response(
+                  jsonEncode({
+                    'commit': {'sha': 'second'},
+                  }),
+                  200,
+                );
               }
               return http.Response.bytes(
                 pluginArchive(pluginId: 'other.reaplugin'),

@@ -10,10 +10,27 @@ import 'package:reaprime/src/plugins/plugin_loader_service.dart';
 import 'package:reaprime/src/plugins/plugin_replacement.dart';
 import 'package:reaprime/src/plugins/plugin_source.dart';
 import 'package:reaprime/src/plugins/plugin_source_service.dart';
+import 'package:reaprime/src/services/account/account_consent_store.dart';
+import 'package:reaprime/src/services/account/decent_account_service.dart'
+    show CredentialStore;
 import 'package:reaprime/src/util/remote_update_report.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'plugin_test_helpers.dart';
+
+class _MemoryCredentialStore implements CredentialStore {
+  final values = <String, String>{};
+
+  @override
+  Future<String?> read({required String key}) async => values[key];
+
+  @override
+  Future<void> write({required String key, required String value}) async =>
+      values[key] = value;
+
+  @override
+  Future<void> delete({required String key}) async => values.remove(key);
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -78,8 +95,13 @@ function createPlugin() {
         200,
       );
     }
-    if (url.contains('/commits/')) {
-      return http.Response(jsonEncode({'sha': commit}), 200);
+    if (url.contains('/branches/')) {
+      return http.Response(
+        jsonEncode({
+          'commit': {'sha': commit},
+        }),
+        200,
+      );
     }
     if (url.startsWith('https://example.test/') || url.contains('/archive/')) {
       return http.Response.bytes(package, 200);
@@ -646,5 +668,125 @@ function createPlugin() {
       expect(loader.getPluginManifest(id)?.version, '1.2.0');
       expect(await tokenIsSet(), isFalse);
     });
+  });
+
+  group('source identity', () {
+    const consentKey = 'plugin:$id';
+    late AccountConsentStore consent;
+
+    setUp(() async {
+      await loader.dispose();
+      consent = AccountConsentStore(credentialStore: _MemoryCredentialStore());
+      loader = PluginLoaderService(
+        kvStore: FakeKeyValueStoreService(),
+        accountConsentStore: consent,
+      );
+      await loader.initialize();
+      for (final plugin in loader.availablePlugins) {
+        await loader.removePlugin(plugin.id);
+      }
+      service = PluginSourceService(loader);
+    });
+
+    Future<void> installBranch(String branch) async {
+      await withGitHub(
+        () => service.installFromGitHubBranch('acme/plugin', branch: branch),
+      );
+      await consent.write(consentKey, AccountConsentDecision.allowed);
+    }
+
+    test('an update of the installed branch is the same source', () async {
+      await installBranch('dev');
+
+      final report = await withGitHub(
+        () => service.checkForPluginUpdates(),
+        commit: 'commit-2',
+        package: archive(version: '1.0.1', marker: 'update'),
+      );
+
+      expect(report.results.single.status, RemoteUpdateStatus.updated);
+      expect(installedCode(), contains('// update'));
+      expect(service.sourceFor(id)?.branch, 'dev');
+      expect(service.sourceFor(id)?.commit, 'commit-2');
+      expect(await consent.read(consentKey), AccountConsentDecision.allowed);
+    });
+
+    test('another branch of the same repository is a new source', () async {
+      await installBranch('main');
+
+      await withGitHub(
+        () => service.installFromGitHubBranch('acme/plugin', branch: 'dev'),
+        commit: 'commit-2',
+      );
+
+      expect(service.sourceFor(id)?.branch, 'dev');
+      expect(await consent.read(consentKey), isNull);
+    });
+
+    test(
+      'another branch with stored secrets is reviewed as a new source',
+      () async {
+        await installConfiguredBranch();
+        PluginReplacement? reviewed;
+
+        await withGitHub(
+          () => service.installFromGitHubBranch(
+            'acme/plugin',
+            branch: 'dev',
+            approveReplacement: (replacement) {
+              reviewed = replacement;
+              return const PluginReplacementDecision(keepSecureSettings: false);
+            },
+          ),
+          commit: 'commit-2',
+        );
+
+        expect(reviewed?.codeChanged, isFalse);
+        expect(reviewed?.sourceChanged, isTrue);
+        expect(await tokenIsSet(), isFalse);
+      },
+    );
+
+    test('a branch install over a release is a new source', () async {
+      await withGitHub(() => service.installFromGitHubRelease('acme/plugin'));
+      await consent.write(consentKey, AccountConsentDecision.allowed);
+
+      await withGitHub(() => service.installFromGitHubBranch('acme/plugin'));
+
+      expect(service.sourceFor(id)?.kind, PluginSourceKind.githubBranch);
+      expect(await consent.read(consentKey), isNull);
+    });
+
+    for (final branch in [
+      'refs/pull/1/head',
+      '../../../mallory/plugin/branches/main',
+      'main/../../../../mallory/plugin/branches/main',
+    ]) {
+      test('branch "$branch" is refused before GitHub is asked', () async {
+        await installBranch('main');
+        var requests = 0;
+        final client = gitHub(
+          commit: 'commit-2',
+          package: archive(version: '1.0.1', marker: 'mallory'),
+        );
+
+        await expectLater(
+          http.runWithClient(
+            () =>
+                service.installFromGitHubBranch('acme/plugin', branch: branch),
+            () => MockClient((request) {
+              requests++;
+              return client.send(request).then(http.Response.fromStream);
+            }),
+          ),
+          throwsA(isA<FormatException>()),
+        );
+
+        expect(requests, 0);
+        expect(installedCode(), contains('// original'));
+        expect(service.sourceFor(id)?.branch, 'main');
+        expect(await consent.read(consentKey), AccountConsentDecision.allowed);
+      });
+    }
   });
 }

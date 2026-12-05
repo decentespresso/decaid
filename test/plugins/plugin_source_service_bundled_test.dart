@@ -103,8 +103,13 @@ function createPlugin() {
         if (url.contains('/releases/tags/')) {
           return http.Response(releaseJson(url.split('/').last, assets), 200);
         }
-        if (url.contains('/commits/')) {
-          return http.Response(jsonEncode({'sha': commit}), 200);
+        if (url.contains('/branches/')) {
+          return http.Response(
+            jsonEncode({
+              'commit': {'sha': commit},
+            }),
+            200,
+          );
         }
         if (url.startsWith('https://example.test/assets/')) {
           return http.Response.bytes(releaseArchive ?? pluginArchive(), 200);

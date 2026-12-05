@@ -116,6 +116,25 @@ class PluginSource {
     );
   }
 
+  /// Who the code comes from: the install kind, the repository and, for a
+  /// branch install, the branch. Updates keep it; moving to another
+  /// repository, branch or kind changes it. Null when no repository is named.
+  String? get origin {
+    final repo = this.repo;
+    if (!kind.isManaged || repo == null) return null;
+    final branch = kind == PluginSourceKind.githubBranch
+        ? ':${this.branch ?? 'main'}'
+        : '';
+    return '${kind.wireName}:${repo.toLowerCase()}$branch';
+  }
+
+  /// Whether installing from [candidate] over code recorded as [this] changes
+  /// where the code comes from. Code of unknown origin always does.
+  bool changedBy(PluginSource candidate) {
+    final installed = origin;
+    return installed == null || installed != candidate.origin;
+  }
+
   Map<String, dynamic> toJson() => {
     'kind': kind.wireName,
     'repo': repo,

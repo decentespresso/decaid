@@ -126,8 +126,13 @@ void main() {
             credentials.current.authorizationHeader,
             reason: url.toString(),
           );
-          if (url.path.contains('/commits/')) {
-            return http.Response(jsonEncode({'sha': 'commit-one'}), 200);
+          if (url.path.contains('/branches/')) {
+            return http.Response(
+              jsonEncode({
+                'commit': {'sha': 'commit-one'},
+              }),
+              200,
+            );
           }
           if (url.path.contains('/releases/latest')) {
             if (url.path.contains('skin')) {

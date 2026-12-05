@@ -129,8 +129,14 @@ void main() {
     null,
     [],
     {},
-    {'sha': 123},
-    {'sha': ''},
+    {'sha': 'abc123'},
+    {'commit': null},
+    {
+      'commit': {'sha': 123},
+    },
+    {
+      'commit': {'sha': ''},
+    },
   ]) {
     test('commit validation rejects ${jsonEncode(payload)}', () async {
       await expectLater(
@@ -146,11 +152,73 @@ void main() {
   test('valid commit preserves the resolved SHA', () async {
     expect(
       await withResponse({
-        'sha': 'abc123',
+        'commit': {'sha': 'abc123'},
       }, () => fetchGitHubBranchCommit('acme/plugin', 'main')),
       'abc123',
     );
   });
+
+  test('a branch resolves through the repository\'s branches', () async {
+    final urls = <String>[];
+    for (final branch in ['main', 'feature/x', 'release-1.2_rc']) {
+      await http.runWithClient(
+        () => fetchGitHubBranchCommit('acme/plugin', branch),
+        () => MockClient((request) async {
+          urls.add(request.url.toString());
+          return http.Response(
+            jsonEncode({
+              'commit': {'sha': 'abc'},
+            }),
+            200,
+          );
+        }),
+      );
+    }
+    expect(urls, [
+      'https://api.github.com/repos/acme/plugin/branches/main',
+      'https://api.github.com/repos/acme/plugin/branches/feature/x',
+      'https://api.github.com/repos/acme/plugin/branches/release-1.2_rc',
+    ]);
+  });
+
+  for (final branch in [
+    'refs/pull/1/head',
+    'refs/heads/main',
+    '../../../evil/plugin/branches/main',
+    'main/../dev',
+    'a..b',
+    '/main',
+    'main/',
+    'a//b',
+    '.hidden',
+    '-x',
+    'main.',
+    'x.lock',
+    'main?x=1',
+    'main#x',
+    'ma in',
+    '',
+  ]) {
+    test('branch "$branch" is refused before GitHub is asked', () async {
+      var requests = 0;
+      await expectLater(
+        http.runWithClient(
+          () => fetchGitHubBranchCommit('acme/plugin', branch),
+          () => MockClient((_) async {
+            requests++;
+            return http.Response(
+              jsonEncode({
+                'commit': {'sha': 'abc'},
+              }),
+              200,
+            );
+          }),
+        ),
+        throwsA(isA<UserFacingFormatException>()),
+      );
+      expect(requests, 0);
+    });
+  }
 
   test('archive downloads send the versioned user agent', () async {
     final requests = <http.Request>[];
