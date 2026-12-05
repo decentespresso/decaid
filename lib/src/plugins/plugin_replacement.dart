@@ -37,14 +37,14 @@ final class PluginReplacement {
   bool get needsReview =>
       addedPermissions.isNotEmpty || handsOverSecureSettings;
 
-  PluginReplacement holdingSecureSettings() => PluginReplacement(
+  PluginReplacement holdingSecureSettings({bool? drops}) => PluginReplacement(
     installed: installed,
     candidate: candidate,
     addedPermissions: addedPermissions,
     codeChanged: codeChanged,
     sourceChanged: sourceChanged,
     holdsSecureSettings: true,
-    dropsSecureSettings: dropsSecureSettings,
+    dropsSecureSettings: drops ?? dropsSecureSettings,
   );
 }
 

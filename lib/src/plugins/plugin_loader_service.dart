@@ -95,10 +95,14 @@ class PluginSourceChangedException implements UserFacingException {
 
 enum PluginLoaderLifecycle { active, disposing, disposed }
 
+/// What a replacement does with the plugin's secrets. [legacyKeys] are the
+/// candidate's secure keys whose plaintext values in the ordinary settings
+/// count as secrets: those of a plugin whose installed manifest is unknown.
 typedef _SecureSettingsPlan = ({
   bool? keep,
   PluginReplacement? replacement,
   PluginReplacementDecision? decision,
+  Set<String> legacyKeys,
 });
 
 typedef _PersistedSettings = ({
@@ -665,14 +669,22 @@ class PluginLoaderService {
     required bool sourceChanged,
     required PluginReplacementApprover? approve,
   }) async {
-    final held = await _heldSecureSettings(candidate.id, installed);
+    final legacyKeys = installed == null
+        ? _secureSettingKeys(candidate)
+        : const <String>{};
+    final held = await _heldSecureSettings(candidate.id, installed, legacyKeys);
     if (installed == null && (held.isEmpty || !installedPresent)) {
       if (held.isNotEmpty) {
         _log.warning(
           'Clearing secure settings left behind by a removed ${candidate.id}',
         );
       }
-      return (keep: false, replacement: null, decision: null);
+      return (
+        keep: false,
+        replacement: null,
+        decision: null,
+        legacyKeys: legacyKeys,
+      );
     }
     final replacement = PluginReplacement(
       installed: installed ?? candidate,
@@ -691,6 +703,7 @@ class PluginLoaderService {
         keep: changesPrincipal ? null : true,
         replacement: replacement,
         decision: null,
+        legacyKeys: legacyKeys,
       );
     }
 
@@ -704,11 +717,20 @@ class PluginLoaderService {
       throw PluginReplacementApprovalRequiredException(replacement);
     }
     if (!changesPrincipal && !replacement.dropsSecureSettings) {
-      return (keep: true, replacement: replacement, decision: decision);
+      return (
+        keep: true,
+        replacement: replacement,
+        decision: decision,
+        legacyKeys: legacyKeys,
+      );
     }
     final keep = decision.keepSecureSettings;
     if (keep == null &&
-        (await _heldSecureSettings(candidate.id, installed)).isNotEmpty) {
+        (await _heldSecureSettings(
+          candidate.id,
+          installed,
+          legacyKeys,
+        )).isNotEmpty) {
       return _reviewReplacement(
         installed: installed,
         installedPresent: installedPresent,
@@ -725,7 +747,12 @@ class PluginLoaderService {
         'its stored secure settings',
       );
     }
-    return (keep: keep, replacement: replacement, decision: decision);
+    return (
+      keep: keep,
+      replacement: replacement,
+      decision: decision,
+      legacyKeys: legacyKeys,
+    );
   }
 
   /// Whether loading [candidate] keeps every secret in [held]: each is still
@@ -733,13 +760,18 @@ class PluginLoaderService {
   bool _keepsSecureSettings(
     PluginManifest candidate,
     Map<String, dynamic> held,
+  ) => mapEquals(_keptSecureSettings(candidate, held), held);
+
+  /// The secrets in [held] that loading [candidate] keeps.
+  Map<String, dynamic> _keptSecureSettings(
+    PluginManifest candidate,
+    Map<String, dynamic> held,
   ) {
     final secureKeys = _secureSettingKeys(candidate);
-    final kept = _reconcileSecureSettings(candidate, {
+    return _reconcileSecureSettings(candidate, {
       for (final entry in held.entries)
         if (secureKeys.contains(entry.key)) entry.key: entry.value,
     });
-    return mapEquals(kept, held);
   }
 
   static void _writeProvenance(File file, PluginSource source) =>
@@ -890,6 +922,12 @@ class PluginLoaderService {
   /// found there, for a rollback if the new code then fails to load. A
   /// replacement that [changesPrincipal] - new code from another source -
   /// loses the plugin's remembered account consent.
+  ///
+  /// The secrets stored at this moment are the ones the plan applies to. Keep
+  /// hands over those [manifest] still declares as secure settings of a
+  /// matching type and deletes the rest here, so the decision hears of every
+  /// deletion. A replacement that would delete one without an explicit
+  /// keep/clear choice is refused.
   Future<_PersistedSettings> _cutOver(
     PluginManifest manifest, {
     required _SecureSettingsPlan secureSettings,
@@ -898,23 +936,43 @@ class PluginLoaderService {
   }) => _withPluginSettingsLock(manifest.id, () async {
     final id = manifest.id;
     final secure = await _readSecureSettings(id);
+    final ordinary = _readOrdinarySettings(id);
+    final legacyKeys = secureSettings.legacyKeys;
+    final present = {
+      for (final entry in ordinary.entries)
+        if (legacyKeys.contains(entry.key)) entry.key: entry.value,
+      ...secure,
+    };
     final keep = secureSettings.keep;
-    if (keep == null && secure.isNotEmpty) {
+    final kept = keep == true
+        ? _keptSecureSettings(manifest, present)
+        : const <String, dynamic>{};
+    final deletes = !mapEquals(kept, present);
+    final chosen = secureSettings.decision?.keepSecureSettings != null;
+    if (deletes && keep != false && (keep == null || !chosen)) {
       throw PluginReplacementApprovalRequiredException(
-        secureSettings.replacement!.holdingSecureSettings(),
+        secureSettings.replacement!.holdingSecureSettings(
+          drops: keep == true ? true : null,
+        ),
       );
     }
-    final snapshot = (ordinary: _readOrdinarySettings(id), secure: secure);
+    final snapshot = (ordinary: ordinary, secure: secure);
     if (changesPrincipal) await _accountConsentStore?.forget('plugin:$id');
-    if (keep != true) {
-      await _deleteSecureSettings(id);
-      if (secure.isNotEmpty) {
-        secureSettings.decision?.onSecureSettingsCleared?.call();
+    if (deletes) {
+      await _writeSecureSettings(id, kept);
+      final remaining = {
+        for (final entry in ordinary.entries)
+          if (!legacyKeys.contains(entry.key)) entry.key: entry.value,
+      };
+      if (remaining.length != ordinary.length) {
+        await _writeOrdinarySettings(id, remaining);
       }
+      secureSettings.decision?.onSecureSettingsCleared?.call();
     }
     try {
       await install();
     } catch (_) {
+      await _writeOrdinarySettings(id, ordinary);
       await _writeSecureSettings(id, secure);
       rethrow;
     }
@@ -1174,12 +1232,20 @@ class PluginLoaderService {
         _availablePluginsCache[pluginId],
       )).isNotEmpty;
 
+  /// The secrets stored for [pluginId], after migrating plaintext ones
+  /// [manifest] declares secure. Plaintext values under [legacyKeys] count
+  /// too, for a plugin whose installed manifest is unknown.
   Future<Map<String, dynamic>> _heldSecureSettings(
     String pluginId,
-    PluginManifest? manifest,
-  ) => _withPluginSettingsLock(pluginId, () async {
+    PluginManifest? manifest, [
+    Set<String> legacyKeys = const {},
+  ]) => _withPluginSettingsLock(pluginId, () async {
     if (manifest != null) await _storedSettings(manifest);
-    return _readSecureSettings(pluginId);
+    return {
+      for (final entry in _readOrdinarySettings(pluginId).entries)
+        if (legacyKeys.contains(entry.key)) entry.key: entry.value,
+      ...await _readSecureSettings(pluginId),
+    };
   });
 
   Future<void> savePluginSettings(

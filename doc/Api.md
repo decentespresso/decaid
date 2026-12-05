@@ -281,7 +281,10 @@ modes:
   the request waited count too: they are checked again when the files are
   swapped, and a request without a choice is then refused the same way. The
   `200` response reports `"secureSettingsCleared": true` when the swap deleted
-  stored secure settings under the approval, whenever they were saved.
+  stored secure settings under the approval, whenever they were saved. Keeping
+  hands over only the secrets the new manifest still declares as secure
+  settings of a matching type; the swap deletes the others and reports them
+  the same way.
   Ordinary settings are kept. A manifest that keeps `plugin.js` but no longer
   declares a stored secret as a secure setting of the same type needs the same
   choice, and so does a reinstall over a plugin whose manifest can no longer be
