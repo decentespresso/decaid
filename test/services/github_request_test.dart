@@ -92,8 +92,9 @@ void main() {
               request.headers['user-agent'],
               'Decaid/${BuildInfo.version}',
             );
-            if (requests > 1)
+            if (requests > 1) {
               return http.Response('{"commit":{"sha":"abc"}}', 200);
+            }
             return http.Response(
               'quota exceeded',
               status,
