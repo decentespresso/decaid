@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:reaprime/src/notifications/native_notification.dart';
 import 'package:reaprime/src/plugins/plugin_manager.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
 
@@ -134,6 +135,51 @@ void main() {
     );
     expect(notice.id, machineControlNoticeId);
     expect(notice.message, contains('control the machine'));
+  });
+
+  test('the notice is raised once per load of the plugin', () async {
+    const id = 'nagging.plugin';
+    final write =
+        'fetch("http://127.0.0.1:${api.port}/api/v1/machine/state/espresso", '
+        '{ method: "PUT" })';
+    Future<void> load() async {
+      final status = await run(
+        id,
+        'globalThis.writeAgain = () => $write.then((r) => '
+        'host.emit("again", r.status)); '
+        '$write.then((r) => report(r.status), fail);',
+      );
+      expect(status, 403);
+    }
+
+    List<String> notices() => [
+      for (final notice in manager.notifications.value)
+        if (notice.sourceId == id) notice.id,
+    ];
+
+    await load();
+    await manager.notifications.settled;
+    expect(notices(), [machineControlNoticeId]);
+    await manager.notifications.removeSource(
+      NotificationNamespace.plugin,
+      id,
+      machineControlNoticeId,
+    );
+
+    for (var i = 0; i < 3; i++) {
+      final again = manager.emitStream.firstWhere(
+        (event) => event['pluginId'] == id && event['event'] == 'again',
+      );
+      manager.jsRealmOf(id).evaluate('writeAgain()');
+      expect((await again)['payload'], 403);
+    }
+    await manager.notifications.settled;
+    expect(notices(), isEmpty);
+
+    await load();
+    await manager.notifications.settled;
+    expect(notices(), [machineControlNoticeId]);
+    expect(hits, isEmpty);
   });
 
   test('the grant is checked for the realm the request came from', () async {

@@ -187,6 +187,9 @@ class PluginManager {
   late final PluginLocalApiBridge _localApiBridge;
   final Map<String, _PluginExtensionGrant> _extensionGrants = {};
   final Set<String> _loggedPermissionDenials = {};
+
+  /// Plugins whose current load has been asked for machine control.
+  final Set<String> _askedForMachineControl = {};
   final Map<String, Set<PluginPermissions>> _closingPluginPermissions = {};
 
   final StreamController<Map<String, dynamic>> _emitController =
@@ -3482,6 +3485,7 @@ class PluginManager {
   Future<void> _unloadPlugin(String id) async {
     notifications.retireSource(NotificationNamespace.plugin, id);
     _loggedPermissionDenials.removeWhere((denial) => denial.startsWith('$id:'));
+    _askedForMachineControl.remove(id);
     final realm = _realms[id];
     final pluginBridgeToken = realm?.bridgeToken;
     final runtime = _plugins[id];
@@ -4777,7 +4781,10 @@ class PluginManager {
         settings.keys.any(_extensionSettingsKeys.contains);
   }
 
+  /// Asks once per load of [pluginId], so a plugin that keeps writing cannot
+  /// bring the prompt back after the user dismissed it.
   void _askForMachineControl(String pluginId) {
+    if (!_askedForMachineControl.add(pluginId)) return;
     final name = _plugins[pluginId]?.manifest.name ?? pluginId;
     unawaited(
       notifications

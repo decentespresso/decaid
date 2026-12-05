@@ -910,8 +910,10 @@ on.
   not reject) with `status` 403 and a JSON body
   `{"error": "Plugin <id> is not allowed to control the machine; ...",
   "code": "machine_control_not_granted"}`, and Decaid shows a notice
-  "Allow <plugin name> to control the machine?" under the plugin's name. Handle
-  the 403 by telling the user to allow it; retrying does not help.
+  "Allow <plugin name> to control the machine?" under the plugin's name, once
+  per load of the plugin: later refused writes do not raise it again, even
+  after the user dismisses it, until the plugin is reloaded. Handle the 403 by
+  telling the user to allow it; retrying does not help.
 - The user allows or forbids it with the "Allow machine control" switch on the
   plugin's card in Settings > Plugins (shown for plugins holding `api`), or a
   client calls `PUT /api/v1/plugins/<id>/machine-control` with
