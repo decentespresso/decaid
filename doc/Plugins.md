@@ -925,8 +925,13 @@ on.
   the protection mode. Nor can a page a plugin serves: the route answers 403
   `machine_control_forbidden` in both modes to a request whose `Origin` is the
   API origin itself (only plugin endpoints serve pages there) or whose `Referer`
-  is a plugin page under `/api/v1/plugins/`. Skins, other clients and the
-  native Plugins screen are unaffected.
+  is a plugin page under `/api/v1/plugins/`. A plugin's runtime cannot go
+  through a skin either: its `fetch` cannot install, pick or serve one (see
+  [HTTP Requests](#http-requests)). A page the plugin serves, once the user
+  opens it, makes browser requests and in compatibility mode can install a
+  skin as it can manage plugins (see [Plugin isolation](#plugin-isolation));
+  turn extension management protection ON to close that. Skins the user
+  installed, other clients and the native Plugins screen are unaffected.
 - The grant constrains the plugin's JavaScript runtime only. A page the plugin
   serves (see [Serving HTTP Endpoints](#serving-http-endpoints)) runs in a
   browser on the API origin, and its own requests are browser requests under
@@ -939,7 +944,13 @@ on.
 - The grant is stored per plugin id and survives restarts. It is cleared when
   the plugin is removed, and whenever its `plugin.js` changes, by a source write
   or a package install or update; an update that keeps the same `plugin.js`
-  keeps the grant. New code asks again.
+  keeps the grant. New code asks again. The grant follows the text of
+  `plugin.js` only: a plugin that evaluates code it loads from its settings,
+  its storage or the network keeps the grant when that code changes.
+- A granted plugin's own HTTP endpoints (`/api/v1/plugins/<id>/<endpoint>`)
+  answer any client, other plugins' `fetch` included. An endpoint that writes
+  machine routes on the caller's behalf passes its grant on to whoever calls
+  it, so let the plugin decide what it writes, not the caller.
 - Firmware (`/api/v1/machine/firmware`, `/api/v1/machine/firmware/apply`) is
   refused for every plugin, with or without the grant, as 403
   `{"code": "machine_control_forbidden"}`. So is a `fetch` to the raw machine
