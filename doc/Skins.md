@@ -4025,11 +4025,19 @@ API port and the API docs port, on `localhost` or the device's numeric address
 on your computer is a different origin, so a `fetch` or WebSocket from it
 straight to `http://<gateway-ip>:8080` is refused with 403 and gets no CORS
 grant. Let the dev server proxy the API instead: the page then only talks to
-its own origin, and the proxy forwards the requests to the device without the
-browser's `Origin` header, like any other non-browser client. The proxy then
-carries the device's trust, so it must itself refuse requests from any origin
-other than the dev page; otherwise every website open in the same browser could
-use the device through it.
+its own origin. The proxy below refuses a request whose `Origin` is not the dev
+page, removes the `Origin` header and forwards the rest, `Referer` and
+`Sec-Fetch-*` included. A request from the dev page reaches the device with
+`Sec-Fetch-Site: same-origin` and is admitted as same-origin. A request another
+website in the same browser starts without an `Origin` (an image or a link to
+the dev server) still carries `Sec-Fetch-Site: cross-site`, and the device
+refuses it. Do not strip `Referer` or `Sec-Fetch-*` in the proxy: such a request
+would then reach the device without browser headers and be admitted like any
+non-browser client, so every website open in the same browser could use the
+device through the proxy. A browser that sends a `Referer` but no Fetch Metadata
+(for example Safari before 16.4) gets `403` for every proxied request, because
+the `Referer` names the dev server, not the device; develop in a current
+browser.
 
 With Vite:
 
@@ -4089,7 +4097,8 @@ export const apiClient = {
 ```
 
 Other dev servers work the same way as long as the proxy forwards WebSockets,
-refuses other origins and removes the `Origin` header of the dev page.
+refuses other origins, removes the `Origin` header of the dev page and passes
+`Referer` and `Sec-Fetch-*` through unchanged.
 
 ---
 
