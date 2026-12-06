@@ -47,6 +47,14 @@ weight, or timer frames refresh liveness.
 Event 11 selector 5 carries weight; selector 7 carries timer data. Readiness
 requires a valid decoded weight frame, not an arbitrary notification.
 
+Weights arrive in the unit shown on the scale's display. The status message
+(`0x08`) carries it in frame byte 5, masked with `0x7F`: 1 kilograms, 2 grams,
+5 ounces. Weights are converted to grams before they are published. Until a
+status message arrives in a connection, weights are treated as grams; if none
+has arrived by the end of initialization, the driver requests one with
+message `0x06` and 16 zero bytes. An unknown unit code keeps the last known
+unit. The unit resets to grams on every connection.
+
 ## AtomHeart Eclair
 
 - Service: `B905EAEA-2E63-0E04-7582-7913F10D8F81`
