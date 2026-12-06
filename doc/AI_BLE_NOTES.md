@@ -369,7 +369,7 @@ This behavior depends on DE1 firmware. See
 
 **Watch diagnostics (#1334, INFO):** these lines separate the causes behind a watch that never sights the scale.
 - `Scale watch started: app=<state>, preferred=<id>, cached=<state>` follows each watch scan start. `app` is the Flutter lifecycle state, so `paused` or `hidden` means Android may be suppressing an unfiltered background scan. `cached` is the connection state of the discovery cache's device for the preferred ID, or `none`.
-- `Watch interval: advertisements=<n>, preferredHeard=<bool>` is logged at each 30s liveness probe. Zero advertisements across intervals while backgrounded points at scan suppression; advertisements with `preferredHeard=false` mean the scan works but the scale is not advertising or not in range.
+- `Watch interval: advertisements=<n>, preferredHeard=<bool>` comes from the 30s liveness probe. It is logged for the first probe after each watch scan start and then only when whether anything was heard, or whether the preferred scale was heard, changes, so a long standby adds about one line per 4-minute refresh. Zero advertisements across intervals while backgrounded points at scan suppression; advertisements with `preferredHeard=false` mean the scan works but the scale is not advertising or not in range.
 - `Ignoring preferred device <id>: <reason>` is logged once per reason per watch scan start, when discovery drops an observation of the preferred scale. A cached state other than `disconnected` here means the cache, not the scan, blocks reconnection.
 - `OS scan start #<n> (owner: watch|burst)` and `OS scan stop (owner: ...)` wrap every native scan call. More than five starts in 30 seconds means `SafeScanner` throttling (mechanism 1) is likely.
 
