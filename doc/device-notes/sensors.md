@@ -71,11 +71,12 @@ owns a session holding its own framing buffer and both subscriptions.
   cancellation first, so a pending transport-state cancellation cannot keep the
   read subscription alive.
 - Overlapping connect requests share one session, so a record is never published
-  twice. A connect waits for a transport close that is still pending before it
-  opens the port. A disconnect during an in-flight connect, or a transport lost
-  while connecting, cancels it: the connect fails with `StateError` instead of
-  reporting `connected` and leaves no subscriptions behind, so the caller can
-  retry. A genuine open failure also clears the session.
+  twice. A connect waits for a pending transport close initiated by that consumer
+  before it opens the port. This consumer-owned waiting guarantee does not extend
+  to transport-initiated native closes. A disconnect during an in-flight connect,
+  or a transport lost while connecting, cancels it: the connect fails with
+  `StateError` instead of reporting `connected` and leaves no subscriptions behind,
+  so the caller can retry. A genuine open failure also clears the session.
 
 The transport still returns available bytes immediately; framing lives in the
 consumers and is shared by the desktop and Android serial services.
