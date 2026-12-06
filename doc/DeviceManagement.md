@@ -173,9 +173,11 @@ Discovery services are responsible for scanning and creating device instances. E
     reset or disconnect its replacement, and transport cleanup is never repeated:
     a transport that reported the loss is not disconnected again, and overlapping
     disconnects, read errors and completions share one close. Overlapping connect
-    requests share one session; a connect waits for a transport close that is
-    still pending, and fails with `StateError` instead of reporting `connected`
-    when it is cancelled or the transport is lost while connecting. HDS fallback
+    requests share one session; a connect waits for a pending transport close
+    initiated by that consumer before opening. This consumer-owned waiting
+    guarantee does not extend to transport-initiated native closes. A connect
+    fails with `StateError` instead of reporting `connected` when it is cancelled
+    or the transport is lost while connecting. HDS fallback
     discovery searches the existing six-byte binary marker across capture boundaries and
     offsets within one probe, with no state shared between probes. See
     [`device-notes/sensors.md`](device-notes/sensors.md#serial-record-framing).
