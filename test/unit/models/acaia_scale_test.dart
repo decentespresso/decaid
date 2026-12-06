@@ -838,4 +838,131 @@ void main() {
     await scale.disconnect();
     await transport.dispose();
   });
+
+  group('weight units', () {
+    const ouncesWeightBody = <int>[0x7F, 0x00, 0x00, 0x00, 0x02, 0x00];
+    const kilogramsWeightBody = <int>[0x24, 0x00, 0x00, 0x00, 0x03, 0x00];
+    final settingsRequest = [0xEF, 0xDD, 0x06, ...List<int>.filled(18, 0)];
+
+    List<int> statusFrame(int unit) => _frame(0x08, [0x5D, unit, 0x02]);
+
+    Future<List<ScaleSnapshot>> weightsAfter(
+      _AcaiaTransport transport,
+      AcaiaScale scale,
+      List<List<int>> frames,
+    ) async {
+      final snapshots = <ScaleSnapshot>[];
+      final subscription = scale.currentSnapshot.listen(snapshots.add);
+      for (final frame in frames) {
+        transport.emit(frame);
+      }
+      await pumpEventQueue();
+      await subscription.cancel();
+      return snapshots;
+    }
+
+    test('ounce weights are converted to grams', () async {
+      final (scale, transport) = await _connected();
+      final snapshots = await weightsAfter(transport, scale, [
+        statusFrame(5),
+        _eventFrame(5, ouncesWeightBody),
+      ]);
+      expect(snapshots.last.weight, closeTo(36.0, 0.01));
+      await scale.disconnect();
+      await transport.dispose();
+    });
+
+    test('kilogram weights are converted to grams', () async {
+      final (scale, transport) = await _connected();
+      final snapshots = await weightsAfter(transport, scale, [
+        statusFrame(1),
+        _eventFrame(5, kilogramsWeightBody),
+      ]);
+      expect(snapshots.last.weight, closeTo(36.0, 0.0001));
+      await scale.disconnect();
+      await transport.dispose();
+    });
+
+    test('gram weights are unchanged by a real grams status', () async {
+      final (scale, transport) = await _connected();
+      expect(_realSettingsFrame[5], 0x02);
+      final snapshots = await weightsAfter(transport, scale, [
+        _realSettingsFrame,
+        _minimalWeightFrame(),
+      ]);
+      expect(snapshots.last.weight, closeTo(175.9, 0.0001));
+      await scale.disconnect();
+      await transport.dispose();
+    });
+
+    test('the unit high bit is masked', () async {
+      final (scale, transport) = await _connected();
+      final snapshots = await weightsAfter(transport, scale, [
+        statusFrame(0x85),
+        _eventFrame(5, ouncesWeightBody),
+      ]);
+      expect(snapshots.last.weight, closeTo(36.0, 0.01));
+      await scale.disconnect();
+      await transport.dispose();
+    });
+
+    test('an unknown unit keeps the last known unit', () async {
+      final (scale, transport) = await _connected();
+      final snapshots = await weightsAfter(transport, scale, [
+        statusFrame(5),
+        statusFrame(0),
+        _eventFrame(5, ouncesWeightBody),
+      ]);
+      expect(snapshots.last.weight, closeTo(36.0, 0.01));
+      await scale.disconnect();
+      await transport.dispose();
+    });
+
+    test(
+      'weights are grams before any status and settings are requested once',
+      () async {
+        final (scale, transport) = await _connected();
+        expect(transport.writes.where((write) => write[2] == 0x06).toList(), [
+          settingsRequest,
+        ]);
+        final snapshots = await weightsAfter(transport, scale, [
+          _eventFrame(5, ouncesWeightBody),
+        ]);
+        expect(snapshots.last.weight, closeTo(1.27, 0.0001));
+        await scale.disconnect();
+        await transport.dispose();
+      },
+    );
+
+    test(
+      'no settings request when status arrives during initialization',
+      () async {
+        final transport = _ips(
+          initializationFrame: [..._realSettingsFrame, ..._realWeightFrame],
+        );
+        final scale = AcaiaScale(transport: transport, timings: _zeroTimings);
+        await scale.onConnect();
+        expect(transport.writes.where((write) => write[2] == 0x06), isEmpty);
+        await scale.disconnect();
+        await transport.dispose();
+      },
+    );
+
+    test('the unit resets to grams on reconnect', () async {
+      final (scale, transport) = await _connected();
+      await weightsAfter(transport, scale, [statusFrame(5)]);
+      await scale.disconnect();
+      transport.writes.clear();
+      transport._initWeightSent = false;
+
+      await scale.onConnect();
+      final snapshots = await weightsAfter(transport, scale, [
+        _eventFrame(5, ouncesWeightBody),
+      ]);
+      expect(snapshots.last.weight, closeTo(1.27, 0.0001));
+      expect(transport.writes.where((write) => write[2] == 0x06), hasLength(1));
+      await scale.disconnect();
+      await transport.dispose();
+    });
+  });
 }

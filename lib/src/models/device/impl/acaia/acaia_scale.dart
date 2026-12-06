@@ -91,6 +91,15 @@ class AcaiaScale implements Scale {
     0x04,
   ];
   static const _heartbeatPayload = [0x02, 0x00];
+  static final _settingsRequestPayload = List<int>.unmodifiable(
+    List<int>.filled(16, 0),
+  );
+  static const _statusUnitOffset = 5;
+  static const _units = <int, ({String name, double grams})>{
+    1: (name: 'kilograms', grams: 1000),
+    2: (name: 'grams', grams: 1),
+    5: (name: 'ounces', grams: 28.349523125),
+  };
 
   final Logger _log = Logger('AcaiaScale');
   final BLETransport _transport;
@@ -111,6 +120,9 @@ class AcaiaScale implements Scale {
   int _generation = 0;
   bool _hasValidWeight = false;
   bool _badBatteryLogged = false;
+  bool _statusReceived = false;
+  int? _unitCode;
+  double _gramsPerUnit = 1;
 
   AcaiaScale({
     required BLETransport transport,
@@ -217,6 +229,9 @@ class AcaiaScale implements Scale {
   Future<void> _initialize(int generation) async {
     _hasValidWeight = false;
     _badBatteryLogged = false;
+    _statusReceived = false;
+    _unitCode = null;
+    _gramsPerUnit = 1;
     _buffer = [];
     _partialFramePending = false;
     await _transport.subscribe(
@@ -254,6 +269,27 @@ class AcaiaScale implements Scale {
     if (!_hasValidWeight) {
       throw StateError('Acaia scale produced no valid weight');
     }
+    if (!_statusReceived) await _requestSettings();
+  }
+
+  Future<void> _requestSettings() async {
+    try {
+      await _write(_encode(0x06, _settingsRequestPayload));
+    } catch (error, stackTrace) {
+      _log.warning('Acaia settings request failed', error, stackTrace);
+    }
+  }
+
+  void _applyUnit(int code) {
+    final unit = _units[code];
+    if (unit == null) {
+      _log.fine('Ignoring unknown Acaia weight unit $code');
+      return;
+    }
+    if (code == _unitCode) return;
+    _unitCode = code;
+    _gramsPerUnit = unit.grams;
+    _log.info('Acaia scale reports weight in ${unit.name}');
   }
 
   Future<void> _ensureCurrentConnection(int generation) async {
@@ -610,6 +646,8 @@ class AcaiaScale implements Scale {
         _badBatteryLogged = true;
         _log.warning('Ignoring out-of-range Acaia battery value $battery');
       }
+      _statusReceived = true;
+      _applyUnit(frame[_statusUnitOffset] & 0x7F);
       return _AcaiaFrameResult.accepted;
     }
     if (messageType != 0x0C) return _AcaiaFrameResult.ignored;
@@ -693,7 +731,7 @@ class AcaiaScale implements Scale {
   void _decodeWeight(List<int> body) {
     final magnitude = (body[2] << 16) | (body[1] << 8) | body[0];
     final exponent = body[4];
-    var weight = magnitude / pow(10, exponent);
+    var weight = magnitude / pow(10, exponent) * _gramsPerUnit;
     if ((body[5] & 0x02) != 0) weight *= -1;
     _hasValidWeight = true;
     _streamController.add(
