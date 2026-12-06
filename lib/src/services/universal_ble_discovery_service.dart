@@ -241,6 +241,7 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
   bool _watchHeardAdvertisement = false;
   int _watchAdvertisementsSinceProbe = 0;
   bool _watchHeardPreferred = false;
+  ({bool heardAny, bool heardPreferred})? _lastLoggedWatchInterval;
   String? _lastPreferredIgnoreReason;
   int _osScanStarts = 0;
 
@@ -248,6 +249,7 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
     _watchHeardAdvertisement = false;
     _watchAdvertisementsSinceProbe = 0;
     _watchHeardPreferred = false;
+    _lastLoggedWatchInterval = null;
     _lastPreferredIgnoreReason = null;
   }
 
@@ -266,11 +268,17 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
       };
 
   void _logWatchInterval() {
-    log.info(
-      'Watch interval: advertisements=$_watchAdvertisementsSinceProbe, '
-      'preferredHeard=$_watchHeardPreferred',
+    final interval = (
+      heardAny: _watchAdvertisementsSinceProbe > 0,
+      heardPreferred: _watchHeardPreferred,
     );
     _watchHeardPreferred = false;
+    if (interval == _lastLoggedWatchInterval) return;
+    _lastLoggedWatchInterval = interval;
+    log.info(
+      'Watch interval: advertisements=$_watchAdvertisementsSinceProbe, '
+      'preferredHeard=${interval.heardPreferred}',
+    );
   }
 
   void _notePreferredIgnored(String deviceId, String reason) {

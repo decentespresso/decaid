@@ -2515,6 +2515,62 @@ void main() {
       });
     });
 
+    test('an interval that heard the same as the last is not logged', () {
+      fakeAsync((async) {
+        final zoned = UniversalBleDiscoveryService(
+          watchSupportGate: () => true,
+        );
+        zoned.initialize();
+        async.flushMicrotasks();
+        zoned.startDeviceWatch(preferredFilter);
+        async.flushMicrotasks();
+
+        final preferred = BleDevice(deviceId: preferredId, name: 'Thing');
+        final other = BleDevice(deviceId: 'AA:BB:CC:DD:EE:02', name: 'Thing');
+        for (final heard in [
+          [preferred, other],
+          [preferred],
+          [other],
+          [other, other],
+        ]) {
+          heard.forEach(platform.advertise);
+          async.elapse(const Duration(seconds: 30));
+          async.flushMicrotasks();
+        }
+
+        expect(infoMessages('Watch interval'), [
+          'Watch interval: advertisements=2, preferredHeard=true',
+          'Watch interval: advertisements=1, preferredHeard=false',
+        ]);
+
+        zoned.stopDeviceWatch();
+        async.flushMicrotasks();
+      });
+    });
+
+    test('the first interval after each watch scan start is logged', () {
+      fakeAsync((async) {
+        final zoned = UniversalBleDiscoveryService(
+          watchSupportGate: () => true,
+        );
+        zoned.initialize();
+        async.flushMicrotasks();
+        zoned.startDeviceWatch(preferredFilter);
+        async.flushMicrotasks();
+
+        async.elapse(const Duration(minutes: 5));
+        async.flushMicrotasks();
+
+        expect(infoMessages('Watch interval'), [
+          'Watch interval: advertisements=0, preferredHeard=false',
+          'Watch interval: advertisements=0, preferredHeard=false',
+        ], reason: 'one after the start and one after the 4-minute refresh');
+
+        zoned.stopDeviceWatch();
+        async.flushMicrotasks();
+      });
+    });
+
     test('OS scan starts and stops are logged with their owner', () async {
       await service.startDeviceWatch(_watchFilter);
       await service.stopDeviceWatch();
