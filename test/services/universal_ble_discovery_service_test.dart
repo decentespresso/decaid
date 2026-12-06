@@ -3,6 +3,8 @@ import 'dart:typed_data';
 
 import 'package:clock/clock.dart';
 import 'package:fake_async/fake_async.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState;
+import 'package:logging/logging.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/models/device/de1_interface.dart';
 import 'package:reaprime/src/models/device/device.dart' as domain;
@@ -2361,5 +2363,173 @@ void main() {
         await sut.stopDeviceWatch();
       },
     );
+  });
+
+  group('watch diagnostics', () {
+    const preferredId = 'AA:BB:CC:DD:EE:01';
+    final normalizedPreferredId = preferredId.toLowerCase();
+    const preferredFilter = DeviceWatchFilter(preferredDeviceId: preferredId);
+    late List<LogRecord> records;
+    late StreamSubscription<LogRecord> logSub;
+
+    setUp(() {
+      records = [];
+      logSub = Logger('UniversalBleDeviceService').onRecord.listen(records.add);
+    });
+
+    tearDown(() => logSub.cancel());
+
+    List<String> infoMessages(String prefix) => records
+        .where((r) => r.level == Level.INFO && r.message.startsWith(prefix))
+        .map((r) => r.message)
+        .toList();
+
+    Future<UniversalBleDiscoveryService> serviceWithConnectingCache() async {
+      final transports = <_TrackingFakeBleTransport>[];
+      final sut = UniversalBleDiscoveryService(
+        watchSupportGate: () => true,
+        transportFactory:
+            ({
+              required device,
+              required stopScan,
+              required requestLargeMtuNonAndroid,
+              required lifecycleGate,
+            }) {
+              final transport = transportForModel(
+                129,
+                deviceId: device.deviceId,
+              );
+              transports.add(transport);
+              return transport;
+            },
+      );
+      addTearDown(sut.dispose);
+      platform.systemDevices.add(BleDevice(deviceId: preferredId, name: 'DE1'));
+      await sut.initialize();
+      await sut.tryQuickConnect(
+        const RememberedDevice(
+          id: preferredId,
+          name: 'DE1',
+          type: domain.DeviceType.machine,
+          implementation: DeviceImplementation.unifiedDe1,
+          transportType: TransportType.ble,
+        ),
+      );
+      transports.single.emitConnectionState(domain.ConnectionState.connecting);
+      platform.connectionStates[normalizedPreferredId] =
+          BleConnectionState.disconnected;
+      return sut;
+    }
+
+    test(
+      'watch start reports app state and an uncached preferred scale',
+      () async {
+        final sut = UniversalBleDiscoveryService(
+          watchSupportGate: () => true,
+          appLifecycleState: () => AppLifecycleState.paused,
+        );
+        addTearDown(sut.dispose);
+        await sut.initialize();
+
+        await sut.startDeviceWatch(preferredFilter);
+        await pump();
+
+        expect(infoMessages('Scale watch started'), [
+          'Scale watch started: app=paused, '
+              'preferred=$normalizedPreferredId, cached=none',
+        ]);
+        await sut.stopDeviceWatch();
+      },
+    );
+
+    test('watch start reports the cached preferred scale state', () async {
+      final sut = await serviceWithConnectingCache();
+
+      await sut.startDeviceWatch(preferredFilter);
+      await pump();
+
+      expect(infoMessages('Scale watch started'), [
+        'Scale watch started: app=unknown, '
+            'preferred=$normalizedPreferredId, cached=connecting',
+      ]);
+      await sut.stopDeviceWatch();
+    });
+
+    test('an ignored preferred observation records its reason once', () async {
+      final sut = await serviceWithConnectingCache();
+      await sut.startDeviceWatch(preferredFilter);
+
+      for (var i = 0; i < 2; i++) {
+        platform.updateScanResult(
+          BleDevice(deviceId: preferredId, name: 'DE1'),
+        );
+        await pump();
+      }
+
+      expect(infoMessages('Ignoring preferred device'), [
+        'Ignoring preferred device $normalizedPreferredId: '
+            'cached state connecting',
+      ]);
+      await sut.stopDeviceWatch();
+    });
+
+    test('ignored observations of other devices are not logged', () async {
+      final sut = await serviceWithConnectingCache();
+      await sut.startDeviceWatch(
+        const DeviceWatchFilter(preferredDeviceId: 'AA:BB:CC:DD:EE:99'),
+      );
+
+      platform.updateScanResult(BleDevice(deviceId: preferredId, name: 'DE1'));
+      await pump();
+
+      expect(infoMessages('Ignoring preferred device'), isEmpty);
+      await sut.stopDeviceWatch();
+    });
+
+    test('each liveness interval reports what the watch heard', () {
+      fakeAsync((async) {
+        final zoned = UniversalBleDiscoveryService(
+          watchSupportGate: () => true,
+        );
+        zoned.initialize();
+        async.flushMicrotasks();
+        zoned.startDeviceWatch(preferredFilter);
+        async.flushMicrotasks();
+
+        final other = BleDevice(deviceId: 'AA:BB:CC:DD:EE:02', name: 'Thing');
+        platform.advertise(BleDevice(deviceId: preferredId, name: 'Thing'));
+        platform.advertise(other);
+        async.elapse(const Duration(seconds: 30));
+        async.flushMicrotasks();
+        platform.advertise(other);
+        async.elapse(const Duration(seconds: 30));
+        async.flushMicrotasks();
+
+        expect(infoMessages('Watch interval'), [
+          'Watch interval: advertisements=2, preferredHeard=true',
+          'Watch interval: advertisements=1, preferredHeard=false',
+        ]);
+
+        zoned.stopDeviceWatch();
+        async.flushMicrotasks();
+      });
+    });
+
+    test('OS scan starts and stops are logged with their owner', () async {
+      await service.startDeviceWatch(_watchFilter);
+      await service.stopDeviceWatch();
+      final burst = service.scanForDevices();
+      await pump();
+      service.stopScan();
+      await burst;
+      await pump();
+
+      expect(infoMessages('OS scan'), [
+        'OS scan start #1 (owner: watch)',
+        'OS scan stop (owner: watch)',
+        'OS scan start #2 (owner: burst)',
+        'OS scan stop (owner: burst)',
+      ]);
+    });
   });
 }
