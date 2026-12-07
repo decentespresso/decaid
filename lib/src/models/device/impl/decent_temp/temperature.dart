@@ -42,8 +42,24 @@ class DecentTemp implements Sensor {
   TransportType get transportType => _transport.transportType;
 
   @override
-  Future<void> disconnect() async {
-    await _transport.disconnect();
+  Future<void> disconnect() =>
+      _disconnecting ??= _disconnect().whenComplete(() {
+        _disconnecting = null;
+      });
+
+  Future<void> _disconnect() async {
+    await _connecting?.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    await _tearDown();
+  }
+
+  Future<void> _tearDown() async {
+    try {
+      await _transportSubscription?.cancel();
+      _transportSubscription = null;
+      await _transport.disconnect();
+    } finally {
+      _setConnectionState(.disconnected);
+    }
   }
 
   @override
@@ -67,28 +83,49 @@ class DecentTemp implements Sensor {
   @override
   String get name => 'Decent Temp';
 
-  final StreamController<ConnectionState> _connectionStateController =
-      BehaviorSubject.seeded(ConnectionState.discovered);
-
-  StreamSubscription<ConnectionState>? subscription;
+  final _connectionStateController = BehaviorSubject<ConnectionState>.seeded(
+    ConnectionState.discovered,
+  );
+  StreamSubscription<ConnectionState>? _transportSubscription;
+  Future<void>? _connecting;
+  Future<void>? _disconnecting;
 
   @override
-  Future<void> onConnect() async {
+  Future<void> onConnect() {
+    final disconnecting = _disconnecting;
+    if (disconnecting != null) return disconnecting.then((_) => onConnect());
+    if (_connectionStateController.value == .connected) return Future.value();
+    return _connecting ??= _initialize().whenComplete(() {
+      _connecting = null;
+    });
+  }
+
+  Future<void> _initialize() async {
     _log.info("on connect (id=$deviceId)");
-    if (await _transport.connectionState.first == .connected) {
-      return;
-    }
-    _connectionStateController.add(.connecting);
+    _setConnectionState(.connecting);
     try {
-      await _transport.connect();
-      subscription = _transport.connectionState
+      final transportState = await _transport.connectionState.first;
+      if (_disconnecting != null) return;
+      if (transportState != .connected) await _transport.connect();
+      if (_disconnecting != null) return;
+
+      var linkLostDuringInitialization = false;
+      _transportSubscription = _transport.connectionState
           .where((state) => state == ConnectionState.disconnected)
           .listen((_) {
             _log.info("Transport disconnected");
-            disconnect();
+            if (_connectionStateController.value == .connecting) {
+              linkLostDuringInitialization = true;
+            } else {
+              unawaited(_disconnectAfterLinkLoss());
+            }
           });
 
       final services = await _transport.discoverServices();
+      if (_disconnecting != null) return;
+      if (linkLostDuringInitialization) {
+        throw StateError('Temperature sensor disconnected during discovery');
+      }
       if (!serviceIdentifier.matchesAny(services)) {
         throw Exception(
           'Expected service ${serviceIdentifier.long} not found. '
@@ -96,13 +133,34 @@ class DecentTemp implements Sensor {
         );
       }
       await _registerNotifications();
-    } catch (e) {
-      _log.warning('Failed to initialize temp: $e');
-      subscription?.cancel();
-      _connectionStateController.add(ConnectionState.disconnected);
+      if (_disconnecting != null) return;
+      if (linkLostDuringInitialization) {
+        throw StateError('Temperature sensor disconnected during subscription');
+      }
+      _setConnectionState(.connected);
+    } catch (error, stackTrace) {
+      if (_disconnecting != null) return;
+      _log.warning('Failed to initialize temp', error, stackTrace);
       try {
-        await _transport.disconnect();
-      } catch (_) {}
+        await _tearDown();
+      } catch (error, stackTrace) {
+        _log.warning('Failed to disconnect temp', error, stackTrace);
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> _disconnectAfterLinkLoss() async {
+    try {
+      await disconnect();
+    } catch (error, stackTrace) {
+      _log.warning('Failed to disconnect temp', error, stackTrace);
+    }
+  }
+
+  void _setConnectionState(ConnectionState state) {
+    if (_connectionStateController.value != state) {
+      _connectionStateController.add(state);
     }
   }
 

@@ -1,5 +1,16 @@
 # Sensor Device Notes
 
+## Decent Temp
+
+Decaid reports a Decent Temp sensor as connected once it has discovered the
+temperature service and subscribed to notifications. Concurrent connection
+requests share the same initialization. After a disconnect or failed
+initialization, the next connection request initializes the sensor again.
+
+On hardware, check the sensor's state in `GET /api/v1/devices` and verify that
+fresh readings arrive on `/ws/v1/sensors/<id>/snapshot`. Repeat both checks
+after disconnecting and reconnecting the sensor.
+
 ## DiFluid R2
 
 DiFluid R2 reflectometers are matched separately from DiFluid scales by
