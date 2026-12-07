@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/controllers/workflow_controller.dart';
+import 'package:reaprime/src/models/data/profile_hash.dart';
+import 'package:reaprime/src/models/data/workflow.dart';
 import 'package:reaprime/src/plugins/plugin_manager.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
 
@@ -193,5 +195,93 @@ void main() {
     );
 
     expect(_events(manager, 'failed.plugin'), isEmpty);
+  });
+
+  group('workflowUpdated profileHash', () {
+    test('the initial snapshot carries the embedded profile hash', () async {
+      final manager = PluginManager(kvStore: FakeKeyValueStoreService());
+      final controller = WorkflowController();
+      addTearDown(manager.dispose);
+      addTearDown(controller.dispose);
+
+      manager.attachWorkflowController(controller);
+      await _loadPlugin(manager, 'hash.plugin');
+
+      final payload = _events(manager, 'hash.plugin').single;
+      expect(
+        payload['profileHash'],
+        ProfileHash.calculateProfileHash(controller.currentWorkflow.profile),
+      );
+      expect(
+        payload['profileHash'],
+        matches(RegExp(r'^profile:[0-9a-f]{20}$')),
+      );
+      expect(
+        payload,
+        equals(controller.currentWorkflow.toJson()),
+        reason:
+            'the plugin payload is the shared workflow serialization the '
+            'REST endpoint also returns',
+      );
+    });
+
+    test(
+      'later updates agree with the serializer and follow content',
+      () async {
+        final manager = PluginManager(kvStore: FakeKeyValueStoreService());
+        final controller = WorkflowController();
+        addTearDown(manager.dispose);
+        addTearDown(controller.dispose);
+
+        manager.attachWorkflowController(controller);
+        await _loadPlugin(manager, 'hash.plugin');
+        final initialHash = _events(
+          manager,
+          'hash.plugin',
+        ).single['profileHash'];
+
+        controller.updateWorkflow(name: 'Renamed workflow');
+        final renamed = _events(manager, 'hash.plugin').last;
+        expect(renamed, equals(controller.currentWorkflow.toJson()));
+        expect(renamed['profileHash'], initialHash);
+
+        controller.updateWorkflow(
+          profile: controller.currentWorkflow.profile.copyWith(
+            tankTemperature: 96,
+          ),
+        );
+        final retempered = _events(manager, 'hash.plugin').last;
+        expect(retempered, equals(controller.currentWorkflow.toJson()));
+        expect(retempered['profileHash'], isNot(initialHash));
+        expect(
+          retempered['profileHash'],
+          ProfileHash.calculateProfileHash(controller.currentWorkflow.profile),
+        );
+      },
+    );
+
+    test('a supplied profileHash is not echoed back', () async {
+      final manager = PluginManager(kvStore: FakeKeyValueStoreService());
+      final controller = WorkflowController();
+      addTearDown(manager.dispose);
+      addTearDown(controller.dispose);
+
+      manager.attachWorkflowController(controller);
+      await _loadPlugin(manager, 'recomputed.plugin');
+
+      controller.setWorkflow(
+        Workflow.fromJson({
+          ...controller.currentWorkflow.toJson(),
+          'profileHash': 'profile:ffffffffffffffffffff',
+        }),
+      );
+
+      final payload = _events(manager, 'recomputed.plugin').last;
+      expect(
+        payload['profileHash'],
+        ProfileHash.calculateProfileHash(controller.currentWorkflow.profile),
+      );
+      expect(payload['profileHash'], isNot('profile:ffffffffffffffffffff'));
+    });
   });
 }
