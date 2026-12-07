@@ -3,11 +3,15 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive.dart';
+import 'package:clock/clock.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:reaprime/build_info.dart';
+import 'package:reaprime/src/services/account/decent_account_service.dart';
+import 'package:reaprime/src/services/account/development_identity.dart';
 import 'package:reaprime/src/services/github_credentials.dart';
 import 'package:reaprime/src/services/github_rate_limit.dart';
 import 'package:reaprime/src/services/mirror_release_resolver.dart';
@@ -21,6 +25,9 @@ const _repo = 'decentespresso/streamline-js';
 const _id = 'streamline.js';
 const _cdn =
     'https://release-assets.githubusercontent.com/download?sig=synthetic';
+const _accountEmail = 'synthetic.account@example.invalid';
+const _accountPassword = 'synthetic-account-password';
+const _githubPat = 'synthetic-github-pat';
 final _now = DateTime.parse('2026-12-07T10:00:00Z');
 
 Uint8List _skinZip(String id, String version) {
@@ -35,10 +42,53 @@ Uint8List _skinZip(String id, String version) {
   return Uint8List.fromList(ZipEncoder().encode(archive));
 }
 
-class _Credentials extends GithubCredentialProvider {
-  @override
-  Future<GithubCredentialSnapshot> currentForRequest() async =>
-      GithubCredentialSnapshot.user('synthetic-pat');
+class _CredentialFixture {
+  factory _CredentialFixture(_Remote remote) {
+    final accountStore = InMemoryCredentialStore();
+    final githubStore = InMemoryCredentialStore();
+    return _CredentialFixture._(remote, accountStore, githubStore);
+  }
+
+  _CredentialFixture._(this.remote, this.accountStore, this.githubStore)
+    : account = DecentAccountService(
+        httpClient: remote.client,
+        credentialStore: accountStore,
+      ),
+      github = GithubCredentialProvider(store: githubStore);
+
+  final _Remote remote;
+  final InMemoryCredentialStore accountStore;
+  final InMemoryCredentialStore githubStore;
+  final DecentAccountService account;
+  final GithubCredentialProvider github;
+
+  Future<void> seed() async {
+    await accountStore.write(key: 'email', value: _accountEmail);
+    await accountStore.write(key: 'password', value: _accountPassword);
+    await githubStore.write(
+      key: GithubCredentialProvider.storageKey,
+      value: _githubPat,
+    );
+    await github.load();
+  }
+}
+
+final class _CapturedRequest {
+  _CapturedRequest({
+    required this.method,
+    required this.url,
+    required Map<String, String> headers,
+    required List<int> bodyBytes,
+  }) : headers = Map.unmodifiable({
+         for (final entry in headers.entries)
+           entry.key.toLowerCase(): entry.value,
+       }),
+       bodyBytes = List.unmodifiable(bodyBytes);
+
+  final String method;
+  final Uri url;
+  final Map<String, String> headers;
+  final List<int> bodyBytes;
 }
 
 class _Remote {
@@ -51,7 +101,7 @@ class _Remote {
   String metadataMode = 'ok';
   int apiStatus = 200;
   String transfer = 'mirror';
-  final requests = <http.BaseRequest>[];
+  final requests = <_CapturedRequest>[];
   Completer<void>? artifactGate;
   final artifactStarted = Completer<void>();
 
@@ -86,8 +136,16 @@ class _Remote {
     ],
   });
 
-  late final client = MockClient.streaming((request, _) async {
-    requests.add(request);
+  late final client = MockClient.streaming((request, bodyStream) async {
+    final bodyBytes = await bodyStream.toBytes();
+    requests.add(
+      _CapturedRequest(
+        method: request.method,
+        url: request.url,
+        headers: request.headers,
+        bodyBytes: bodyBytes,
+      ),
+    );
     http.StreamedResponse response(
       List<int> data,
       int status, {
@@ -98,6 +156,13 @@ class _Remote {
       headers: headers,
       contentLength: data.length,
     );
+    if (request.url.origin == 'https://decentespresso.com') {
+      if (request.url.path == '/support/api/login_test') {
+        return response(utf8.encode('1'), 200);
+      }
+      if (request.url.path == '/support/api/sn') return response([], 200);
+      return response([], 404);
+    }
     if (request.url.path.endsWith('/channels.json')) {
       if (metadataMode == 'timeout') {
         throw TimeoutException('synthetic timeout');
@@ -169,8 +234,13 @@ class _Remote {
     return response(delivered ?? bytes, 200);
   });
 
-  Future<T> run<T>(Future<T> Function() action) =>
-      http.runWithClient(action, () => client);
+  Future<T> run<T>(Future<T> Function() action) => HttpOverrides.runZoned(
+    () => withClock(
+      Clock.fixed(_now),
+      () => http.runWithClient(action, () => client),
+    ),
+    createHttpClient: (_) => throw StateError('unexpected live network'),
+  );
   void advance([String version = '0.2.39']) {
     tag = 'v$version';
     bytes = _skinZip(_id, version);
@@ -241,7 +311,7 @@ void main() {
   Future<WebUIStorage> open({
     GithubCredentialProvider? credentials,
     GithubRateLimit? rateLimit,
-  }) async {
+  }) => remote.run(() async {
     final settings = SettingsController(MockSettingsService());
     await settings.loadSettings();
     final storage = WebUIStorage(
@@ -249,14 +319,10 @@ void main() {
       webUIDir: skins,
       credentials: credentials,
       rateLimit: rateLimit,
-      mirrorResolver: MirrorReleaseResolver(
-        client: remote.client,
-        now: () => _now,
-      ),
     );
     await storage.initialize(downloadRemote: false);
     return storage;
-  }
+  });
 
   Map<String, String> files() => {
     for (final file in Directory(
@@ -295,6 +361,136 @@ void main() {
     remote.requests.map((r) => r.url.host).toSet(),
     {'fast.decentespresso.com'},
   );
+
+  final loginUrl = 'https://decentespresso.com/support/api/login_test';
+  final machinesUrl =
+      'https://decentespresso.com/support/api/sn?onlyespressomachines=1&withskus=1';
+  final githubApiUrl = 'https://api.github.com/repos/$_repo/releases/latest';
+  final allowedHosts = {
+    'decentespresso.com',
+    'fast.decentespresso.com',
+    'api.github.com',
+    'github.com',
+    'release-assets.githubusercontent.com',
+  };
+  final canaries = {
+    _accountEmail,
+    _accountPassword,
+    _githubPat,
+    Uri.encodeComponent(_accountEmail),
+    Uri.encodeComponent(_accountPassword),
+    Uri.encodeComponent(_githubPat),
+    base64Encode(utf8.encode('$_accountEmail:$_accountPassword')),
+    base64Encode(utf8.encode(_githubPat)),
+  };
+
+  void expectSafeRequests(List<_CapturedRequest> captured) {
+    for (final request in captured) {
+      final uri = request.url;
+      final headers = {
+        for (final entry in request.headers.entries)
+          entry.key.toLowerCase(): entry.value,
+      };
+      final uriString = uri.toString();
+      final String? expectedAuthorization;
+      if (uriString == loginUrl) {
+        expectedAuthorization =
+            'Basic ${base64Encode(utf8.encode('$_accountEmail:$_accountPassword'))}';
+      } else if (uriString == machinesUrl) {
+        expectedAuthorization =
+            'Basic ${base64Encode(utf8.encode('$_accountEmail:$_accountPassword'))}';
+      } else if (uriString == githubApiUrl) {
+        expectedAuthorization = 'Bearer $_githubPat';
+      } else {
+        expectedAuthorization = null;
+      }
+      final bodyBytes = request.bodyBytes;
+      expect(
+        allowedHosts,
+        contains(uri.host),
+        reason: 'unexpected forbidden-host send: $uriString',
+      );
+      expect(uri.scheme, 'https');
+      expect(uri.port, 443);
+      expect(uri.userInfo, isEmpty);
+      if (uri.host != 'decentespresso.com') {
+        expect(
+          headers['user-agent'],
+          'Decaid/${BuildInfo.version}',
+          reason:
+              'every mirror, API, redirect, and CDN hop needs the Decaid UA',
+        );
+      }
+      expect(request.method, 'GET');
+      expect(bodyBytes, isEmpty);
+      if (uri.host == 'decentespresso.com') {
+        expect(
+          {loginUrl, machinesUrl},
+          contains(uriString),
+          reason: 'account auth send used an unexpected URL',
+        );
+      }
+      if (uri.host == 'api.github.com') {
+        expect(
+          uriString,
+          githubApiUrl,
+          reason: 'GitHub API auth send used an unexpected URL',
+        );
+      }
+      if (expectedAuthorization == null) {
+        expect(
+          headers['authorization'],
+          isNull,
+          reason: 'simulated leak must not reach mirror or artifact request',
+        );
+      } else {
+        expect(
+          headers['authorization'],
+          expectedAuthorization,
+          reason: uriString == githubApiUrl
+              ? 'GitHub API auth send must use the exact PAT'
+              : 'account auth send must use the exact account credential',
+        );
+      }
+      expect(headers['cookie'], isNull);
+      expect(headers['proxy-authorization'], isNull);
+      final inspected = [
+        uriString,
+        uri.userInfo,
+        utf8.decode(bodyBytes, allowMalformed: true),
+        for (final entry in headers.entries)
+          if (!(entry.key == 'authorization' &&
+              entry.value == expectedAuthorization))
+            entry.value,
+      ].join('\\n');
+      for (final canary in canaries) {
+        expect(
+          inspected,
+          isNot(contains(canary)),
+          reason: 'simulated leak marker: $canary in $uriString',
+        );
+      }
+    }
+  }
+
+  Future<void> accountPositive(_CredentialFixture fixture) async {
+    await remote.run(fixture.seed);
+    await remote.run(() async {
+      await fixture.account.initialize();
+      await fixture.account.accountReady;
+      expect(
+        await fixture.account.isLoggedIn(),
+        isTrue,
+        reason: 'account initialize must authenticate stored credentials',
+      );
+    });
+    final captured = List<_CapturedRequest>.of(remote.requests);
+    expect(captured.map((request) => request.url.toString()), [
+      loginUrl,
+      machinesUrl,
+    ], reason: 'account auth send must be observed in the shared fixture');
+    expectSafeRequests(captured);
+  }
 
   for (final fromCatalogue in [false, true]) {
     test(
@@ -407,8 +603,15 @@ void main() {
   }
 
   test('mirror failure preserves credential-aware GitHub cooldown', () async {
+    final githubStore = InMemoryCredentialStore();
+    await githubStore.write(
+      key: GithubCredentialProvider.storageKey,
+      value: _githubPat,
+    );
+    final githubCredentials = GithubCredentialProvider(store: githubStore);
+    await githubCredentials.load();
     final storage = await open(
-      credentials: _Credentials(),
+      credentials: githubCredentials,
       rateLimit: GithubRateLimit(now: () => _now),
     );
     remote.metadataMode = 'paused';
@@ -424,7 +627,7 @@ void main() {
           .where((r) => r.url.host == 'api.github.com')
           .single
           .headers['authorization'],
-      'Bearer synthetic-pat',
+      'Bearer $_githubPat',
     );
     expect(
       remote.requests.where((r) => r.url.host == 'fast.decentespresso.com'),
@@ -432,48 +635,151 @@ void main() {
     );
   });
 
-  test('configured PAT is only on exact API; mirror and CDN never receive credentials', () async {
-    final storage = await open(credentials: _Credentials());
+  test('configured account and PAT stay on their exact auth origins', () async {
+    final fixture = _CredentialFixture(remote);
+    await accountPositive(fixture);
+    remote.requests.clear();
+
+    final storage = await open(credentials: fixture.github);
     remote.transfer = 'redirect';
     await install(storage);
-    remote.metadataMode = 'paused';
+    final installRequests = List<_CapturedRequest>.of(remote.requests);
+    expect(installRequests.map((request) => request.url.toString()), [
+      'https://fast.decentespresso.com/$_repo/channels.json',
+      'https://fast.decentespresso.com/$_repo/releases/download/v0.2.38/streamline.js-v0.2.38.zip',
+      'https://github.com/$_repo/releases/download/v0.2.38/streamline.js-v0.2.38.zip',
+      _cdn,
+    ], reason: 'redirect install must retain the exact ordered artifact hops');
+    expectSafeRequests(installRequests);
+    expect(metadata(storage)['sourceUrl'], 'github_release:$_repo@v0.2.38');
+    expect(storage.getSkin(_id)!.version, '0.2.38');
+    expect(
+      File('${skins.path}/$_id/index.html').readAsStringSync(),
+      '<html>0.2.38</html>',
+    );
+    expect(files(), {
+      '/$_id/index.html': base64Encode(utf8.encode('<html>0.2.38</html>')),
+      '/$_id/skin-manifest.json': base64Encode(
+        utf8.encode('{"id":"$_id","name":"$_id","version":"0.2.38"}'),
+      ),
+    });
+
+    remote.requests.clear();
+    expect(
+      (await update(storage)).results.single.status,
+      RemoteUpdateStatus.alreadyCurrent,
+    );
+    final currentRequests = List<_CapturedRequest>.of(remote.requests);
+    expect(currentRequests.map((request) => request.url.toString()), [
+      'https://fast.decentespresso.com/$_repo/channels.json',
+    ], reason: 'already-current must make one mirror metadata request');
+    expectSafeRequests(currentRequests);
+
+    remote.requests.clear();
     remote.advance();
+    remote.transfer = 'fallback';
     expect(
       (await update(storage)).results.single.status,
       RemoteUpdateStatus.updated,
     );
-    for (final request in remote.requests) {
-      expect(request.headers['user-agent'], startsWith('Decaid/'));
-      expect(
-        request.headers['authorization'],
-        request.url.host == 'api.github.com' ? 'Bearer synthetic-pat' : isNull,
-      );
-      expect(request.headers['cookie'], isNull);
-      expect(request.headers['proxy-authorization'], isNull);
-    }
+    final updateRequests = List<_CapturedRequest>.of(remote.requests);
+    expect(
+      updateRequests.map((request) => request.url.toString()),
+      [
+        'https://fast.decentespresso.com/$_repo/channels.json',
+        'https://fast.decentespresso.com/$_repo/releases/download/v0.2.39/streamline.js-v0.2.39.zip',
+        'https://github.com/$_repo/releases/download/v0.2.39/streamline.js-v0.2.39.zip',
+        _cdn,
+      ],
+      reason: 'verified update must fail mirror transport then use immutable GitHub/CDN hops',
+    );
+    expectSafeRequests(updateRequests);
+    expect(metadata(storage)['sourceUrl'], 'github_release:$_repo@v0.2.39');
+    expect(storage.getSkin(_id)!.version, '0.2.39');
+    expect(
+      File('${skins.path}/$_id/index.html').readAsStringSync(),
+      '<html>0.2.39</html>',
+    );
+    expect(files(), {
+      '/$_id/index.html': base64Encode(utf8.encode('<html>0.2.39</html>')),
+      '/$_id/skin-manifest.json': base64Encode(
+        utf8.encode('{"id":"$_id","name":"$_id","version":"0.2.39"}'),
+      ),
+    });
+
+    remote.requests.clear();
+    remote.advance('0.2.40');
+    remote.metadataMode = 'paused';
+    expect(
+      (await update(storage)).results.single.status,
+      RemoteUpdateStatus.updated,
+    );
+    final pausedRequests = List<_CapturedRequest>.of(remote.requests);
+    expect(
+      pausedRequests.map((request) => request.url.toString()),
+      [
+        'https://fast.decentespresso.com/$_repo/channels.json',
+        githubApiUrl,
+        'https://github.com/$_repo/releases/download/v0.2.40/streamline.js-v0.2.40.zip',
+        _cdn,
+      ],
+      reason: 'paused mirror must hand off through authenticated GitHub metadata then ZIP/CDN',
+    );
+    expectSafeRequests(pausedRequests);
+    expect(metadata(storage)['sourceUrl'], 'github_release:$_repo@v0.2.40');
+    expect(storage.getSkin(_id)!.version, '0.2.40');
+    expect(
+      File('${skins.path}/$_id/index.html').readAsStringSync(),
+      '<html>0.2.40</html>',
+    );
+    expect(files(), {
+      '/$_id/index.html': base64Encode(utf8.encode('<html>0.2.40</html>')),
+      '/$_id/skin-manifest.json': base64Encode(
+        utf8.encode('{"id":"$_id","name":"$_id","version":"0.2.40"}'),
+      ),
+    });
   });
 
-  test(
-    'both metadata endpoints unavailable preserve installed bytes and metadata',
-    () async {
-      var storage = await open();
-      await install(storage);
-      final before = files();
-      final recorded = metadata(storage);
-      remote.metadataStatus = 503;
-      remote.apiStatus = 503;
-      expect(
-        (await update(storage)).results.single.status,
-        RemoteUpdateStatus.failed,
-      );
-      expect(files(), before);
-      expect(metadata(storage), recorded);
-      storage = await open();
-      expect(files(), before);
-      expect(metadata(storage), recorded);
-      expectClean();
-    },
-  );
+  test('co-present account and PAT failure preserves installed bytes and metadata', () async {
+    final fixture = _CredentialFixture(remote);
+    await accountPositive(fixture);
+    remote.requests.clear();
+    var storage = await open(credentials: fixture.github);
+    await install(storage);
+    final installRequests = List<_CapturedRequest>.of(remote.requests);
+    expect(installRequests.map((request) => request.url.toString()), [
+      'https://fast.decentespresso.com/$_repo/channels.json',
+      'https://fast.decentespresso.com/$_repo/releases/download/v0.2.38/streamline.js-v0.2.38.zip',
+    ], reason: 'rollback setup must use mirror metadata and artifact only');
+    expectSafeRequests(installRequests);
+    final before = files();
+    final recorded = metadata(storage);
+    remote.requests.clear();
+    remote.metadataMode = 'paused';
+    remote.apiStatus = 503;
+    expect(
+      (await update(storage)).results.single.status,
+      RemoteUpdateStatus.failed,
+    );
+    final failureRequests = List<_CapturedRequest>.of(remote.requests);
+    expect(failureRequests.map((request) => request.url.toString()), [
+      'https://fast.decentespresso.com/$_repo/channels.json',
+      githubApiUrl,
+    ], reason: 'fallback failure must not send an artifact request');
+    expectSafeRequests(failureRequests);
+    expect(files(), before);
+    expect(metadata(storage), recorded);
+    remote.requests.clear();
+    storage = await open(credentials: fixture.github);
+    expect(
+      remote.requests,
+      isEmpty,
+      reason: 'rollback reopen must not perform HTTP requests',
+    );
+    expect(files(), before);
+    expect(metadata(storage), recorded);
+    expectClean();
+  });
 
   for (final mode in ['invalid archive', 'different manifest ID']) {
     test('mirrored replacement $mode rejects atomically', () async {
