@@ -9,6 +9,7 @@ import 'package:reaprime/src/services/storage/storage_operation_coordinator.dart
 import 'package:reaprime/src/services/webserver_service.dart';
 import 'package:shelf_plus/shelf_plus.dart';
 
+import '../helpers/fake_time.dart';
 import '../plugins/plugin_test_helpers.dart';
 
 class _GatedStore extends FakeKeyValueStoreService {
@@ -334,42 +335,51 @@ void main() {
 
     test('quarantine from the plugin store default box holds REST writes to '
         'that box', () async {
-      final gate = Completer<void>();
-      final settled = Completer<void>();
-      await expectLater(
-        coordinator.write(
-          pluginStore.namespaceIdentity('default'),
-          'k',
-          () async {
-            await gate.future;
-            await pluginStore.set(namespace: 'default', key: 'k', value: 'old');
-            settled.complete();
-          },
-        ),
-        throwsA(isA<StorageOperationException>()),
-      );
+      final time = FakeTime();
+      await time.run(() async {
+        final gate = Completer<void>();
+        final settled = Completer<void>();
+        final timedOutWrite = expectLater(
+          coordinator.write(
+            pluginStore.namespaceIdentity('default'),
+            'k',
+            () async {
+              await gate.future;
+              await pluginStore.set(
+                namespace: 'default',
+                key: 'k',
+                value: 'old',
+              );
+              settled.complete();
+            },
+          ),
+          throwsA(isA<StorageOperationException>()),
+        );
+        await time.elapse(coordinator.limits.operationTimeout);
+        await timedOutWrite;
 
-      for (final namespace in ['plugins', 'PLUGINS']) {
-        expect(await sendJson('POST', '/api/v1/store/$namespace/k', '"new"'), [
-          503,
-          error(StorageErrorCode.quarantined),
-        ]);
-      }
-      expect(
-        (await send('POST', '/api/v1/store/default/k', '"other"')).statusCode,
-        200,
-      );
+        for (final namespace in ['plugins', 'PLUGINS']) {
+          expect(
+            await sendJson('POST', '/api/v1/store/$namespace/k', '"new"'),
+            [503, error(StorageErrorCode.quarantined)],
+          );
+        }
+        expect(
+          (await send('POST', '/api/v1/store/default/k', '"other"')).statusCode,
+          200,
+        );
 
-      gate.complete();
-      await settled.future;
-      await pumpEventQueue();
-      expect(coordinator.isQuarantined('plugins', 'k'), isFalse);
-      expect(
-        (await send('POST', '/api/v1/store/Plugins/k', '"new"')).statusCode,
-        200,
-      );
-      expect(await pluginStore.get(namespace: 'default', key: 'k'), 'new');
-      expect(await restStore.get(namespace: 'default', key: 'k'), 'other');
+        gate.complete();
+        await settled.future;
+        await time.elapse(Duration.zero);
+        expect(coordinator.isQuarantined('plugins', 'k'), isFalse);
+        expect(
+          (await send('POST', '/api/v1/store/Plugins/k', '"new"')).statusCode,
+          200,
+        );
+        expect(await pluginStore.get(namespace: 'default', key: 'k'), 'new');
+        expect(await restStore.get(namespace: 'default', key: 'k'), 'other');
+      });
     });
   });
 }
