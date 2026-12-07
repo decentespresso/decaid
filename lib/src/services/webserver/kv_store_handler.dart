@@ -1,11 +1,33 @@
 part of '../webserver_service.dart';
 
 final class KvStoreHandler {
-  KvStoreHandler({required this.coordinator, KeyValueStoreService? store})
-    : store = store ?? HiveStoreService(defaultNamespace: "kvStore");
+  KvStoreHandler({
+    required this.coordinator,
+    KeyValueStoreService? store,
+    this.ownership,
+  }) : store = store ?? HiveStoreService(defaultNamespace: "kvStore");
 
   final StorageOperationCoordinator coordinator;
   final KeyValueStoreService store;
+  final PluginStorageOwnershipRegistry? ownership;
+
+  Future<Response?> _authorizeNamespace(
+    Request request,
+    String namespace,
+  ) async {
+    final ownership = this.ownership;
+    if (ownership != null && !ownership.isReady) {
+      return jsonServiceUnavailable({
+        'error': 'plugin_storage_ownership_unavailable',
+      });
+    }
+    final identity = store.namespaceIdentity(namespace);
+    if (ownership?.ownerForCanonicalNamespace(identity) == null) return null;
+    return requireLiveExtensionManagement(
+      request,
+      action: '${request.method} /api/v1/store plugin storage',
+    );
+  }
 
   Future<Response> _coordinatedRead(
     String namespace,
@@ -52,6 +74,8 @@ final class KvStoreHandler {
       if (namespace == null) {
         return jsonBadRequest({'error': 'Missing namespace'});
       }
+      final refusal = await _authorizeNamespace(req, namespace);
+      if (refusal != null) return refusal;
       if (req.url.queryParameters['full'] == '1') {
         return _coordinatedRead(
           namespace,
@@ -74,6 +98,8 @@ final class KvStoreHandler {
       if (namespace == null || key == null) {
         return jsonBadRequest({'error': 'Missing namespace or key'});
       }
+      final refusal = await _authorizeNamespace(req, namespace);
+      if (refusal != null) return refusal;
       return _coordinatedRead(
         namespace,
         key,
@@ -88,6 +114,8 @@ final class KvStoreHandler {
       if (namespace == null || key == null) {
         return jsonBadRequest({'error': 'Missing namespace or key'});
       }
+      final refusal = await _authorizeNamespace(req, namespace);
+      if (refusal != null) return refusal;
       return _coordinatedWrite(
         namespace,
         key,
@@ -107,6 +135,8 @@ final class KvStoreHandler {
       if (namespace == null || key == null) {
         return jsonBadRequest({'error': 'Missing namespace or key'});
       }
+      final refusal = await _authorizeNamespace(req, namespace);
+      if (refusal != null) return refusal;
       return _coordinatedWrite(
         namespace,
         key,

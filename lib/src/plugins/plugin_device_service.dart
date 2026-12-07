@@ -53,6 +53,9 @@ class PluginDeviceService implements DeviceDiscoveryService {
 
   bool get hasRegistrations => _registrations.isNotEmpty;
 
+  List<PluginGrinder> get registeredGrinders =>
+      List.unmodifiable(_registrations.values.whereType<PluginGrinder>());
+
   @override
   Future<void> initialize() async {}
 

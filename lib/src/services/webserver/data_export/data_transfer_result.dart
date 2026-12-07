@@ -1,6 +1,6 @@
-enum DataTransferStatus { complete, partial, failed, skipped }
+enum DataTransferStatus { complete, partial, failed, skipped, pending }
 
-enum DataSectionStatus { complete, partial, failed }
+enum DataSectionStatus { complete, partial, failed, pending }
 
 class DataSectionOutcome {
   final String key;
@@ -109,6 +109,7 @@ class DataSectionOutcome {
     'complete' => DataSectionStatus.complete,
     'partial' => DataSectionStatus.partial,
     'failed' => DataSectionStatus.failed,
+    'pending' => DataSectionStatus.pending,
     _ => null,
   };
 
@@ -123,6 +124,9 @@ class DataSectionOutcome {
     if (statuses.contains(DataSectionStatus.partial)) {
       return DataSectionStatus.partial;
     }
+    if (statuses.contains(DataSectionStatus.pending)) {
+      return DataSectionStatus.pending;
+    }
     return DataSectionStatus.complete;
   }
 }
@@ -134,6 +138,7 @@ class DataTransferPhaseOutcome {
   final String? message;
   final String? reason;
   final int? statusCode;
+  final String? pendingImportId;
 
   DataTransferPhaseOutcome({
     required this.status,
@@ -142,9 +147,12 @@ class DataTransferPhaseOutcome {
     this.message,
     this.reason,
     this.statusCode,
+    this.pendingImportId,
   }) : sections = Map.unmodifiable(sections);
 
   bool get complete => status == DataTransferStatus.complete;
+
+  bool get pending => status == DataTransferStatus.pending;
 
   bool get partial => status == DataTransferStatus.partial;
 
@@ -160,6 +168,7 @@ class DataTransferPhaseOutcome {
     if (message != null) 'message': message,
     if (reason != null) 'reason': reason,
     if (statusCode != null) 'statusCode': statusCode,
+    if (pendingImportId != null) 'importId': pendingImportId,
   };
 
   static DataTransferPhaseOutcome fromSections({
@@ -188,8 +197,13 @@ class DataTransferPhaseOutcome {
     final allComplete = sections.values.every(
       (section) => section.status == DataSectionStatus.complete,
     );
+    final hasPending = sections.values.any(
+      (section) => section.status == DataSectionStatus.pending,
+    );
     final hasProgress = sections.values.any((section) => section.hasProgress);
-    final status = allComplete
+    final status = hasPending
+        ? DataTransferStatus.pending
+        : allComplete
         ? DataTransferStatus.complete
         : hasProgress
         ? DataTransferStatus.partial
@@ -201,6 +215,7 @@ class DataTransferPhaseOutcome {
     dynamic value,
     List<String> expectedSections, {
     DataTransferStatus? minimumStatus,
+    int? statusCode,
   }) {
     if (value is! Map || value.keys.any((key) => key is! String)) {
       return DataTransferPhaseOutcome(
@@ -243,9 +258,16 @@ class DataTransferPhaseOutcome {
     final error = object['error'];
     final message = object['message'];
     final reason = object['reason'];
+    final importId = object['importId'];
+    final omissions = object['omissions'];
+    if (omissions != null &&
+        (omissions is! List || omissions.any((value) => value is! String))) {
+      return _invalidRemote('The target returned invalid omission metadata.');
+    }
     if ((error != null && error is! String) ||
         (message != null && message is! String) ||
-        (reason != null && reason is! String)) {
+        (reason != null && reason is! String) ||
+        (importId != null && importId is! String)) {
       return _invalidRemote('The target returned invalid phase metadata.');
     }
 
@@ -280,11 +302,12 @@ class DataTransferPhaseOutcome {
       rawSections: rawSections,
       expectedSections: expectedSections,
     );
+    final hasOmissions = omissions is List && omissions.isNotEmpty;
     final status = _remoteStatus(
       outcome.status,
       declaredStatus: declaredStatus,
       complete: complete as bool?,
-      partial: partial as bool?,
+      partial: hasOmissions ? true : partial as bool?,
       hasError: error != null,
       minimumStatus: minimumStatus,
     );
@@ -292,8 +315,12 @@ class DataTransferPhaseOutcome {
       status: status,
       sections: outcome.sections,
       error: error as String? ?? outcome.error,
-      message: message as String? ?? outcome.message,
+      message:
+          message as String? ??
+          (hasOmissions ? 'Some data was omitted.' : outcome.message),
       reason: reason as String? ?? outcome.reason,
+      statusCode: statusCode,
+      pendingImportId: importId as String?,
     );
   }
 
@@ -327,6 +354,9 @@ class DataTransferPhaseOutcome {
     if (statuses.contains(DataTransferStatus.failed)) {
       return DataTransferStatus.failed;
     }
+    if (statuses.contains(DataTransferStatus.pending)) {
+      return DataTransferStatus.pending;
+    }
     if (statuses.contains(DataTransferStatus.partial)) {
       return DataTransferStatus.partial;
     }
@@ -338,8 +368,19 @@ class DataTransferPhaseOutcome {
         'complete' => DataTransferStatus.complete,
         'partial' => DataTransferStatus.partial,
         'failed' => DataTransferStatus.failed,
+        'pending' => DataTransferStatus.pending,
         _ => null,
       };
+
+  static DataTransferPhaseOutcome deferred({
+    required String importId,
+    String message = 'Import deferred until runtime safety is available.',
+  }) => DataTransferPhaseOutcome(
+    status: DataTransferStatus.pending,
+    sections: const {},
+    message: message,
+    pendingImportId: importId,
+  );
 
   static DataTransferPhaseOutcome failed({
     required String error,
@@ -365,5 +406,7 @@ class DataTransferPhaseOutcome {
     'message',
     'reason',
     'statusCode',
+    'importId',
+    'omissions',
   };
 }

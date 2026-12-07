@@ -11,6 +11,7 @@ import 'package:reaprime/src/home_feature/forms/steam_form.dart';
 import 'package:reaprime/src/models/data/shot_state_event.dart';
 import 'package:reaprime/src/models/data/workflow.dart';
 import 'package:reaprime/src/models/device/de1_interface.dart';
+import 'package:reaprime/src/models/device/de1_rawmessage.dart';
 import 'package:reaprime/src/models/device/device.dart';
 import 'package:reaprime/src/models/device/device_identity.dart';
 import 'package:reaprime/src/models/device/firmware_update_state.dart';
@@ -18,6 +19,7 @@ import 'package:reaprime/src/models/device/machine.dart';
 import 'package:reaprime/src/models/device/impl/de1/unified_de1/unified_de1.dart';
 import 'package:reaprime/src/models/errors.dart';
 import 'package:reaprime/src/settings/machine_settings_store.dart';
+import 'package:reaprime/src/services/device_operation_admission.dart';
 import 'package:rxdart/subjects.dart';
 
 part 'de1_controller.defaults.dart';
@@ -26,8 +28,11 @@ part 'de1_controller.governor.dart';
 class De1Controller {
   final DeviceController _deviceController;
   final MachineSettingsStore _machineSettings;
+  final DeviceOperationAdmission? _admission;
 
   Workflow? defaultWorkflow;
+
+  DeviceOperationAdmission? get admission => _admission;
 
   De1Interface? _de1;
   final Set<String> _seenSerials = {};
@@ -131,6 +136,7 @@ class De1Controller {
   De1Controller({
     required DeviceController controller,
     MachineSettingsStore? machineSettings,
+    this._admission,
     this.machineReplacementTimeout =
         ConnectionTimings.machineReplacementTimeout,
     this.maxPendingDeviceWrites = 32,
@@ -807,7 +813,18 @@ class De1Controller {
 
   Future<void> requestMachineState(MachineState state) {
     if (state == MachineState.idle) {
-      return connectedDe1().requestState(state);
+      final device = connectedDe1();
+      final admission = _admission;
+      if (admission == null) return device.requestState(state);
+      final result = admission.tryAcquireCleanupOperation(
+        HostOperationKind.idle,
+      );
+      final lease = result.value;
+      if (lease == null) throw DeviceOperationAdmissionException(result.code!);
+      return admission.trackBackend(
+        lease,
+        Future.sync(() => device.requestState(state)),
+      );
     }
     return runDeviceWrite((device) => device.requestState(state));
   }
@@ -825,6 +842,24 @@ class De1Controller {
 
   Future<void> sendUserPresent() {
     return runDeviceWrite((device) => device.sendUserPresent());
+  }
+
+  Future<void> sendRawMessage(De1RawMessage message) async {
+    final device = connectedDe1();
+    final admission = _admission;
+    if (admission == null) {
+      device.sendRawMessage(message);
+      return;
+    }
+    final result = admission.tryAcquireHostOperation(
+      HostOperationKind.machineWrite,
+    );
+    final lease = result.value;
+    if (lease == null) throw DeviceOperationAdmissionException(result.code!);
+    await admission.trackBackend(
+      lease,
+      Future.sync(() => device.sendRawMessage(message)),
+    );
   }
 
   Future<bool> requestShotStepSkip(bool Function() stillApplicable) {
@@ -898,6 +933,9 @@ class De1Controller {
         pending.completer.completeError(
           const FirmwareUpdateCancelledException(),
         );
+        final admission = _admission;
+        final lease = pending.admissionLease;
+        if (admission != null && lease != null) admission.release(lease);
       }
       return Future.value();
     }

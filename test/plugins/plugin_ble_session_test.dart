@@ -110,6 +110,37 @@ void main() {
     await session.closed;
   });
 
+  test('caller rejection does not settle the native dispatch', () async {
+    final transport = SessionTransport()..writeCompletion = Completer<void>();
+    final session = PluginBleSession(
+      transport: transport,
+      authorized: () => true,
+      runtimeAlive: () => true,
+    );
+    await session.connect();
+    final call = session.callWithSettlement(session.id, 'write', gattArgs);
+
+    var settled = false;
+    call.settlement.then((_) => settled = true);
+    final retirement = session.retire();
+    await expectLater(
+      call.result,
+      throwsA(
+        isA<PluginBleException>().having(
+          (error) => error.code,
+          'code',
+          'stale_session',
+        ),
+      ),
+    );
+    expect(settled, isFalse);
+    transport.writeCompletion!.complete();
+    await call.settlement;
+    expect(settled, isTrue);
+    await retirement;
+    await session.closed;
+  });
+
   test('retirement gives only its invocation cleanup authority and retains native ownership', () async {
     final transport = SessionTransport()..nativeTeardown = Completer<void>();
     final session = PluginBleSession(

@@ -8,6 +8,9 @@ import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 import 'package:reaprime/src/services/storage/app_directories.dart';
 import 'package:reaprime/src/services/storage/kv_store_service.dart';
+import 'package:reaprime/src/services/storage/plugin_storage_ownership.dart';
+import 'package:reaprime/src/services/storage/storage_operation_coordinator.dart';
+import 'package:reaprime/src/services/device_operation_admission.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:reaprime/src/plugins/plugin_device_service.dart';
 
@@ -81,6 +84,9 @@ class PluginLoaderService {
   static const _backupSuffix = '.previous';
 
   final PluginManager pluginManager;
+  DeviceOperationAdmission get admission => pluginManager.admission;
+  final KeyValueStoreService pluginStorageStore;
+  final PluginStorageOwnershipRegistry ownershipRegistry;
   final CredentialStore? _credentialStore;
   late final StreamSubscription<void>? _accountSubscription;
   final _log = Logger('PluginLoaderService');
@@ -93,23 +99,33 @@ class PluginLoaderService {
   final Map<String, Future<void>> _pluginSettingsLocks = {};
   final Map<String, Future<void>> _pluginMutationLocks = {};
   Future<void>? _initialization;
+  Future<void>? _ownershipInitialization;
   Future<void>? _disposeFuture;
   PluginLoaderLifecycle _lifecycle = PluginLoaderLifecycle.active;
 
   PluginLoaderService({
     required KeyValueStoreService kvStore,
     NotificationCenter? notifications,
+    PluginStorageOwnershipRegistry? ownershipRegistry,
     DecentProxyService? decentProxyService,
     this._credentialStore,
     PluginDeviceService? deviceService,
     Stream<void>? decentAccountChanges,
+    DeviceOperationAdmission? admission,
   }) : pluginManager = PluginManager(
          kvStore: kvStore,
          notifications: notifications,
          decentProxyService: decentProxyService,
          deviceService: deviceService,
          bleRegistry: PluginBleRegistry(initiallyReady: false),
-       ) {
+         admission: admission,
+       ),
+       pluginStorageStore = kvStore,
+       ownershipRegistry =
+           ownershipRegistry ??
+           PluginStorageOwnershipRegistry(
+             namespaceIdentity: kvStore.namespaceIdentity,
+           ) {
     _accountSubscription = decentAccountChanges?.listen((_) {
       if (_lifecycle == PluginLoaderLifecycle.active) {
         pluginManager.broadcastEvent('decentAccountChanged', const {});
@@ -126,6 +142,24 @@ class PluginLoaderService {
     }
   }
 
+  HostOperationLease _acquireLifecycleAdmission() {
+    final result = admission.tryAcquireHostOperation(
+      HostOperationKind.lifecycleMutation,
+    );
+    if (result.isRefused) {
+      throw const StorageOperationException(StorageErrorCode.maintenance);
+    }
+    return result.value!;
+  }
+
+  Future<T> _withLifecycleAdmission<T>(Future<T> Function() action) {
+    return Future.sync(() {
+      _ensureActive();
+      final lease = _acquireLifecycleAdmission();
+      return Future.sync(action).whenComplete(() => admission.release(lease));
+    });
+  }
+
   /// Late settings that must reach registered plugins before they load.
   ///
   /// Awaited between the manifest scan and the autoload pass so a plugin never
@@ -138,6 +172,20 @@ class PluginLoaderService {
   void suppressLoad(String pluginId) => _loadSuppressed.add(pluginId);
 
   bool isLoadSuppressed(String pluginId) => _loadSuppressed.contains(pluginId);
+
+  Future<void> initializeOwnership() {
+    _ensureActive();
+    return _ownershipInitialization ??= _initializeOwnershipWithRetry();
+  }
+
+  Future<void> _initializeOwnershipWithRetry() async {
+    try {
+      await _initializeOwnership();
+    } catch (_) {
+      _ownershipInitialization = null;
+      rethrow;
+    }
+  }
 
   Future<void> initialize() {
     _ensureActive();
@@ -159,10 +207,10 @@ class PluginLoaderService {
     }
   }
 
-  Future<void> _initialize() async {
+  Future<void> _initializeOwnership() async {
     _pluginsDir = Directory(await AppDirectories.plugins);
-
     _prefs = await SharedPreferences.getInstance();
+    await ownershipRegistry.initialize();
     await _recoverInterruptedPluginLoad();
 
     if (!_pluginsDir.existsSync()) {
@@ -171,8 +219,19 @@ class PluginLoaderService {
     }
 
     await _copyBundledPlugins();
-
     await _scanAvailablePlugins();
+    await ownershipRegistry.reconcileInstalled(
+      _availablePluginsCache.values
+          .where(
+            (manifest) =>
+                manifest.permissions.contains(PluginPermissions.pluginStorage),
+          )
+          .map((manifest) => manifest.id),
+    );
+  }
+
+  Future<void> _initialize() async {
+    await initializeOwnership();
 
     for (final manifest in _availablePluginsCache.values) {
       await _reconcileNotificationPermission(manifest);
@@ -220,6 +279,13 @@ class PluginLoaderService {
   Future<PluginManifest> installPluginPackage(
     Directory stagedDir, {
     bool allowDowngrade = false,
+  }) => _withLifecycleAdmission(
+    () => _installPluginPackage(stagedDir, allowDowngrade: allowDowngrade),
+  );
+
+  Future<PluginManifest> _installPluginPackage(
+    Directory stagedDir, {
+    bool allowDowngrade = false,
   }) async {
     final package = resolvePluginPackage(stagedDir);
     final manifest = package.manifest;
@@ -247,6 +313,7 @@ class PluginLoaderService {
         pluginDir.createSync(recursive: true);
         await _copyDirectory(package.root, pluginDir);
         _availablePluginsCache[pluginId] = manifest;
+        await _reconcileStorageOwnership(manifest);
 
         if (wasLoaded) {
           await _queuedLoad(pluginId);
@@ -288,6 +355,18 @@ class PluginLoaderService {
   }
 
   Future<PluginManifest> updatePluginSource(
+    String pluginId, {
+    required Map<String, dynamic> manifestJson,
+    required String pluginJs,
+  }) => _withLifecycleAdmission(
+    () => _updatePluginSource(
+      pluginId,
+      manifestJson: manifestJson,
+      pluginJs: pluginJs,
+    ),
+  );
+
+  Future<PluginManifest> _updatePluginSource(
     String pluginId, {
     required Map<String, dynamic> manifestJson,
     required String pluginJs,
@@ -351,6 +430,7 @@ class PluginLoaderService {
         stagedManifest.renameSync(manifestFile.path);
         stagedSource.renameSync(sourceFile.path);
         _availablePluginsCache[pluginId] = manifest;
+        await _reconcileStorageOwnership(manifest);
 
         if (wasLoaded) {
           await _queuedLoad(pluginId);
@@ -415,6 +495,12 @@ class PluginLoaderService {
     }
   }
 
+  Future<void> _reconcileStorageOwnership(PluginManifest manifest) async {
+    if (!manifest.permissions.contains(PluginPermissions.pluginStorage)) return;
+    await ownershipRegistry.initialize();
+    await ownershipRegistry.registerInstalled(manifest.id);
+  }
+
   Future<void> _reconcileNotificationPermission(PluginManifest manifest) async {
     if (!manifest.permissions.contains(PluginPermissions.notifications)) {
       await pluginManager.notifications.removeSource(
@@ -448,7 +534,10 @@ class PluginLoaderService {
     );
   }
 
-  Future<void> removePlugin(String pluginId) async {
+  Future<void> removePlugin(String pluginId) =>
+      _withLifecycleAdmission(() => _removePlugin(pluginId));
+
+  Future<void> _removePlugin(String pluginId) async {
     if (!isSafePathComponent(pluginId)) {
       throw FormatException(
         'Unsafe plugin id "$pluginId": must be a single safe path component',
@@ -485,19 +574,33 @@ class PluginLoaderService {
     });
   }
 
-  Future<void> loadPlugin(String pluginId) {
+  Future<void> loadPlugin(String pluginId) => _withLifecycleAdmission(() {
     _ensureActive();
     return _withPluginMutationLock(pluginId, () => _queuedLoad(pluginId));
-  }
+  });
 
-  Future<void> _queuedLoad(String pluginId) {
+  Future<void> _queuedLoad(
+    String pluginId, {
+    RestorationLease? restorationLease,
+    bool restrictedRestoreGeneration = false,
+  }) {
     _ensureActive();
-    final load = _pluginLoadQueue.then((_) => _loadPlugin(pluginId));
+    final load = _pluginLoadQueue.then(
+      (_) => _loadPlugin(
+        pluginId,
+        restorationLease: restorationLease,
+        restrictedRestoreGeneration: restrictedRestoreGeneration,
+      ),
+    );
     _pluginLoadQueue = load.then<void>((_) {}, onError: (_, _) {});
     return load;
   }
 
-  Future<void> _loadPlugin(String pluginId) async {
+  Future<void> _loadPlugin(
+    String pluginId, {
+    RestorationLease? restorationLease,
+    bool restrictedRestoreGeneration = false,
+  }) async {
     _ensureActive();
     if (_loadSuppressed.contains(pluginId)) {
       throw Exception('Loading $pluginId is suppressed for this session');
@@ -525,6 +628,8 @@ class PluginLoaderService {
             manifest: manifest,
             jsCode: jsCode,
             settings: settings,
+            restorationLease: restorationLease,
+            restrictedRestoreGeneration: restrictedRestoreGeneration,
           )
           .timeout(_loadTimeout);
     } catch (_) {
@@ -538,32 +643,35 @@ class PluginLoaderService {
     _log.info('Plugin loaded: $pluginId');
   }
 
-  Future<void> unloadPlugin(String pluginId) {
+  Future<void> unloadPlugin(String pluginId) => _withLifecycleAdmission(() {
     _ensureActive();
     return _withPluginMutationLock(pluginId, () => _unloadPlugin(pluginId));
-  }
+  });
 
   Future<void> _unloadPlugin(
     String pluginId, {
     bool preserveNotifications = false,
+    RestorationLease? restorationLease,
   }) async {
     _ensureActive();
     await pluginManager.unloadPlugin(
       pluginId,
       preserveNotifications: preserveNotifications,
+      restorationLease: restorationLease,
     );
     _log.info('Plugin unloaded: $pluginId');
   }
 
-  Future<void> reloadPlugin(String pluginId) async {
-    _ensureActive();
-    return _withPluginMutationLock(pluginId, () async {
-      if (!isPluginLoaded(pluginId)) {
-        throw Exception('Plugin not loaded: $pluginId');
-      }
-      await _reloadPluginLocked(pluginId);
-    });
-  }
+  Future<void> reloadPlugin(String pluginId) =>
+      _withLifecycleAdmission(() async {
+        _ensureActive();
+        return _withPluginMutationLock(pluginId, () async {
+          if (!isPluginLoaded(pluginId)) {
+            throw Exception('Plugin not loaded: $pluginId');
+          }
+          await _reloadPluginLocked(pluginId);
+        });
+      });
 
   Future<void> _reloadPluginIfLoaded(String pluginId) async {
     return _withPluginMutationLock(pluginId, () async {
@@ -572,20 +680,28 @@ class PluginLoaderService {
     });
   }
 
-  Future<void> _reloadPluginLocked(String pluginId) async {
+  Future<void> _reloadPluginLocked(
+    String pluginId, {
+    RestorationLease? restorationLease,
+  }) async {
     _log.info('Reloading plugin: $pluginId');
-    await _unloadPlugin(pluginId, preserveNotifications: true);
-    await _queuedLoad(pluginId);
+    await _unloadPlugin(
+      pluginId,
+      preserveNotifications: true,
+      restorationLease: restorationLease,
+    );
+    await _queuedLoad(pluginId, restorationLease: restorationLease);
     _log.info('Plugin reloaded: $pluginId');
   }
 
-  Future<void> setPluginAutoLoad(String pluginId, bool enabled) {
-    _ensureActive();
-    return _withPluginMutationLock(
-      pluginId,
-      () => _setPluginAutoLoad(pluginId, enabled),
-    );
-  }
+  Future<void> setPluginAutoLoad(String pluginId, bool enabled) =>
+      _withLifecycleAdmission(() {
+        _ensureActive();
+        return _withPluginMutationLock(
+          pluginId,
+          () => _setPluginAutoLoad(pluginId, enabled),
+        );
+      });
 
   Future<void> _setPluginAutoLoad(String pluginId, bool enabled) async {
     _ensureActive();
@@ -598,7 +714,7 @@ class PluginLoaderService {
     await _prefs.setBool('plugin.autoload.$pluginId', enabled);
   }
 
-  Future<void> enablePlugin(String pluginId) {
+  Future<void> enablePlugin(String pluginId) => _withLifecycleAdmission(() {
     _ensureActive();
     return _withPluginMutationLock(pluginId, () async {
       _ensureActive();
@@ -618,9 +734,9 @@ class PluginLoaderService {
         rethrow;
       }
     });
-  }
+  });
 
-  Future<void> disablePlugin(String pluginId) {
+  Future<void> disablePlugin(String pluginId) => _withLifecycleAdmission(() {
     _ensureActive();
     return _withPluginMutationLock(pluginId, () async {
       _ensureActive();
@@ -631,7 +747,7 @@ class PluginLoaderService {
       }
       await _setPluginAutoLoad(pluginId, false);
     });
-  }
+  });
 
   Future<bool> shouldAutoLoad(String pluginId) async {
     return _prefs.getBool('plugin.autoload.$pluginId') ?? false;
@@ -651,6 +767,11 @@ class PluginLoaderService {
       });
 
   Future<void> savePluginSettings(
+    String pluginId,
+    Map<String, dynamic> settings,
+  ) => _withLifecycleAdmission(() => _savePluginSettings(pluginId, settings));
+
+  Future<void> _savePluginSettings(
     String pluginId,
     Map<String, dynamic> settings,
   ) async {
@@ -710,6 +831,130 @@ class PluginLoaderService {
     return pluginManager.loadedPlugins.any(
       (plugin) => plugin.pluginId == pluginId,
     );
+  }
+
+  Future<T> runStorageMaintenance<T>(
+    Set<String> pluginIds,
+    Future<T> Function() action, {
+    Future<bool> Function(String pluginId)? reloadEligibility,
+    Future<bool> Function()? safetyCheck,
+    Future<bool> Function()? preRetirementRevalidation,
+    RestorationLease? restorationLease,
+  }) {
+    RestorationLease? ownedLease;
+    if (restorationLease == null) {
+      final result = admission.tryAcquireRestoration();
+      if (result.isRefused) {
+        return Future.error(
+          const StorageOperationException(StorageErrorCode.maintenance),
+        );
+      }
+      ownedLease = result.value;
+    } else if (!admission.ownsRestorationLease(restorationLease) ||
+        !admission.isRestoring) {
+      return Future.error(
+        const StorageOperationException(StorageErrorCode.maintenance),
+      );
+    }
+    final ids = pluginIds.toList()..sort();
+    Future<T> locked(int index) {
+      if (index == ids.length) {
+        return _runStorageMaintenance(
+          ids,
+          action,
+          restorationLease: restorationLease ?? ownedLease,
+          reloadEligibility: reloadEligibility,
+          safetyCheck: safetyCheck,
+          preRetirementRevalidation: preRetirementRevalidation,
+        );
+      }
+      return _withPluginMutationLock(ids[index], () => locked(index + 1));
+    }
+
+    return locked(0).whenComplete(() {
+      if (ownedLease != null) admission.release(ownedLease);
+    });
+  }
+
+  Future<T> _runStorageMaintenance<T>(
+    List<String> pluginIds,
+    Future<T> Function() action, {
+    required RestorationLease? restorationLease,
+    Future<bool> Function(String pluginId)? reloadEligibility,
+    Future<bool> Function()? safetyCheck,
+    Future<bool> Function()? preRetirementRevalidation,
+  }) async {
+    _ensureActive();
+    final previouslyRunning = [
+      for (final id in pluginIds)
+        if (isPluginLoaded(id)) id,
+    ]..sort();
+
+    Object? failure;
+    StackTrace? failureStack;
+    T? value;
+    var completed = false;
+    final retiredPluginIds = <String>[];
+    try {
+      if (safetyCheck != null && !await safetyCheck()) {
+        throw const StorageOperationException(StorageErrorCode.maintenance);
+      }
+      for (final id in previouslyRunning) {
+        if (preRetirementRevalidation != null &&
+            !await preRetirementRevalidation()) {
+          throw const StorageOperationException(StorageErrorCode.maintenance);
+        }
+        await _unloadPlugin(
+          id,
+          preserveNotifications: true,
+          restorationLease: restorationLease,
+        );
+        retiredPluginIds.add(id);
+      }
+      if (safetyCheck != null && !await safetyCheck()) {
+        throw const StorageOperationException(StorageErrorCode.maintenance);
+      }
+      value = await action();
+      completed = true;
+    } catch (error, stackTrace) {
+      failure = error;
+      failureStack = stackTrace;
+    } finally {
+      if (retiredPluginIds.isNotEmpty) {
+        for (final id in retiredPluginIds) {
+          final manifest = _availablePluginsCache[id];
+          final eligible =
+              _lifecycle == PluginLoaderLifecycle.active &&
+              manifest != null &&
+              manifest.permissions.contains(PluginPermissions.pluginStorage) &&
+              !_loadSuppressed.contains(id) &&
+              (reloadEligibility == null || await reloadEligibility(id));
+          if (!eligible) {
+            failure ??= StateError(
+              'Plugin $id is no longer eligible for storage maintenance reload',
+            );
+            failureStack ??= StackTrace.current;
+            continue;
+          }
+          try {
+            await _queuedLoad(
+              id,
+              restorationLease: restorationLease,
+              restrictedRestoreGeneration: true,
+            );
+          } catch (error, stackTrace) {
+            failure ??= error;
+            failureStack ??= stackTrace;
+          }
+        }
+      }
+    }
+    final maintenanceFailure = failure;
+    if (maintenanceFailure != null) {
+      Error.throwWithStackTrace(maintenanceFailure, failureStack!);
+    }
+    if (!completed) throw StateError('Storage maintenance did not complete');
+    return value as T;
   }
 
   String getPluginDirectory(String pluginId) {
@@ -1263,6 +1508,7 @@ class PluginLoaderService {
       await waitFor('initialization', _initialization);
       await waitFor('plugin load queue', _pluginLoadQueue);
       await waitFor('manager disposal', pluginManager.dispose());
+      await waitFor('device admission close', admission.close());
     } finally {
       _availablePluginsCache.clear();
       _initialized = false;

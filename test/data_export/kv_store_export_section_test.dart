@@ -3,16 +3,64 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:hive_ce_flutter/hive_flutter.dart';
 import 'package:reaprime/src/services/storage/hive_store_service.dart';
 import 'package:reaprime/src/services/storage/kv_store_service.dart';
+import 'package:reaprime/src/services/storage/plugin_storage_ownership.dart';
 import 'package:reaprime/src/services/storage/storage_operation_coordinator.dart';
+import 'package:reaprime/src/services/device_operation_admission.dart';
 import 'package:reaprime/src/services/webserver/data_export/data_export_section.dart';
 import 'package:reaprime/src/services/webserver/data_export/data_transfer_limits.dart';
 import 'package:reaprime/src/services/webserver/data_export/kv_store_export_section.dart';
 import 'package:reaprime/src/util/incremental_json_parser.dart';
 
 import 'streaming_test_helpers.dart';
+
+class _BlockingKeysStore extends MockKvStore {
+  @override
+  List<String> get namespaces => ['default'];
+
+  final keysStarted = Completer<void>();
+  final releaseKeys = Completer<void>();
+  final sink = CapturingJsonSink();
+
+  @override
+  Future<List<String>> keys({String namespace = 'default'}) async {
+    if (!keysStarted.isCompleted) keysStarted.complete();
+    await releaseKeys.future;
+    return super.keys(namespace: namespace);
+  }
+}
+
+class _BlockingPreferencesStore extends SharedPreferencesStorePlatform {
+  _BlockingPreferencesStore(this.delegate);
+
+  final SharedPreferencesStorePlatform delegate;
+  final firstSetStarted = Completer<void>();
+  final releaseFirstSet = Completer<void>();
+  bool _blockNextSet = true;
+
+  @override
+  Future<bool> clear() => delegate.clear();
+
+  @override
+  Future<Map<String, Object>> getAll() => delegate.getAll();
+
+  @override
+  Future<bool> remove(String key) => delegate.remove(key);
+
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) async {
+    if (_blockNextSet) {
+      _blockNextSet = false;
+      firstSetStarted.complete();
+      await releaseFirstSet.future;
+    }
+    return delegate.setValue(valueType, key, value);
+  }
+}
 
 class MockKvStore implements KeyValueStoreService {
   @override
@@ -63,6 +111,7 @@ class MockKvStore implements KeyValueStoreService {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   group('KvStoreExportSection', () {
     test('exports namespaces and key/value pairs incrementally', () async {
       final store = MockKvStore();
@@ -89,6 +138,410 @@ void main() {
       });
       expect(namespaces['plugins'], {'p': 'x'});
       expect(store.keyRequests, {'default': 1, 'plugins': 1, 'empty': 1});
+    });
+
+    test(
+      'cold-start export discovers explicitly owned plugin storage',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('kv_plugin_export');
+        addTearDown(() async {
+          await Hive.close();
+          await dir.delete(recursive: true);
+        });
+        Hive.init(dir.path);
+        final restStore = HiveStoreService(defaultNamespace: 'kvStore');
+        final pluginStore = HiveStoreService(defaultNamespace: 'plugins');
+        await restStore.initialize();
+        await pluginStore.initialize();
+        await pluginStore.set(
+          namespace: 'Skale',
+          key: 'devices',
+          value: {
+            'one': {'squareButtonShot': false, 'usbPower': true},
+            'two': {'squareButtonShot': true, 'usbPower': false},
+          },
+        );
+        SharedPreferences.setMockInitialValues({});
+        final ownership = PluginStorageOwnershipRegistry(
+          namespaceIdentity: pluginStore.namespaceIdentity,
+          preferencesKey: 'kv.plugin.ownership',
+        );
+        await ownership.initialize();
+        await ownership.registerExplicit(pluginId: 'Skale', namespace: 'Skale');
+
+        final sink = CapturingJsonSink();
+        await KvStoreExportSection(
+          store: restStore,
+          pluginStore: pluginStore,
+          ownership: ownership,
+          coordinator: StorageOperationCoordinator(),
+        ).exportJson(sink);
+
+        final decoded = jsonDecode(sink.json) as Map<String, dynamic>;
+        expect(decoded['namespaces'], {
+          'kvStore': {},
+          'skale': {
+            'devices': {
+              'one': {'squareButtonShot': false, 'usbPower': true},
+              'two': {'squareButtonShot': true, 'usbPower': false},
+            },
+          },
+        });
+        expect(decoded['ownership'], [
+          {'pluginId': 'Skale', 'namespace': 'skale'},
+        ]);
+      },
+    );
+
+    test(
+      'captures ownership before an awaited ordinary namespace read',
+      () async {
+        final rest = _BlockingKeysStore();
+        final plugins = MockKvStore();
+        await plugins.set(namespace: 'owned', key: 'secret', value: 'value');
+        SharedPreferences.setMockInitialValues({});
+        final ownership = PluginStorageOwnershipRegistry(
+          namespaceIdentity: (namespace) => namespace.toLowerCase(),
+          preferencesKey: 'kv.snapshot.ownership',
+        );
+        await ownership.initialize();
+        final export = KvStoreExportSection(
+          store: rest,
+          pluginStore: plugins,
+          ownership: ownership,
+          coordinator: StorageOperationCoordinator(),
+        );
+
+        final output = export.exportJson(rest.sink);
+        await rest.keysStarted.future;
+        await ownership.registerExplicit(pluginId: 'owned', namespace: 'owned');
+        rest.releaseKeys.complete();
+        await output;
+
+        final decoded = jsonDecode(rest.sink.json) as Map<String, dynamic>;
+        expect(decoded['namespaces'], {'default': {}});
+        expect(decoded, isNot(contains('secret')));
+        expect(decoded['ownership'], isNull);
+      },
+    );
+
+    test('RESTORED_NAMESPACE_MISSING_FROM_EXPORT: canonical-only Hive namespace exports once', () async {
+      final dir = await Directory.systemTemp.createTemp('kv_canonical_export');
+      addTearDown(() async {
+        await Hive.close();
+        await dir.delete(recursive: true);
+      });
+      Hive.init(dir.path);
+      final store = HiveStoreService(defaultNamespace: 'kvStore');
+      await store.initialize();
+      await store.setForCanonicalIdentity('ordinary', 'canonical', 'value');
+
+      final section = KvStoreExportSection(
+        store: store,
+        coordinator: StorageOperationCoordinator(),
+      );
+      final canonicalSink = CapturingJsonSink();
+      await section.exportJson(canonicalSink);
+      final canonicalExport =
+          jsonDecode(canonicalSink.json) as Map<String, dynamic>;
+      expect(canonicalExport['namespaces'], {
+        'kvStore': {},
+        'ordinary': {'canonical': 'value'},
+      });
+
+      await store.set(namespace: 'Ordinary', key: 'alias', value: 'value');
+      final aliasedSink = CapturingJsonSink();
+      await section.exportJson(aliasedSink);
+      final aliasedExport =
+          jsonDecode(aliasedSink.json) as Map<String, dynamic>;
+      final namespaces = aliasedExport['namespaces'] as Map<String, dynamic>;
+      expect(
+        namespaces.keys.where((key) => key.toLowerCase() == 'ordinary'),
+        hasLength(1),
+      );
+      expect(namespaces['Ordinary'], {'canonical': 'value', 'alias': 'value'});
+    });
+
+    test('real Hive preserves a case-sensitive plugin namespace across export and restore', () async {
+      final sourceDir = await Directory.systemTemp.createTemp('kv_case_source');
+      final destinationDir = await Directory.systemTemp.createTemp(
+        'kv_case_destination',
+      );
+      addTearDown(() async {
+        await Hive.close();
+        await sourceDir.delete(recursive: true);
+        await destinationDir.delete(recursive: true);
+      });
+      Hive.init(sourceDir.path);
+      final sourceRest = HiveStoreService(defaultNamespace: 'kvStore');
+      final sourcePlugins = HiveStoreService(defaultNamespace: 'plugins');
+      await sourceRest.initialize();
+      await sourcePlugins.initialize();
+      await sourcePlugins.set(
+        namespace: 'Default',
+        key: 'native',
+        value: 'value',
+      );
+      SharedPreferences.setMockInitialValues({});
+      final sourceOwnership = PluginStorageOwnershipRegistry(
+        namespaceIdentity: sourcePlugins.namespaceIdentity,
+        preferencesKey: 'kv.case.ownership',
+      );
+      await sourceOwnership.initialize();
+      await sourceOwnership.registerExplicit(
+        pluginId: 'Default',
+        namespace: 'default',
+      );
+      final sink = CapturingJsonSink();
+      await KvStoreExportSection(
+        store: sourceRest,
+        pluginStore: sourcePlugins,
+        ownership: sourceOwnership,
+        coordinator: StorageOperationCoordinator(),
+      ).exportJson(sink);
+      final exported = jsonDecode(sink.json) as Map<String, dynamic>;
+      expect(exported['namespaces'], {
+        'kvStore': {},
+        'default': {'native': 'value'},
+      });
+
+      await Hive.close();
+      Hive.init(destinationDir.path);
+      final destinationRest = HiveStoreService(defaultNamespace: 'kvStore');
+      final destinationPlugins = HiveStoreService(defaultNamespace: 'plugins');
+      await destinationRest.initialize();
+      await destinationPlugins.initialize();
+      final destinationOwnership = PluginStorageOwnershipRegistry(
+        namespaceIdentity: destinationPlugins.namespaceIdentity,
+        preferencesKey: 'kv.case.restore.ownership',
+      );
+      await destinationOwnership.initialize();
+      final result = await importSectionJson(
+        KvStoreExportSection(
+          store: destinationRest,
+          pluginStore: destinationPlugins,
+          ownership: destinationOwnership,
+          coordinator: StorageOperationCoordinator(),
+        ),
+        sink.json,
+        ConflictStrategy.overwrite,
+      );
+      expect(result.imported, 1);
+      expect(
+        await destinationPlugins.get(namespace: 'Default', key: 'native'),
+        'value',
+      );
+      expect(
+        await destinationRest.get(namespace: 'default', key: 'native'),
+        isNull,
+      );
+    });
+
+    test(
+      'validation is pure and does not register archive ownership',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final registry = PluginStorageOwnershipRegistry(
+          namespaceIdentity: (namespace) => namespace.toLowerCase(),
+          preferencesKey: 'kv.validation.pure',
+        );
+        await registry.initialize();
+        final section = KvStoreExportSection(
+          store: MockKvStore(),
+          ownership: registry,
+          coordinator: StorageOperationCoordinator(),
+        );
+
+        await section.validateJson(
+          StringJsonInput(
+            '{"namespaces":{"skale":{"k":true}},"ownership":[{"pluginId":"skale","namespace":"skale"}]}',
+          ),
+        );
+
+        expect(registry.ownerForNamespace('skale'), isNull);
+      },
+    );
+
+    test(
+      'imports ownership before a plugin is installed and re-exports it',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final destination = MockKvStore();
+        final registry = PluginStorageOwnershipRegistry(
+          namespaceIdentity: (namespace) => namespace.toLowerCase(),
+          preferencesKey: 'kv.restore.ownership',
+        );
+        await registry.initialize();
+        final result = await importSectionJson(
+          KvStoreExportSection(
+            store: destination,
+            pluginStore: destination,
+            ownership: registry,
+            coordinator: StorageOperationCoordinator(),
+          ),
+          jsonEncode({
+            'namespaces': {
+              'skale': {
+                'devices': {
+                  'one': {'squareButtonShot': false, 'usbPower': false},
+                },
+              },
+            },
+            'ownership': [
+              {'pluginId': 'skale', 'namespace': 'skale'},
+            ],
+          }),
+          ConflictStrategy.overwrite,
+        );
+
+        expect(result.imported, 1);
+        expect(registry.ownerForNamespace('SKALE'), 'skale');
+        final restarted = PluginStorageOwnershipRegistry(
+          namespaceIdentity: (namespace) => namespace.toLowerCase(),
+          preferencesKey: 'kv.restore.ownership',
+        );
+        await restarted.initialize();
+        expect(restarted.ownerForNamespace('skale'), 'skale');
+        expect(destination.boxes['skale']?['devices'], {
+          'one': {'squareButtonShot': false, 'usbPower': false},
+        });
+      },
+    );
+
+    test('legacy default namespace remains ordinary REST storage', () async {
+      SharedPreferences.setMockInitialValues({});
+      final rest = MockKvStore();
+      final plugins = MockKvStore();
+      final ownership = PluginStorageOwnershipRegistry(
+        namespaceIdentity: (namespace) => namespace.toLowerCase(),
+        preferencesKey: 'kv.default.ownership',
+      );
+      await ownership.initialize();
+      final result = await importSectionJson(
+        KvStoreExportSection(
+          store: rest,
+          pluginStore: plugins,
+          ownership: ownership,
+          coordinator: StorageOperationCoordinator(),
+        ),
+        '{"namespaces":{"default":{"setting":false}},"ownership":[{"pluginId":"default","namespace":"default"}]}',
+        ConflictStrategy.overwrite,
+      );
+
+      expect(result.imported, 1);
+      expect(rest.boxes['default']?['setting'], false);
+      expect(plugins.boxes, isEmpty);
+    });
+
+    test('owned plugin default namespace uses the plugin store', () async {
+      SharedPreferences.setMockInitialValues({});
+      final rest = MockKvStore();
+      final plugins = MockKvStore();
+      final ownership = PluginStorageOwnershipRegistry(
+        namespaceIdentity: (namespace) =>
+            namespace.toLowerCase() == 'default' ? 'plugins' : namespace,
+        preferencesKey: 'kv.plugin.default.ownership',
+      );
+      await ownership.initialize();
+      await ownership.registerExplicit(
+        pluginId: 'default',
+        namespace: 'default',
+      );
+      final result = await importSectionJson(
+        KvStoreExportSection(
+          store: rest,
+          pluginStore: plugins,
+          ownership: ownership,
+          coordinator: StorageOperationCoordinator(),
+        ),
+        '{"namespaces":{"plugins":{"setting":false}}}',
+        ConflictStrategy.overwrite,
+      );
+
+      expect(result.imported, 1);
+      expect(rest.boxes, isEmpty);
+      expect(plugins.boxes['plugins']?['setting'], false);
+    });
+
+    test(
+      'cancellation during authorization cannot land a write cleanly',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final store = MockKvStore();
+        final ownership = PluginStorageOwnershipRegistry(
+          namespaceIdentity: store.namespaceIdentity,
+          preferencesKey: 'kv.cancel.authorization.ownership',
+        );
+        await ownership.initialize();
+        await ownership.registerExplicit(
+          pluginId: 'plugin',
+          namespace: 'plugin',
+        );
+        final authorizationReached = Completer<void>();
+        final releaseAuthorization = Completer<void>();
+        var authorizationCalls = 0;
+        var cancelled = false;
+        final section = KvStoreExportSection(
+          store: store,
+          ownership: ownership,
+          coordinator: StorageOperationCoordinator(),
+        );
+
+        final resultFuture = runZoned(
+          () => section.importJson(
+            StringJsonInput('{"namespaces":{"plugin":{"k":"v"}}}'),
+            ConflictStrategy.overwrite,
+          ),
+          zoneValues: {
+            kvStoreExtensionAuthorizationZoneKey: true,
+            kvStoreCurrentAuthorizationZoneKey: () async {
+              authorizationCalls++;
+              if (authorizationCalls == 3) {
+                authorizationReached.complete();
+                await releaseAuthorization.future;
+              }
+              return true;
+            },
+            kvStoreExecutionGuardZoneKey: () async => !cancelled,
+          },
+        );
+
+        await authorizationReached.future;
+        cancelled = true;
+        releaseAuthorization.complete();
+        final result = await resultFuture;
+        expect(result.imported, 0);
+        expect(result.errors, isNotEmpty);
+        expect(
+          store.boxes['plugin']?['k'],
+          isNull,
+          reason: 'CANCEL_REPORTED_CLEAN_BUT_WRITE_LANDED',
+        );
+      },
+    );
+
+    test('a held restoration lease is reused by direct KV restore', () async {
+      SharedPreferences.setMockInitialValues({});
+      final admission = DeviceOperationAdmission();
+      final lease = admission.tryAcquireRestoration().value!;
+      addTearDown(() => admission.release(lease));
+      final store = MockKvStore();
+      final section = KvStoreExportSection(
+        store: store,
+        admission: admission,
+        coordinator: StorageOperationCoordinator(),
+      );
+
+      final result = await runZoned(
+        () => section.importJson(
+          StringJsonInput('{"namespaces":{"plugin":{"k":"v"}}}'),
+          ConflictStrategy.overwrite,
+        ),
+        zoneValues: {kvStoreRestorationLeaseZoneKey: lease},
+      );
+
+      expect(result.imported, 1);
+      expect(store.boxes['plugin']?['k'], 'v');
     });
 
     test('round trips a key at the encoded byte limit', () async {
@@ -297,6 +750,76 @@ void main() {
         },
       });
 
+      test('ORDINARY_IMPORT_BLOCKED_BY_DEVICE_SAFETY: ordinary import ignores device safety', () async {
+        final store = MockKvStore();
+        var safetyChecks = 0;
+        final section = KvStoreExportSection(
+          store: store,
+          coordinator: StorageOperationCoordinator(limits: limits),
+        );
+
+        final result = await runZoned(
+          () => importSectionJson(
+            section,
+            '{"namespaces":{"ordinary":{"k":"restored"}}}',
+            ConflictStrategy.overwrite,
+          ),
+          zoneValues: {
+            kvStoreRestoreSafetyZoneKey: () async {
+              safetyChecks++;
+              return false;
+            },
+          },
+        );
+
+        expect(result.imported, 1);
+        expect(store.boxes['ordinary']?['k'], 'restored');
+        expect(safetyChecks, 0);
+      });
+
+      test(
+        'protected import remains refused when device safety is false',
+        () async {
+          final store = MockKvStore();
+          SharedPreferences.setMockInitialValues({});
+          final ownership = PluginStorageOwnershipRegistry(
+            namespaceIdentity: store.namespaceIdentity,
+            preferencesKey: 'kv.unsafe.protected',
+          );
+          await ownership.initialize();
+          await ownership.registerExplicit(
+            pluginId: 'protected.plugin',
+            namespace: 'protected.plugin',
+          );
+          final section = KvStoreExportSection(
+            store: store,
+            ownership: ownership,
+            coordinator: StorageOperationCoordinator(limits: limits),
+          );
+
+          await expectLater(
+            runZoned(
+              () => importSectionJson(
+                section,
+                '{"namespaces":{"protected.plugin":{"k":"refused"}},'
+                '"ownership":[{"pluginId":"protected.plugin",'
+                '"namespace":"protected.plugin"}]}',
+                ConflictStrategy.overwrite,
+              ),
+              zoneValues: {kvStoreRestoreSafetyZoneKey: () async => false},
+            ),
+            throwsA(
+              isA<StorageOperationException>().having(
+                (error) => error.code,
+                'code',
+                StorageErrorCode.maintenance,
+              ),
+            ),
+          );
+          expect(store.boxes, isEmpty);
+        },
+      );
+
       test('restore waits for an outstanding plugin write', () async {
         final store = MockKvStore();
         final coordinator = StorageOperationCoordinator(limits: limits);
@@ -450,6 +973,93 @@ void main() {
         store.release.complete();
         expect((await restore).imported, 1);
         await coordinator.write('plugin.a', 'k', () async {});
+      });
+
+      test('queued ownership commit rechecks authorization immediately before persistence', () async {
+        const preferenceKey = 'ownership.queue.guard';
+        const c9FaultStaleRevalidation =
+            String.fromEnvironment('C9_FAULT_STALE_REVALIDATION') == '1';
+        SharedPreferences.setMockInitialValues({});
+        final delegate = SharedPreferencesStorePlatform.instance;
+        final backend = _BlockingPreferencesStore(delegate);
+        SharedPreferencesStorePlatform.instance = backend;
+        SharedPreferences.resetStatic();
+        addTearDown(() {
+          SharedPreferencesStorePlatform.instance = delegate;
+          SharedPreferences.resetStatic();
+        });
+        final registry = PluginStorageOwnershipRegistry(
+          namespaceIdentity: (namespace) => namespace.toLowerCase(),
+          preferencesKey: preferenceKey,
+        );
+        await registry.initialize();
+        final first = registry.commitExplicit([
+          const PluginStorageOwnershipRecord(
+            pluginId: 'first',
+            namespace: 'first',
+          ),
+        ]);
+        await backend.firstSetStarted.future;
+
+        final ordinaryStore = MockKvStore();
+        final ordinarySection = KvStoreExportSection(
+          store: ordinaryStore,
+          coordinator: StorageOperationCoordinator(),
+        );
+        final ordinary = await runZoned(
+          () => importSectionJson(
+            ordinarySection,
+            '{"namespaces":{"ordinary":{"k":"allowed"}}}',
+            ConflictStrategy.overwrite,
+          ),
+          zoneValues: {kvStoreCurrentAuthorizationZoneKey: () async => false},
+        );
+        expect(ordinary.imported, 1);
+        expect(ordinaryStore.boxes['ordinary']?['k'], 'allowed');
+
+        var authorized = true;
+        final capturedAuthorization = authorized;
+        final pluginStore = MockKvStore();
+        final section = KvStoreExportSection(
+          store: MockKvStore(),
+          pluginStore: pluginStore,
+          ownership: registry,
+          coordinator: StorageOperationCoordinator(),
+        );
+        final second = runZoned(
+          () => importSectionJson(
+            section,
+            '{"namespaces":{"second":{"setting":"restored"}},'
+            '"ownership":[{"pluginId":"second","namespace":"second"}]}',
+            ConflictStrategy.overwrite,
+          ),
+          zoneValues: {
+            kvStoreCurrentAuthorizationZoneKey: () async =>
+                c9FaultStaleRevalidation ? capturedAuthorization : authorized,
+          },
+        );
+        authorized = false;
+        backend.releaseFirstSet.complete();
+        await first;
+        await expectLater(
+          second,
+          throwsA(
+            isA<StorageOperationException>().having(
+              (error) => error.code,
+              'code',
+              StorageErrorCode.maintenance,
+            ),
+          ),
+          reason: 'REVOKED_OWNERSHIP_COMMIT: queued protected import must refuse after revocation',
+        );
+        final preferences = await SharedPreferences.getInstance();
+        final persisted = preferences.getString(preferenceKey);
+        expect(persisted, isNotNull);
+        expect(jsonDecode(persisted!)['records'], [
+          {'pluginId': 'first', 'namespace': 'first'},
+        ]);
+        expect(registry.ownerForNamespace('second'), isNull);
+        expect(pluginStore.boxes, isEmpty);
       });
     });
   });

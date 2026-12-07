@@ -159,7 +159,13 @@ class PluginBleSession {
     String authority,
     String operation,
     Map<String, dynamic> args,
-  ) async {
+  ) async => callWithSettlement(authority, operation, args).result;
+
+  ({Future<Object?> result, Future<void> settlement}) callWithSettlement(
+    String authority,
+    String operation,
+    Map<String, dynamic> args,
+  ) {
     _checkAuthority(authority, operation);
     if (_pending.length >= maxPendingOperations) {
       throw const PluginBleException(
@@ -168,6 +174,7 @@ class PluginBleSession {
       );
     }
     final result = Completer<Object?>();
+    final settlement = Completer<void>();
     _pending.add(result);
     unawaited(() async {
       try {
@@ -179,9 +186,10 @@ class PluginBleSession {
         if (error is TimeoutException) revoke();
       } finally {
         _pending.remove(result);
+        if (!settlement.isCompleted) settlement.complete();
       }
     }());
-    return result.future;
+    return (result: result.future, settlement: settlement.future);
   }
 
   Future<Object?> _dispatch(

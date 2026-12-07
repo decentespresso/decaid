@@ -94,6 +94,31 @@ data import); this section only records why it is built this way.
   the boundary across the whole import was rejected because it would block plugin storage for
   the full duration of shot and profile imports.
 
+## Plugin storage backup contract (issue #1235)
+
+`store.json` retains its `namespaces` map and may add additive `ownership`
+metadata containing validated plugin ID/namespace claims. Installed, disabled,
+and explicitly recorded previously installed or restored plugins can be
+exported without opening their namespace in the current session. Ownership is
+explicit and validated: it is not inferred from namespace naming or arbitrary
+Hive files. Legacy archives without ownership metadata remain compatible, and
+unidentified legacy namespaces remain ordinary storage.
+
+Ordinary plugin storage may contain sensitive values and exported archives must
+be handled accordingly. The separate secure credential store, including secure
+plugin settings, is excluded from backup and synchronization. In protected
+mode, unauthorized exports omit protected plugin storage and expose only the
+non-sensitive generic `omissions: ["protected_plugin_storage"]` flag.
+
+An unsafe plugin-storage restore is returned as one session-scoped `202`
+pending import with a temporary opaque ID. Only one pending archive is retained;
+status and bearer credentials are not persisted across restart. The status and
+cancel routes require current authorization. Before execution, authorization,
+ownership, eligibility, and safety are revalidated. Outcomes are explicitly
+`pending`, `completed`, `cancelled`, or `failed`; omitted or refused plugin
+storage and pending, cancelled, or failed synchronization are never reported as
+successful completion.
+
 ## Legacy Skin Port Assignments
 
 `webUISkinPorts` stores serving-path-to-port assignments. Skin discovery prefers

@@ -4,6 +4,7 @@ import 'package:logging/logging.dart';
 import 'package:reaprime/src/controllers/weight_flow_calculator.dart';
 import 'package:reaprime/src/models/device/scale.dart';
 import 'package:reaprime/src/models/device/device.dart';
+import 'package:reaprime/src/services/device_operation_admission.dart';
 import 'package:reaprime/src/models/errors.dart';
 import 'package:reaprime/src/util/kalman_flow_estimator.dart';
 import 'package:reaprime/src/util/moving_average.dart';
@@ -24,8 +25,11 @@ class ScaleController {
   WeightSnapshot? get currentWeightSnapshot => _currentWeightSnapshot;
 
   final Logger log = Logger('ScaleController');
+  final DeviceOperationAdmission? _admission;
 
-  ScaleController();
+  ScaleController({this._admission});
+
+  DeviceOperationAdmission? get admission => _admission;
 
   void dispose() {
     _scaleSnapshot?.cancel();
@@ -220,10 +224,78 @@ class ScaleController {
 
   KalmanFlowEstimator? _kalmanEstimator;
 
+  Future<void> connectAddressedScale(Scale scale) =>
+      _runScaleBackend(scale, HostOperationKind.connection, scale.onConnect);
+
+  Future<void> disconnectAddressedScale(Scale scale) => _runScaleBackend(
+    scale,
+    HostOperationKind.disconnect,
+    scale.disconnect,
+    cleanup: true,
+  );
+
+  Future<void> tareAddressedScale(Scale scale) async {
+    await _runScaleCommandOn(scale, (scale) => scale.tare());
+  }
+
+  Future<void> wakeDisplayOnScale(Scale scale) =>
+      _runScaleCommandOn(scale, (scale) => scale.wakeDisplay());
+
+  Future<void> sleepDisplayOnScale(Scale scale) =>
+      _runScaleCommandOn(scale, (scale) => scale.sleepDisplay());
+
+  Future<void> startTimerOnScale(Scale scale) =>
+      _runScaleCommandOn(scale, (scale) => scale.startTimer());
+
+  Future<void> stopTimerOnScale(Scale scale) =>
+      _runScaleCommandOn(scale, (scale) => scale.stopTimer());
+
+  Future<void> resetTimerOnScale(Scale scale) =>
+      _runScaleCommandOn(scale, (scale) => scale.resetTimer());
+
   Future<void> tare() async {
-    final scale = connectedScale();
-    await scale.tare();
+    await tareAddressedScale(connectedScale());
     resetFlowEstimation();
+  }
+
+  Future<void> startTimer() => _runScaleCommand((scale) => scale.startTimer());
+
+  Future<void> stopTimer() => _runScaleCommand((scale) => scale.stopTimer());
+
+  Future<void> resetTimer() => _runScaleCommand((scale) => scale.resetTimer());
+
+  Future<void> _runScaleCommand(Future<void> Function(Scale scale) command) {
+    return _runScaleCommandOn(connectedScale(), command);
+  }
+
+  Future<void> _runScaleCommandOn(
+    Scale scale,
+    Future<void> Function(Scale scale) command,
+  ) {
+    return _runScaleBackend(scale, HostOperationKind.scaleCommand, () {
+      return command(scale);
+    });
+  }
+
+  Future<void> _runScaleBackend(
+    Scale scale,
+    HostOperationKind kind,
+    Future<void> Function() command, {
+    bool cleanup = false,
+  }) {
+    final admission = _admission;
+    if (admission == null) return Future.sync(command);
+    final result = cleanup
+        ? admission.tryAcquireCleanupOperation(kind)
+        : admission.tryAcquireHostOperation(kind);
+    final lease = result.value;
+    if (lease == null) {
+      throw ScaleOperationException(
+        'Scale operation refused',
+        code: 'maintenance',
+      );
+    }
+    return admission.trackBackend(lease, Future.sync(command));
   }
 
   void resetFlowEstimation() {

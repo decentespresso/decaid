@@ -781,6 +781,11 @@ class De1Handler {
       return jsonGatewayTimeout({'error': e.toString()});
     } on DeviceNotConnectedException catch (e) {
       return jsonError({'error': e.toString()});
+    } on DeviceOperationAdmissionException catch (e) {
+      return jsonServiceUnavailable({
+        'error': 'Machine operation refused',
+        'message': '$e',
+      });
     } catch (e, st) {
       return jsonError({'error': e.toString(), 'st': st.toString()});
     }
@@ -850,7 +855,7 @@ class De1Handler {
   void _withDe1Ws(
     WebSocketChannel socket,
     StreamSubscription<dynamic> Function(De1Interface de1) attach, {
-    void Function(De1Interface de1, dynamic message)? onMessage,
+    FutureOr<void> Function(De1Interface de1, dynamic message)? onMessage,
   }) {
     final initial = _controller.connectedDe1OrNull;
 
@@ -906,7 +911,13 @@ class De1Handler {
           socket.sink.add(jsonEncode({'error': 'No machine connected'}));
           return;
         }
-        onMessage(de1, message);
+        final callback = onMessage;
+        unawaited(
+          Future.sync(() => callback(de1, message)).catchError((error, stack) {
+            log.warning('Raw machine command failed', error, stack);
+            socket.sink.add(jsonEncode({'error': error.toString()}));
+          }),
+        );
       },
       onDone: () {
         de1Sub?.cancel();
@@ -1100,10 +1111,10 @@ class De1Handler {
           }
         });
       },
-      onMessage: (de1, event) {
-        var json = jsonDecode(event.toString());
+      onMessage: (_, event) async {
+        final json = jsonDecode(event.toString());
         final message = De1RawMessage.fromJson(json);
-        de1.sendRawMessage(message);
+        await _controller.sendRawMessage(message);
       },
     );
   }
