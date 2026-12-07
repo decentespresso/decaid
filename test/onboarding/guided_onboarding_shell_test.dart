@@ -218,6 +218,112 @@ Widget _denseContent() {
 
 void main() {
   group('GuidedOnboardingShell layout', () {
+    for (final size in const [_phone, _landscapeTablet]) {
+      for (final direction in TextDirection.values) {
+        testWidgets('keeps two-action footer geometry and reading order at '
+            '${size.width.toInt()} ${direction.name}', (tester) async {
+          _useViewport(tester, size);
+          final harness = _Harness(withSecondary: true);
+          await tester.pumpWidget(
+            _host(
+              Directionality(textDirection: direction, child: harness.build()),
+            ),
+          );
+          await tester.pumpAndSettle();
+          final primary = tester.getRect(find.byKey(_primaryKey));
+          final secondary = tester.getRect(
+            find.byKey(const Key('shell-secondary-action')),
+          );
+          final inset =
+              20.0 +
+              (size.width > GuidedOnboardingShell.defaultMaxContentWidth
+                  ? (size.width -
+                            GuidedOnboardingShell.defaultMaxContentWidth) /
+                        2
+                  : 0.0);
+          if (size.width < GuidedOnboardingShell.compactActionsMaxWidth) {
+            for (final button in [primary, secondary]) {
+              expect(button.left, closeTo(inset, 0.5));
+              expect(button.right, closeTo(size.width - inset, 0.5));
+            }
+            expect(secondary.top - primary.bottom, closeTo(12, 0.5));
+          } else {
+            expect(primary.top, closeTo(secondary.top, 0.5));
+            expect(
+              direction == TextDirection.ltr ? primary.left : primary.right,
+              closeTo(
+                direction == TextDirection.ltr ? inset : size.width - inset,
+                0.5,
+              ),
+            );
+            expect(
+              direction == TextDirection.ltr
+                  ? secondary.left - primary.right
+                  : primary.left - secondary.right,
+              closeTo(12, 0.5),
+            );
+          }
+          expect(primary.height, greaterThanOrEqualTo(48));
+          expect(secondary.height, greaterThanOrEqualTo(48));
+          FocusManager.instance.primaryFocus?.unfocus();
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pump();
+          expect(_focusedButtonKey(), _primaryKey);
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pump();
+          expect(_focusedButtonKey(), const Key('shell-secondary-action'));
+          expect(tester.takeException(), isNull);
+        });
+
+        testWidgets('keeps secondary-only footer geometry at '
+            '${size.width.toInt()} ${direction.name}', (tester) async {
+          _useViewport(tester, size);
+          final harness = _Harness();
+          await tester.pumpWidget(
+            _host(
+              Directionality(
+                textDirection: direction,
+                child: GuidedOnboardingShell(
+                  semanticsLabel: 'Secondary action preview',
+                  title: 'Preview',
+                  secondaryAction: _secondaryButton(harness),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          final button = tester.getRect(
+            find.byKey(const Key('shell-secondary-action')),
+          );
+          final inset =
+              20.0 +
+              (size.width > GuidedOnboardingShell.defaultMaxContentWidth
+                  ? (size.width -
+                            GuidedOnboardingShell.defaultMaxContentWidth) /
+                        2
+                  : 0.0);
+          if (size.width < GuidedOnboardingShell.compactActionsMaxWidth) {
+            expect(button.left, closeTo(inset, 0.5));
+            expect(button.right, closeTo(size.width - inset, 0.5));
+          } else {
+            expect(
+              direction == TextDirection.ltr ? button.left : button.right,
+              closeTo(
+                direction == TextDirection.ltr ? inset : size.width - inset,
+                0.5,
+              ),
+            );
+            expect(button.width, lessThan(size.width - 2 * inset - 1));
+          }
+          expect(button.height, greaterThanOrEqualTo(48));
+          await tester.tap(find.byKey(const Key('shell-secondary-action')));
+          await tester.pump();
+          expect(harness.secondaryTaps, 1);
+          expect(tester.takeException(), isNull);
+        });
+      }
+    }
+
     testWidgets('stacks a compact hero above the copy at 800x1340 portrait', (
       tester,
     ) async {
