@@ -111,32 +111,34 @@ class GuidedOnboardingShell extends StatelessWidget {
               );
 
               if (singleScroll) {
-                final strip = _topStrip(
-                  theme,
-                  reserve: reserveBackButtonSpace,
-                  bandHeight: bandHeight,
-                );
-                return SingleChildScrollView(
-                  key: contentScrollKey,
-                  padding: EdgeInsets.fromLTRB(horizontal, 12, horizontal, 0),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    spacing: 16,
-                    children: [
-                      ?strip,
-                      if (hero != null)
-                        SizedBox(
-                          height: inlineHeroHeight,
-                          child: KeyedSubtree(key: heroSlotKey, child: hero),
-                        ),
-                      copy,
-                      ?footer,
-                    ],
+                final strip = _topStrip(theme);
+                final reserved = reserveBackButtonSpace
+                    ? math.min(bandHeight, math.max(backBandHeight, height / 2))
+                    : 0.0;
+                return Padding(
+                  padding: EdgeInsets.only(top: reserved),
+                  child: SingleChildScrollView(
+                    key: contentScrollKey,
+                    padding: EdgeInsets.fromLTRB(horizontal, 12, horizontal, 0),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      spacing: 16,
+                      children: [
+                        ?strip,
+                        if (hero != null)
+                          SizedBox(
+                            height: inlineHeroHeight,
+                            child: KeyedSubtree(key: heroSlotKey, child: hero),
+                          ),
+                        copy,
+                        ?footer,
+                      ],
+                    ),
                   ),
                 );
               }
 
-              final strip = _topStrip(theme, reserve: false, bandHeight: 0);
+              final strip = _topStrip(theme);
               final bannerHeight = math.min(
                 230.0,
                 math.max(140.0, height * 0.28),
@@ -215,30 +217,23 @@ class GuidedOnboardingShell extends StatelessWidget {
     );
   }
 
-  Widget? _topStrip(
-    ShadThemeData theme, {
-    required bool reserve,
-    required double bandHeight,
-  }) {
+  Widget? _topStrip(ShadThemeData theme) {
     if (eyebrow == null && header == null) return null;
-    return Padding(
-      padding: EdgeInsets.only(top: reserve ? bandHeight : 0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        spacing: 8,
-        children: [
-          if (eyebrow != null)
-            Text(
-              eyebrow!,
-              style: theme.textTheme.small.copyWith(
-                color: theme.colorScheme.primary,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 1.2,
-              ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 8,
+      children: [
+        if (eyebrow != null)
+          Text(
+            eyebrow!,
+            style: theme.textTheme.small.copyWith(
+              color: theme.colorScheme.primary,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 1.2,
             ),
-          ?header,
-        ],
-      ),
+          ),
+        ?header,
+      ],
     );
   }
 

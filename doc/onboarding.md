@@ -316,12 +316,21 @@ that adopt the v31 photo-led layout. It owns layout only: no navigation, no
   applied once.
 - `reserveBackButtonSpace` keeps a top band clear for the wizard's single Back
   overlay instead of reserving a horizontal gutter that a scaled Back label can
-  outgrow. On the stacked and split layouts the band is a fixed top inset outside
-  the scroll, so the hero and the scrolled header both start below the overlay; on
-  the single-scroll layouts the band scrolls with the content. Its height follows
-  the ambient text scale, so the progress label never starts under the Back
-  overlay. The welcome step passes `controller.canGoBack`, which is false on the
-  first step, so the band is only paid for when Back can appear.
+  outgrow. The band is a fixed top inset outside the scroll in every layout, so
+  the hero, the header and any scrolled content stay below the overlay and the
+  reservation does not depend on the optional `eyebrow` or `header` slots. Its
+  height follows the ambient text scale, so the progress label never starts under
+  the Back overlay. The welcome step passes `controller.canGoBack`, which is false
+  on the first step, so the band is only paid for when Back can appear. The
+  single-scroll reserve is `min(scaled band, max(56px band, height / 2))`: the
+  whole scaled band whenever the viewport has room, and never less than the
+  fixed 56px band when it does not, so the scroll viewport stays below the real
+  Back overlay (its outer target is 48 logical px including its padding) at every
+  text scale. The cap only decides how far the scaled band compresses, and no
+  layout puts interactive content under the overlay. The remaining physical limit
+  is explicit: below a usable height of the Back overlay plus a 48px touch
+  viewport, a scaled 48px action cannot be shown whole, and only the scroll
+  remainder is reachable.
 - Footer actions are constrained to at least 48 logical px. Steps should build
   their buttons with the shadcn child-sizing idiom (`height: 0`) so multi-line
   labels at 200% text grow instead of clipping.
