@@ -1,10 +1,21 @@
 package net.tadel.reaprime
 
 import android.app.Activity
+import android.os.Build
 import android.view.View
 import android.view.Window
+import android.view.WindowInsets
 import io.flutter.embedding.android.FlutterFragment
+import io.flutter.embedding.engine.FlutterJNI
+import io.flutter.embedding.engine.dart.DartExecutor
+import io.flutter.embedding.engine.systemchannels.PlatformChannel
+import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.JSONMethodCodec
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.platform.PlatformPlugin
+import java.nio.ByteBuffer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -13,6 +24,39 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowLooper
+
+@Implements(className = "android.view.InsetsController", minSdk = 30)
+class UnshadowedInsetsController
+
+private class CapturingDartExecutor(activity: Activity) :
+    DartExecutor(FlutterJNI(), activity.assets) {
+    val handlers = mutableMapOf<String, BinaryMessenger.BinaryMessageHandler?>()
+
+    override fun send(channel: String, message: ByteBuffer?) = Unit
+
+    override fun send(
+        channel: String,
+        message: ByteBuffer?,
+        callback: BinaryMessenger.BinaryReply?,
+    ) = Unit
+
+    override fun setMessageHandler(
+        channel: String,
+        handler: BinaryMessenger.BinaryMessageHandler?,
+    ) {
+        handlers[channel] = handler
+    }
+
+    override fun setMessageHandler(
+        channel: String,
+        handler: BinaryMessenger.BinaryMessageHandler?,
+        taskQueue: BinaryMessenger.TaskQueue?,
+    ) {
+        handlers[channel] = handler
+    }
+}
 
 @RunWith(RobolectricTestRunner::class)
 @Suppress("DEPRECATION")
@@ -69,74 +113,74 @@ class OnboardingSystemUiBridgeTest {
 
     @Test
     @Config(sdk = [29])
-    fun `end shows the navigation bar before replaying the Flutter policy`() {
-        seedAppBaseline()
-        var calls = 0
-        var navigationVisibleAtReplay = false
-        val bridge = OnboardingSystemUiBridge(
-            window = window(),
-            restoreFlutterPolicy = {
-                calls++
-                navigationVisibleAtReplay =
-                    systemUiFlags() and View.SYSTEM_UI_FLAG_HIDE_NAVIGATION == 0
-            },
-        )
+    fun `end replays the Flutter policy before showing the bar it leaves visible`() {
+        val recorder = Recorder()
+        val bridge = recordingBridge(recorder)
 
         bridge.begin(7)
         bridge.end(7)
 
-        assertEquals(1, calls)
-        assertTrue(navigationVisibleAtReplay)
-        assertEquals(0, systemUiFlags() and View.SYSTEM_UI_FLAG_HIDE_NAVIGATION)
-    }
+        assertEquals(listOf("hide", "restore", "show"), recorder.calls)
 
-    @Test
-    @Config(sdk = [29])
-    fun `restore replays the Flutter policy in force at end`() {
-        val recorder = Recorder()
-        var flutterPolicy = "edgeToEdge"
-        val bridge =
-            OnboardingSystemUiBridge(
-                window = window(),
-                hideBars = { recorder.calls += "hide" },
-                showBars = { recorder.calls += "show" },
-                restoreFlutterPolicy = { recorder.calls += "restore:$flutterPolicy" },
-            )
-
-        bridge.begin(1)
-        flutterPolicy = "immersiveSticky"
-        bridge.end(1)
-        assertEquals(listOf("hide", "show", "restore:immersiveSticky"), recorder.calls)
-
-        bridge.begin(2)
-        flutterPolicy = "edgeToEdge"
-        bridge.end(2)
+        bridge.begin(8)
+        bridge.end(8)
         assertEquals(
-            listOf(
-                "hide",
-                "show",
-                "restore:immersiveSticky",
-                "hide",
-                "show",
-                "restore:edgeToEdge",
-            ),
+            listOf("hide", "restore", "show", "hide", "restore", "show"),
             recorder.calls,
         )
     }
 
     @Test
     @Config(sdk = [29])
-    fun `a focus callback re-entering show or restore cannot hide over the successor`() {
+    fun `end leaves the navigation bar alone when the replayed policy keeps it hidden`() {
+        seedAppBaseline()
+        val recorder = Recorder()
+        val bridge =
+            OnboardingSystemUiBridge(
+                window = window(),
+                hideBars = { recorder.calls += "hide" },
+                showBars = { recorder.calls += "show" },
+                restoreFlutterPolicy = {
+                    recorder.calls += "restore"
+                    window().decorView.systemUiVisibility = appBaseline
+                },
+            )
+
+        bridge.begin(7)
+        bridge.end(7)
+
+        assertEquals(listOf("hide", "restore"), recorder.calls)
+        assertTrue(systemUiFlags() and View.SYSTEM_UI_FLAG_HIDE_NAVIGATION != 0)
+    }
+
+    @Test
+    @Config(sdk = [29])
+    fun `end shows the navigation bar when no Flutter policy replay is supplied`() {
+        val recorder = Recorder()
+
+        val bridge =
+            OnboardingSystemUiBridge(
+                window = window(),
+                hideBars = { recorder.calls += "hide" },
+                showBars = { recorder.calls += "show" },
+            )
+
+        bridge.begin(7)
+        bridge.end(7)
+
+        assertEquals(listOf("hide", "show"), recorder.calls)
+    }
+
+    @Test
+    @Config(sdk = [29])
+    fun `a focus callback re-entering restore cannot hide over the successor`() {
         val recorder = Recorder()
         lateinit var bridge: OnboardingSystemUiBridge
         bridge =
             OnboardingSystemUiBridge(
                 window = window(),
                 hideBars = { recorder.calls += "hide" },
-                showBars = {
-                    recorder.calls += "show"
-                    bridge.onWindowFocusGained()
-                },
+                showBars = { recorder.calls += "show" },
                 restoreFlutterPolicy = {
                     recorder.calls += "restore"
                     bridge.onWindowFocusGained()
@@ -147,11 +191,11 @@ class OnboardingSystemUiBridgeTest {
         bridge.begin(1)
         bridge.end(1)
 
-        assertEquals(listOf("hide", "show", "restore"), recorder.calls)
+        assertEquals(listOf("hide", "restore", "show"), recorder.calls)
         assertEquals(0, systemUiFlags() and View.SYSTEM_UI_FLAG_HIDE_NAVIGATION)
 
         bridge.onWindowFocusGained()
-        assertEquals(listOf("hide", "show", "restore"), recorder.calls)
+        assertEquals(listOf("hide", "restore", "show"), recorder.calls)
     }
 
     @Test
@@ -166,10 +210,10 @@ class OnboardingSystemUiBridgeTest {
         assertEquals(listOf("hide", "hide"), recorder.calls)
 
         bridge.end(2)
-        assertEquals(listOf("hide", "hide", "show", "restore"), recorder.calls)
+        assertEquals(listOf("hide", "hide", "restore", "show"), recorder.calls)
 
         bridge.end(2)
-        assertEquals(listOf("hide", "hide", "show", "restore"), recorder.calls)
+        assertEquals(listOf("hide", "hide", "restore", "show"), recorder.calls)
     }
 
     @Test
@@ -187,7 +231,7 @@ class OnboardingSystemUiBridgeTest {
 
         bridge.end(1)
         bridge.onWindowFocusGained()
-        assertEquals(listOf("hide", "hide", "show", "restore"), recorder.calls)
+        assertEquals(listOf("hide", "hide", "restore", "show"), recorder.calls)
     }
 
     @Test
@@ -244,10 +288,10 @@ class OnboardingSystemUiBridgeTest {
 
         bridge.end(2)
         bridge.end(2)
-        assertEquals(listOf("hide", "hide", "hide", "show", "restore"), recorder.calls)
+        assertEquals(listOf("hide", "hide", "hide", "restore", "show"), recorder.calls)
 
         bridge.onWindowFocusGained()
-        assertEquals(listOf("hide", "hide", "hide", "show", "restore"), recorder.calls)
+        assertEquals(listOf("hide", "hide", "hide", "restore", "show"), recorder.calls)
     }
 
     @Test
@@ -257,5 +301,118 @@ class OnboardingSystemUiBridgeTest {
         }
 
         assertNotNull(replay)
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], shadows = [UnshadowedInsetsController::class])
+class OnboardingSystemUiHandoffTest {
+    private lateinit var activity: Activity
+    private lateinit var messenger: CapturingDartExecutor
+    private lateinit var bridge: OnboardingSystemUiBridge
+
+    private val navigationBars = WindowInsets.Type.navigationBars()
+
+    @Before
+    fun setUp() {
+        assertEquals(34, Build.VERSION.SDK_INT)
+        activity = Robolectric.buildActivity(Activity::class.java).setup().visible().get()
+        messenger = CapturingDartExecutor(activity)
+        val platformPlugin = PlatformPlugin(activity, PlatformChannel(messenger))
+        bridge =
+            OnboardingSystemUiBridge(
+                window = activity.window,
+                restoreFlutterPolicy = platformPlugin::updateSystemUiOverlays,
+            )
+    }
+
+    private fun systemChrome(method: String, arguments: Any?) {
+        val handler = requireNotNull(messenger.handlers["flutter/platform"])
+        val message =
+            JSONMethodCodec.INSTANCE
+                .encodeMethodCall(MethodCall(method, arguments))
+                .also { it.rewind() }
+        handler.onMessage(message) { requireNotNull(it) }
+    }
+
+    private fun systemUiMode(mode: String) =
+        systemChrome("SystemChrome.setEnabledSystemUIMode", mode)
+
+    private fun systemUiOverlays(vararg overlays: String) =
+        systemChrome("SystemChrome.setEnabledSystemUIOverlays", overlays.toList())
+
+    private fun appBaseline() = systemUiOverlays("SystemUiOverlay.top")
+
+    private fun systemUiFlags(): Int = activity.window.decorView.systemUiVisibility
+
+    private fun navigationHiddenByLegacyFlags(): Boolean =
+        systemUiFlags() and View.SYSTEM_UI_FLAG_HIDE_NAVIGATION != 0
+
+    private fun requestedVisibleTypes(): Int {
+        val controller = requireNotNull(activity.window.decorView.windowInsetsController)
+        val field = controller.javaClass.getDeclaredField("mRequestedVisibleTypes")
+        field.isAccessible = true
+        return field.getInt(controller)
+    }
+
+    private fun assertNavigationRequestedHidden() {
+        assertEquals(0, requestedVisibleTypes() and navigationBars)
+        assertTrue(navigationHiddenByLegacyFlags())
+    }
+
+    private fun assertNavigationRequestedVisible() {
+        assertTrue(requestedVisibleTypes() and navigationBars != 0)
+        assertFalse(navigationHiddenByLegacyFlags())
+    }
+
+    @Test
+    fun `completing onboarding before the skin asks for immersive sticky keeps navigation hidden`() {
+        appBaseline()
+        bridge.begin(1)
+        ShadowLooper.idleMainLooper()
+
+        bridge.end(1)
+        systemUiMode("SystemUiMode.immersiveSticky")
+        ShadowLooper.idleMainLooper()
+
+        assertNavigationRequestedHidden()
+    }
+
+    @Test
+    fun `completing onboarding over a skin that already asked for immersive sticky keeps it hidden`() {
+        appBaseline()
+        bridge.begin(1)
+        ShadowLooper.idleMainLooper()
+        systemUiMode("SystemUiMode.immersiveSticky")
+
+        bridge.end(1)
+        ShadowLooper.idleMainLooper()
+
+        assertNavigationRequestedHidden()
+    }
+
+    @Test
+    fun `an edge to edge destination that was already in force gets the navigation bar back`() {
+        systemUiMode("SystemUiMode.edgeToEdge")
+        bridge.begin(1)
+        ShadowLooper.idleMainLooper()
+
+        bridge.end(1)
+        ShadowLooper.idleMainLooper()
+
+        assertNavigationRequestedVisible()
+    }
+
+    @Test
+    fun `a legacy policy that shows the navigation bar gets it back`() {
+        appBaseline()
+        bridge.begin(1)
+        ShadowLooper.idleMainLooper()
+        systemUiOverlays("SystemUiOverlay.top", "SystemUiOverlay.bottom")
+
+        bridge.end(1)
+        ShadowLooper.idleMainLooper()
+
+        assertNavigationRequestedVisible()
     }
 }
