@@ -76,11 +76,19 @@ class _WizardHarness {
     }
   }
 
-  Future<void> mount(WidgetTester tester) async {
+  Future<void> mount(
+    WidgetTester tester, {
+    TextDirection textDirection = TextDirection.ltr,
+  }) async {
     await controller.initialize();
     addTearDown(controller.dispose);
     await tester.pumpWidget(
-      ShadApp(home: OnboardingView(controller: controller)),
+      ShadApp(
+        home: Directionality(
+          textDirection: textDirection,
+          child: OnboardingView(controller: controller),
+        ),
+      ),
     );
     await tester.pumpAndSettle();
   }
@@ -88,6 +96,66 @@ class _WizardHarness {
 
 void main() {
   group('createWelcomeStep', () {
+    for (final scenario in const [
+      (size: Size(393, 852), textScale: 1.0),
+      (size: Size(1280, 800), textScale: 1.0),
+      (size: Size(393, 360), textScale: 1.0),
+      (size: Size(393, 852), textScale: 2.0),
+    ]) {
+      final size = scenario.size;
+      for (final direction in TextDirection.values) {
+        testWidgets('pins Welcome primary to directional trailing at '
+            '${size.width.toInt()}x${size.height.toInt()} ${direction.name} '
+            '${scenario.textScale}x text', (tester) async {
+          tester.platformDispatcher.textScaleFactorTestValue =
+              scenario.textScale;
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+          tester.view.devicePixelRatio = 1;
+          tester.view.physicalSize = size;
+          addTearDown(tester.view.resetDevicePixelRatio);
+          addTearDown(tester.view.resetPhysicalSize);
+          final harness = _WizardHarness([_plainStep('next')]);
+          await harness.mount(tester, textDirection: direction);
+          await tester.ensureVisible(_getStartedButton());
+          await tester.pumpAndSettle();
+
+          final button = tester.getRect(_getStartedButton());
+          final footer = tester.getRect(
+            find.byKey(GuidedOnboardingShell.footerKey),
+          );
+          final inset =
+              20.0 +
+              (size.width > GuidedOnboardingShell.defaultMaxContentWidth
+                  ? (size.width -
+                            GuidedOnboardingShell.defaultMaxContentWidth) /
+                        2
+                  : 0.0);
+          expect(
+            direction == TextDirection.ltr ? button.right : button.left,
+            closeTo(
+              direction == TextDirection.ltr ? size.width - inset : inset,
+              0.5,
+            ),
+            reason: 'PRIMARY_ACTION_NOT_TRAILING',
+          );
+          expect(
+            button.width,
+            lessThan(size.width - 2 * inset - 1),
+            reason: 'PRIMARY_ACTION_STRETCHED',
+          );
+          expect(button.left, greaterThanOrEqualTo(footer.left));
+          expect(button.right, lessThanOrEqualTo(footer.right));
+          expect(button.height, greaterThanOrEqualTo(48));
+          expect(button.bottom, lessThanOrEqualTo(size.height));
+          await tester.tap(_getStartedButton());
+          await tester.pumpAndSettle();
+          expect(harness.controller.currentStepId, 'next');
+          expect(harness.store.saves, 1);
+          expect(tester.takeException(), isNull);
+        });
+      }
+    }
+
     test('shouldShow returns true', () async {
       final step = createWelcomeStep();
       expect(await step.shouldShow(), isTrue);

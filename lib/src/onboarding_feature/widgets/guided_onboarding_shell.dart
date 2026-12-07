@@ -287,7 +287,12 @@ class GuidedOnboardingShell extends StatelessWidget {
             inline ? 0 : horizontal,
             inline ? 8 : 16,
           ),
-          child: compact
+          child: secondaryAction == null
+              ? Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: actions.single,
+                )
+              : compact
               ? Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   spacing: 12,
