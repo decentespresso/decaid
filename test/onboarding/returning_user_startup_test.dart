@@ -153,10 +153,16 @@ void main() {
       reason: 'device setup is offered again until the flow completes',
     );
     expect(byId['initialization']!.prerequisites, contains('permissions'));
-    for (final id in ['welcome', 'login', 'shot-upload']) {
+    for (final id in ['welcome', 'shot-upload']) {
       expect(byId[id]!.navigation, OnboardingStepNavigation.revisitSafe);
       expect(byId[id]!.completion, OnboardingStepCompletion.once);
     }
+    expect(byId['login']!.navigation, OnboardingStepNavigation.revisitSafe);
+    expect(
+      byId['login']!.completion,
+      OnboardingStepCompletion.always,
+      reason: 'the account step reopens while its run is still presenting',
+    );
     expect(
       steps.map((step) => step.stage).toList(),
       orderedEquals(List<int>.generate(steps.length, (index) => index)),

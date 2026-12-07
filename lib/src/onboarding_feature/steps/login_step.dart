@@ -15,13 +15,15 @@ OnboardingStep createLoginStep({
   required SettingsController settingsController,
   AppLogUploadService? appLogUploadService,
 }) {
+  var presentedInThisRun = false;
   return OnboardingStep(
     id: 'login',
     shouldShow: () async =>
         !settingsController.onboardingCompleted &&
-        !settingsController.accountStepSeen &&
+        (!settingsController.accountStepSeen || presentedInThisRun) &&
         !(await accountService.hasLinkedAccount()),
     builder: (controller) {
+      presentedInThisRun = true;
       final visit = controller.currentVisit;
       late final Future<void> Function() commit;
 
