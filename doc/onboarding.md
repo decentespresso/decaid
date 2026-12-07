@@ -349,3 +349,79 @@ files are generated with `flutter test test/onboarding/guided_onboarding_golden_
 Photographs stay out of the repository. See `doc/onboarding-visual-assets.md` for
 the 14-entry reference catalogue, focal points, provenance and the local-only
 build procedure that registers real artwork outside version control.
+
+## Android system-UI ownership
+
+System-bar policy has three owners, and onboarding is the only one it adds.
+
+- **App baseline**: `main.dart` asks once for `SystemUiMode.manual` with
+  `overlays: [SystemUiOverlay.top]` before `runApp`, so the status bar stays and
+  the navigation bar is hidden by Flutter's legacy overlay flags.
+- **Skin**: `SkinView` asks for `immersiveSticky` while a skin is mounted and
+  falls back to `edgeToEdge` when the last one leaves. Unchanged by onboarding.
+- **Onboarding**: `OnboardingSystemUi` (Dart) plus `OnboardingSystemUiBridge`
+  (Kotlin) hide `WindowInsetsCompat.Type.navigationBars()` only, with
+  `BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE`, for as long as `OnboardingView` owns
+  the foreground. The onboarding override does not call `SystemChrome`, so the
+  status-bar policy above is untouched and the skin's own sequence is neither
+  replaced nor globalised.
+
+Dart cannot express this reliably on its own: Android 15/API35 enforces
+edge-to-edge for `targetSdk 35`, and non-edge-to-edge `SystemUiMode` values need the global
+`windowOptOutEdgeToEdgeEnforcement` style opt-out, which is out of scope. The
+insets-controller path is also the only one whose reveal/auto-hide is owned by
+the platform, so no app timer watches for a reveal. The operator chose standard
+reveal: transient OS navigation can briefly cover part of the footer until
+platform auto-hide. No permanent bottom space is reserved and no full48px target
+is claimed while the transient overlay is visible; persistent stranding is not
+accepted. Steady visible bars and keyboard retain normal safe-area/scroll layout. Device verification exists
+only on Android 10 (API 29), which still uses the compatibility path; API 30-35
+enforced edge-to-edge and gesture-device reveal are covered by the Robolectric
+flag and lease expectations only.
+
+Acquisition is per `OnboardingView` mount and covers every branch of the view
+(loading, recovery, legacy `OnboardingScaffold` steps and the v31 shell).
+`initState` acquires unless the controller is already completed; the completion
+listener releases synchronously before `onComplete` so `LauncherView` or
+`SkinView` cannot be handed a stale override; `dispose` releases again as an
+idempotent fallback. While another route covers onboarding,
+`didChangeDependencies` observes `ModalRoute.isCurrentOf` and releases, then
+re-acquires on return. Leaving the foreground (`inactive`/`paused`/`hidden`)
+cancels any pending re-apply but keeps the lease, so returning from a system or
+permission dialog uses one native focus re-apply instead of a transition.
+
+Restoration is a replay, not a guess: after showing the navigation bar, the
+bridge calls `FlutterFragment.updateSystemUiOverlays()`, which re-applies the
+policy Flutter last requested (the cached overlays, or edge-to-edge). Dart has no
+API to read the active `SystemUiMode`, so no baseline is invented. Tokens are
+process-unique and monotonic; the native bridge ignores a stale `end` or
+`reapply`, and it clears the active token before showing and replaying so a
+re-entrant focus callback cannot re-hide over the successor.
+
+Returning is not finished when the route becomes current again. A route that
+owns its own policy restores it from `State.dispose`, and that runs after the
+pop has already made onboarding current, so a plain re-acquire would be
+overwritten by the outgoing owner's normal policy. The view therefore listens to
+the enclosing `ModalRoute`: `secondaryAnimation` reaching `dismissed` (the
+covering route finished popping) or `animation` reaching `completed`
+(onboarding finished being pushed, for example over a skin) queues one
+`addPostFrameCallback`. The callback re-applies only while the view is still
+mounted, the same lease is current, the route is still current and the flow is
+not completed, so a transition that ends in coverage, completion or disposal
+queues nothing that survives it. The listeners are removed in `dispose`; there
+is no retry, no duration guess and no navigator observer.
+
+The keyboard is not fought: `didChangeDependencies` snapshots
+`viewInsets.bottom` when the view attaches, so an IME that is already up before
+mount counts as visible instead of waiting for a metrics callback;
+`didChangeMetrics` then reports the actual transitions. A visible keyboard
+suppresses every re-apply, and a dismissal records a 1100 ms cooldown deadline
+and arms at most one cancellable re-apply. The deadline is what decides: while
+it is still in the future the owner arms a single timer for the time that is
+left and sends nothing, and once it has passed a hide is sent immediately
+instead of deferred. Coverage, pause, release and dispose cancel the timer while
+the deadline survives, so a route that covers onboarding and returns inside the
+cooldown still hides the bar once the platform's post-IME lockout has expired. A
+visible keyboard, a completed flow and disposal drop the deadline, and
+re-acquisition re-arms from the retained deadline instead of restarting the
+whole cooldown. There is no periodic timer and no polling.
