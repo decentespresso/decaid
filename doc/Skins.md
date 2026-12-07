@@ -569,6 +569,29 @@ Consistency is not authenticity, authority, cross-upgrade trust, native durabili
 or destructive-reset readiness. See the
 [Slice 8 design](plans/archive/1259-new-owner-reset/slice-8-journal-bound-snapshot.md).
 
+### Managed Skin Release Mirrors
+
+Managed Streamline.js releases use the fixed Decaid mirror when its fresh,
+successfully reconciled metadata matches the requested stable or beta release.
+Discovery validates the canonical repository, tag, asset, publication data, size
+and SHA-256 before any archive is downloaded, so routine discovery does not call
+the GitHub API. Invalid, stale or unavailable metadata uses the existing bounded
+GitHub release discovery and credential/rate-limit behavior. An eligible artifact
+may follow only its exact immutable GitHub release asset and GitHub delivery hosts;
+mirror requests never carry account credentials or cookies. Size and digest
+failures discard untrusted bytes and leave the installed skin unchanged. Custom
+assets, branches, arbitrary URLs, unlisted repositories and disabled sources keep
+their direct existing paths.
+
+Freshness requires `sync_status: ok` and `last_successful_sync_at` within two
+hours, allowing at most five minutes of future clock skew. Neither `generated_at`
+nor an HTTP 304 can refresh that evidence. Metadata requests have a 15-second
+total deadline; artifact attempts have a 30-second header timeout and a
+60-second total deadline, including redirects and body delivery. A slow stream
+cannot extend these deadlines. Ordinary transfer failure may retry only the same
+immutable GitHub tag and asset with the original size and digest requirements;
+integrity failures do not retry and report that the package was discarded.
+
 ### Offline Operation
 
 Decaid serves installed skins from `localhost`, so Wi-Fi and internet access
