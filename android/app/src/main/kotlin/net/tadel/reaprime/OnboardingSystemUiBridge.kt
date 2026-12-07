@@ -1,5 +1,6 @@
 package net.tadel.reaprime
 
+import android.view.View
 import android.view.Window
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -9,7 +10,7 @@ class OnboardingSystemUiBridge(
     private val window: Window,
     hideBars: (() -> Unit)? = null,
     showBars: (() -> Unit)? = null,
-    private val restoreFlutterPolicy: () -> Unit = {},
+    private val restoreFlutterPolicy: (() -> Unit)? = null,
     isImeVisible: (() -> Boolean)? = null,
 ) {
     private val hideBars: () -> Unit = hideBars ?: { hideNavigationBars() }
@@ -26,8 +27,14 @@ class OnboardingSystemUiBridge(
     fun end(token: Int) {
         if (activeToken != token) return
         activeToken = null
+        val restore = restoreFlutterPolicy
+        if (restore == null) {
+            showBars()
+            return
+        }
+        restore()
+        if (navigationHiddenByReplayedPolicy()) return
         showBars()
-        restoreFlutterPolicy()
     }
 
     fun reapply(token: Int) {
@@ -53,6 +60,9 @@ class OnboardingSystemUiBridge(
         WindowCompat.getInsetsController(window, window.decorView)
             .show(WindowInsetsCompat.Type.navigationBars())
     }
+
+    private fun navigationHiddenByReplayedPolicy(): Boolean =
+        window.decorView.systemUiVisibility and View.SYSTEM_UI_FLAG_HIDE_NAVIGATION != 0
 
     private fun isImeVisibleNow(): Boolean {
         val insets = window.decorView.rootWindowInsets ?: return false

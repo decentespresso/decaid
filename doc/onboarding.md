@@ -374,10 +374,7 @@ the platform, so no app timer watches for a reveal. The operator chose standard
 reveal: transient OS navigation can briefly cover part of the footer until
 platform auto-hide. No permanent bottom space is reserved and no full48px target
 is claimed while the transient overlay is visible; persistent stranding is not
-accepted. Steady visible bars and keyboard retain normal safe-area/scroll layout. Device verification exists
-only on Android 10 (API 29), which still uses the compatibility path; API 30-35
-enforced edge-to-edge and gesture-device reveal are covered by the Robolectric
-flag and lease expectations only.
+accepted. Steady visible bars and keyboard retain normal safe-area/scroll layout. Acquisition and re-apply behaviour is device-verified on Android 10 (API 29) only, which still uses the compatibility path; the handoff seam below is also exercised against Android 14 in JVM tests, and gesture reveal plus the system server's translation of legacy flags remain for device confirmation.
 
 Acquisition is per `OnboardingView` mount and covers every branch of the view
 (loading, recovery, legacy `OnboardingScaffold` steps and the v31 shell).
@@ -390,13 +387,45 @@ re-acquires on return. Leaving the foreground (`inactive`/`paused`/`hidden`)
 cancels any pending re-apply but keeps the lease, so returning from a system or
 permission dialog uses one native focus re-apply instead of a transition.
 
-Restoration is a replay, not a guess: after showing the navigation bar, the
-bridge calls `FlutterFragment.updateSystemUiOverlays()`, which re-applies the
-policy Flutter last requested (the cached overlays, or edge-to-edge). Dart has no
-API to read the active `SystemUiMode`, so no baseline is invented. Tokens are
-process-unique and monotonic; the native bridge ignores a stale `end` or
-`reapply`, and it clears the active token before showing and replaying so a
-re-entrant focus callback cannot re-hide over the successor.
+Restoration is a replay, not a guess: the bridge calls
+`FlutterFragment.updateSystemUiOverlays()`, which re-applies the policy Flutter
+last requested (the cached overlays, or edge-to-edge). Dart has no API to read
+the active `SystemUiMode`, so no baseline is invented. The replayed policy then
+decides whether the navigation bar is shown: the bar is shown only when the
+replay left it visible, because the replay's own legacy flags are the only
+policy statement the bridge can read. A construction without a replay callback
+still shows the bar, which is the standalone default.
+
+The order matters, and showing first was #1327. A modern
+`WindowInsetsController.show(navigationBars())` does not reveal the bar
+immediately: Android 11+ `InsetsController` records the requested visibility and
+`ViewRootImpl.updateCompatSysUiVisibility` queues a
+`MSG_DISPATCH_SYSTEM_UI_VISIBILITY` that clears the app's cached legacy
+`SYSTEM_UI_FLAG_HIDE_NAVIGATION` when it runs. A skin that has just asked for
+`immersiveSticky` writes those legacy flags in that window, and the queued clear
+runs after it and strips `HIDE_NAVIGATION` again — the newest policy request is
+the one that loses. The bar stays requested visible with
+`HIDE_NAVIGATION` stripped from the window flags until the activity is
+recreated or resumed, which is exactly what the operator saw after onboarding
+completed. Replaying first, and skipping the modern show whenever the replayed
+policy itself hides navigation, never arms that clear against a hidden policy.
+The show still runs for an edge-to-edge or visible destination, where
+`PlatformPlugin` only clears the flags and makes the window non-fitting, so
+the bar would otherwise stay requested hidden. Tokens are process-unique and
+monotonic; the native bridge ignores a stale `end` or `reapply`, and it clears
+the active token before replaying and showing so a re-entrant focus callback
+cannot re-hide over the successor.
+
+`OnboardingSystemUiBridgeTest` pins this seam on Android 14: the pinned
+`PlatformPlugin` is driven by the JSON `SystemChrome` method the framework sends,
+and the bridge replays through `PlatformPlugin.updateSystemUiOverlays` while the
+real window, `InsetsController` and main looper run. Robolectric's default
+`ShadowInsetsController` replaces `show` and `hide` and never touches the
+compatibility bookkeeping, so that test replaces it with an empty shadow; the
+assertions read the framework's requested visibility and the public window
+flags. There is no system-server round trip in the JVM, so the server-side
+translation of legacy flags is not claimed there and the device remains the
+final evidence.
 
 Returning is not finished when the route becomes current again. A route that
 owns its own policy restores it from `State.dispose`, and that runs after the
