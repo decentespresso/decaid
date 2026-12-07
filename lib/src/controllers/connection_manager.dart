@@ -39,6 +39,7 @@ import 'package:reaprime/src/models/device/simulated_device.dart';
 import 'package:reaprime/src/models/device/usb_attach_probe.dart';
 import 'package:reaprime/src/models/scan_report.dart';
 import 'package:reaprime/src/models/errors.dart';
+import 'package:reaprime/src/services/device_operation_admission.dart';
 import 'package:reaprime/src/settings/scale_power_mode.dart';
 import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:rxdart/rxdart.dart';
@@ -444,6 +445,7 @@ class ConnectionManager {
   Future<void>? _shutdownFuture;
   int _activeConnectionWork = 0;
   Completer<void>? _connectionWorkDone;
+  final DeviceOperationAdmission? _admission;
   ConnectionSelectionSession? _selectionSession;
   List<GrinderDevice> _pendingPreferredGrinders = const [];
 
@@ -577,6 +579,7 @@ class ConnectionManager {
   Map<String, Object?> get scaleWatchDiagnostics => _scaleWatch.diagnostics;
   bool get stateWatchdogActive => _stateWatchdog != null;
   int get diagnosticSnapshotStalenessReconnects => snapshotStalenessReconnects;
+  DeviceOperationAdmission? get admission => _admission;
 
   ConnectionManager({
     required this.deviceScanner,
@@ -586,6 +589,7 @@ class ConnectionManager {
     AuxiliaryScaleRegistry? auxiliaryScaleRegistry,
     required this.settingsController,
     this.rememberedDevices,
+    this._admission,
     Duration deviceAttachSettleDelay = const Duration(milliseconds: 500),
     Duration? connectTimeout,
   }) : grinderController = grinderController ?? GrinderController(),
@@ -1275,6 +1279,12 @@ class ConnectionManager {
     DeviceAttachedEvent? attachEvent,
   }) {
     if (_shuttingDown) return Future.value(false);
+    final admission = _admission;
+    final result = admission?.tryAcquireHostOperation(
+      HostOperationKind.connection,
+    );
+    final lease = result?.value;
+    if (result != null && lease == null) return Future.value(false);
     return _trackConnectionWork(
       () => _runConnectImpl(
         scaleOnly: scaleOnly,
@@ -1283,21 +1293,28 @@ class ConnectionManager {
         adapterRecovery: adapterRecovery,
         attachEvent: attachEvent,
       ),
+      admissionLease: lease,
     );
   }
 
-  Future<T> _trackConnectionWork<T>(Future<T> Function() work) async {
+  Future<T> _trackConnectionWork<T>(
+    Future<T> Function() work, {
+    HostOperationLease? admissionLease,
+  }) {
     _activeConnectionWork++;
-    final workDone = _connectionWorkDone ??= Completer<void>();
-    try {
-      return await work();
-    } finally {
+    _connectionWorkDone ??= Completer<void>();
+    final backend = Future.sync(work);
+    final tracked = admissionLease == null
+        ? backend
+        : _admission!.trackBackend(admissionLease, backend);
+    return tracked.whenComplete(() {
       _activeConnectionWork--;
       if (_activeConnectionWork == 0) {
+        final workDone = _connectionWorkDone;
         _connectionWorkDone = null;
-        workDone.complete();
+        if (workDone != null && !workDone.isCompleted) workDone.complete();
       }
-    }
+    });
   }
 
   Future<bool> _runConnectImpl({
@@ -2305,9 +2322,18 @@ class ConnectionManager {
     if (_shuttingDown) {
       return Future.value(const ConnectionResult.conflict());
     }
+    final admission = _admission;
+    final result = admission?.tryAcquireHostOperation(
+      HostOperationKind.connection,
+    );
+    final lease = result?.value;
+    if (result != null && lease == null) {
+      return Future.value(const ConnectionResult.conflict());
+    }
     return _trackConnectionWork(
       () =>
           _connectMachine(machine, automatic: automatic, scanOwned: scanOwned),
+      admissionLease: lease,
     );
   }
 
@@ -2495,15 +2521,32 @@ class ConnectionManager {
     if (_shuttingDown) {
       return Future.value(const ConnectionResult.conflict());
     }
+    final admission = _admission;
+    final result = admission?.tryAcquireHostOperation(
+      HostOperationKind.connection,
+    );
+    final lease = result?.value;
+    if (result != null && lease == null) {
+      return Future.value(const ConnectionResult.conflict());
+    }
     return _trackConnectionWork(
       () => role == ScaleConnectionRole.auxiliary
           ? _connectAuxiliaryScale(scale)
           : _connectScale(scale, scanOwned: scanOwned),
+      admissionLease: lease,
     );
   }
 
   Future<ConnectionResult> connectGrinder(GrinderDevice grinder) {
     if (_shuttingDown) {
+      return Future.value(const ConnectionResult.conflict());
+    }
+    final admission = _admission;
+    final result = admission?.tryAcquireHostOperation(
+      HostOperationKind.connection,
+    );
+    final lease = result?.value;
+    if (result != null && lease == null) {
       return Future.value(const ConnectionResult.conflict());
     }
     return _trackConnectionWork(() async {
@@ -2535,7 +2578,7 @@ class ConnectionManager {
       } catch (error) {
         return ConnectionResult.failed(error.toString());
       }
-    });
+    }, admissionLease: lease);
   }
 
   Future<void> _connectPreferredGrinder(List<GrinderDevice> grinders) async {

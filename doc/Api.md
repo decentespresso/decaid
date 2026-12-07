@@ -1137,17 +1137,26 @@ Every `/api/v1/store` route shares plugin storage's coordinator (`host.storage` 
 |--------|------|-------------|---------|
 | GET | `/api/v1/data/export` | Export full backup as ZIP | `data_export_handler.dart` |
 | POST | `/api/v1/data/import` | Import from ZIP (raw bytes, `Content-Type: application/zip`) | |
+| GET | `/api/v1/data/import/:id` | Poll temporary deferred import status | `data_export_handler.dart` |
+| DELETE | `/api/v1/data/import/:id` | Cancel temporary deferred import | `data_export_handler.dart` |
+| POST | `/api/v1/data/import/:id/cancel` | Cancel temporary deferred import (alias) | `data_export_handler.dart` |
 | POST | `/api/v1/data/sync` | Sync with another Bridge instance | `data_sync_handler.dart` |
 
 Sync accepts `target` (URL), `mode` (`pull`, `push`, `two_way`), `onConflict` (`skip` or `overwrite`), and `sections` (profiles, shots, workflow, settings, store, steams, beans, grinders). The `target` must be an HTTP/HTTPS origin with no path, query, or fragment; a trailing slash is accepted and equivalent, and IPv4, hostname, and IPv6 hosts are supported. Other forms return `400` before any network request. `sections` is optional for all three modes; omission means all locally registered sections. An explicitly empty or malformed list, or unknown section, returns `400` before any network request. Duplicate names are deduplicated in first-occurrence order.
 
 Sync responses use semantic results rather than transport status alone. Each direct section under `pull.<section>` and `push.<section>` remains available and gains `status` (`complete`, `partial`, or `failed`). Additive phase metadata is under `phases.<phase>` with `status`, `complete`, and `partial`; fatal phase details remain available at the legacy `pull` or `push` path and are repeated under `phases`. Skipped-push reasons are reported under `phases`. A phase is complete only when every expected section is represented without errors. Warnings, conflict skips, and zero imported records do not make a valid section partial. Section errors with progress are partial; errors without progress are failed. Partial imports are not transactional.
 
-In `two_way` mode, push runs only after every expected pull section completes by default. Set `continueOnPullFailure: true` to explicitly continue after a partial or failed pull; the option is limited to `two_way` and is never inferred from overwrite handling. A complete operation returns `200`, an incomplete single-direction operation returns `502`, and an incomplete two-way operation with meaningful progress returns `207`; a two-way operation with no complete or partial phase returns `502` (its body may still report `partial` only when meaningful progress exists). Legacy flat and structured remote import responses are supported, but malformed, contradictory, hybrid, missing-section, and HTTP `200` responses with embedded errors are not treated as success.
+In `two_way` mode, push runs only after every expected pull section completes by default. Set `continueOnPullFailure: true` to explicitly continue after a partial or failed pull; a pending pull is never eligible for push, even with continuation enabled. The option is limited to `two_way` and is never inferred from overwrite handling. A complete operation returns `200`, a pending pull or two-way operation returns `202`, an incomplete single-direction operation returns `502`, and an incomplete two-way operation with meaningful progress returns `207`; a two-way operation with no complete or partial phase returns `502` (its body may still report `partial` only when meaningful progress exists). Legacy flat and structured remote import responses, including legacy pending pull outcomes, are supported, but malformed, contradictory, hybrid, missing-section, and HTTP `200` responses with embedded errors are not treated as success.
 
 Backups are ZIP archives with one JSON file per registered section:
 `profiles.json`, `shots.json`, `workflow.json`, `settings.json`, `store.json`,
-`steams.json`, `beans.json`, and `grinders.json`. Import matches files by their
+`steams.json`, `beans.json`, and `grinders.json`. `store.json` retains its
+namespace map and may add an `ownership` array containing validated plugin ID
+and namespace claims. Ownership metadata is additive and is not trusted until
+validated; legacy archives without it remain importable. Ordinary plugin
+storage is eligible for backup and may contain sensitive values, so archives
+must be handled accordingly. The separate secure credential store, including
+secure plugin settings, is never exported or restored. Import matches files by their
 registered section names; unknown files are ignored, but an archive must contain
 at least one recognized selected section. `metadata.json` is not payload:
 metadata-only, empty, and unknown-only archives return `400`. Metadata is
@@ -1161,20 +1170,53 @@ sections are not rolled back when another section reports semantic errors.
 for the namespaces it restores. If that boundary is refused, because a write to
 one of those namespaces is still unresolved, no section is imported and every
 selected section reports the refusal; retry once plugin storage settles or after
-restarting the app.
+restarting the app. Previously running plugins that reload after a successful
+restore are restricted generations: registration, logging, storage, timers and
+passive events remain available, but restore-triggered startup code and delayed
+continuations cannot use fetch, local API, Decent proxy, or unscoped transport
+to initiate device or machine actions. A distinct host-admitted device
+connect may use only its existing invocation/session-scoped capability; it does
+not permanently authorize the restored generation. Cleanup retains its normal
+stop, abort, disconnect and transport-settlement behavior.
 Export is atomic: if any requested
 section fails to export, the request returns an error identifying the failed
-section(s) and no partial ZIP is returned.
+section(s) and no partial ZIP is returned. In protected mode, plugin-owned
+storage that the caller is not authorized to read is omitted from `store.json`
+and reported only by the generic `omissions: ["protected_plugin_storage"]`
+flag; no protected namespace or value is disclosed. A resulting import or sync
+that cannot complete all selected work reports an incomplete status rather than
+success.
 
 `POST /api/v1/data/import` preserves its section-keyed response body. `200`
 means at least one recognized section was processed and every processed section
-completed without errors. `207 Multi-Status` means at least one processed
-section contains errors; successful sections, counts, warnings, and errors are
-all retained. Warnings and conflict-strategy skips alone still return `200`.
-Clients must inspect both the HTTP status and each section result. Invalid
-backup archives return `400` with `error` and `message`. Only an archive that
-exceeds the 4096-entry safety limit includes `reason: "too_many_entries"`;
-other invalid archives and `400` responses omit `reason`.
+completed without errors. `202 Accepted` means the selected import was deferred
+as one pending session-scoped operation because plugin storage was not yet safe
+to restore; this includes an affected plugin generation with a live
+host-admitted driver connection or session. Live sessions remain open and are
+never interrupted, disconnected, or replayed. The body contains a temporary
+opaque `importId` and a non-sensitive message that does not disclose protected
+plugin identities. No section is applied before execution. Poll
+`GET /api/v1/data/import/:id` (202 while pending, 200 at a terminal outcome) and
+cancel with `DELETE /api/v1/data/import/:id` or
+`POST /api/v1/data/import/:id/cancel`. Only one pending archive is retained;
+status and bearer credentials are session-only, and current authorization,
+ownership, eligibility, and safety are revalidated before execution. While a
+pending dispatched write is settling, the status response may include
+`cancellationRequested: true`; terminal outcomes remain `completed`, `cancelled`,
+or `failed`. A failed terminal outcome may retain section-level `partial`
+progress and imported/skipped counts; cancelled and failed imports never claim
+success. Missing, invalid, or incorrectly scoped credentials return
+401 on status and cancellation routes; browser-origin refusals remain 403.
+Unknown IDs are 404 and the status/cancel routes use the current
+extension-management authorization policy.
+
+`207 Multi-Status` means at least one processed section contains errors;
+successful sections, counts, warnings, and errors are all retained. Warnings
+and conflict-strategy skips alone still return `200`. Clients must inspect both
+the HTTP status and each section result. Invalid backup archives return `400`
+with `error` and `message`. Only an archive that exceeds the 4096-entry safety
+limit includes `reason: "too_many_entries"`; other invalid archives and `400`
+responses omit `reason`.
 
 Data sync preserves the same phase distinction. A complete pull or push is
 represented by `200`. An incomplete single-direction sync returns `502`, even

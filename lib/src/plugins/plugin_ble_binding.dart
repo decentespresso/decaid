@@ -199,12 +199,18 @@ class PluginBleBinding {
     String authority,
     String operation,
     Map<String, dynamic> args,
+  ) => callWithSettlement(authority, operation, args).result;
+
+  ({Future<Object?> result, Future<void> settlement}) callWithSettlement(
+    String authority,
+    String operation,
+    Map<String, dynamic> args,
   ) {
     final session = _session;
     if (session == null) {
       throw const PluginBleException('stale_session', 'Unknown BLE session');
     }
-    return session.call(authority, operation, args);
+    return session.callWithSettlement(authority, operation, args);
   }
 
   void publish(

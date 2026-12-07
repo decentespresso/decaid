@@ -553,7 +553,10 @@ class _MyAppState extends State<MyApp> {
                         );
                       }
                       if (device is Scale) {
-                        return ScaleDebugView(scale: device);
+                        return ScaleDebugView(
+                          scale: device,
+                          scaleController: widget.scaleController,
+                        );
                       }
                       return Scaffold(
                         body: ShadButton.link(

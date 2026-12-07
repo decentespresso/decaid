@@ -82,10 +82,12 @@ class _De1DebugViewState extends State<De1DebugView> {
         if (state != null) {
           final controller = _machineController;
           if (controller == null) {
-            widget.machine.requestState(state);
-          } else {
-            controller.requestMachineState(state);
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Machine controller unavailable')),
+            );
+            return;
           }
+          controller.requestMachineState(state);
         }
       },
       options: MachineState.values
@@ -469,14 +471,20 @@ class _De1DebugViewState extends State<De1DebugView> {
           size: ShadButtonSize.sm,
           child: const Text('Send'),
           onPressed: () {
-            widget.machine.sendRawMessage(
-              De1RawMessage(
-                type: De1RawMessageType.request,
-                operation: De1RawOperationType.write,
-                characteristicUUID: _serialCharacteristicController.text,
-                payload: _serialPayloadController.text,
-              ),
+            final message = De1RawMessage(
+              type: De1RawMessageType.request,
+              operation: De1RawOperationType.write,
+              characteristicUUID: _serialCharacteristicController.text,
+              payload: _serialPayloadController.text,
             );
+            final controller = _machineController;
+            if (controller == null) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Machine controller unavailable')),
+              );
+              return;
+            }
+            controller.sendRawMessage(message);
           },
         ),
       ],

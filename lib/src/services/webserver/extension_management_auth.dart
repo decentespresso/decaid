@@ -14,6 +14,8 @@ const untrustedBrowserOriginError =
     'Extension management is not allowed from this browser origin';
 
 const _authorizationContextKey = 'decaid.extensionManagementAuthorization';
+const extensionManagementRevalidatorContextKey =
+    'decaid.extensionManagementRevalidator';
 
 const _browserOriginContextKey = 'decaid.browserOriginVerdict';
 
@@ -203,6 +205,17 @@ const extensionManagementBodySensitiveRoutes = <ExtensionManagementRoute>[
   ExtensionManagementRoute('POST', '/api/v1/settings'),
   ExtensionManagementRoute('POST', '/api/v1/data/import'),
   ExtensionManagementRoute('POST', '/api/v1/data/sync'),
+  ExtensionManagementRoute('GET', '/api/v1/data/import/<id>'),
+  ExtensionManagementRoute('DELETE', '/api/v1/data/import/<id>'),
+  ExtensionManagementRoute('POST', '/api/v1/data/import/<id>/cancel'),
+];
+
+const extensionManagementConditionalRoutes = <ExtensionManagementRoute>[
+  ExtensionManagementRoute('GET', '/api/v1/data/export'),
+  ExtensionManagementRoute('GET', '/api/v1/store/<namespace>'),
+  ExtensionManagementRoute('GET', '/api/v1/store/<namespace>/<key>'),
+  ExtensionManagementRoute('POST', '/api/v1/store/<namespace>/<key>'),
+  ExtensionManagementRoute('DELETE', '/api/v1/store/<namespace>/<key>'),
 ];
 
 final class _ExtensionManagementModeSnapshot {
@@ -213,6 +226,56 @@ final class _ExtensionManagementModeSnapshot {
 
   Future<bool> requireAuthorization() =>
       _resolved ??= _resolveRequirement(_readRequirement);
+}
+
+final class ExtensionManagementRevalidator {
+  final ExtensionManagementGrant? _grant;
+  final ProxyTokenService? _tokens;
+  final String? _bearer;
+  final bool _presentedBearer;
+  final Future<bool> Function()? _readRequirement;
+  bool _invalidated = false;
+
+  ExtensionManagementRevalidator(
+    this._grant,
+    this._tokens,
+    this._bearer,
+    this._readRequirement, [
+    this._untrustedBrowserOrigin = false,
+  ]) : _presentedBearer = _bearer != null;
+
+  final bool _untrustedBrowserOrigin;
+
+  void invalidate() => _invalidated = true;
+
+  Future<Response?> denial() async {
+    if (_untrustedBrowserOrigin) return untrustedBrowserOriginRefusal();
+    if (_invalidated) return _unauthorized('Authorization session has ended');
+    final grant = _grant;
+    if (grant != null) {
+      return grant.isActive
+          ? null
+          : _unauthorized('Plugin extension-management authority has ended');
+    }
+    if (!await _resolveRequirement(_readRequirement)) return null;
+    final caller = _bearer == null ? null : _tokens?.validate(_bearer);
+    if (caller == null) {
+      return _unauthorized(
+        _presentedBearer
+            ? 'Invalid token'
+            : 'Missing or malformed bearer token',
+      );
+    }
+    if (!caller.scopes.contains(ProxyTokenService.scopeExtensionsManage)) {
+      return _json(
+        403,
+        'Token is not scoped for ${ProxyTokenService.scopeExtensionsManage}',
+      );
+    }
+    return null;
+  }
+
+  Future<bool> current() async => await denial() == null;
 }
 
 final class ExtensionManagementAuthorization {
@@ -270,7 +333,10 @@ Middleware extensionManagementBrowserOriginMiddleware(
       extensionManagementBodySensitiveRoutes,
 }) {
   final byMethod = ExtensionManagementRouteMatcher(routes);
-  final byBody = ExtensionManagementRouteMatcher(bodyRoutes);
+  final byBody = ExtensionManagementRouteMatcher([
+    ...bodyRoutes,
+    ...extensionManagementConditionalRoutes,
+  ]);
   final guarded = [...routes, ...bodyRoutes];
   final byRequestedMethod = ExtensionManagementRouteMatcher(guarded);
   final byPreflight = ExtensionManagementRouteMatcher.paths(guarded);
@@ -394,13 +460,21 @@ Middleware extensionManagementAuthMiddleware(
       final grant = request.context[extensionManagementGrantContextKey];
       final bearer = bearerTokenOf(request);
       final caller = bearer == null ? null : tokens?.validate(bearer);
+      final typedGrant = grant is ExtensionManagementGrant ? grant : null;
       final authorization = ExtensionManagementAuthorization._(
-        grant: grant is ExtensionManagementGrant ? grant : null,
+        grant: typedGrant,
         caller: caller,
         presentedBearer: bearer != null,
         mode: _ExtensionManagementModeSnapshot(
           requireExtensionManagementAuthorization,
         ),
+      );
+      final revalidator = ExtensionManagementRevalidator(
+        typedGrant,
+        tokens,
+        bearer,
+        requireExtensionManagementAuthorization,
+        isUntrustedBrowserOrigin(request),
       );
 
       if (await policy.matches(request)) {
@@ -413,7 +487,10 @@ Middleware extensionManagementAuthMiddleware(
 
       return inner(
         request.change(
-          context: {_authorizationContextKey: authorization},
+          context: {
+            _authorizationContextKey: authorization,
+            extensionManagementRevalidatorContextKey: revalidator,
+          },
           headers: caller != null || _carriesHostToken(request, tokens)
               ? _withoutAuthorization(request)
               : null,
@@ -439,6 +516,32 @@ Future<bool> mayManageExtensions(Request request) async {
   if (authorization is! ExtensionManagementAuthorization) return false;
   return await authorization.denial() == null;
 }
+
+Future<Response?> requireLiveExtensionManagement(
+  Request request, {
+  required String action,
+}) async {
+  final originRefusal = requireTrustedBrowserOrigin(request, action: action);
+  if (originRefusal != null) return originRefusal;
+  final revalidator = request.context[extensionManagementRevalidatorContextKey];
+  if (revalidator is ExtensionManagementRevalidator) {
+    final denial = await revalidator.denial();
+    if (denial != null) {
+      _log.warning(
+        '$action refused (${denial.statusCode}) by live authorization',
+      );
+    }
+    return denial;
+  }
+  return requireExtensionManagement(request, action: action);
+}
+
+Future<bool> mayManageExtensionsLive(Request request) async =>
+    await requireLiveExtensionManagement(
+      request,
+      action: 'extension-management operation',
+    ) ==
+    null;
 
 Future<Response?> _authorize(
   ExtensionManagementAuthorization authorization,

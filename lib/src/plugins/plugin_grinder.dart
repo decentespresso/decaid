@@ -59,6 +59,8 @@ class PluginGrinder extends PluginProtocolDevice implements GrinderDevice {
   @override
   DeviceType get type => DeviceType.grinder;
 
+  GrinderSnapshot? get latestSnapshot => _latestSnapshot;
+
   @override
   Stream<GrinderSnapshot> get currentSnapshot => Stream.multi((controller) {
     final subscription = _snapshots.stream.listen(

@@ -557,7 +557,7 @@ class ShotSequencer {
               "Machine getting ready. Taring scale and resetting timer...",
             );
             _startTareEpisode();
-            scaleController.connectedScale().resetTimer().catchError(
+            scaleController.resetTimer().catchError(
               (e) => _log.warning('Failed to reset scale timer', e),
             );
           }
@@ -594,9 +594,11 @@ class ShotSequencer {
           if (_bypassSAW == false && scale != null && !_scaleLost) {
             _log.info("Flow started; starting scale timer.");
             _scaleTimerScale = scaleController.connectedScale();
-            _scaleTimerScale!.startTimer().catchError(
-              (e) => _log.warning('Failed to start scale timer', e),
-            );
+            scaleController
+                .startTimerOnScale(_scaleTimerScale!)
+                .catchError(
+                  (e) => _log.warning('Failed to start scale timer', e),
+                );
           }
           if (_tareTracked && !zeroConfirmed) {
             _scaleTared = false;
@@ -839,9 +841,9 @@ class ShotSequencer {
     if (scale == null) return;
 
     try {
-      scale.stopTimer().catchError(
-        (e) => _log.warning('Failed to stop scale timer', e),
-      );
+      scaleController
+          .stopTimerOnScale(scale)
+          .catchError((e) => _log.warning('Failed to stop scale timer', e));
     } catch (e) {
       _log.warning('Failed to stop scale timer', e);
     }
