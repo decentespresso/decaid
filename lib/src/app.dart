@@ -140,10 +140,14 @@ List<OnboardingStep> buildOnboardingSteps({
   bool directConnect = false,
   VoidCallback? onSkipDeviceSetup,
 }) {
-  OnboardingStep presentation(OnboardingStep step, int stage) => step.copyWith(
+  OnboardingStep presentation(
+    OnboardingStep step,
+    int stage, {
+    OnboardingStepCompletion completion = OnboardingStepCompletion.once,
+  }) => step.copyWith(
     stage: stage,
     navigation: OnboardingStepNavigation.revisitSafe,
-    completion: OnboardingStepCompletion.once,
+    completion: completion,
     isRequired: true,
   );
 
@@ -180,6 +184,7 @@ List<OnboardingStep> buildOnboardingSteps({
           appLogUploadService: appLogUploadService,
         ),
         2,
+        completion: OnboardingStepCompletion.always,
       ),
     if (decentAccountService != null && accountConsentStore != null)
       presentation(

@@ -178,7 +178,15 @@ Rules:
   to that position.
 - `once` stages stay closed after completion or skip; `always` stages
   (`permissions`, `initialization`, `scan`) are re-entered on every launch because
-  they establish live readiness.
+  they establish live readiness. `login` is `always` for a narrower reason and
+  only within one run: the account factory sets a local "presented in this run"
+  flag when its own builder runs, so back and forward reach the sign-in screen
+  again while a new controller or cold launch still hides it whenever
+  `accountStepSeen`, `hasLinkedAccount()` or `onboardingCompleted` says so. That
+  flag is not persisted and adds no preference, key or schema version; persisted
+  `viewed`/`skipped` history from an earlier run never re-arms the account screen,
+  and only the explicit replay or `--force-onboarding` reset clears
+  `accountStepSeen`.
 - Unknown ids are dropped on load (`reconcile`), so a renamed, removed or
   reordered step never strands progress. An absent, corrupt or unsupported
   `version` is treated as "no usable progress" and starts from the first eligible
