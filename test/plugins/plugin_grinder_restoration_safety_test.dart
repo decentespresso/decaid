@@ -326,9 +326,7 @@ void main() {
           .where((event) => event['event'] == 'foreign')
           .map((event) => event['payload'] as String)
           .first;
-      harness.manager.js.evaluate(
-        'globalThis.sendForeign(${jsonEncode(pendingId)});',
-      );
+      harness.evaluate('globalThis.sendForeign(${jsonEncode(pendingId)});');
       expect(
         await foreign.timeout(const Duration(seconds: 2)),
         'restoration_restricted',
@@ -336,9 +334,9 @@ void main() {
       );
       expect(frames, isEmpty, reason: 'FOREIGN_STOP_AUTHORITY_LEAK');
 
-      harness.manager.js.evaluate('globalThis.releaseFirstStop();');
-      await stop;
+      harness.evaluate('globalThis.releaseFirstStop();');
       await frameReceived.future.timeout(const Duration(seconds: 2));
+      await stop;
       expect(frames, ['STOP_ONE'], reason: 'FOREIGN_STOP_AUTHORITY_LEAK');
     },
   );
