@@ -938,9 +938,9 @@ void main() {
     expect(_popScopeFinder, findsOneWidget);
   });
 
-  test(
+  testWidgets(
     'a re-apply needs an active, foreground, resumed, IME-free lease',
-    () async {
+    (tester) async {
       final channel = _RecordingChannel();
       final systemUi = OnboardingSystemUi(channel: channel, isAndroid: true);
 
@@ -970,7 +970,7 @@ void main() {
 
       systemUi.setKeyboardVisible(false);
       systemUi.end(lease);
-      await Future<void>.delayed(const Duration(seconds: 2));
+      await tester.pump(const Duration(seconds: 2));
       expect(channel.calls, <String>[
         'begin',
         'reapply',
@@ -981,7 +981,7 @@ void main() {
 
       systemUi.dispose();
       systemUi.reapply();
-      await Future<void>.delayed(const Duration(seconds: 2));
+      await tester.pump(const Duration(seconds: 2));
       expect(channel.calls, <String>[
         'begin',
         'reapply',
@@ -1016,7 +1016,7 @@ void main() {
     expect(second.calls, <String>['begin', 'end']);
   });
 
-  test('a finished session cannot be resurrected', () async {
+  testWidgets('a finished session cannot be resurrected', (tester) async {
     final channel = _RecordingChannel();
     final systemUi = OnboardingSystemUi(channel: channel, isAndroid: true);
     final lease = systemUi.begin()!;
@@ -1027,7 +1027,7 @@ void main() {
     systemUi.setKeyboardVisible(true);
     systemUi.setKeyboardVisible(false);
     systemUi.end(lease);
-    await Future<void>.delayed(const Duration(seconds: 2));
+    await tester.pump(const Duration(seconds: 2));
 
     expect(channel.calls, <String>['begin', 'end']);
   });
