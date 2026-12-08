@@ -250,6 +250,7 @@ void main() {
       }
       expect(ownFetch.status, 403, reason: '$ownFetch');
       expect(ownFetch.jsonBody['code'], 'plugin_management_forbidden');
+      expect(ownFetch.jsonBody['error'], contains('Use host.localApi instead'));
       expect(harness.loader.isPluginLoaded(target), isTrue);
     });
 

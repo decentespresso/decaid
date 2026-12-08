@@ -4541,9 +4541,10 @@ class PluginManager {
     }
     return {
       'error':
-          'Plugin $pluginId cannot manage other plugins, or install, update '
-          'or rewrite plugins or skins, through fetch; a plugin with '
-          'manage.extensions uses host.localApi',
+          'Plugin $pluginId cannot manage plugins or skins through fetch. '
+          'Use host.localApi instead (requires the manage.extensions '
+          'permission): it reaches the plugin and skin management routes '
+          'and the defaultSkinId and automaticUpdateCheck settings.',
       'code': 'plugin_management_forbidden',
     };
   }

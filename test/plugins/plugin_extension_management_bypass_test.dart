@@ -1617,7 +1617,11 @@ void main() {
 void expectPluginManagementRefused(ProbeOutcome outcome, {String? reason}) {
   expect(outcome.status, 403, reason: reason ?? '$outcome');
   expect(outcome.jsonBody, {
-    'error': contains('cannot manage other plugins'),
+    'error': allOf(
+      contains('cannot manage plugins or skins through fetch'),
+      contains('Use host.localApi instead'),
+      contains('manage.extensions'),
+    ),
     'code': 'plugin_management_forbidden',
   }, reason: reason);
 }
