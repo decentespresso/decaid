@@ -5,6 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/notifications/native_notification.dart';
 import 'package:reaprime/src/plugins/plugin_manager.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
+import 'package:reaprime/src/services/webserver/api_listener.dart';
+import 'package:shelf/shelf.dart' as shelf;
 
 import 'plugin_test_helpers.dart';
 
@@ -277,6 +279,40 @@ void main() {
     );
     expect(result, {'status': 200});
     expect(hits, ['other PUT /api/v1/machine/state/idle']);
+  });
+
+  test('the check follows the port the API listener bound', () async {
+    final listener = ApiListener(
+      handler: (request) {
+        hits.add('listener ${request.method} /${request.url.path}');
+        return shelf.Response.ok('{}');
+      },
+      port: 0,
+    );
+    await listener.start();
+    addTearDown(listener.stop);
+    expect(listener.port, isNot(8080));
+    // As startWebServer wires it.
+    manager.hostApiPort = () => listener.port;
+
+    final refused = await fetchAs(
+      'moved.plugin',
+      'PUT',
+      '/api/v1/machine/state/espresso',
+      port: listener.port,
+    );
+    expect(
+      (refused as Map)['body'],
+      containsPair('code', 'machine_control_not_granted'),
+    );
+    // The former API port is now an ordinary server.
+    final reached = await fetchAs(
+      'former.plugin',
+      'PUT',
+      '/api/v1/machine/state/espresso',
+    );
+    expect((reached as Map)['status'], 200);
+    expect(hits, ['PUT /api/v1/machine/state/espresso']);
   });
 
   test('the host API is recognised over [::1]', () async {
