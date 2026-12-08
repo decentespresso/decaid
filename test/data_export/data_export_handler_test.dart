@@ -16,6 +16,7 @@ import 'package:reaprime/src/services/account/proxy_token_service.dart';
 import 'package:reaprime/src/services/webserver/data_export/data_export_section.dart';
 import 'package:reaprime/src/services/webserver/data_export/shot_export_section.dart';
 import 'package:reaprime/src/services/webserver/data_export/data_transfer_limits.dart';
+import 'package:reaprime/src/services/webserver/data_export/data_transfer_result.dart';
 import 'package:reaprime/src/services/webserver/data_export/kv_store_export_section.dart';
 import 'package:reaprime/src/services/webserver/data_export_handler.dart';
 import 'package:reaprime/src/services/webserver/extension_management_auth.dart';
@@ -88,6 +89,22 @@ class MockExportSection implements DataExportSection {
     }
     return importResult;
   }
+}
+
+class _ThrowingImportSection implements DataExportSection {
+  _ThrowingImportSection(this.filename);
+
+  @override
+  final String filename;
+
+  @override
+  Future<void> exportJson(JsonSink output) async => output.writeRaw('[]');
+
+  @override
+  Future<SectionImportResult> importJson(
+    SectionJsonInput input,
+    ConflictStrategy strategy,
+  ) async => throw StateError('later section failed');
 }
 
 class _BlockingImportSection implements DataExportSection {
@@ -546,6 +563,72 @@ void main() {
         },
       );
 
+      test('refuses delivery after ownership drift', () async {
+        SharedPreferences.setMockInitialValues({});
+        final store = FakeKeyValueStoreService();
+        await store.set(
+          namespace: 'protected.namespace',
+          key: 'secret',
+          value: 'PROTECTED_EXPORT_VALUE',
+        );
+        final ownership = PluginStorageOwnershipRegistry(
+          preferencesKey: 'export.delivery-drift.ownership',
+          namespaceIdentity: (identity) =>
+              identity == 'protected.plugin' ? 'protected.namespace' : identity,
+        );
+        await ownership.initialize();
+        final exportHandler = DataExportHandler(
+          sections: [
+            KvStoreExportSection(
+              store: store,
+              ownership: ownership,
+              coordinator: StorageOperationCoordinator(),
+            ),
+          ],
+          tempDirParent: scratchDir,
+          beforeArchiveDelivery: () async {
+            await ownership.registerExplicit(
+              pluginId: 'protected.plugin',
+              namespace: 'protected.namespace',
+            );
+          },
+        );
+        final app = Router().plus;
+        exportHandler.addRoutes(app);
+
+        final response = await app.call(
+          Request('GET', Uri.parse('http://localhost/api/v1/data/export')),
+        );
+        final body = await response.readAsString();
+
+        expect(
+          response.statusCode,
+          409,
+          reason: 'EXPORT_DELIVERED_AFTER_OWNERSHIP_DRIFT',
+        );
+        expect(body, contains('ownership changed during export; retry'));
+        expect(
+          body,
+          isNot(contains('PROTECTED_EXPORT_VALUE')),
+          reason: 'EXPORT_DELIVERED_AFTER_OWNERSHIP_DRIFT',
+        );
+        expect(
+          body,
+          isNot(contains('protected.plugin')),
+          reason: 'EXPORT_DELIVERED_AFTER_OWNERSHIP_DRIFT',
+        );
+        expect(
+          body,
+          isNot(contains('protected.namespace')),
+          reason: 'EXPORT_DELIVERED_AFTER_OWNERSHIP_DRIFT',
+        );
+        expect(
+          await scratchDir.list(recursive: true).toList(),
+          isEmpty,
+          reason: 'EXPORT_DELIVERED_AFTER_OWNERSHIP_DRIFT',
+        );
+      });
+
       test('ZIP contains metadata.json with correct fields', () async {
         final response = await sendGet('/api/v1/data/export');
         final bytes = await responseBytes(response);
@@ -986,6 +1069,47 @@ void main() {
           expect(await plugins.get(namespace: 'Default', key: 'secret'), 'new');
         },
       );
+
+      test('LATER_SECTION_FAILURE_HID_COMMITTED_SECTION preserves earlier progress', () async {
+        final first = MockExportSection(
+          filename: 'profiles.json',
+          importResult: const SectionImportResult(imported: 1),
+        );
+        final failing = _ThrowingImportSection('shots.json');
+        final local = DataExportHandler(
+          sections: [first, failing],
+          tempDirParent: scratchDir,
+        );
+        final zip = File('${scratchDir.path}/later-failure.zip')
+          ..writeAsBytesSync(
+            buildZip({
+              'metadata.json': {'formatVersion': 1},
+              'profiles.json': [],
+              'shots.json': [],
+            }),
+          );
+
+        final outcome = await local.importFromZipFile(
+          zip,
+          ConflictStrategy.overwrite,
+        );
+
+        expect(
+          outcome.phase.status,
+          DataTransferStatus.partial,
+          reason: 'LATER_SECTION_FAILURE_HID_COMMITTED_SECTION',
+        );
+        expect(
+          outcome.phase.sections['profiles']?.result['imported'],
+          1,
+          reason: 'LATER_SECTION_FAILURE_HID_COMMITTED_SECTION',
+        );
+        expect(
+          outcome.phase.sections['shots']?.result['errors'],
+          contains(contains('later section failed')),
+          reason: 'LATER_SECTION_FAILURE_HID_COMMITTED_SECTION',
+        );
+      });
 
       test('with a legacy in-memory ZIP returns import summary', () async {
         final zipBytes = buildZip({
@@ -1658,7 +1782,21 @@ void main() {
             );
           }
           expect(profile.completed, isTrue);
-          expect(status['status'], 'failed');
+          expect(
+            status['status'],
+            'failed',
+            reason: 'CANCEL_HID_COMMITTED_SECTION',
+          );
+          expect(
+            status['cancellationRequested'],
+            isTrue,
+            reason: 'CANCEL_HID_COMMITTED_SECTION',
+          );
+          expect(
+            status['profiles']['imported'],
+            greaterThan(0),
+            reason: 'CANCEL_HID_COMMITTED_SECTION',
+          );
           await deferred.dispose();
         });
       });

@@ -62,6 +62,7 @@ class _PendingOp {
 
 class _PendingDeviceInvocation {
   _PendingDeviceInvocation({
+    required this.invocationId,
     required this.pluginId,
     required this.generation,
     required this.registrationHandle,
@@ -76,6 +77,7 @@ class _PendingDeviceInvocation {
   final int generation;
   final String registrationHandle;
   final PluginDeviceOperation operation;
+  final String invocationId;
   final Completer<Map<String, dynamic>> completer;
   final Timer? timer;
   final bool cleanupWindow;
@@ -89,6 +91,7 @@ class _TimedOutDeviceInvocation {
     required this.registrationHandle,
     required this.operation,
     required this.admissionLease,
+    this.nativeBackend = false,
   });
 
   final String pluginId;
@@ -96,6 +99,7 @@ class _TimedOutDeviceInvocation {
   final String registrationHandle;
   final PluginDeviceOperation operation;
   final HostOperationLease? admissionLease;
+  final bool nativeBackend;
 }
 
 String _newDeviceInvocationNonce() {
@@ -181,7 +185,7 @@ class PluginManager {
   late final PluginTransportService _transportService;
   final Map<String, _PendingDeviceInvocation> _pendingDeviceInvocations = {};
   final Map<String, _TimedOutDeviceInvocation> _timedOutDeviceInvocations = {};
-  final Map<(String, int, String), int> _cleanupWindows = {};
+  final Map<(String, int, String), Set<String>> _cleanupWindows = {};
   int _reconciledTimedOutDeviceInvocations = 0;
   final Map<
     String,
@@ -388,6 +392,7 @@ class PluginManager {
       _deviceConnectAttempts.clear();
       _timedOutDeviceConnects.clear();
       _cleanupWindows.clear();
+      _reconcileRetiredDeviceInvocations();
       _pluginStorageOperations.clear();
       _storageRequestHighWater.clear();
       _loggedStorageRequestDrops.clear();
@@ -497,6 +502,7 @@ class PluginManager {
       );
 
   void _removePluginBridgeToken(String pluginId) {
+    if (admission.unresolvedBackendCount != 0) return;
     final token = _pluginBridgeTokens.remove(pluginId);
     if (token != null && !_hasTimedOutDeviceInvocationsForPlugin(pluginId)) {
       _pluginIdsByBridgeToken.remove(token);
@@ -1839,9 +1845,10 @@ class PluginManager {
     String pluginId,
     int generation,
     String registrationHandle,
+    String invocationId,
   ) {
     final key = (pluginId, generation, registrationHandle);
-    _cleanupWindows[key] = (_cleanupWindows[key] ?? 0) + 1;
+    _cleanupWindows.putIfAbsent(key, () => <String>{}).add(invocationId);
   }
 
   void _endCleanupWindow(_PendingDeviceInvocation pending) {
@@ -1851,11 +1858,11 @@ class PluginManager {
       pending.generation,
       pending.registrationHandle,
     );
-    final count = _cleanupWindows[key];
-    if (count == null || count <= 1) {
+    final invocations = _cleanupWindows[key];
+    if (invocations == null ||
+        !invocations.remove(pending.invocationId) ||
+        invocations.isEmpty) {
       _cleanupWindows.remove(key);
-    } else {
-      _cleanupWindows[key] = count - 1;
     }
   }
 
@@ -1925,6 +1932,9 @@ class PluginManager {
       });
       for (final connectInvocationId in retiredConnectInvocations) {
         _deviceConnectAttempts.remove(connectInvocationId);
+        final nativeBackend = _transportService
+            .deviceConnectInvocations(pluginId, generation, registrationHandle)
+            .contains(connectInvocationId);
         _transportService.retireDeviceConnect(
           pluginId,
           generation,
@@ -1942,6 +1952,7 @@ class PluginManager {
                 registrationHandle: pending.registrationHandle,
                 operation: pending.operation,
                 admissionLease: pending.admissionLease,
+                nativeBackend: nativeBackend,
               );
           pending.completer.completeError(
             const PluginDeviceException(
@@ -1961,7 +1972,12 @@ class PluginManager {
       operation,
     );
     if (cleanupWindow) {
-      _beginCleanupWindow(pluginId, generation, registrationHandle);
+      _beginCleanupWindow(
+        pluginId,
+        generation,
+        registrationHandle,
+        invocationId,
+      );
     }
     final completer = Completer<Map<String, dynamic>>();
     final protocolOwnsStartup =
@@ -1971,6 +1987,15 @@ class PluginManager {
         ? null
         : Timer(deviceInvocationTimeout, () {
             final pending = _pendingDeviceInvocations.remove(invocationId);
+            final nativeBackend =
+                pending?.operation == PluginDeviceOperation.connect &&
+                _transportService
+                    .deviceConnectInvocations(
+                      pending!.pluginId,
+                      pending.generation,
+                      pending.registrationHandle,
+                    )
+                    .contains(invocationId);
             if (pending != null) _endCleanupWindow(pending);
             if (pending?.operation == PluginDeviceOperation.connect) {
               final key = (
@@ -1996,6 +2021,7 @@ class PluginManager {
                     registrationHandle: pending.registrationHandle,
                     operation: pending.operation,
                     admissionLease: pending.admissionLease,
+                    nativeBackend: nativeBackend,
                   );
             }
             pending?.completer.completeError(
@@ -2003,6 +2029,7 @@ class PluginManager {
             );
           });
     _pendingDeviceInvocations[invocationId] = _PendingDeviceInvocation(
+      invocationId: invocationId,
       pluginId: pluginId,
       generation: generation,
       registrationHandle: registrationHandle,
@@ -2159,6 +2186,57 @@ class PluginManager {
     _pluginIdsByBridgeToken.clear();
   }
 
+  void _reconcileRetiredDeviceInvocations({String? pluginId, int? generation}) {
+    final timedOutIds = _timedOutDeviceInvocations.entries
+        .where(
+          (entry) =>
+              (pluginId == null || entry.value.pluginId == pluginId) &&
+              (generation == null || entry.value.generation == generation),
+        )
+        .map((entry) => entry.key)
+        .toList();
+    for (final invocationId in timedOutIds) {
+      final timedOut = _timedOutDeviceInvocations[invocationId]!;
+      if (timedOut.nativeBackend) continue;
+      _timedOutDeviceInvocations.remove(invocationId);
+      if (timedOut.admissionLease != null) {
+        admission.release(timedOut.admissionLease!);
+      }
+      _reconciledTimedOutDeviceInvocations++;
+    }
+    final pendingIds = _pendingDeviceInvocations.entries
+        .where(
+          (entry) =>
+              (pluginId == null || entry.value.pluginId == pluginId) &&
+              (generation == null || entry.value.generation == generation),
+        )
+        .map((entry) => entry.key)
+        .toList();
+    for (final invocationId in pendingIds) {
+      final pending = _pendingDeviceInvocations.remove(invocationId)!;
+      pending.timer?.cancel();
+      _endCleanupWindow(pending);
+      if (pending.operation == PluginDeviceOperation.connect) {
+        _deviceConnectAttempts.remove(invocationId);
+        _transportService.finishDeviceConnect(
+          pending.pluginId,
+          pending.generation,
+          pending.registrationHandle,
+          invocationId,
+        );
+      }
+      if (pending.admissionLease != null) {
+        admission.release(pending.admissionLease!);
+      }
+      if (!pending.completer.isCompleted) {
+        pending.completer.completeError(
+          const PluginDeviceException('Plugin device invocation retired'),
+        );
+      }
+    }
+    _clearDisposedBridgeStateIfSettled();
+  }
+
   void _rejectDeviceInvocations(
     String pluginId,
     int generation,
@@ -2227,9 +2305,9 @@ class PluginManager {
     final restricted = _isRestrictedGeneration(pluginId, generation);
     final rawPayload = msg['payload'];
     final targetHandle = rawPayload is Map ? rawPayload['handle'] : null;
-    final targetRegistrationHandle = type == 'send' || type == 'close'
+    final targetTransportClaim = type == 'send' || type == 'close'
         ? targetHandle is String
-              ? _transportService.deviceConnectRegistrationHandle(
+              ? _transportService.deviceConnectClaim(
                   pluginId,
                   generation,
                   targetHandle,
@@ -2239,14 +2317,24 @@ class PluginManager {
         : null;
     final hasScopedTransportClaim =
         (type == 'send' || type == 'close') &&
-        targetRegistrationHandle != null &&
-        deviceRegistrationHandle == targetRegistrationHandle &&
-        deviceInvocationId is String;
+        targetTransportClaim != null &&
+        deviceRegistrationHandle == targetTransportClaim.registrationHandle &&
+        deviceInvocationId == targetTransportClaim.invocationId;
     final cleanupTransportInvocation =
         hasScopedTransportClaim &&
-        _hasCleanupWindow(pluginId, generation, targetRegistrationHandle);
+        _hasCleanupWindow(
+          pluginId,
+          generation,
+          targetTransportClaim.registrationHandle,
+        );
     final cleanupTransportClose =
         type == 'close' &&
+        targetTransportClaim != null &&
+        _hasCleanupWindow(
+          pluginId,
+          generation,
+          targetTransportClaim.registrationHandle,
+        ) &&
         _isDeviceDisconnectCleanup(pluginId, generation) &&
         _plugins[pluginId]?.state == PluginRuntimeState.stopping;
     if (!current && !cleanupTransportClose && !cleanupTransportInvocation) {
@@ -3163,6 +3251,10 @@ class PluginManager {
       firstError ??= error;
       firstStackTrace ??= stackTrace;
     }
+    _reconcileRetiredDeviceInvocations(
+      pluginId: pluginId,
+      generation: retiringGeneration,
+    );
 
     if (firstError != null) {
       Error.throwWithStackTrace(firstError!, firstStackTrace!);

@@ -15,6 +15,19 @@ refinement. No physical device, other worktree, stage, commit, push, or product 
 The implementation worker must first write deterministic red tests, then the smallest green fix;
 this plan does not claim that implementation or any race has already been verified.
 
+## Export delivery linearization boundary
+
+For backup export and sync push, ownership and the applicable authorization decision are read before
+section serialization begins. Every protected section is serialized against that immutable snapshot;
+that snapshot is the authorization linearization point for the archive. Ownership is rechecked after
+ZIP finalization and again immediately before delivery: HTTP performs the second check after awaiting
+the archive file length and before returning the response, while sync push performs it immediately
+before adding the archive body to the upload request. A mismatch means the archive is not delivered or
+uploaded. The temporary archive is disposed and the caller receives a typed, retryable refusal with
+the generic message `ownership changed during export; retry`; protected values, namespace identities,
+and plugin IDs are never included. Stable ownership preserves ordinary and compatibility-only export,
+push, and pull behavior, and this boundary adds no transactional rollback.
+
 ## Observed source boundary
 
 The current working tree already contains storage/ownership work, but its restore safety callback

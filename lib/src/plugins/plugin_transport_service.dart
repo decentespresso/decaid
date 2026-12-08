@@ -86,7 +86,7 @@ class PluginTransportService {
     String handle,
   ) => deviceConnectRegistrationHandle(pluginId, generation, handle) != null;
 
-  String? deviceConnectRegistrationHandle(
+  ({String registrationHandle, String invocationId})? deviceConnectClaim(
     String pluginId,
     int generation,
     String handle, {
@@ -108,8 +108,23 @@ class PluginTransportService {
             )))) {
       return null;
     }
-    return record.deviceRegistrationHandle;
+    return (
+      registrationHandle: record.deviceRegistrationHandle!,
+      invocationId: record.deviceInvocationId!,
+    );
   }
+
+  String? deviceConnectRegistrationHandle(
+    String pluginId,
+    int generation,
+    String handle, {
+    bool includeRetired = false,
+  }) => deviceConnectClaim(
+    pluginId,
+    generation,
+    handle,
+    includeRetired: includeRetired,
+  )?.registrationHandle;
 
   Set<String> deviceConnectInvocations(
     String pluginId,

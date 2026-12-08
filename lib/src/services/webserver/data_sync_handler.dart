@@ -366,9 +366,9 @@ class DataSyncHandler {
     final tempDir = await TempArchiveDir.create('reaprime-sync-push-');
     try {
       final localOmissions = <String>{};
-      final File zipFile;
+      final DataExportArchive archive;
       try {
-        zipFile = await _exportHandler.exportToZipFile(
+        archive = await _exportHandler.exportToZipArchive(
           tempDir.directory,
           sections: sections,
           extensionsAuthorized: extensionsAuthorized,
@@ -379,7 +379,7 @@ class DataSyncHandler {
         throw _LocalExportException(error);
       }
 
-      final length = await zipFile.length();
+      final length = await archive.file.length();
       final deadline = DateTime.now().add(limits.syncOverallTimeout);
       final abortCompleter = Completer<void>();
       final request = http.AbortableStreamedRequest(
@@ -395,12 +395,17 @@ class DataSyncHandler {
       var bodySent = false;
       var aborted = false;
       Stream<List<int>> bodyStream() async* {
-        await for (final chunk in zipFile.openRead()) {
+        await for (final chunk in archive.file.openRead()) {
           yield chunk;
         }
         bodySent = true;
       }
 
+      try {
+        await archive.verifyReadyForDelivery();
+      } catch (error) {
+        throw _LocalExportException(error);
+      }
       final bodyStreamDone = request.sink.addStream(bodyStream()).then((
         _,
       ) async {
@@ -580,6 +585,13 @@ class DataSyncHandler {
       );
     }
     if (error is _LocalExportException) {
+      if (error.cause is DataExportOwnershipChangedException) {
+        return DataTransferPhaseOutcome.failed(
+          error: 'ownership_changed',
+          message: DataExportOwnershipChangedException.retryMessage,
+          reason: 'ownership_changed',
+        );
+      }
       return DataTransferPhaseOutcome.failed(
         error: 'Local export failed',
         message: '${error.cause}',

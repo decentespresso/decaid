@@ -750,6 +750,61 @@ void main() {
         },
       });
 
+      test('RELOAD_FAILURE_DISCARDED_COMMITTED_STORAGE: committed storage survives reload failure', () async {
+        final store = MockKvStore();
+        SharedPreferences.setMockInitialValues({});
+        final ownership = PluginStorageOwnershipRegistry(
+          namespaceIdentity: store.namespaceIdentity,
+          preferencesKey: 'kv.reload.failure.ownership',
+        );
+        await ownership.initialize();
+        await ownership.registerExplicit(
+          pluginId: 'plugin.a',
+          namespace: 'plugin.a',
+        );
+        final section = KvStoreExportSection(
+          store: store,
+          ownership: ownership,
+          coordinator: StorageOperationCoordinator(),
+          runtimeMaintenance:
+              <T>(
+                Set<String> _,
+                Future<T> Function() action, {
+                Future<bool> Function(String pluginId)? reloadEligibility,
+                Future<bool> Function()? safetyCheck,
+                Future<bool> Function()? preRetirementRevalidation,
+                void Function(T value)? onActionCommitted,
+                RestorationLease? restorationLease,
+              }) async {
+                final value = await action();
+                onActionCommitted?.call(value);
+                throw StateError('reload failed');
+              },
+        );
+
+        final result = await importSectionJson(
+          section,
+          backup,
+          ConflictStrategy.overwrite,
+        );
+
+        expect(
+          result.imported,
+          1,
+          reason: 'RELOAD_FAILURE_DISCARDED_COMMITTED_STORAGE',
+        );
+        expect(
+          result.errors,
+          contains(contains('reload failed')),
+          reason: 'RELOAD_FAILURE_DISCARDED_COMMITTED_STORAGE',
+        );
+        expect(
+          store.boxes['plugin.a']?['k'],
+          'restored',
+          reason: 'RELOAD_FAILURE_DISCARDED_COMMITTED_STORAGE',
+        );
+      });
+
       test('ORDINARY_IMPORT_BLOCKED_BY_DEVICE_SAFETY: ordinary import ignores device safety', () async {
         final store = MockKvStore();
         var safetyChecks = 0;

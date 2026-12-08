@@ -59,6 +59,30 @@ class DataExportException implements Exception {
   String toString() => 'DataExportException: $message';
 }
 
+class DataExportOwnershipChangedException extends DataExportException {
+  static const retryMessage = 'ownership changed during export; retry';
+
+  DataExportOwnershipChangedException()
+    : super(message: retryMessage, failedSections: const {});
+
+  bool get retryable => true;
+}
+
+class DataExportArchive {
+  final File file;
+  final Future<void> Function() _verifyOwnership;
+  final Future<void> Function()? _beforeDelivery;
+
+  DataExportArchive(this.file, this._verifyOwnership, [this._beforeDelivery]);
+
+  Future<void> verifyOwnership() => _verifyOwnership();
+
+  Future<void> verifyReadyForDelivery() async {
+    await _beforeDelivery?.call();
+    await _verifyOwnership();
+  }
+}
+
 class DataImportOutcome {
   final int recognizedSections;
   final DataTransferPhaseOutcome phase;
@@ -85,6 +109,11 @@ class DataImportOutcome {
 
   Map<String, dynamic> toJson() => {
     ...sectionResults,
+    if (phase.status != DataTransferStatus.complete ||
+        phase.error != null ||
+        phase.message != null ||
+        phase.cancellationRequested)
+      ...phase.toMetadata(),
     if (pendingImportId != null) ...{
       'status': 'pending',
       'importId': pendingImportId,
@@ -140,6 +169,7 @@ class DataExportHandler {
   final Logger _log = Logger('DataExportHandler');
   final Future<bool> Function()? pluginStorageRestoreSafe;
   final bool Function(Set<String> pluginIds)? pluginStorageSessionActive;
+  final Future<void> Function()? beforeArchiveDelivery;
   final DeviceOperationAdmission? admission;
   final Map<String, _PendingImport> _pendingImports = {};
   Timer? _pendingTimer;
@@ -156,6 +186,7 @@ class DataExportHandler {
     this._tempDirParent,
     this.pluginStorageRestoreSafe,
     this.pluginStorageSessionActive,
+    this.beforeArchiveDelivery,
     this.admission,
   });
 
@@ -174,6 +205,24 @@ class DataExportHandler {
   }
 
   Future<File> exportToZipFile(
+    Directory tempDir, {
+    List<String>? sections,
+    bool extensionsAuthorized = true,
+    Future<bool> Function()? authorizationRevalidator,
+    void Function(String omission)? omissionSink,
+  }) async {
+    final archive = await exportToZipArchive(
+      tempDir,
+      sections: sections,
+      extensionsAuthorized: extensionsAuthorized,
+      authorizationRevalidator: authorizationRevalidator,
+      omissionSink: omissionSink,
+    );
+    await archive.verifyOwnership();
+    return archive.file;
+  }
+
+  Future<DataExportArchive> exportToZipArchive(
     Directory tempDir, {
     List<String>? sections,
     bool extensionsAuthorized = true,
@@ -199,6 +248,15 @@ class DataExportHandler {
       maxTotalUncompressedBytes: _limits.maxTotalUncompressedBytes,
       maxArchiveBytes: _limits.maxImportRequestBytes,
     );
+    Future<void> verifyOwnership() async {
+      for (final entry in ownershipSnapshots.entries) {
+        final current = entry.key.captureOwnershipSnapshot();
+        if (!_sameOwnershipSnapshot(entry.value, current)) {
+          throw DataExportOwnershipChangedException();
+        }
+      }
+    }
+
     try {
       final metadata = {
         'formatVersion': _currentFormatVersion,
@@ -241,15 +299,7 @@ class DataExportHandler {
         }
       }
 
-      for (final entry in ownershipSnapshots.entries) {
-        final current = entry.key.captureOwnershipSnapshot();
-        if (!_sameOwnershipSnapshot(entry.value, current)) {
-          throw DataExportException(
-            message: 'Plugin storage ownership changed during export; retry the export.',
-            failedSections: {_sectionKey(entry.key)},
-          );
-        }
-      }
+      await verifyOwnership();
 
       if (failedSections.isNotEmpty) {
         throw DataExportException(
@@ -259,7 +309,12 @@ class DataExportHandler {
       }
 
       await writer.close();
-      return writer.file;
+      await verifyOwnership();
+      return DataExportArchive(
+        writer.file,
+        verifyOwnership,
+        beforeArchiveDelivery,
+      );
     } catch (e) {
       await writer.abort();
       rethrow;
@@ -290,11 +345,12 @@ class DataExportHandler {
           ? (request.context[extensionManagementRevalidatorContextKey]
                 as ExtensionManagementRevalidator)
           : null;
-      final zipFile = await exportToZipFile(
+      final archive = await exportToZipArchive(
         tempDir.directory,
         authorizationRevalidator: revalidator?.current,
       );
-      final length = await zipFile.length();
+      final length = await archive.file.length();
+      await archive.verifyReadyForDelivery();
 
       final timestamp = DateTime.now()
           .toUtc()
@@ -305,12 +361,27 @@ class DataExportHandler {
       final fileName = 'decent_export_$timestamp.zip';
 
       return Response.ok(
-        _fileStream(zipFile, onDone: tempDir.dispose),
+        _fileStream(
+          archive.file,
+          onBeforeRead: archive.verifyOwnership,
+          onDone: tempDir.dispose,
+        ),
         headers: {
           'Content-Type': 'application/zip',
           'Content-Disposition': 'attachment; filename="$fileName"',
           'Content-Length': '$length',
         },
+      );
+    } on DataExportOwnershipChangedException catch (e) {
+      await tempDir.dispose();
+      return Response(
+        409,
+        body: jsonEncode({
+          'error': 'ownership_changed',
+          'message': e.message,
+          'retryable': e.retryable,
+        }),
+        headers: {'content-type': 'application/json'},
       );
     } on DataExportException catch (e) {
       await tempDir.dispose();
@@ -328,9 +399,11 @@ class DataExportHandler {
 
   Stream<List<int>> _fileStream(
     File file, {
+    required Future<void> Function() onBeforeRead,
     required Future<void> Function() onDone,
   }) async* {
     try {
+      await onBeforeRead();
       yield* file.openRead();
     } finally {
       await onDone();
@@ -528,94 +601,119 @@ class DataExportHandler {
       }
 
       try {
-        if (executionGuard != null && !await executionGuard()) {
-          throw const _ImportExecutionCancelled();
-        }
         final results = <String, dynamic>{};
         String? storeRefusal;
-        for (final key in [
-          ...entriesByKey.keys.where(
-            (key) => sectionsByKey[key] is KvStoreExportSection,
-          ),
-          ...entriesByKey.keys.where(
-            (key) => sectionsByKey[key] is! KvStoreExportSection,
-          ),
-        ]) {
+        var cancellationRequested = false;
+        try {
           if (executionGuard != null && !await executionGuard()) {
             throw const _ImportExecutionCancelled();
           }
-          final section = sectionsByKey[key]!;
-          if (storeRefusal != null) {
-            results[key] = {
-              'errors': [storeRefusal],
-            };
-            continue;
-          }
+          for (final key in [
+            ...entriesByKey.keys.where(
+              (key) => sectionsByKey[key] is KvStoreExportSection,
+            ),
+            ...entriesByKey.keys.where(
+              (key) => sectionsByKey[key] is! KvStoreExportSection,
+            ),
+          ]) {
+            if (executionGuard != null && !await executionGuard()) {
+              throw const _ImportExecutionCancelled();
+            }
+            final section = sectionsByKey[key]!;
+            if (storeRefusal != null) {
+              results[key] = {
+                'errors': [storeRefusal],
+              };
+              continue;
+            }
 
-          try {
-            var result = await _importSection(
-              reader,
-              section,
-              entriesByKey[key]!,
-              strategy,
-              jsonFile,
-              extensionsAuthorized: effectiveExtensionsAuthorized,
-              authorizationRevalidator: authorizationRevalidator,
-              restorationLease: restorationLease,
-              executionGuard: executionGuard,
-              mutationDispatched: mutationDispatched,
-              mutationSettled: mutationSettled,
-            );
+            try {
+              var result = await _importSection(
+                reader,
+                section,
+                entriesByKey[key]!,
+                strategy,
+                jsonFile,
+                extensionsAuthorized: effectiveExtensionsAuthorized,
+                authorizationRevalidator: authorizationRevalidator,
+                restorationLease: restorationLease,
+                executionGuard: executionGuard,
+                mutationDispatched: mutationDispatched,
+                mutationSettled: mutationSettled,
+              );
 
-            if (section.filename == 'settings.json' &&
-                sourcePlatform != null &&
-                sourcePlatform != Platform.operatingSystem) {
-              final warnings = List<String>.from(result.warnings);
-              warnings.add(
-                'Device preferences imported from \'$sourcePlatform\' may not '
-                'work on \'${Platform.operatingSystem}\' — device IDs are '
-                'platform-specific. Devices will need to be re-paired.',
-              );
-              result = SectionImportResult(
-                imported: result.imported,
-                skipped: result.skipped,
-                errors: result.errors,
-                warnings: warnings,
-              );
+              if (section.filename == 'settings.json' &&
+                  sourcePlatform != null &&
+                  sourcePlatform != Platform.operatingSystem) {
+                final warnings = List<String>.from(result.warnings);
+                warnings.add(
+                  'Device preferences imported from \'$sourcePlatform\' may not '
+                  'work on \'${Platform.operatingSystem}\' — device IDs are '
+                  'platform-specific. Devices will need to be re-paired.',
+                );
+                result = SectionImportResult(
+                  imported: result.imported,
+                  skipped: result.skipped,
+                  errors: result.errors,
+                  warnings: warnings,
+                );
+              }
+              if (result.errors.isNotEmpty &&
+                  result.imported == 0 &&
+                  result.skipped == 0) {
+                results[key] = {'errors': result.errors};
+              } else {
+                results[key] = result.toJson();
+              }
+            } on StorageOperationException catch (e) {
+              storeRefusal =
+                  '${section.filename} could not be restored while plugin '
+                  'storage is busy (${e.code.wireName}). Nothing was imported; '
+                  'retry once plugin storage settles or after restarting the app.';
+              results[key] = {
+                'errors': [storeRefusal],
+              };
+            } catch (e, st) {
+              if (e is InvalidBackupException ||
+                  e is _ImportExecutionCancelled) {
+                rethrow;
+              }
+              _log.severe('Error importing ${section.filename}', e, st);
+              results[key] = {
+                'errors': ['Failed to process ${section.filename}: $e'],
+              };
             }
-            if (result.errors.isNotEmpty &&
-                result.imported == 0 &&
-                result.skipped == 0) {
-              results[key] = {'errors': result.errors};
-            } else {
-              results[key] = result.toJson();
-            }
-          } on StorageOperationException catch (e) {
-            storeRefusal =
-                '${section.filename} could not be restored while plugin '
-                'storage is busy (${e.code.wireName}). Nothing was imported; '
-                'retry once plugin storage settles or after restarting the app.';
-            results[key] = {
-              'errors': [storeRefusal],
-            };
-          } catch (e, st) {
-            if (e is InvalidBackupException) {
-              rethrow;
-            }
-            _log.severe('Error importing ${section.filename}', e, st);
-            results[key] = {
-              'errors': ['Failed to process ${section.filename}: $e'],
-            };
           }
+        } on _ImportExecutionCancelled {
+          cancellationRequested = true;
         }
 
         final expectedSections = sections == null
             ? results.keys.toList(growable: false)
             : selectedSectionKeys;
-        final phase = DataTransferPhaseOutcome.fromSections(
+        var phase = DataTransferPhaseOutcome.fromSections(
           rawSections: results,
           expectedSections: expectedSections,
         );
+        if (cancellationRequested) {
+          final committed = phase.sections.values.any(
+            (section) => section.hasProgress,
+          );
+          phase = DataTransferPhaseOutcome(
+            status: phase.status == DataTransferStatus.complete
+                ? committed
+                      ? DataTransferStatus.partial
+                      : DataTransferStatus.failed
+                : phase.status,
+            sections: phase.sections,
+            error: 'Import cancelled',
+            message: committed
+                ? 'Import cancellation requested after committed sections.'
+                : 'Import cancellation requested before any section committed.',
+            reason: 'cancelled',
+            cancellationRequested: true,
+          );
+        }
         return DataImportOutcome(
           recognizedSections: entriesByKey.length,
           phase: phase,

@@ -139,6 +139,7 @@ class DataTransferPhaseOutcome {
   final String? reason;
   final int? statusCode;
   final String? pendingImportId;
+  final bool cancellationRequested;
 
   DataTransferPhaseOutcome({
     required this.status,
@@ -148,6 +149,7 @@ class DataTransferPhaseOutcome {
     this.reason,
     this.statusCode,
     this.pendingImportId,
+    this.cancellationRequested = false,
   }) : sections = Map.unmodifiable(sections);
 
   bool get complete => status == DataTransferStatus.complete;
@@ -169,6 +171,7 @@ class DataTransferPhaseOutcome {
     if (reason != null) 'reason': reason,
     if (statusCode != null) 'statusCode': statusCode,
     if (pendingImportId != null) 'importId': pendingImportId,
+    if (cancellationRequested) 'cancellationRequested': true,
   };
 
   static DataTransferPhaseOutcome fromSections({
@@ -259,6 +262,7 @@ class DataTransferPhaseOutcome {
     final message = object['message'];
     final reason = object['reason'];
     final importId = object['importId'];
+    final cancellationRequested = object['cancellationRequested'];
     final omissions = object['omissions'];
     if (omissions != null &&
         (omissions is! List || omissions.any((value) => value is! String))) {
@@ -267,7 +271,8 @@ class DataTransferPhaseOutcome {
     if ((error != null && error is! String) ||
         (message != null && message is! String) ||
         (reason != null && reason is! String) ||
-        (importId != null && importId is! String)) {
+        (importId != null && importId is! String) ||
+        (cancellationRequested != null && cancellationRequested is! bool)) {
       return _invalidRemote('The target returned invalid phase metadata.');
     }
 
@@ -321,6 +326,7 @@ class DataTransferPhaseOutcome {
       reason: reason as String? ?? outcome.reason,
       statusCode: statusCode,
       pendingImportId: importId as String?,
+      cancellationRequested: cancellationRequested as bool? ?? false,
     );
   }
 
@@ -387,6 +393,7 @@ class DataTransferPhaseOutcome {
     required String message,
     String? reason,
     int? statusCode,
+    bool cancellationRequested = false,
   }) => DataTransferPhaseOutcome(
     status: DataTransferStatus.failed,
     sections: const {},
@@ -394,6 +401,7 @@ class DataTransferPhaseOutcome {
     message: message,
     reason: reason,
     statusCode: statusCode,
+    cancellationRequested: cancellationRequested,
   );
 
   static const _metadataKeys = {
@@ -407,6 +415,7 @@ class DataTransferPhaseOutcome {
     'reason',
     'statusCode',
     'importId',
+    'cancellationRequested',
     'omissions',
   };
 }

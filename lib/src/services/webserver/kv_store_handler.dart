@@ -29,14 +29,27 @@ final class KvStoreHandler {
     );
   }
 
+  Future<void> _revalidateNamespace(Request request, String namespace) async {
+    final refusal = await _authorizeNamespace(request, namespace);
+    if (refusal != null) {
+      throw StorageOperationDispatchException(refusal);
+    }
+  }
+
   Future<Response> _coordinatedRead(
+    Request request,
     String namespace,
     String? key,
     Future<Object?> Function() backend,
     Response Function(Object? value) respond,
   ) => _coordinated(() async {
     final identity = store.namespaceIdentity(namespace);
-    final value = await coordinator.read(identity, key, backend);
+    final value = await coordinator.read(
+      identity,
+      key,
+      backend,
+      beforeDispatch: () => _revalidateNamespace(request, namespace),
+    );
     try {
       return respond(value);
     } on JsonUnsupportedObjectError {
@@ -45,17 +58,25 @@ final class KvStoreHandler {
   });
 
   Future<Response> _coordinatedWrite(
+    Request request,
     String namespace,
     String key,
     Future<void> Function() backend,
   ) => _coordinated(() async {
-    await coordinator.write(store.namespaceIdentity(namespace), key, backend);
+    await coordinator.write(
+      store.namespaceIdentity(namespace),
+      key,
+      backend,
+      beforeDispatch: () => _revalidateNamespace(request, namespace),
+    );
     return jsonOk({});
   });
 
   Future<Response> _coordinated(Future<Response> Function() operation) async {
     try {
       return await operation();
+    } on StorageOperationDispatchException catch (e) {
+      return e.response as Response;
     } on StorageOperationException catch (e) {
       final body = {'error': e.code.wireName, 'message': e.code.message};
       return switch (e.code) {
@@ -78,6 +99,7 @@ final class KvStoreHandler {
       if (refusal != null) return refusal;
       if (req.url.queryParameters['full'] == '1') {
         return _coordinatedRead(
+          req,
           namespace,
           null,
           () => store.getAll(namespace: namespace),
@@ -85,6 +107,7 @@ final class KvStoreHandler {
         );
       }
       return _coordinatedRead(
+        req,
         namespace,
         null,
         () => store.keys(namespace: namespace),
@@ -101,6 +124,7 @@ final class KvStoreHandler {
       final refusal = await _authorizeNamespace(req, namespace);
       if (refusal != null) return refusal;
       return _coordinatedRead(
+        req,
         namespace,
         key,
         () => store.get(namespace: namespace, key: key),
@@ -117,6 +141,7 @@ final class KvStoreHandler {
       final refusal = await _authorizeNamespace(req, namespace);
       if (refusal != null) return refusal;
       return _coordinatedWrite(
+        req,
         namespace,
         key,
         () => store.delete(key: key, namespace: namespace),
@@ -138,6 +163,7 @@ final class KvStoreHandler {
       final refusal = await _authorizeNamespace(req, namespace);
       if (refusal != null) return refusal;
       return _coordinatedWrite(
+        req,
         namespace,
         key,
         () => store.set(

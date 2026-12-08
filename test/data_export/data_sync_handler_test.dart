@@ -362,6 +362,88 @@ void main() {
   };
 
   group('DataSyncHandler', () {
+    test('refuses upload after ownership drift', () async {
+      SharedPreferences.setMockInitialValues({});
+      final store = _MemoryStore();
+      await store.set(
+        namespace: 'protected.namespace',
+        key: 'secret',
+        value: 'PROTECTED_SYNC_VALUE',
+      );
+      final ownership = PluginStorageOwnershipRegistry(
+        preferencesKey: 'sync.delivery-drift.ownership',
+        namespaceIdentity: (identity) =>
+            identity == 'protected.plugin' ? 'protected.namespace' : identity,
+      );
+      await ownership.initialize();
+      var uploadRequests = 0;
+      final exportHandler = DataExportHandler(
+        sections: [
+          KvStoreExportSection(
+            store: store,
+            ownership: ownership,
+            coordinator: StorageOperationCoordinator(),
+          ),
+        ],
+        beforeArchiveDelivery: () async {
+          await ownership.registerExplicit(
+            pluginId: 'protected.plugin',
+            namespace: 'protected.namespace',
+          );
+        },
+      );
+      final syncHandler = DataSyncHandler(
+        exportHandler: exportHandler,
+        httpClient: http_testing.MockClient((request) async {
+          if (request.method == 'POST') uploadRequests++;
+          return http.Response(
+            jsonEncode({'status': 'complete', 'complete': true}),
+            200,
+          );
+        }),
+      );
+      final app = Router().plus;
+      syncHandler.addRoutes(app);
+
+      final response = await app.call(
+        Request(
+          'POST',
+          Uri.parse('http://localhost/api/v1/data/sync'),
+          body: jsonEncode(requestBody(mode: 'push')),
+          headers: {'content-type': 'application/json'},
+        ),
+      );
+      final body = await response.readAsString();
+      final decoded = jsonDecode(body) as Map<String, dynamic>;
+
+      expect(uploadRequests, 0, reason: 'SYNC_UPLOADED_AFTER_OWNERSHIP_DRIFT');
+      expect(
+        decoded['status'],
+        'failed',
+        reason: 'SYNC_UPLOADED_AFTER_OWNERSHIP_DRIFT',
+      );
+      expect(
+        decoded['phases']['push']['reason'],
+        'ownership_changed',
+        reason: 'SYNC_UPLOADED_AFTER_OWNERSHIP_DRIFT',
+      );
+      expect(
+        body,
+        isNot(contains('PROTECTED_SYNC_VALUE')),
+        reason: 'SYNC_UPLOADED_AFTER_OWNERSHIP_DRIFT',
+      );
+      expect(
+        body,
+        isNot(contains('protected.plugin')),
+        reason: 'SYNC_UPLOADED_AFTER_OWNERSHIP_DRIFT',
+      );
+      expect(
+        body,
+        isNot(contains('protected.namespace')),
+        reason: 'SYNC_UPLOADED_AFTER_OWNERSHIP_DRIFT',
+      );
+    });
+
     group('local export omissions', () {
       Future<Map<String, dynamic>> runPush({
         required bool omit,
