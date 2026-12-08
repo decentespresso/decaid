@@ -309,6 +309,45 @@ function createPlugin() {
         },
       );
 
+      const failingJs = 'function createPlugin() { throw new Error("boom"); }';
+
+      test(
+        'a source write that fails and rolls back keeps the grant',
+        () async {
+          await install(id);
+          await service.loadPlugin(id);
+          await service.setMachineControlGrant(id, true);
+
+          await expectLater(
+            service.updatePluginSource(
+              id,
+              manifestJson: manifestJson(id, version: '1.1.0'),
+              pluginJs: failingJs,
+            ),
+            throwsA(anything),
+          );
+
+          expect(service.getPluginManifest(id)?.version, '1.0.0');
+          expect(service.isPluginLoaded(id), isTrue);
+          expect(service.machineControlGranted(id), isTrue);
+        },
+      );
+
+      test(
+        'a package install that fails and rolls back keeps the grant',
+        () async {
+          await install(id);
+          await service.loadPlugin(id);
+          await service.setMachineControlGrant(id, true);
+
+          await expectLater(installCode('1.1.0', failingJs), throwsA(anything));
+
+          expect(service.getPluginManifest(id)?.version, '1.0.0');
+          expect(service.isPluginLoaded(id), isTrue);
+          expect(service.machineControlGranted(id), isTrue);
+        },
+      );
+
       test('removing the plugin clears the grant', () async {
         await install(id);
         await service.setMachineControlGrant(id, true);
