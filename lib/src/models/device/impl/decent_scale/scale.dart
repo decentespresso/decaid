@@ -142,7 +142,7 @@ class DecentScale implements Scale, TransportHandoffScale {
   DeviceType get type => DeviceType.scale;
 
   @override
-  String get name => "Decent Scale";
+  String get name => _profile.isHds ? "Half Decent Scale" : "Decent Scale";
 
   final BehaviorSubject<ConnectionState> _connectionStateController =
       BehaviorSubject.seeded(ConnectionState.discovered);

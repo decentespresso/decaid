@@ -325,7 +325,9 @@ void main() {
       fakeAsync((async) {
         final transport = _ReliabilityBleTransport(respondToVoltageProbe: true);
         final scale = DecentScale(transport: transport);
+        expect(scale.name, 'Decent Scale');
         _settleConnection(async, scale, transport);
+        expect(scale.name, 'Half Decent Scale');
         transport.writes.clear();
 
         scale.tare();
