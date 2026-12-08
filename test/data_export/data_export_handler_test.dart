@@ -2457,27 +2457,19 @@ void main() {
             authorizationRevalidator: revalidator.current,
           );
           final importId = outcome.pendingImportId!;
-          var statusResponse = Response.notFound('');
           safe = true;
           async.elapse(const Duration(milliseconds: 300));
+          await deferred.pendingPumpSettled;
           await store.setFinished.future;
 
-          Map<String, dynamic> status = const {};
-          for (var attempt = 0; attempt < 8; attempt++) {
-            await Future<void>.delayed(Duration.zero);
-            statusResponse = await app.call(
-              Request(
-                'GET',
-                Uri.parse('http://localhost/api/v1/data/import/$importId'),
-                context: {
-                  extensionManagementRevalidatorContextKey: revalidator,
-                },
-              ),
-            );
-            status = jsonDecode(await statusResponse.readAsString());
-            if (status['status'] != 'pending') break;
-            async.elapse(const Duration(milliseconds: 300));
-          }
+          final statusResponse = await app.call(
+            Request(
+              'GET',
+              Uri.parse('http://localhost/api/v1/data/import/$importId'),
+              context: {extensionManagementRevalidatorContextKey: revalidator},
+            ),
+          );
+          final status = jsonDecode(await statusResponse.readAsString());
           expect(statusResponse.statusCode, 200);
           expect(status['status'], 'failed');
           expect(status['complete'], isNot(true));

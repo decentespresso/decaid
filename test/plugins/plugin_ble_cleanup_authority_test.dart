@@ -97,6 +97,14 @@ class _BlockingBleTransport extends PluginBleFixtureTransport {
   }
 }
 
+void _evaluate(PluginManager manager, String source) {
+  final result = manager.js.evaluate(source);
+  if (result.isError) {
+    throw StateError('JS evaluation failed: ${result.stringResult}');
+  }
+  while (manager.js.executePendingJob() > 0) {}
+}
+
 void main() {
   test('BLE stop GATT write uses its invocation cleanup authority', () async {
     final manager = PluginManager(kvStore: FakeKeyValueStoreService());
@@ -147,8 +155,8 @@ void main() {
         .where((event) => event['event'] == 'wrongCapability')
         .map((event) => event['payload'])
         .first;
-    manager.js.evaluate('globalThis.noCapability();');
-    manager.js.evaluate('globalThis.wrongCapability();');
+    _evaluate(manager, 'globalThis.noCapability();');
+    _evaluate(manager, 'globalThis.wrongCapability();');
     expect(
       await noCapability.timeout(const Duration(seconds: 2)),
       'maintenance',
@@ -162,7 +170,7 @@ void main() {
       isEmpty,
       reason: 'GATT_SAME_CONTEXT_CLEANUP_AUTHORITY_LEAK',
     );
-    manager.js.evaluate('globalThis.releaseStop();');
+    _evaluate(manager, 'globalThis.releaseStop();');
     await stop;
     expect(
       transport.writes,
@@ -173,7 +181,7 @@ void main() {
     final ordinary = manager.emitStream
         .where((event) => event['event'] == 'ordinary')
         .map((event) => event['payload']);
-    manager.js.evaluate('globalThis.ordinaryRead();');
+    _evaluate(manager, 'globalThis.ordinaryRead();');
     expect(
       await ordinary.first.timeout(const Duration(seconds: 2)),
       'maintenance',
@@ -209,7 +217,7 @@ void main() {
       fail('connect failed: $error');
     }
 
-    manager.js.evaluate('globalThis.ordinaryWrite();');
+    _evaluate(manager, 'globalThis.ordinaryWrite();');
     try {
       await transport.writeStarted.future.timeout(const Duration(seconds: 2));
     } catch (error) {
