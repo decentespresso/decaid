@@ -411,6 +411,37 @@ const bodyExample = "</body>";
       });
     });
 
+    test('skin pages and the entry redirect complete while enumeration '
+        'hangs', () async {
+      const wifiIp = '192.168.50.20';
+      WebUIService.resolveWifiIP = () async => wifiIp;
+      service = WebUIService(
+        listLocalAddresses: () => Completer<List<String>>().future,
+        deviceAddressTimeout: Duration.zero,
+      );
+      service.skinProxyToken = token;
+      await service.serveFolderAtPath(tempDir.path, port: entryPort);
+
+      final body = await getBodyForHost(wifiIp);
+      expect(body, contains('content="$token"'));
+      expect(body, contains(skinApiScriptPath));
+
+      final client = HttpClient();
+      addTearDown(client.close);
+      final request = await client.getUrl(
+        Uri.parse('http://localhost:$entryPort/'),
+      );
+      request.followRedirects = false;
+      request.headers.set(HttpHeaders.hostHeader, '$wifiIp:$entryPort');
+      final response = await request.close();
+      await response.drain<void>();
+      expect(response.statusCode, HttpStatus.temporaryRedirect);
+      expect(
+        response.headers.value(HttpHeaders.locationHeader),
+        'http://$wifiIp:${service.port}/',
+      );
+    });
+
     test('rejects an arbitrary host', () async {
       WebUIService.resolveWifiIP = () async => '192.168.50.20';
       WebUIService.resolveHost = (_) async =>
