@@ -7,6 +7,40 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         <title>Decaid</title>
         <item>
             <title>0.9.4</title>
+            <pubDate>Tue, 08 Dec 2026 16:43:12 +0000</pubDate>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>3425</sparkle:version>
+            <sparkle:shortVersionString>0.9.4</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+            <description sparkle:format="markdown"><![CDATA[## What's Changed
+* Fix Android 9 and 10 rejecting valid APK updates by @tadelv in https://github.com/decentespresso/decaid/pull/1319
+* chore: remove the stale DYE2 package, refresh Gemfile.lock and add Dependabot (#1301) by @MaxRink in https://github.com/decentespresso/decaid/pull/1313
+* fix(ble): keep the scale watch scanning past Android's scan timeout by @giladger in https://github.com/decentespresso/decaid/pull/1317
+* Fix Bengle desktop USB discovery to exclude auxiliary interfaces by @tadelv in https://github.com/decentespresso/decaid/pull/1318
+* feat(onboarding): persist setup progress and support safe backtracking by @tadelv in https://github.com/decentespresso/decaid/pull/1326
+* docs(security): add café and commercial device provisioning guide by @loganfuller in https://github.com/decentespresso/decaid/pull/1279
+* build(deps): bump the github-actions group with 5 updates by @dependabot[bot] in https://github.com/decentespresso/decaid/pull/1325
+* feat(plugins): bound and correlate plugin key-value storage operations (#994) by @MaxRink in https://github.com/decentespresso/decaid/pull/1278
+* feat(api): expose current workflow profile content hash by @tadelv in https://github.com/decentespresso/decaid/pull/1330
+* test: make KV timing and browser page controls deterministic by @tadelv in https://github.com/decentespresso/decaid/pull/1344
+* fix(serial): frame shared sensor records across reads by @tadelv in https://github.com/decentespresso/decaid/pull/1329
+* fix: preserve serial UTF-8 across read boundaries by @tadelv in https://github.com/decentespresso/decaid/pull/1332
+* feat(onboarding): add responsive shell and scoped Android system UI by @tadelv in https://github.com/decentespresso/decaid/pull/1346
+* fix(android): save full backups through SAF instead of the share sheet by @Sofronio in https://github.com/decentespresso/decaid/pull/1341
+* feat(skins): mirror-first Streamline release updates by @tadelv in https://github.com/decentespresso/decaid/pull/1345
+* feat(storage): include plugin storage in backup, restore and sync by @tadelv in https://github.com/decentespresso/decaid/pull/1347
+
+## New Contributors
+* @dependabot[bot] made their first contribution in https://github.com/decentespresso/decaid/pull/1325
+* @Sofronio made their first contribution in https://github.com/decentespresso/decaid/pull/1341
+
+**Full Changelog**: https://github.com/decentespresso/decaid/compare/v0.9.4-beta.2...v0.9.4-beta.3
+
+]]></description>
+            <enclosure url="https://github.com/decentespresso/decaid/releases/download/v0.9.4-beta.3/decaid-macos-v0.9.4-beta.3.zip" length="67446103" type="application/octet-stream" sparkle:edSignature="2dqx6LLIzWSEySaxJW50HPy3Bqw8DX9SQnW9h85BhXJNIMbyCo+RonXCzfTeuVrYWBqbjue3EeHWNTrw8Y9iCw=="/>
+        </item>
+        <item>
+            <title>0.9.4</title>
             <pubDate>Thu, 03 Dec 2026 07:15:20 +0000</pubDate>
             <sparkle:channel>beta</sparkle:channel>
             <sparkle:version>3356</sparkle:version>
@@ -966,6 +1000,6 @@ See `doc/RELEASE.md` for install and verification instructions.
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: aMOpy7Wei4hLfa03BawG4GTYFIWQInOkXdvwn890w5/gmQSvjpNMsWg/sM8kG5VCGl+3QxEcU0qYeRBapjheAQ==
-length: 88164
+edSignature: VIiQa251Bp/dfRFn3p9Mrx3ch8eCl8eKYlE9gFl2DcB5y94Y07HVpoQcz5Bgv3Scnn5rL//brTe33szeEcBdBA==
+length: 91374
 -->
