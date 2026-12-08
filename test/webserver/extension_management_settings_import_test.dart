@@ -349,7 +349,10 @@ void main() {
           },
         );
         expect(reply.status, 401);
-        expect(reply.json, {'error': 'Missing or malformed bearer token'});
+        expect(reply.json, {
+          'error': 'Missing or malformed bearer token',
+          'remedy': missingTokenRemedy,
+        });
         expect(settingsState(), before);
       });
 
@@ -364,6 +367,7 @@ void main() {
         expect(reply.status, 403);
         expect(reply.json, {
           'error': 'Token is not scoped for extensions:manage',
+          'remedy': unscopedTokenRemedy,
         });
         expect(settingsState(), before);
       });
@@ -377,7 +381,10 @@ void main() {
           json: {'gatewayMode': 'full', key: value},
         );
         expect(reply.status, 401);
-        expect(reply.json, {'error': 'Invalid token'});
+        expect(reply.json, {
+          'error': 'Invalid token',
+          'remedy': invalidTokenRemedy,
+        });
         expect(settingsState(), before);
       });
     }
@@ -435,7 +442,10 @@ void main() {
         json: {'gatewayMode': 'full', 'automaticUpdateCheck': true},
       );
       expect(reply.status, 401);
-      expect(reply.json, {'error': 'Missing or malformed bearer token'});
+      expect(reply.json, {
+        'error': 'Missing or malformed bearer token',
+        'remedy': missingTokenRemedy,
+      });
       expect(settings.automaticUpdateCheck, isFalse);
       expect(settings.gatewayMode, isNot(GatewayMode.full));
     });
@@ -713,9 +723,15 @@ void main() {
   ];
 
   Map<String, Object?> refusalBody(String kind) => switch (kind) {
-    'unknown' => {'error': 'Invalid token'},
-    'wrong-scope' => {'error': 'Token is not scoped for extensions:manage'},
-    _ => {'error': 'Missing or malformed bearer token'},
+    'unknown' => {'error': 'Invalid token', 'remedy': invalidTokenRemedy},
+    'wrong-scope' => {
+      'error': 'Token is not scoped for extensions:manage',
+      'remedy': unscopedTokenRemedy,
+    },
+    _ => {
+      'error': 'Missing or malformed bearer token',
+      'remedy': missingTokenRemedy,
+    },
   };
 
   group('POST /api/v1/settings body-dependent keys in both modes', () {
@@ -1143,7 +1159,10 @@ void main() {
               origin: _untrustedOrigin,
             );
             expect(reply.status, 403, reason: '$body -> $reply');
-            expect(reply.json, {'error': crossOriginRequestError});
+            expect(reply.json, {
+              'error': crossOriginRequestError,
+              'remedy': crossOriginRequestRemedy,
+            });
             expect(settingsState(), before, reason: '$body');
           }
           expect(settings.automaticUpdateCheck, isFalse);
@@ -1214,7 +1233,10 @@ void main() {
                 origin: _untrustedOrigin,
               );
               expect(reply.status, 403, reason: '$body -> $reply');
-              expect(reply.json, {'error': crossOriginRequestError});
+              expect(reply.json, {
+                'error': crossOriginRequestError,
+                'remedy': crossOriginRequestRemedy,
+              });
             }
             expect(settingsState(), before);
           },
@@ -1251,7 +1273,10 @@ void main() {
             origin: _untrustedOrigin,
           );
           expect(reply.status, 403, reason: '$reply');
-          expect(reply.json, {'error': crossOriginRequestError});
+          expect(reply.json, {
+            'error': crossOriginRequestError,
+            'remedy': crossOriginRequestRemedy,
+          });
           expect(settingsState(), before);
           expect(storage.calls, isEmpty);
         });
@@ -1298,7 +1323,10 @@ void main() {
                 origin: _untrustedOrigin,
               );
               expect(reply.status, 403, reason: '$body -> $reply');
-              expect(reply.json, {'error': crossOriginRequestError});
+              expect(reply.json, {
+                'error': crossOriginRequestError,
+                'remedy': crossOriginRequestRemedy,
+              });
             }
             expect(pullRequests, isEmpty);
             expect(pushedBodies, isEmpty);
@@ -1348,6 +1376,7 @@ void main() {
             expect(reply.status, 403, reason: '$reply');
             expect(reply.json, {
               'error': crossOriginRequestError,
+              'remedy': crossOriginRequestRemedy,
             }, reason: '$reply');
             expect(
               reply.headers.keys.where(
@@ -1609,7 +1638,10 @@ void main() {
       observer.dispose();
 
       expect(reply.status, 401, reason: '$reply');
-      expect(reply.json, {'error': 'Missing or malformed bearer token'});
+      expect(reply.json, {
+        'error': 'Missing or malformed bearer token',
+        'remedy': missingTokenRemedy,
+      });
       expect(settingsState(), before);
       expect(settingsService.requireExtensionManagementAuthorizationWrites, 1);
       expect(

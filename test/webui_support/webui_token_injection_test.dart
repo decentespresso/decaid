@@ -6,6 +6,7 @@ import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:network_info_plus/network_info_plus.dart';
 import 'package:reaprime/src/services/webserver/extension_management_auth.dart';
+import 'package:reaprime/src/services/webserver/request_host.dart';
 import 'package:reaprime/src/services/webserver_service.dart';
 import 'package:reaprime/src/webui_support/webui_service.dart';
 import 'package:shelf/shelf.dart';
@@ -524,7 +525,10 @@ const bodyExample = "</body>";
         final response = await request.close();
         final body = await response.transform(utf8.decoder).join();
         if (response.statusCode == HttpStatus.forbidden) {
-          expect(body, contains('allowedHostNames'));
+          expect(jsonDecode(body), {
+            'error': unadmittedHostError,
+            'remedy': unadmittedHostRemedy,
+          });
         }
         return response.statusCode;
       }

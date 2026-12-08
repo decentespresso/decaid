@@ -9,6 +9,21 @@ const untrustedBrowserHostError =
 const crossSiteRequestError =
     'This API does not accept browser requests started by another site';
 
+const crossOriginRequestRemedy =
+    'Call the API from a page the device serves (a skin, a plugin page or the '
+    'API docs) on the address this request was sent to. A page on another '
+    'origin, such as a skin development server, must proxy the API and remove '
+    'the Origin header; see "Connect to gateway during development" in '
+    'doc/Skins.md';
+
+const untrustedBrowserHostRemedy =
+    "Open the page at the device's IP address or localhost. A reverse proxy "
+    'must not add Forwarded or X-Forwarded-* headers to browser requests';
+
+const crossSiteRequestRemedy =
+    'Open the URL directly (typed or bookmarked) or from a page the device '
+    'serves on the same address; other sites cannot start requests to this API';
+
 const _admittedBrowserOriginKey = 'decaid.admittedBrowserOrigin';
 
 const _corsAllowedMethods = 'DELETE, GET, OPTIONS, PATCH, POST, PUT';
@@ -38,7 +53,10 @@ Middleware browserAdmissionMiddleware(
       final host = directRequestHost(request);
       if (host == null || !await policy.admitsBrowserHost(host.host)) {
         log.warning('$action refused (403) for a browser on a foreign host');
-        return _browserRefusal(untrustedBrowserHostError);
+        return _browserRefusal(
+          untrustedBrowserHostError,
+          untrustedBrowserHostRemedy,
+        );
       }
       final connectionInfo = request.context[_shelfConnectionInfoKey];
       final origin = request.headers['origin'];
@@ -54,7 +72,7 @@ Middleware browserAdmissionMiddleware(
           );
         }
         log.warning('$action refused (403) for a cross-site browser request');
-        return _browserRefusal(crossSiteRequestError);
+        return _browserRefusal(crossSiteRequestError, crossSiteRequestRemedy);
       }
       final verdict = await policy.classify(
         origin,
@@ -63,7 +81,10 @@ Middleware browserAdmissionMiddleware(
       );
       if (verdict != BrowserOriginVerdict.trusted) {
         log.warning('$action refused (403) for an untrusted browser origin');
-        return _browserRefusal(crossOriginRequestError);
+        return _browserRefusal(
+          crossOriginRequestError,
+          crossOriginRequestRemedy,
+        );
       }
       return inner(
         request.change(
@@ -155,9 +176,9 @@ Response _varyByOrigin(Response response) => response.change(
   headers: {'Vary': _appendVary(response.headers['vary'], 'Origin')},
 );
 
-Response _browserRefusal(String error) => Response(
+Response _browserRefusal(String error, String remedy) => Response(
   403,
-  body: jsonEncode({'error': error}),
+  body: jsonEncode({'error': error, 'remedy': remedy}),
   headers: const {
     'content-type': 'application/json',
     'cache-control': 'no-store',

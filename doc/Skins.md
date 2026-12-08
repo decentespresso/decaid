@@ -301,8 +301,10 @@ await manage('/api/v1/plugins/my.reaplugin/enable', { method: 'POST' });
 The responses while protection is ON are 401 `{"error":"Missing or malformed
 bearer token"}`, 401 `{"error":"Invalid token"}` for an unknown or revoked
 token, and 403 `{"error":"Token is not scoped for extensions:manage"}` for a
-token of another scope. HTTP bearer tokens are not confidential on the LAN; use
-a trusted network until Decaid has an HTTPS listener (#925).
+token of another scope. Each body also has a `remedy` string naming the token
+or setting that fixes it; a skin can show it to the user as is. HTTP bearer
+tokens are not confidential on the LAN; use a trusted network until Decaid has
+an HTTPS listener (#925).
 
 ### Live Camera Access on Android, iOS and macOS
 

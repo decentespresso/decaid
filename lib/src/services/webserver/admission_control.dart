@@ -156,7 +156,7 @@ Handler admittedWebSocketHandler(
         'WebSocket upgrade /${request.url.path} refused (403) for a browser '
         'origin the API did not admit',
       );
-      return _browserRefusal(crossOriginRequestError);
+      return _browserRefusal(crossOriginRequestError, crossOriginRequestRemedy);
     }
     final clientKey = clientIpFromRequest(request);
     final decision = admissionGate.acquire(clientKey);
