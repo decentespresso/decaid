@@ -86,11 +86,19 @@ void main() {
   });
 
   test('rejects POST with a read-only token (403)', () async {
+    tokens.registerToken(
+      'reader',
+      const ProxyCaller(
+        id: 'api:reader',
+        scopes: {ProxyTokenService.scopeAccountProxy},
+      ),
+    );
+
     final response = await handler(
       request(
         'POST',
         '/api/v1/account/proxy/support/api/email',
-        headers: {'authorization': 'Bearer skin-token'},
+        headers: {'authorization': 'Bearer reader'},
       ),
     );
 
@@ -98,6 +106,102 @@ void main() {
     expect(seenByInner, isNull);
     final body = jsonDecode(await response.readAsString());
     expect(body['error'], contains(ProxyTokenService.scopeAccountProxyWrite));
+  });
+
+  test('admits the skin token POSTing its one allowed write path', () async {
+    final response = await handler(
+      request(
+        'POST',
+        '/api/v1/account/proxy/support/api/shot_share?action=share&sn=1&id=x',
+        headers: {'authorization': 'Bearer skin-token'},
+      ),
+    );
+
+    expect(response.statusCode, 200);
+    final caller = proxyCallerOf(seenByInner!);
+    expect(caller, isNotNull);
+    expect(caller!.id, 'skin');
+  });
+
+  test('rejects the skin token POSTing any other write path (403)', () async {
+    final response = await handler(
+      request(
+        'POST',
+        '/api/v1/account/proxy/support/api/shot_upload',
+        headers: {'authorization': 'Bearer skin-token'},
+      ),
+    );
+
+    expect(response.statusCode, 403);
+    expect(seenByInner, isNull);
+    final body = jsonDecode(await response.readAsString());
+    expect(body['error'], contains('support/api/shot_upload'));
+  });
+
+  test('rejects a write path that only canonicalises onto the '
+      'allowed one (403)', () async {
+    for (final path in [
+      '/api/v1/account/proxy/support/api/shot_share/../shot_upload',
+      '/api/v1/account/proxy/support/api/shot_share/extra',
+      '/api/v1/account/proxy/support%2Fapi%2Fshot_share',
+    ]) {
+      final response = await handler(
+        request('POST', path, headers: {'authorization': 'Bearer skin-token'}),
+      );
+
+      expect(response.statusCode, 403, reason: path);
+      expect(seenByInner, isNull, reason: path);
+    }
+  });
+
+  test(
+    'admits the skin token POSTing the allowed path percent-encoded',
+    () async {
+      final response = await handler(
+        request(
+          'POST',
+          '/api/v1/account/proxy/support/api/shot%5Fshare',
+          headers: {'authorization': 'Bearer skin-token'},
+        ),
+      );
+
+      expect(response.statusCode, 200);
+      expect(proxyCallerOf(seenByInner!)?.id, 'skin');
+    },
+  );
+
+  test('a write-scoped token with no write-path limit reaches any '
+      'allowed path', () async {
+    tokens.registerToken(
+      'writer',
+      const ProxyCaller(
+        id: 'api:writer',
+        scopes: {ProxyTokenService.scopeAccountProxyWrite},
+      ),
+    );
+
+    final response = await handler(
+      request(
+        'POST',
+        '/api/v1/account/proxy/support/api/shot_upload',
+        headers: {'authorization': 'Bearer writer'},
+      ),
+    );
+
+    expect(response.statusCode, 200);
+    expect(proxyCallerOf(seenByInner!)?.id, 'api:writer');
+  });
+
+  test('the skin token keeps reading every allowed path', () async {
+    final response = await handler(
+      get(
+        '/api/v1/account/proxy/support/api/shots?sn=1',
+        headers: {'authorization': 'Bearer skin-token'},
+      ),
+    );
+
+    expect(response.statusCode, 200);
+    expect(proxyCallerOf(seenByInner!)?.id, 'skin');
   });
 
   test('admits POST with a write-scoped token and tags the caller', () async {

@@ -251,8 +251,9 @@ header, such as the skin's own asset and `GET` requests and non-browser
 clients, are unaffected.
 
 Skins get no implicit management authority. The account-proxy token Decaid
-injects into served skin pages has only the `account:proxy` scope, and the
-management routes refuse it with 403 while protection is ON. With protection
+injects into served skin pages reads through the account proxy and writes only
+`support/api/shot_share` (see [Sharing a shot from a skin](#sharing-a-shot-from-a-skin)),
+and the management routes refuse it with 403 while protection is ON. With protection
 OFF (the default) a skin's `fetch` calls need no credential at all. A skin that
 offers plugin or skin management has these options:
 
@@ -1340,6 +1341,40 @@ Permanently deletes a shot record.
   "id": "shot-2026-02-06-103045"
 }
 ```
+
+#### Sharing a shot from a skin
+
+A shot that `shot-upload.reaplugin` has uploaded is still private to the
+owner's Decent account. decentespresso.com serves it publicly at
+`/shot/<serial>/<shot ts>` only once the shot is marked shared, which is what
+`support/api/shot_share` does. It is the one write path a served skin may
+reach through the account proxy, using the token Decaid injects into the page
+as `<meta name="reaprime-proxy-token">`:
+
+```javascript
+const token = document.querySelector('meta[name="reaprime-proxy-token"]').content;
+const base = `/api/v1/account/proxy/support/api/shot_share`;
+
+await fetch(`${base}?action=share&sn=${sn}&id=${encodeURIComponent(shotId)}`, {
+  method: 'POST',
+  headers: { Authorization: `Bearer ${token}` },
+});
+```
+
+`action` is `share`, `unshare` or `image`; `image` takes the chart as a PNG
+body with `Content-Type: image/png` and is served at `<url>.png` while the
+shot stays shared. `sn` and `id` are both required, and the Decent backend
+checks that the signed-in account owns that serial.
+
+The first such request pauses for native consent on the Decaid device. Any
+other write path answers 403 `Token is not allowed to write <path>`, so a skin
+cannot upload shots or reach any other account write through this token.
+
+The public page's address needs the serial and the server's own shot second.
+Read the second back from `support/api/shots` (a `GET`, so the same token
+works) and match on shot id rather than computing it from a local timestamp:
+the uploaded document's timestamp carries no time zone, so a window built from
+the tablet's clock misses the row by the tablet's UTC offset.
 
 ---
 

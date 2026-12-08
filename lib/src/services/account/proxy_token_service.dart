@@ -6,7 +6,16 @@ class ProxyCaller {
   final Set<String> scopes;
   final String? label;
 
-  const ProxyCaller({required this.id, required this.scopes, this.label});
+  /// Canonical proxy paths this caller may write. Empty means every path the
+  /// proxy itself allows.
+  final Set<String> writePaths;
+
+  const ProxyCaller({
+    required this.id,
+    required this.scopes,
+    this.label,
+    this.writePaths = const {},
+  });
 }
 
 class ProxyTokenService {
@@ -18,6 +27,14 @@ class ProxyTokenService {
 
   static const int minimumProcessTokenLength = 32;
 
+  /// The only paths a served skin may write through the account proxy.
+  static const Set<String> skinWritePaths = {'support/api/shot_share'};
+
+  static const Set<String> skinScopes = {
+    scopeAccountProxy,
+    scopeAccountProxyWrite,
+  };
+
   final Map<String, ProxyCaller> _tokens = {};
   late String _skinToken;
 
@@ -25,7 +42,8 @@ class ProxyTokenService {
     _skinToken = skinToken ?? generateToken();
     _tokens[_skinToken] = const ProxyCaller(
       id: 'skin',
-      scopes: {scopeAccountProxy},
+      scopes: skinScopes,
+      writePaths: skinWritePaths,
     );
   }
 

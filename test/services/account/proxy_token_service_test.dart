@@ -10,10 +10,21 @@ void main() {
     expect(caller, isNotNull);
     expect(caller!.id, 'skin');
     expect(caller.scopes, contains(ProxyTokenService.scopeAccountProxy));
-    expect(
-      caller.scopes,
-      isNot(contains(ProxyTokenService.scopeAccountProxyWrite)),
-    );
+  });
+
+  test('the skin caller may write only the shot share path', () {
+    final service = ProxyTokenService();
+
+    final caller = service.validate(service.skinToken)!;
+    expect(caller.scopes, contains(ProxyTokenService.scopeAccountProxyWrite));
+    expect(caller.writePaths, ProxyTokenService.skinWritePaths);
+    expect(caller.writePaths, {'support/api/shot_share'});
+  });
+
+  test('a caller with no write paths is unrestricted', () {
+    const caller = ProxyCaller(id: 'api:writer', scopes: {});
+
+    expect(caller.writePaths, isEmpty);
   });
 
   test('two instances mint different skin tokens', () {

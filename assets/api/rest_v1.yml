@@ -6709,10 +6709,16 @@ paths:
 
 
         Requires `Authorization: Bearer <token>` scoped
-        `account:proxy:write`. The read-only skin token cannot write — it gets
-        403. Other rejection rules match the GET form (401 unknown token / no
-        linked account; 403 unscoped, disallowed path, or account consent not
-        granted).
+        `account:proxy:write`. A token may also carry a write-path allowlist,
+        and then only those canonical paths are writable: the skin token
+        injected into served skin pages is allowlisted for
+        `support/api/shot_share` alone, so a skin can share or unshare one of
+        the owner's shots and attach a chart picture, and gets
+        403 `Token is not allowed to write <path>` for every other path,
+        `shot_upload` included. A user-managed API-client token carries no
+        allowlist and keeps writing every allowed path. Other rejection rules
+        match the GET form (401 unknown token / no linked account; 403
+        unscoped, disallowed path, or account consent not granted).
         Host-side connection failures return HTTP 500 with a plain-language
         error field. Upstream HTTP statuses and bodies remain unchanged.
       tags: [Account]
@@ -6757,7 +6763,8 @@ paths:
       summary: Auth-enriching write proxy to the Decent backend
       description: >
         Same as the POST form but forwards a PUT. Requires a token scoped
-        `account:proxy:write`.
+        `account:proxy:write`, and respects the same per-token write-path
+        allowlist.
         Host-side connection failures return HTTP 500 with a plain-language
         error field, as in the GET and POST forms.
       tags: [Account]
