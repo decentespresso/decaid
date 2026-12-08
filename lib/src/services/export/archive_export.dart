@@ -5,10 +5,13 @@ import 'dart:ui';
 import 'package:archive/archive.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
+import 'package:logging/logging.dart';
 import 'package:reaprime/src/util/temp_archive_files.dart';
 import 'package:saf_stream/saf_stream.dart';
 import 'package:saf_util/saf_util.dart';
 import 'package:share_plus/share_plus.dart';
+
+final Logger _log = Logger('ArchiveExport');
 
 Uint8List zipFiles(Map<String, Uint8List> files) {
   final archive = Archive();
@@ -101,9 +104,14 @@ Future<DeliveryOutcome> saveArchiveToSaf({
     folder.uri,
     fileName,
     'application/zip',
-    overwrite: true,
+    // Never overwrite an existing archive; on a collision the provider
+    // creates a uniquely named document and returns its URI.
+    overwrite: false,
   );
-  var completed = false;
+  final documentUri = info.fileResult.uri.toString();
+
+  Object? failure;
+  StackTrace? failureStack;
   try {
     onWriteStarted?.call();
     await writeArchiveStream(
@@ -112,16 +120,37 @@ Future<DeliveryOutcome> saveArchiveToSaf({
         chunk is Uint8List ? chunk : Uint8List.fromList(chunk),
       ),
     );
-    completed = true;
-  } finally {
+  } catch (error, stackTrace) {
+    failure = error;
+    failureStack = stackTrace;
+  }
+
+  try {
     await stream.endWriteStream(info.session);
-    if (!completed) {
-      try {
-        await SafUtil().delete(info.fileResult.uri.toString(), false);
-      } catch (_) {
-        // Best-effort cleanup; keep the original failure visible.
-      }
+  } catch (error, stackTrace) {
+    if (failure == null) {
+      failure = error;
+      failureStack = stackTrace;
+    } else {
+      _log.warning(
+        'Failed to finalize the backup archive after a write failure',
+        error,
+        stackTrace,
+      );
     }
+  }
+
+  if (failure != null) {
+    try {
+      await SafUtil().delete(documentUri, false);
+    } catch (error, stackTrace) {
+      _log.warning(
+        'Failed to remove the incomplete backup archive',
+        error,
+        stackTrace,
+      );
+    }
+    Error.throwWithStackTrace(failure, failureStack!);
   }
   return DeliveryOutcome.saved;
 }

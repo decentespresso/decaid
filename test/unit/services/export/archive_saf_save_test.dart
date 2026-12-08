@@ -53,6 +53,8 @@ void main() {
           expect(args['treeUri'], folderUri);
           expect(args['fileName'], 'backup.zip');
           expect(args['mime'], 'application/zip');
+          // A filename collision must not overwrite an existing archive.
+          expect(args['overwrite'], isFalse);
           return {'uri': fileUri, 'fileName': 'backup.zip'};
         case 'writeChunk':
           final args = call.arguments as Map;
@@ -149,5 +151,91 @@ void main() {
     expect(ended, 1);
     expect(deletedUri, fileUri);
     expect(deletedIsDir, isFalse);
+  });
+
+  test(
+    'deletes the document when finalization fails after a good write',
+    () async {
+      var ended = 0;
+      String? deletedUri;
+
+      messenger.setMockMethodCallHandler(safUtil, (call) async {
+        switch (call.method) {
+          case 'pickDirectory':
+            return {'uri': folderUri, 'name': 'Download', 'isDir': true};
+          case 'delete':
+            deletedUri = (call.arguments as Map)['uri'] as String;
+            return true;
+        }
+        throw StateError('unexpected saf_util call ${call.method}');
+      });
+      messenger.setMockMethodCallHandler(safStream, (call) async {
+        switch (call.method) {
+          case 'startWriteStream':
+            return {'uri': fileUri, 'fileName': 'backup.zip'};
+          case 'writeChunk':
+            return null;
+          case 'endWriteStream':
+            ended++;
+            throw StateError('close failed');
+        }
+        throw StateError('unexpected saf_stream call ${call.method}');
+      });
+
+      await expectLater(
+        saveArchiveToSaf(
+          fileName: 'backup.zip',
+          writeArchiveStream: (writeChunk) =>
+              writeChunk(Uint8List.fromList([1])),
+        ),
+        throwsA(isA<Exception>()),
+      );
+
+      expect(ended, 1);
+      expect(deletedUri, fileUri);
+    },
+  );
+
+  test('keeps the write failure when finalization also fails', () async {
+    var ended = 0;
+    String? deletedUri;
+    final writeError = StateError('write failed');
+
+    messenger.setMockMethodCallHandler(safUtil, (call) async {
+      switch (call.method) {
+        case 'pickDirectory':
+          return {'uri': folderUri, 'name': 'Download', 'isDir': true};
+        case 'delete':
+          deletedUri = (call.arguments as Map)['uri'] as String;
+          return true;
+      }
+      throw StateError('unexpected saf_util call ${call.method}');
+    });
+    messenger.setMockMethodCallHandler(safStream, (call) async {
+      switch (call.method) {
+        case 'startWriteStream':
+          return {'uri': fileUri, 'fileName': 'backup.zip'};
+        case 'writeChunk':
+          return null;
+        case 'endWriteStream':
+          ended++;
+          throw StateError('close failed');
+      }
+      throw StateError('unexpected saf_stream call ${call.method}');
+    });
+
+    await expectLater(
+      saveArchiveToSaf(
+        fileName: 'backup.zip',
+        writeArchiveStream: (writeChunk) async {
+          await writeChunk(Uint8List.fromList([1]));
+          throw writeError;
+        },
+      ),
+      throwsA(same(writeError)),
+    );
+
+    expect(ended, 1);
+    expect(deletedUri, fileUri);
   });
 }
