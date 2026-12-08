@@ -170,6 +170,7 @@ class WebUIService implements SkinServingSelectionSource {
   final Future<Map<String, int>> Function()? _loadSkinPortAssignments;
   final Future<void> Function(Map<String, int>)? _saveSkinPortAssignments;
   final Duration _wifiIpResolutionTimeout;
+  final Duration _deviceAddressTimeout;
   HttpServer? _server;
   HttpServer? _entryServer;
   final Map<int, HttpServer> _aliasServers = {};
@@ -239,6 +240,7 @@ class WebUIService implements SkinServingSelectionSource {
     this._loadSkinPortAssignments,
     this._saveSkinPortAssignments,
     this._wifiIpResolutionTimeout = const Duration(seconds: 2),
+    this._deviceAddressTimeout = const Duration(seconds: 1),
   }) : _listLocalAddresses = listLocalAddresses ?? _listDeviceAddresses;
 
   Future<String> _resolveLocalIP() async {
@@ -273,28 +275,17 @@ class WebUIService implements SkinServingSelectionSource {
     admittedHostNames,
   );
 
-  Future<bool> _isDeviceAddress(String host) async {
-    if (host == 'localhost' || host == '127.0.0.1' || host == '::1') {
-      return true;
-    }
-    try {
-      return (await _listLocalAddresses()).contains(host);
-    } catch (e) {
-      _log.fine('Failed to enumerate network interfaces: $e');
-      return host == _localIP;
-    }
-  }
+  static bool _isLoopbackHost(String host) =>
+      host == 'localhost' || host == '127.0.0.1' || host == '::1';
+
+  Future<bool> _isDeviceAddress(String host) async =>
+      _isLoopbackHost(host) || (await _deviceAddresses()).contains(host);
 
   Future<bool> _isDeviceHost(String host) async {
-    if (await _isDeviceAddress(host)) return true;
-    List<String> local;
-    try {
-      local = await _listLocalAddresses();
-    } catch (e) {
-      _log.fine('Failed to enumerate network interfaces: $e');
-      return false;
-    }
-    return (await _resolvedAddresses(host)).any(local.contains);
+    if (_isLoopbackHost(host)) return true;
+    final local = await _deviceAddresses();
+    return local.contains(host) ||
+        (await _resolvedAddresses(host)).any(local.contains);
   }
 
   Future<List<String>> _resolvedAddresses(String host) async {
@@ -1154,21 +1145,22 @@ class WebUIService implements SkinServingSelectionSource {
     }
   }
 
-  /// Bounds the interface read that every LAN browser API request waits on.
-  static const Duration _browserOriginAddressTimeout = Duration(seconds: 1);
-
-  Future<Set<String>> currentBrowserOriginAddresses() async {
-    List<String> addresses;
+  /// The device's interface addresses, which LAN browser API requests, skin
+  /// pages and the entry redirect wait on. The read is bounded by
+  /// [_deviceAddressTimeout]; when it fails or stalls, the cached Wi-Fi
+  /// address stands in.
+  Future<List<String>> _deviceAddresses() async {
     try {
-      addresses = await _listLocalAddresses().timeout(
-        _browserOriginAddressTimeout,
-      );
+      return await _listLocalAddresses().timeout(_deviceAddressTimeout);
     } catch (e) {
       _log.fine('Failed to enumerate network interfaces: $e');
-      addresses = [?_localIP];
+      return [?_localIP];
     }
-    return {for (final address in addresses) ?_numericAddress(address)};
   }
+
+  Future<Set<String>> currentBrowserOriginAddresses() async => {
+    for (final address in await _deviceAddresses()) ?_numericAddress(address),
+  };
 
   String? _numericAddress(String address) {
     if (address.contains('%')) return null;
