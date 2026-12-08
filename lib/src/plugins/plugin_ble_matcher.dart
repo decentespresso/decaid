@@ -14,12 +14,50 @@ String normalizePluginBleUuid(String value) {
   }
 }
 
+class PluginBleNamePredicate {
+  final String mode;
+  final String value;
+
+  const PluginBleNamePredicate._(this.mode, this.value);
+
+  factory PluginBleNamePredicate.fromJson(dynamic json) {
+    if (json is! Map ||
+        json.length != 1 ||
+        !const ['exact', 'prefix', 'contains'].contains(json.keys.single) ||
+        json.values.single is! String ||
+        (json.values.single as String).isEmpty ||
+        (json.values.single as String).length > 248) {
+      throw const FormatException('Invalid BLE name predicate');
+    }
+    return PluginBleNamePredicate._(
+      json.keys.single as String,
+      json.values.single as String,
+    );
+  }
+
+  bool matches(String name) {
+    final lower = name.toLowerCase();
+    final expected = value.toLowerCase();
+    return switch (mode) {
+      'exact' => lower == expected,
+      'prefix' => lower.startsWith(expected),
+      _ => lower.contains(expected),
+    };
+  }
+
+  Map<String, String> toJson() => {mode: value};
+}
+
 class PluginBleMatcher {
-  final String? nameMode;
-  final String? nameValue;
+  final List<PluginBleNamePredicate>? namePredicates;
+  final bool _nameDeclaredAsList;
   final List<String>? serviceUuids;
 
-  const PluginBleMatcher._(this.nameMode, this.nameValue, this.serviceUuids);
+  const PluginBleMatcher._(
+    this.namePredicates,
+    this._nameDeclaredAsList,
+    this.serviceUuids,
+  );
 
   factory PluginBleMatcher.fromJson(dynamic json) {
     if (json is! Map ||
@@ -27,20 +65,23 @@ class PluginBleMatcher {
         json.keys.any((key) => key != 'name' && key != 'serviceUuids')) {
       throw const FormatException('Invalid BLE matcher');
     }
-    String? nameMode;
-    String? nameValue;
+    List<PluginBleNamePredicate>? namePredicates;
+    var nameDeclaredAsList = false;
     if (json.containsKey('name')) {
       final name = json['name'];
-      if (name is! Map ||
-          name.length != 1 ||
-          !const ['exact', 'prefix', 'contains'].contains(name.keys.single) ||
-          name.values.single is! String ||
-          (name.values.single as String).isEmpty ||
-          (name.values.single as String).length > 248) {
-        throw const FormatException('Invalid BLE name predicate');
+      if (name is List) {
+        if (name.isEmpty || name.length > 64) {
+          throw const FormatException('Invalid BLE name predicate list');
+        }
+        nameDeclaredAsList = true;
+        namePredicates = List.unmodifiable(
+          name.map(PluginBleNamePredicate.fromJson),
+        );
+      } else {
+        namePredicates = List.unmodifiable([
+          PluginBleNamePredicate.fromJson(name),
+        ]);
       }
-      nameMode = name.keys.single as String;
-      nameValue = name.values.single as String;
     }
     List<String>? services;
     if (json.containsKey('serviceUuids')) {
@@ -55,7 +96,7 @@ class PluginBleMatcher {
         values.cast<String>().map(normalizePluginBleUuid),
       );
     }
-    return PluginBleMatcher._(nameMode, nameValue, services);
+    return PluginBleMatcher._(namePredicates, nameDeclaredAsList, services);
   }
 
   PluginBleMatch evaluate({
@@ -65,19 +106,13 @@ class PluginBleMatcher {
     bool servicesComplete = true,
   }) {
     var unresolved = false;
-    if (nameMode != null) {
+    final namePredicates = this.namePredicates;
+    if (namePredicates != null) {
       if (name == null) {
         if (nameComplete) return PluginBleMatch.noMatch;
         unresolved = true;
-      } else {
-        final lower = name.toLowerCase();
-        final expected = nameValue!.toLowerCase();
-        final matches = switch (nameMode) {
-          'exact' => lower == expected,
-          'prefix' => lower.startsWith(expected),
-          _ => lower.contains(expected),
-        };
-        if (!matches) return PluginBleMatch.noMatch;
+      } else if (!namePredicates.any((predicate) => predicate.matches(name))) {
+        return PluginBleMatch.noMatch;
       }
     }
     final requiredServices = this.serviceUuids;
@@ -98,7 +133,10 @@ class PluginBleMatcher {
   }
 
   Map<String, dynamic> toJson() => {
-    if (nameMode != null) 'name': {nameMode!: nameValue},
+    if (namePredicates case final predicates?)
+      'name': _nameDeclaredAsList
+          ? [for (final predicate in predicates) predicate.toJson()]
+          : predicates.single.toJson(),
     if (serviceUuids != null) 'serviceUuids': serviceUuids,
   };
 }
