@@ -107,6 +107,162 @@ void main() {
     });
   });
 
+  test('an abandoned write never runs its backend after a pending dispatch '
+      'check', () {
+    fakeAsync((async) {
+      final gate = Completer<void>();
+      final errors = <Object>[];
+      var invoked = false;
+      coordinator
+          .write(
+            'p',
+            'k',
+            () async => invoked = true,
+            beforeDispatch: () => gate.future,
+          )
+          .catchError((Object e) => errors.add(e));
+
+      async.flushMicrotasks();
+      async.elapse(const Duration(seconds: 5));
+      expect(errors.single, _storageError(StorageErrorCode.timeout));
+      expect(coordinator.outstanding('p'), 0);
+
+      gate.complete();
+      async.flushMicrotasks();
+      expect(invoked, isFalse, reason: 'ABANDONED_WRITE_EXECUTED_BACKEND');
+      expect(coordinator.isQuarantined('p', 'k'), isFalse);
+      expect(coordinator.outstanding('p'), 0);
+    });
+  });
+
+  test(
+    'an abandoned write cannot execute while a maintenance guard is held',
+    () {
+      fakeAsync((async) {
+        final gate = Completer<void>();
+        var invoked = false;
+        coordinator
+            .write(
+              'p',
+              'k',
+              () async => invoked = true,
+              beforeDispatch: () => gate.future,
+            )
+            .ignore();
+
+        async.elapse(const Duration(seconds: 5));
+        expect(coordinator.outstanding('p'), 0);
+
+        Object? maintenanceError;
+        var maintenanceRan = false;
+        unawaited(
+          coordinator
+              .runMaintenance({'p'}, () async {
+                maintenanceRan = true;
+              })
+              .then<void>(
+                (_) {},
+                onError: (Object e) {
+                  maintenanceError = e;
+                },
+              ),
+        );
+        async.flushMicrotasks();
+
+        gate.complete();
+        async.flushMicrotasks();
+        expect(invoked, isFalse, reason: 'ABANDONED_WRITE_EXECUTED_BACKEND');
+        expect(maintenanceError, isNull);
+        expect(maintenanceRan, isTrue);
+      });
+    },
+  );
+
+  test('an abandoned write waiting on ownership publication never runs its '
+      'backend', () {
+    fakeAsync((async) {
+      final blockers = [
+        Completer<void>(),
+        Completer<void>(),
+        Completer<void>(),
+      ];
+      for (var i = 0; i < blockers.length; i++) {
+        coordinator.write('p', 'k$i', () => blockers[i].future).ignore();
+      }
+      async.flushMicrotasks();
+      expect(coordinator.outstanding('p'), 3);
+
+      final errors = <Object>[];
+      var invoked = false;
+      coordinator
+          .write(
+            'p',
+            'target',
+            () async => invoked = true,
+            waitForCapacity: true,
+          )
+          .catchError((Object e) => errors.add(e));
+      async.flushMicrotasks();
+
+      Object? publicationError;
+      unawaited(
+        coordinator
+            .serializePublication({'p'}, () async {})
+            .then<void>(
+              (_) {},
+              onError: (Object e) {
+                publicationError = e;
+              },
+            ),
+      );
+      async.flushMicrotasks();
+
+      blockers.first.complete();
+      async.flushMicrotasks();
+
+      async.elapse(const Duration(seconds: 5));
+      expect(errors.single, _storageError(StorageErrorCode.timeout));
+      expect(
+        publicationError,
+        _storageError(StorageErrorCode.unresolvedWrites),
+      );
+
+      for (final blocker in blockers.skip(1)) {
+        blocker.complete();
+      }
+      async.flushMicrotasks();
+      expect(invoked, isFalse, reason: 'ABANDONED_WRITE_EXECUTED_BACKEND');
+      expect(coordinator.isQuarantined('p', 'target'), isFalse);
+      expect(coordinator.outstanding('p'), 0);
+    });
+  });
+
+  test('a write dispatched before its timeout keeps indeterminate quarantine '
+      'semantics', () {
+    fakeAsync((async) {
+      final backend = Completer<void>();
+      final errors = <Object>[];
+      var dispatched = false;
+      coordinator
+          .write('p', 'k', () {
+            dispatched = true;
+            return backend.future;
+          }, beforeDispatch: () async {})
+          .catchError((Object e) => errors.add(e));
+
+      async.flushMicrotasks();
+      expect(dispatched, isTrue);
+      async.elapse(const Duration(seconds: 5));
+      expect(errors.single, _storageError(StorageErrorCode.writeIndeterminate));
+      expect(coordinator.isQuarantined('p', 'k'), isTrue);
+
+      backend.complete();
+      async.flushMicrotasks();
+      expect(coordinator.isQuarantined('p', 'k'), isFalse);
+      expect(coordinator.outstanding('p'), 0);
+    });
+  });
+
   test('a failing late write also releases quarantine', () {
     fakeAsync((async) {
       final first = Completer<void>();
