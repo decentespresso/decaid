@@ -1482,6 +1482,27 @@ class PluginManager {
         !cleanupInvocation &&
         !cleanupGatt &&
         !settledTimedOutInvocation) {
+      if (type != 'invocationResult' && type != 'gatt') {
+        final requestId = msg['requestId'];
+        if (requestId is String) {
+          _replyDevice(
+            requestId,
+            bridgeToken,
+            error: 'Plugin device session retired',
+            code: 'stale_session',
+          );
+        }
+      } else if (type == 'gatt') {
+        final requestId = msg['requestId'];
+        if (requestId is String) {
+          _replyDevice(
+            requestId,
+            bridgeToken,
+            error: 'GATT operation refused during host maintenance',
+            code: 'maintenance',
+          );
+        }
+      }
       return;
     }
     if (type == 'invocationResult') {

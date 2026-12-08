@@ -41,8 +41,10 @@ function createPlugin(host) {
                 host.emit('sample', data);
               });
             },
-            async disconnect({gatt}) {
-              if (gatt) await gatt.writeWithResponse('180f', '2a19', 'AA==');
+            async disconnect({gatt}, capability) {
+              if (gatt) {
+                await gatt.writeWithResponse('180f', '2a19', 'AA==', capability);
+              }
             },
             async execute(command) {
               await context.gatt.writeWithResponse('180f', '2a19', 'AQ==');
