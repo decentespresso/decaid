@@ -280,10 +280,10 @@ class PluginStorageOwnershipRegistry {
     return previous
         .then((_) async {
           final normalized = _normalizeClaims(candidate());
-          if (commitGuard != null && !await commitGuard()) {
-            throw const OwnershipCommitRevoked();
-          }
           Future<void> persist() async {
+            if (commitGuard != null && !await commitGuard()) {
+              throw const OwnershipCommitRevoked();
+            }
             await _persist(normalized);
             _replace(normalized);
           }
