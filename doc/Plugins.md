@@ -944,9 +944,11 @@ on.
 - The grant is stored per plugin id and survives restarts. It is cleared when
   the plugin is removed, and whenever its `plugin.js` changes, by a source write
   or a package install or update; an update that keeps the same `plugin.js`
-  keeps the grant. New code asks again. The grant follows the text of
-  `plugin.js` only: a plugin that evaluates code it loads from its settings,
-  its storage or the network keeps the grant when that code changes.
+  keeps the grant. New code asks again. An install or update that fails and
+  rolls back to the previous code keeps the grant that code had. The grant
+  follows the text of `plugin.js` only: a plugin that evaluates code it loads
+  from its settings, its storage or the network keeps the grant when that code
+  changes.
 - A granted plugin's own HTTP endpoints (`/api/v1/plugins/<id>/<endpoint>`)
   answer any client, other plugins' `fetch` included. An endpoint that writes
   machine routes on the caller's behalf passes its grant on to whoever calls

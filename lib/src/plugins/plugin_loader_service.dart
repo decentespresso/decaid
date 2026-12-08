@@ -388,13 +388,12 @@ class PluginLoaderService {
         approve: approveReplacement,
       );
       final wasLoaded = isPluginLoaded(pluginId);
-      final installedSource = File('${pluginDir.path}/plugin.js');
-      if (!installedSource.existsSync() ||
-          installedSource.readAsStringSync() !=
-              File('${package.root.path}/plugin.js').readAsStringSync()) {
-        // New code never inherits the grant the user gave the old code.
-        await _prefs.remove(_machineControlKey(pluginId));
-      }
+      final installedScript = File('${pluginDir.path}/plugin.js');
+      final codeChanged =
+          !installedScript.existsSync() ||
+          installedScript.readAsStringSync() !=
+              File('${package.root.path}/plugin.js').readAsStringSync();
+      final hadGrant = _prefs.getBool(_machineControlKey(pluginId)) ?? false;
 
       if (wasLoaded) {
         await _unloadPlugin(pluginId, preserveNotifications: true);
@@ -406,6 +405,8 @@ class PluginLoaderService {
 
       _PersistedSettings? settingsSnapshot;
       try {
+        // New code never inherits the grant the user gave the old code.
+        if (codeChanged) await _prefs.remove(_machineControlKey(pluginId));
         settingsSnapshot = await _cutOver(
           manifest,
           secureSettings: secureSettings,
@@ -437,6 +438,10 @@ class PluginLoaderService {
         if (pluginDir.existsSync()) pluginDir.deleteSync(recursive: true);
         if (hadPrevious) {
           backupDir.renameSync(pluginDir.path);
+          // The old code is back, and with it the grant the user gave it.
+          if (hadGrant) {
+            await _prefs.setBool(_machineControlKey(pluginId), true);
+          }
           if (previousManifest == null) {
             _availablePluginsCache.remove(pluginId);
           } else {
@@ -527,6 +532,7 @@ class PluginLoaderService {
         approve: approveReplacement,
       );
       final wasLoaded = isPluginLoaded(pluginId);
+      final hadGrant = _prefs.getBool(_machineControlKey(pluginId)) ?? false;
 
       pluginDir.createSync(recursive: true);
       final stagedManifest = File('${manifestFile.path}$_stagingSuffix');
@@ -586,6 +592,10 @@ class PluginLoaderService {
         }
         if (directoryExisted) {
           _writeOrDelete(provenanceFile, previousProvenance);
+        }
+        // The old code comes back, and with it the grant the user gave it.
+        if (hadGrant && directoryExisted && previousSource != null) {
+          await _prefs.setBool(_machineControlKey(pluginId), true);
         }
         await _restorePluginSource(
           pluginId: pluginId,
