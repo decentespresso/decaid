@@ -105,6 +105,7 @@ class WebUIReaMetadata {
     String? installedVersion,
     DateTime? installedAt,
     DateTime? lastChecked,
+    bool clearReleaseAssetName = false,
   }) {
     return WebUIReaMetadata(
       skinId: skinId,
@@ -112,7 +113,9 @@ class WebUIReaMetadata {
       lastModified: lastModified ?? this.lastModified,
       etag: etag ?? this.etag,
       commitHash: commitHash ?? this.commitHash,
-      releaseAssetName: releaseAssetName ?? this.releaseAssetName,
+      releaseAssetName: clearReleaseAssetName
+          ? null
+          : releaseAssetName ?? this.releaseAssetName,
       includePrerelease: includePrerelease ?? this.includePrerelease,
       installedVersion: installedVersion ?? this.installedVersion,
       installedAt: installedAt ?? this.installedAt,
@@ -2138,9 +2141,23 @@ class WebUIStorage {
     final existingMetadata = boundSkinId == null
         ? null
         : _skinMetadata[boundSkinId];
-    if (existingMetadata != null &&
+    final samePackage =
+        existingMetadata != null &&
         existingMetadata.sourceUrl == sourceIdentifier &&
-        await _confirmSameSourceCacheHit(existingMetadata, sourceIdentifier)) {
+        (!manualInstall ||
+            existingMetadata.releaseAssetName == descriptor.requestedAsset ||
+            (descriptor.requestedAsset == null &&
+                existingMetadata.releaseAssetName == descriptor.asset));
+    if (samePackage &&
+        await _confirmSameSourceCacheHit(
+          existingMetadata,
+          sourceIdentifier,
+          includePrerelease: manualInstall
+              ? descriptor.includePrerelease
+              : null,
+          clearReleaseAssetName:
+              manualInstall && descriptor.requestedAsset == null,
+        )) {
       _log.info(
         'Release ${descriptor.tag} already installed, skipping download',
       );
@@ -2587,7 +2604,16 @@ class WebUIStorage {
         distributionSource,
         expectedSkinId: expectedSkinId,
       );
-
+      if (expectedSkinId != null && boundSkinId == expectedSkinId) {
+        final currentMetadata = _skinMetadata[boundSkinId];
+        final currentSource = _SkinDistributionSource.parse(
+          currentMetadata?.sourceUrl,
+        );
+        if (currentSource?.key == distributionSource.key) {
+          assetName = currentMetadata?.releaseAssetName;
+          includePrerelease = currentMetadata?.includePrerelease ?? false;
+        }
+      }
       final mirror = await _mirrorResolver.resolve(
         repository: repo,
         sourceKind: 'github_release',
@@ -3145,8 +3171,10 @@ class WebUIStorage {
 
   Future<bool> _confirmSameSourceCacheHit(
     WebUIReaMetadata metadata,
-    String trackedSource,
-  ) => _serializeSkinDestination(metadata.skinId, () async {
+    String trackedSource, {
+    bool? includePrerelease,
+    bool clearReleaseAssetName = false,
+  }) => _serializeSkinDestination(metadata.skinId, () async {
     final current = _skinMetadata[metadata.skinId];
     if (current == null || current.sourceUrl != metadata.sourceUrl) {
       return false;
@@ -3158,7 +3186,9 @@ class WebUIStorage {
     );
     if (!await _installedPackageConfirmsSource(current)) return false;
     _skinMetadata[current.skinId] = current.copyWith(
+      includePrerelease: includePrerelease,
       lastChecked: DateTime.now(),
+      clearReleaseAssetName: clearReleaseAssetName,
     );
     await _saveSkinMetadata();
     return true;

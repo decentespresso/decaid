@@ -95,21 +95,58 @@ class _Remote {
   String tag = 'v0.2.38';
   String channel = 'stable';
   String? explicitAsset;
+  String? customAsset;
   Uint8List bytes = _skinZip(_id, '0.2.38');
+  String? alternateTag;
+  Uint8List? alternateBytes;
+  bool bothChannels = false;
+  Uint8List? customBytes;
   Uint8List? delivered;
+  Uint8List? cdnBytes;
   int metadataStatus = 200;
   String metadataMode = 'ok';
   int apiStatus = 200;
   String transfer = 'mirror';
   final requests = <_CapturedRequest>[];
   Completer<void>? artifactGate;
+  Completer<void>? gatedArtifactStarted;
   final artifactStarted = Completer<void>();
 
-  String get asset => explicitAsset ?? 'streamline.js-$tag.zip';
+  String get canonicalAsset => 'streamline.js-$tag.zip';
+  String get asset => explicitAsset ?? canonicalAsset;
   String get mirrorUrl =>
-      '$mirrorReleaseOrigin/$_repo/releases/download/$tag/$asset';
+      '$mirrorReleaseOrigin/$_repo/releases/download/$tag/$canonicalAsset';
   String get githubUrl =>
       'https://github.com/$_repo/releases/download/$tag/$asset';
+  String get canonicalGithubUrl =>
+      'https://github.com/$_repo/releases/download/$tag/$canonicalAsset';
+  String get customGithubUrl =>
+      'https://github.com/$_repo/releases/download/$tag/${customAsset ?? explicitAsset}';
+  String? get availableCustomAsset => customAsset ?? explicitAsset;
+
+  Map<String, dynamic> channelEntry(
+    String selectedChannel,
+    String selectedTag,
+    Uint8List selectedBytes,
+  ) {
+    final selectedAsset = 'streamline.js-$selectedTag.zip';
+    final selectedUrl =
+        '$mirrorReleaseOrigin/$_repo/releases/download/$selectedTag/$selectedAsset';
+    return {
+      'platform': '',
+      'channel': selectedChannel,
+      'status': 'ok',
+      'pointer': '$mirrorReleaseOrigin/$_repo/$selectedChannel',
+      'tag': selectedTag,
+      'asset': selectedAsset,
+      'url': selectedUrl,
+      'sha256': sha256.convert(selectedBytes).toString(),
+      'size': selectedBytes.length,
+      'published_at': '2026-12-07T09:05:27Z',
+      'prerelease': selectedTag.split('+').first.contains('-'),
+      'body': '',
+    };
+  }
 
   String metadata() => jsonEncode({
     'repo': _repo,
@@ -118,22 +155,12 @@ class _Remote {
       'last_successful_sync_at': metadataMode == 'stale'
           ? '2026-12-07T07:59:59Z'
           : '2026-12-07T09:05:34Z',
-    'channels': [
-      {
-        'platform': '',
-        'channel': channel,
-        'status': 'ok',
-        'pointer': '$mirrorReleaseOrigin/$_repo/$channel',
-        'tag': tag,
-        'asset': asset,
-        'url': mirrorUrl,
-        'sha256': sha256.convert(bytes).toString(),
-        'size': bytes.length,
-        'published_at': '2026-12-07T09:05:27Z',
-        'prerelease': tag.split('+').first.contains('-'),
-        'body': '',
-      },
-    ],
+    'channels': bothChannels
+        ? [
+            channelEntry('stable', tag, bytes),
+            channelEntry('beta', alternateTag ?? tag, alternateBytes ?? bytes),
+          ]
+        : [channelEntry(channel, tag, bytes)],
   });
 
   late final client = MockClient.streaming((request, bodyStream) async {
@@ -191,10 +218,16 @@ class _Remote {
         'published_at': '2026-12-07T09:05:27Z',
         'assets': [
           {
-            'name': asset,
-            'browser_download_url': githubUrl,
+            'name': canonicalAsset,
+            'browser_download_url': canonicalGithubUrl,
             'size': bytes.length,
           },
+          if (availableCustomAsset != null)
+            {
+              'name': availableCustomAsset,
+              'browser_download_url': customGithubUrl,
+              'size': (customBytes ?? bytes).length,
+            },
         ],
       };
       return response(
@@ -206,8 +239,31 @@ class _Remote {
         200,
       );
     }
-    if (request.url == Uri.parse(mirrorUrl)) {
+    final canonicalMirrorUrls = <Uri>{
+      Uri.parse(mirrorUrl),
+      if (alternateTag != null)
+        Uri.parse(
+          '$mirrorReleaseOrigin/$_repo/releases/download/$alternateTag/streamline.js-$alternateTag.zip',
+        ),
+    };
+    final githubArtifactUrls = <Uri>{
+      Uri.parse(canonicalGithubUrl),
+      if (availableCustomAsset != null) Uri.parse(customGithubUrl),
+      if (alternateTag != null)
+        Uri.parse(
+          'https://github.com/$_repo/releases/download/$alternateTag/streamline.js-$alternateTag.zip',
+        ),
+    };
+    final isMirrorArtifact = canonicalMirrorUrls.contains(request.url);
+    final isGithubArtifact = githubArtifactUrls.contains(request.url);
+    if (isMirrorArtifact) {
+      cdnBytes =
+          alternateTag != null && request.url.path.contains('/$alternateTag/')
+          ? (alternateBytes ?? bytes)
+          : bytes;
       if (!artifactStarted.isCompleted) artifactStarted.complete();
+      gatedArtifactStarted?.complete();
+      gatedArtifactStarted = null;
       if (artifactGate != null) await artifactGate!.future;
       if (transfer == 'fallback' || transfer == 'both-offline') {
         throw http.ClientException('offline');
@@ -223,15 +279,35 @@ class _Remote {
         );
       }
       if (transfer == 'redirect') {
-        return response([], 302, headers: {'location': githubUrl});
+        return response(
+          [],
+          302,
+          headers: {
+            'location': Uri.https('github.com', request.url.path).toString(),
+          },
+        );
       }
-    } else if (request.url == Uri.parse(githubUrl)) {
+    } else if (isGithubArtifact) {
+      cdnBytes =
+          alternateTag != null && request.url.path.contains('/$alternateTag/')
+          ? (alternateBytes ?? bytes)
+          : availableCustomAsset != null &&
+                request.url.path.endsWith('/$availableCustomAsset')
+          ? (customBytes ?? bytes)
+          : bytes;
       if (transfer == 'both-offline') return response([], 503);
       return response([], 302, headers: {'location': _cdn});
     } else if (request.url.toString() != _cdn) {
       return response([], 404);
     }
-    return response(delivered ?? bytes, 200);
+    final selectedBytes =
+        alternateTag != null && request.url.path.contains('/$alternateTag/')
+        ? (alternateBytes ?? bytes)
+        : availableCustomAsset != null &&
+              request.url.path.endsWith('/$availableCustomAsset')
+        ? (customBytes ?? bytes)
+        : bytes;
+    return response(delivered ?? cdnBytes ?? selectedBytes, 200);
   });
 
   Future<T> run<T>(Future<T> Function() action) => HttpOverrides.runZoned(
@@ -539,41 +615,324 @@ void main() {
     );
   }
 
-  test('beta selecting stable preserves beta choice for subsequent prerelease after restart', () async {
-    remote.channel = 'beta';
+  test('explicit beta preference survives same-tag mirror selection and later prerelease', () async {
+    remote.bothChannels = true;
     var storage = await open();
+    await install(storage);
+    expect(metadata(storage)['includePrerelease'], isFalse);
+    final installedAt = metadata(storage)['installedAt'];
+
+    remote.requests.clear();
     await install(storage, beta: true);
-    expect(metadata(storage)['includePrerelease'], isTrue);
-    expect(metadata(storage)['releaseAssetName'], isNull);
+    expect(
+      remote.requests.map((request) => request.url),
+      [Uri.parse('https://fast.decentespresso.com/$_repo/channels.json')],
+      reason: 'same-package channel preference must update metadata without downloading',
+    );
     storage = await open();
-    remote.advance('0.2.39-beta.1');
+    expect(
+      metadata(storage)['includePrerelease'],
+      isTrue,
+      reason: 'same-tag beta selection must be persisted, not treated as a cache hit',
+    );
+    expect(metadata(storage)['installedAt'], installedAt);
+    remote.alternateTag = 'v0.2.39-beta.1';
+    remote.alternateBytes = _skinZip(_id, '0.2.39-beta.1');
     expect(
       (await update(storage)).results.single.status,
       RemoteUpdateStatus.updated,
+      reason: 'persisted beta preference must select the beta mirror channel',
     );
     expect(metadata(storage)['includePrerelease'], isTrue);
     expect(
       metadata(storage)['sourceUrl'],
       'github_release:$_repo@v0.2.39-beta.1',
     );
+    expect(storage.getSkin(_id)!.version, '0.2.39-beta.1');
     expectOnlyMirror();
   });
 
   test(
-    'custom explicit asset stays direct and persists caller selection',
+    'explicit stable preference survives reopen and does not opt into beta',
+    () async {
+      remote.bothChannels = true;
+      remote.channel = 'beta';
+      var storage = await open();
+      await install(storage, beta: true);
+      final installedAt = metadata(storage)['installedAt'];
+      remote.requests.clear();
+      await install(storage);
+      expect(
+        remote.requests.map((request) => request.url),
+        [Uri.parse('https://fast.decentespresso.com/$_repo/channels.json')],
+        reason: 'same-package stable preference must update metadata without downloading',
+      );
+      storage = await open();
+      expect(metadata(storage)['includePrerelease'], isFalse);
+      expect(metadata(storage)['installedAt'], installedAt);
+      remote.alternateTag = 'v0.2.39-beta.1';
+      remote.alternateBytes = _skinZip(_id, '0.2.39-beta.1');
+      expect(
+        (await update(storage)).results.single.status,
+        RemoteUpdateStatus.alreadyCurrent,
+        reason: 'stable preference must remain stable when beta advances',
+      );
+      expect(metadata(storage)['includePrerelease'], isFalse);
+      expectOnlyMirror();
+    },
+  );
+
+  test(
+    'canonical mirror asset replaces a different custom asset at the same tag',
     () async {
       remote.explicitAsset = 'custom.zip';
-      final storage = await open();
+      remote.customBytes = _skinZip(_id, 'custom');
+      var storage = await open();
       await install(storage, asset: 'custom.zip');
       expect(
-        remote.requests.any((r) => r.url.host == 'fast.decentespresso.com'),
-        isFalse,
+        remote.requests.map((request) => request.url),
+        [
+          Uri.parse('https://api.github.com/repos/$_repo/releases/latest'),
+          Uri.parse(
+            'https://github.com/$_repo/releases/download/v0.2.38/custom.zip',
+          ),
+          Uri.parse(_cdn),
+        ],
+        reason:
+            'custom selection must use its exact direct GitHub artifact path',
       );
       expect(metadata(storage)['releaseAssetName'], 'custom.zip');
-      expect(remote.requests.first.url.host, 'api.github.com');
+      expect(storage.getSkin(_id)!.version, 'custom');
+
+      remote.explicitAsset = null;
+      remote.customBytes = null;
+      remote.requests.clear();
+      storage = await open();
+      await install(storage, asset: 'streamline.js-v0.2.38.zip');
+      expect(
+        File('${skins.path}/$_id/index.html').readAsStringSync(),
+        '<html>0.2.38</html>',
+        reason: 'canonical selection must replace custom same-tag bytes',
+      );
+      expect(
+        metadata(storage)['releaseAssetName'],
+        'streamline.js-v0.2.38.zip',
+        reason: 'explicit canonical asset selection must be persisted',
+      );
+      expect(
+        remote.requests.any((r) => r.url == Uri.parse(remote.mirrorUrl)),
+        isTrue,
+      );
+      expectOnlyMirror();
       expectClean();
     },
   );
+
+  test('resetting an explicit canonical asset to default persists null and follows future canonical tags', () async {
+    var storage = await open();
+    await install(storage, asset: 'streamline.js-v0.2.38.zip');
+    expect(metadata(storage)['releaseAssetName'], 'streamline.js-v0.2.38.zip');
+
+    remote.requests.clear();
+    storage = await open();
+    await install(storage);
+    expect(remote.requests.map((request) => request.url), [
+      Uri.parse('$mirrorReleaseOrigin/$_repo/channels.json'),
+    ]);
+    storage = await open();
+    expect(metadata(storage)['releaseAssetName'], isNull);
+
+    remote.advance('0.2.39');
+    remote.requests.clear();
+    expect(
+      (await update(storage)).results.single.status,
+      RemoteUpdateStatus.updated,
+    );
+    expect(metadata(storage)['releaseAssetName'], isNull);
+    expect(storage.getSkin(_id)!.version, '0.2.39');
+    expect(remote.requests.map((request) => request.url), [
+      Uri.parse('$mirrorReleaseOrigin/$_repo/channels.json'),
+      Uri.parse(remote.mirrorUrl),
+    ]);
+  });
+
+  test(
+    'shipped default preserves a manually installed explicit canonical package',
+    () async {
+      var storage = await open();
+      await install(storage, asset: 'streamline.js-v0.2.38.zip');
+      expect(storage.getSkin(_id)!.isBundled, isFalse);
+      final recorded = metadata(storage);
+      final installedAt = recorded['installedAt'];
+      expect(recorded['releaseAssetName'], 'streamline.js-v0.2.38.zip');
+
+      catalogued = true;
+      rootBundle.evict('skin_sources.json');
+      remote.requests.clear();
+      storage = await open();
+      final report = await update(storage);
+      expect(report.results.map((result) => result.status), [
+        RemoteUpdateStatus.alreadyCurrent,
+        RemoteUpdateStatus.alreadyCurrent,
+      ]);
+      expect(remote.requests.map((request) => request.url), [
+        Uri.parse('$mirrorReleaseOrigin/$_repo/channels.json'),
+        Uri.parse('$mirrorReleaseOrigin/$_repo/channels.json'),
+      ]);
+      storage = await open();
+      expect(storage.getSkin(_id)!.isBundled, isFalse);
+      final current = metadata(storage);
+      for (final key in [
+        'skinId',
+        'sourceUrl',
+        'lastModified',
+        'etag',
+        'commitHash',
+        'releaseAssetName',
+        'includePrerelease',
+        'installedAt',
+        'installedVersion',
+      ]) {
+        expect(
+          current[key],
+          recorded[key],
+          reason: 'metadata field $key changed',
+        );
+      }
+      expect(current['installedAt'], installedAt);
+      expect(current['releaseAssetName'], 'streamline.js-v0.2.38.zip');
+      expect(
+        report.results.map((result) => result.item),
+        [_repo, _id],
+        reason: 'the shipped catalogue and user path must both retain the existing skin',
+      );
+    },
+  );
+
+  test('shipped default preserves a different manual custom package at the same tag', () async {
+    remote.explicitAsset = 'custom.zip';
+    remote.customAsset = 'custom.zip';
+    remote.customBytes = _skinZip(_id, 'custom');
+    var storage = await open();
+    await install(storage, asset: 'custom.zip');
+    final customFiles = files();
+    expect(remote.requests.map((request) => request.url), [
+      Uri.parse('https://api.github.com/repos/$_repo/releases/latest'),
+      Uri.parse(
+        'https://github.com/$_repo/releases/download/v0.2.38/custom.zip',
+      ),
+      Uri.parse(_cdn),
+    ]);
+    expect(
+      File('${skins.path}/$_id/index.html').readAsStringSync(),
+      '<html>custom</html>',
+    );
+    expect(metadata(storage)['releaseAssetName'], 'custom.zip');
+    expect(storage.getSkin(_id)!.isBundled, isFalse);
+
+    storage = await open();
+    expect(
+      File('${skins.path}/$_id/index.html').readAsStringSync(),
+      '<html>custom</html>',
+    );
+    expect(metadata(storage)['releaseAssetName'], 'custom.zip');
+    expect(storage.getSkin(_id)!.isBundled, isFalse);
+
+    remote.explicitAsset = null;
+    remote.customBytes = null;
+    catalogued = true;
+    rootBundle.evict('skin_sources.json');
+    remote.requests.clear();
+    storage = await open();
+    final report = await update(storage);
+
+    expect(report.results.map((result) => result.status), [
+      RemoteUpdateStatus.alreadyCurrent,
+      RemoteUpdateStatus.alreadyCurrent,
+    ]);
+    expect(files(), customFiles);
+    expect(metadata(storage)['releaseAssetName'], 'custom.zip');
+    expect(storage.getSkin(_id)!.isBundled, isFalse);
+    expect(
+      remote.requests.map((request) => request.url),
+      [
+        Uri.parse('$mirrorReleaseOrigin/$_repo/channels.json'),
+        Uri.parse('https://api.github.com/repos/$_repo/releases/latest'),
+      ],
+      reason: 'catalogue metadata and direct custom user discovery must not fetch an artifact',
+    );
+    storage = await open();
+    expect(
+      File('${skins.path}/$_id/index.html').readAsStringSync(),
+      '<html>custom</html>',
+    );
+    expect(storage.getSkin(_id)!.isBundled, isFalse);
+    expectClean();
+  });
+
+  test(
+    'queued user mirror check refreshes current selection after manual reset',
+    () async {
+      var storage = await open();
+      await install(storage, asset: 'streamline.js-v0.2.38.zip');
+      remote.requests.clear();
+      remote.advance('0.2.39');
+      remote.artifactGate = Completer<void>();
+      remote.gatedArtifactStarted = Completer<void>();
+      final manualReset = install(storage);
+      await remote.gatedArtifactStarted!.future;
+
+      final queuedUpdate = update(storage);
+      remote.artifactGate!.complete();
+      await manualReset;
+      final report = await queuedUpdate;
+
+      expect(report.results.single.status, RemoteUpdateStatus.alreadyCurrent);
+      expect(metadata(storage)['sourceUrl'], 'github_release:$_repo@v0.2.39');
+      expect(metadata(storage)['releaseAssetName'], isNull);
+      expect(storage.getSkin(_id)!.version, '0.2.39');
+      expect(
+        remote.requests.map((request) => request.url),
+        [
+          Uri.parse('$mirrorReleaseOrigin/$_repo/channels.json'),
+          Uri.parse(remote.mirrorUrl),
+          Uri.parse('$mirrorReleaseOrigin/$_repo/channels.json'),
+        ],
+        reason: 'queued user checks must use refreshed metadata and avoid a redundant same-tag fetch',
+      );
+      expectClean();
+    },
+  );
+
+  test('catalogue check keeps explicit channel preference on an equivalent package', () async {
+    remote.bothChannels = true;
+    catalogued = true;
+    var storage = await open();
+    expect(
+      (await update(storage)).results.single.status,
+      RemoteUpdateStatus.updated,
+    );
+    final installedAt = metadata(storage)['installedAt'];
+
+    remote.requests.clear();
+    await install(storage, beta: true);
+    expect(remote.requests.map((request) => request.url), [
+      Uri.parse('$mirrorReleaseOrigin/$_repo/channels.json'),
+    ]);
+    storage = await open();
+    expect(metadata(storage)['includePrerelease'], isTrue);
+
+    remote.requests.clear();
+    expect(
+      (await update(storage)).results.single.status,
+      RemoteUpdateStatus.alreadyCurrent,
+    );
+    expect(remote.requests.map((request) => request.url), [
+      Uri.parse('$mirrorReleaseOrigin/$_repo/channels.json'),
+    ]);
+    expect(metadata(storage)['includePrerelease'], isTrue);
+    expect(metadata(storage)['installedAt'], installedAt);
+  });
 
   for (final mode in [
     'stale',

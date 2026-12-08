@@ -21,8 +21,10 @@ final class ReleaseRedirectRejectedException extends http.ClientException {
 }
 
 final class ReleaseResponseSizeException extends http.ClientException {
-  ReleaseResponseSizeException(Uri target)
+  ReleaseResponseSizeException(Uri target, {this.statusCode})
     : super('Release response body exceeds the configured limit', target);
+
+  final int? statusCode;
 }
 
 String releaseUserAgent({String version = BuildInfo.version}) {
@@ -113,19 +115,45 @@ Future<http.StreamedResponse> releaseStreamRequest(
           target,
         );
       }
+      final location = response.headers['location'];
+      final isRedirect =
+          location != null && _redirectStatuses.contains(response.statusCode);
+      Uri? next;
+      var mayFollowRedirect = false;
+      if (isRedirect && hop < maxRedirects) {
+        if (rawRedirectValidator != null && !rawRedirectValidator(location)) {
+          await _rejectResponseStream(
+            response.stream,
+            cancel: cancelResponseBodyOnRejection,
+          );
+          throw ReleaseRedirectRejectedException(target);
+        }
+        next = target.resolve(location);
+        if (redirectValidator != null && !redirectValidator(target, next)) {
+          await _rejectResponseStream(
+            response.stream,
+            cancel: cancelResponseBodyOnRejection,
+          );
+          throw ReleaseRedirectRejectedException(target);
+        }
+        mayFollowRedirect =
+            (next.scheme == 'http' || next.scheme == 'https') &&
+            cancelResponseBodyOnRejection;
+      }
       if (maxResponseBodyBytes != null &&
+          !mayFollowRedirect &&
           response.contentLength != null &&
           response.contentLength! > maxResponseBodyBytes) {
         await _rejectResponseStream(
           response.stream,
           cancel: cancelResponseBodyOnRejection,
         );
-        throw ReleaseResponseSizeException(target);
+        throw ReleaseResponseSizeException(
+          target,
+          statusCode: response.statusCode,
+        );
       }
-      final location = response.headers['location'];
-      if (hop >= maxRedirects ||
-          location == null ||
-          !_redirectStatuses.contains(response.statusCode)) {
+      if (!isRedirect || hop >= maxRedirects || next == null) {
         if (deadline == null && maxResponseBodyBytes == null) return response;
         return http.StreamedResponse(
           _boundedResponseStream(
@@ -133,6 +161,7 @@ Future<http.StreamedResponse> releaseStreamRequest(
             target,
             deadline: deadline,
             maxBytes: maxResponseBodyBytes,
+            statusCode: response.statusCode,
             abort: abort,
           ),
           response.statusCode,
@@ -143,21 +172,6 @@ Future<http.StreamedResponse> releaseStreamRequest(
           persistentConnection: response.persistentConnection,
           reasonPhrase: response.reasonPhrase,
         );
-      }
-      if (rawRedirectValidator != null && !rawRedirectValidator(location)) {
-        await _rejectResponseStream(
-          response.stream,
-          cancel: cancelResponseBodyOnRejection,
-        );
-        throw ReleaseRedirectRejectedException(target);
-      }
-      final next = target.resolve(location);
-      if (redirectValidator != null && !redirectValidator(target, next)) {
-        await _rejectResponseStream(
-          response.stream,
-          cancel: cancelResponseBodyOnRejection,
-        );
-        throw ReleaseRedirectRejectedException(target);
       }
       if (next.scheme != 'http' && next.scheme != 'https') return response;
       final rejected = _rejectResponseStream(
@@ -189,6 +203,7 @@ Stream<List<int>> _boundedResponseStream(
   Uri target, {
   required DateTime? deadline,
   required int? maxBytes,
+  required int statusCode,
   required void Function() abort,
 }) {
   late final StreamController<List<int>> controller;
@@ -219,7 +234,7 @@ Stream<List<int>> _boundedResponseStream(
           if (finished) return;
           length += chunk.length;
           if (maxBytes != null && length > maxBytes) {
-            fail(ReleaseResponseSizeException(target));
+            fail(ReleaseResponseSizeException(target, statusCode: statusCode));
             return;
           }
           controller.add(chunk);
