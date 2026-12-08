@@ -295,6 +295,7 @@ class _DataManagementPageState extends State<DataManagementPage> {
       final transfer = BackupTransferService();
       try {
         final DeliveryOutcome outcome;
+        var shared = false;
         if (defaultTargetPlatform == TargetPlatform.android) {
           final delivery = await _chooseAndroidBackupDelivery();
           if (delivery == null) return;
@@ -315,6 +316,7 @@ class _DataManagementPageState extends State<DataManagementPage> {
               if (progressShown) _dismissProgressDialog();
             }
           } else {
+            shared = true;
             outcome = await _deliverFullBackupByShare(
               transfer,
               exportUrl,
@@ -323,6 +325,7 @@ class _DataManagementPageState extends State<DataManagementPage> {
             );
           }
         } else {
+          shared = defaultTargetPlatform == TargetPlatform.iOS;
           outcome = await _deliverFullBackupByShare(
             transfer,
             exportUrl,
@@ -332,8 +335,10 @@ class _DataManagementPageState extends State<DataManagementPage> {
         }
         if (outcome == DeliveryOutcome.saved && mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Full backup exported successfully'),
+            SnackBar(
+              content: Text(
+                shared ? 'Backup shared' : 'Full backup exported successfully',
+              ),
               backgroundColor: Colors.green,
             ),
           );
