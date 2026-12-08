@@ -259,6 +259,7 @@ class PluginManager {
        admission = admission ?? DeviceOperationAdmission(),
        js = js ?? getJavascriptRuntime(xhr: false),
        deviceService = deviceService ?? PluginDeviceService() {
+    this.deviceService.admission = this.admission;
     _decentProxyBridge = PluginDecentProxyBridge(
       decentProxyService: decentProxyService,
       log: _log,
@@ -274,6 +275,7 @@ class PluginManager {
       closeTimeout: transportCloseTimeout,
     );
     bleService = PluginBleService(
+      admission: this.admission,
       registry: bleRegistry ?? PluginBleRegistry(),
       invocationTimeout: deviceInvocationTimeout,
       invoke: (driver, handle, operation, payload) => _invokeDeviceHandler(

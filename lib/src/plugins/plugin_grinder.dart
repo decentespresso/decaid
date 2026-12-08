@@ -43,6 +43,7 @@ class PluginGrinder extends PluginProtocolDevice implements GrinderDevice {
     required super.deviceId,
     required super.name,
     required super.invoke,
+    super.admission,
     required Set<PluginGrinderCapability> capabilities,
     super.transportType,
     super.prepareConnection,

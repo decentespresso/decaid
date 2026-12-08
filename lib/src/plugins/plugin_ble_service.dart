@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:reaprime/src/models/device/device.dart';
 import 'package:reaprime/src/models/device/transport/ble_transport.dart';
 import 'package:reaprime/src/services/ble/ble_lifecycle_gate.dart';
+import 'package:reaprime/src/services/device_operation_admission.dart';
 import 'package:uuid/uuid.dart';
 
 import 'plugin_ble_binding.dart';
@@ -20,6 +21,7 @@ typedef PluginBleInvoker = Future<Map<String, dynamic>> Function(
 );
 
 class PluginBleService {
+  final DeviceOperationAdmission admission;
   final PluginBleRegistry registry;
   final PluginBleInvoker invoke;
   final bool Function(PluginBleDriver) runtimeAlive;
@@ -32,6 +34,7 @@ class PluginBleService {
   bool _disposed = false;
 
   PluginBleService({
+    required this.admission,
     required this.registry,
     required this.invoke,
     required this.runtimeAlive,
@@ -181,6 +184,7 @@ class PluginBleService {
       }
       final binding = PluginBleBinding(
         registry: registry,
+        admission: admission,
         driver: driver,
         physicalId: id,
         handle: handle,

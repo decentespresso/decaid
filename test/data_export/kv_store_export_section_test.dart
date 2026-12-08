@@ -1116,8 +1116,166 @@ void main() {
         expect(registry.ownerForNamespace('second'), isNull);
         expect(pluginStore.boxes, isEmpty);
       });
+
+      test(
+        'revocation during publication wait prevents ownership persistence',
+        () async {
+          const preferenceKey = 'ownership.publication.revocation';
+          SharedPreferences.setMockInitialValues({});
+          final coordinator = StorageOperationCoordinator();
+          final activeStarted = Completer<void>();
+          final releaseActive = Completer<void>();
+          final active = coordinator.read('second', 'held', () async {
+            activeStarted.complete();
+            await releaseActive.future;
+            return null;
+          });
+          await activeStarted.future;
+
+          final registry = PluginStorageOwnershipRegistry(
+            namespaceIdentity: (namespace) => namespace.toLowerCase(),
+            preferencesKey: preferenceKey,
+            serializePublication: coordinator.serializePublication,
+          );
+          await registry.initialize();
+          final recordsBefore = registry.records;
+          var authorized = true;
+          var guardCalls = 0;
+          final firstGuardPassed = Completer<void>();
+          final section = KvStoreExportSection(
+            store: MockKvStore(),
+            ownership: registry,
+            coordinator: coordinator,
+          );
+          final restore = runZoned(
+            () => section.importJson(
+              StringJsonInput(
+                '{"namespaces":{},"ownership":[{"pluginId":"second",'
+                '"namespace":"second"}]}',
+              ),
+              ConflictStrategy.overwrite,
+            ),
+            zoneValues: {
+              kvStoreCurrentAuthorizationZoneKey: () async {
+                guardCalls++;
+                if (guardCalls == 1) firstGuardPassed.complete();
+                return authorized;
+              },
+            },
+          );
+          await firstGuardPassed.future;
+
+          while (true) {
+            try {
+              await coordinator.read('second', 'probe', () async => null);
+            } on StorageOperationException catch (error) {
+              if (error.code == StorageErrorCode.maintenance) break;
+              rethrow;
+            }
+            await Future<void>.value();
+          }
+          authorized = false;
+          releaseActive.complete();
+          await active;
+
+          await expectLater(
+            restore,
+            throwsA(
+              isA<StorageOperationException>().having(
+                (error) => error.code,
+                'code',
+                StorageErrorCode.maintenance,
+              ),
+            ),
+            reason: 'OWNERSHIP_PERSISTED_AFTER_REVOCATION',
+          );
+          expect(
+            registry.ownerForCanonicalNamespace('second'),
+            isNull,
+            reason: 'OWNERSHIP_PERSISTED_AFTER_REVOCATION',
+          );
+          expect(
+            registry.records,
+            recordsBefore,
+            reason: 'OWNERSHIP_PERSISTED_AFTER_REVOCATION',
+          );
+          final preferences = await SharedPreferences.getInstance();
+          expect(
+            preferences.getString(preferenceKey),
+            isNull,
+            reason: 'OWNERSHIP_PERSISTED_AFTER_REVOCATION',
+          );
+        },
+      );
+
+      test(
+        'valid ownership publication performs exactly one mutation',
+        () async {
+          const preferenceKey = 'ownership.publication.valid';
+          SharedPreferences.setMockInitialValues({});
+          final delegate = SharedPreferencesStorePlatform.instance;
+          final preferencesStore = _CountingPreferencesStore(delegate);
+          SharedPreferencesStorePlatform.instance = preferencesStore;
+          SharedPreferences.resetStatic();
+          addTearDown(() {
+            SharedPreferencesStorePlatform.instance = delegate;
+            SharedPreferences.resetStatic();
+          });
+          final coordinator = StorageOperationCoordinator();
+          final registry = PluginStorageOwnershipRegistry(
+            namespaceIdentity: (namespace) => namespace.toLowerCase(),
+            preferencesKey: preferenceKey,
+            serializePublication: coordinator.serializePublication,
+          );
+          await registry.initialize();
+          final section = KvStoreExportSection(
+            store: MockKvStore(),
+            ownership: registry,
+            coordinator: coordinator,
+          );
+
+          await runZoned(
+            () => section.importJson(
+              StringJsonInput(
+                '{"namespaces":{},"ownership":[{"pluginId":"second",'
+                '"namespace":"second"}]}',
+              ),
+              ConflictStrategy.overwrite,
+            ),
+            zoneValues: {kvStoreCurrentAuthorizationZoneKey: () async => true},
+          );
+
+          expect(preferencesStore.setCalls, 1);
+          expect(registry.ownerForCanonicalNamespace('second'), 'second');
+          expect(registry.records, hasLength(1));
+          expect(registry.records.single.pluginId, 'second');
+          expect(registry.records.single.namespace, 'second');
+        },
+      );
     });
   });
+}
+
+class _CountingPreferencesStore extends SharedPreferencesStorePlatform {
+  _CountingPreferencesStore(this.delegate);
+
+  final SharedPreferencesStorePlatform delegate;
+  var setCalls = 0;
+
+  @override
+  Future<bool> clear() => delegate.clear();
+
+  @override
+  Future<Map<String, Object>> getAll() => delegate.getAll();
+
+  @override
+  Future<bool> remove(String key) => delegate.remove(key);
+
+  @override
+  Future<bool> setValue(String valueType, String key, Object value) {
+    setCalls++;
+    return delegate.setValue(valueType, key, value);
+  }
 }
 
 class _BlockingKvStore extends MockKvStore {
