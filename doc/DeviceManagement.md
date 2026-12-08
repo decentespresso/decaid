@@ -926,15 +926,23 @@ Named sensor behavior lives in
 
 Decent Temp publishes `connected` only after the temperature service is
 discovered and notifications are subscribed. Concurrent connect requests share
-one initialization. A disconnect invalidates the in-flight initialization
-generation: the shared connect future fails with `StateError` instead of
-completing successfully, so REST/WS callers cannot report a connected outcome
-for a cancelled attempt, and every coalesced caller observes the same failure.
-Teardown runs once (overlapping disconnects share one transport close), no
-`connected` state is published for a cancelled generation, and the next connect
-starts fresh. Disconnect waits for the cancelled initialization only up to a
-bounded, configurable teardown wait and then proceeds without it, so a wedged
-transport cannot block disconnect indefinitely. A transport that reports
+one initialization. A disconnect cancels that attempt: the shared connect
+future fails with `StateError` immediately, so REST/WS callers cannot report a
+connected outcome for a cancelled attempt, and every coalesced caller observes
+the same failure. Teardown runs once (overlapping disconnects share one
+transport close), and no `connected` state is published for a cancelled
+generation.
+
+A cancelled attempt that is still running when the disconnect's bounded wait
+(`initializationTeardownWait`) expires is quarantined: further connect requests
+fail promptly with a `StateError` recovery-in-progress result instead of
+silently joining the cancelled work, until that attempt settles. Notification
+callbacks are fenced by connection generation, and a subscription installed by
+a cancelled attempt is removed best-effort when it completes; the quarantine
+ensures no replacement generation can be affected. Once the attempt settles,
+the next connect starts a fresh attempt. The disconnect wait is bounded, and
+transport operations keep their own bounds (native connect about 20 s,
+discovery about 15 s, disconnect about 5 s). A transport that reports
 `disconnected` during initialization fails that connect; a link loss after
 `connected` is published is handled as an ordinary disconnect.
 

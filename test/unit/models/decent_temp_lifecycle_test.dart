@@ -160,9 +160,10 @@ void main() {
     await transport.subscriptionStarted.future;
 
     final disconnecting = sensor.disconnect();
+    await cancellation;
+
     transport.subscriptionGate!.complete();
     await disconnecting;
-    await cancellation;
 
     expect(await sensor.connectionState.first, ConnectionState.disconnected);
     expect(states, isNot(contains(ConnectionState.connected)));
@@ -179,10 +180,11 @@ void main() {
     await transport.subscriptionStarted.future;
 
     final disconnecting = sensor.disconnect();
-    transport.subscriptionGate!.complete();
-    await disconnecting;
     await firstFailure;
     await repeatedFailure;
+
+    transport.subscriptionGate!.complete();
+    await disconnecting;
 
     expect(await sensor.connectionState.first, ConnectionState.disconnected);
     expect(transport.disconnectCalls, 1);
@@ -198,9 +200,10 @@ void main() {
       await transport.discoveryStarted.future;
 
       final disconnecting = sensor.disconnect();
+      await cancellation;
+
       transport.discoveryGate!.complete();
       await disconnecting;
-      await cancellation;
 
       expect(await sensor.connectionState.first, ConnectionState.disconnected);
 
@@ -211,23 +214,48 @@ void main() {
   );
 
   test(
-    'disconnect is not blocked indefinitely by a wedged initialization',
+    'a timed-out cancellation is quarantined and never joins a retry',
     () async {
       setUpSensor(initializationTeardownWait: const Duration(milliseconds: 50));
       final states = <ConnectionState>[];
-      final subscription = sensor.connectionState.listen(states.add);
-      addTearDown(subscription.cancel);
+      final stateSubscription = sensor.connectionState.listen(states.add);
+      addTearDown(stateSubscription.cancel);
+      final readings = <Map<String, dynamic>>[];
+      final dataSubscription = sensor.data.listen(readings.add);
+      addTearDown(dataSubscription.cancel);
+
       transport.subscriptionGate = Completer<void>();
-      final connecting = sensor.onConnect();
-      final failure = expectLater(connecting, throwsA(isA<StateError>()));
+      final first = sensor.onConnect();
+      final firstFailure = expectLater(first, throwsA(isA<StateError>()));
       await transport.subscriptionStarted.future;
 
       await sensor.disconnect().timeout(const Duration(seconds: 5));
+      await firstFailure;
       expect(await sensor.connectionState.first, ConnectionState.disconnected);
 
+      // The cancelled attempt is still blocked; a retry must fail promptly
+      // instead of silently joining it.
+      await expectLater(sensor.onConnect(), throwsA(isA<StateError>()));
+      expect(await sensor.connectionState.first, ConnectionState.disconnected);
+
+      // Releasing the old attempt must not publish connected, emit readings,
+      // or tear the transport down a second time.
       transport.subscriptionGate!.complete();
-      await failure;
+      await pumpEventQueue();
+      transport.emitTemperature(2000);
+      await pumpEventQueue();
       expect(states, isNot(contains(ConnectionState.connected)));
+      expect(readings, isEmpty);
+      expect(transport.disconnectCalls, 1);
+
+      // A fresh attempt now starts from scratch and delivers readings.
+      transport.subscriptionGate = null;
+      await sensor.onConnect();
+      expect(await sensor.connectionState.first, ConnectionState.connected);
+      transport.emitTemperature(2210);
+      await pumpEventQueue();
+      expect(readings, isNotEmpty);
+      expect(readings.last, {'temperature': 22.1});
     },
   );
 
