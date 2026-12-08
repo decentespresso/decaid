@@ -360,4 +360,42 @@ void main() {
       'pending',
     );
   });
+
+  test(
+    'a plugin-owned preferred scale is watched by address and still arbitrated',
+    () async {
+      final fixture = _Fixture();
+      addTearDown(fixture.dispose);
+      await fixture.discovery.initialize();
+      await fixture.load();
+      await fixture.discovery.startDeviceWatch(
+        const DeviceWatchFilter(
+          preferredDeviceId: 'plugin:ble.sensor:humidity:aa:bb:cc:dd:ee:01',
+        ),
+      );
+      expect(fixture.platform.scanFilters.last?.withDeviceIds, [
+        'AA:BB:CC:DD:EE:01',
+      ]);
+
+      final plugin = fixture.next;
+      fixture.platform.updateScanResult(
+        BleDevice(
+          deviceId: 'AA:BB:CC:DD:EE:01',
+          name: 'Bookoo',
+          services: ['180f'],
+        ),
+      );
+      expect(
+        (await plugin).deviceId,
+        'plugin:ble.sensor:humidity:aa:bb:cc:dd:ee:01',
+      );
+
+      final native = fixture.next;
+      await fixture.manager.unloadPlugin('ble.sensor');
+      expect((await native).implementation, DeviceImplementation.bookooScale);
+      expect(fixture.platform.scanFilters.last?.withDeviceIds, [
+        'AA:BB:CC:DD:EE:01',
+      ]);
+    },
+  );
 }

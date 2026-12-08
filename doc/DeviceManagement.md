@@ -17,6 +17,13 @@ replacement or adapter shutdown invalidate it. Failed watch connections back off
 before re-arming, while native-driver reconnection and auxiliary reservations
 retain their existing paths.
 
+On Android the background watch scans with an OS-level filter for the preferred
+scale's Bluetooth address, taken from a native scale's ID or from the end of a
+plugin scale's `plugin:<plugin>:<driver>:<address>` ID, so Android does not
+suppress or demote it in the background. Without a usable address the watch
+keeps its unfiltered scan and logs why. A sighting still passes plugin and
+native ownership arbitration before any connection (#1335).
+
 When a Bengle is primary, automatic external primary-scale selection remains
 disabled and the integrated Bengle scale remains the ScaleController scale.
 Explicit auxiliary discovery and connection still use the normal device scanner
