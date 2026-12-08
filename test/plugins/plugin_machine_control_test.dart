@@ -112,7 +112,10 @@ void main() {
       expect(result, {
         'status': 403,
         'body': {
-          'error': contains('not allowed to control the machine'),
+          'error': allOf(
+            contains('not allowed to control the machine'),
+            contains('only on the device running Decaid'),
+          ),
           'code': 'machine_control_not_granted',
         },
       }, reason: '$method $path');
@@ -136,7 +139,16 @@ void main() {
       (notice) => notice.sourceId == 'skale.plugin',
     );
     expect(notice.id, machineControlNoticeId);
-    expect(notice.message, contains('control the machine'));
+    expect(notice.sourceName, 'skale.plugin');
+    expect(
+      notice.message,
+      allOf(
+        contains('skale.plugin tried to control the machine'),
+        contains('on this device open Plugins on the Decaid dashboard'),
+        contains('"Allow machine control" on the skale.plugin card'),
+        contains('A phone or browser cannot allow it'),
+      ),
+    );
   });
 
   test('the notice is raised once per load of the plugin', () async {

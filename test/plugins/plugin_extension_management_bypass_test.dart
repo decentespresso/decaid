@@ -677,16 +677,23 @@ void main() {
       expect(harness.loader.machineControlGranted(plugin), isFalse);
     });
 
-    test('still works from a skin page and from a client', () async {
+    test('a skin page and a client can revoke but never grant', () async {
       final skin = 'http://${harness.loopback}:${harness.skinServer.port}';
       for (final headers in [
         <String, String>{},
         {'origin': skin, 'referer': '$skin/index.html'},
       ]) {
-        final allowed = await grant(headers);
-        expect(allowed.status, 200, reason: '$headers ${allowed.body}');
-        expect(harness.loader.machineControlGranted(plugin), isTrue);
-        expect((await grant(headers, granted: false)).status, 200);
+        final refused = await grant(headers);
+        expect(refused.status, 403, reason: '$headers ${refused.body}');
+        expect(jsonDecode(refused.body), {
+          'error': contains('approved only on the device'),
+          'code': 'machine_control_forbidden',
+        }, reason: '$headers');
+        expect(harness.loader.machineControlGranted(plugin), isFalse);
+
+        await harness.loader.setMachineControlGrant(plugin, true);
+        final revoked = await grant(headers, granted: false);
+        expect(revoked.status, 200, reason: '$headers ${revoked.body}');
         expect(harness.loader.machineControlGranted(plugin), isFalse);
       }
     });

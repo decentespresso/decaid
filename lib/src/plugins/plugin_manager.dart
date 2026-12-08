@@ -4722,8 +4722,10 @@ class PluginManager {
     _askForMachineControl(pluginId);
     return {
       'error':
-          'Plugin $pluginId is not allowed to control the machine; the user '
-          'can allow it in Settings > Plugins',
+          'Plugin $pluginId is not allowed to control the machine. The user '
+          'approves it only on the device running Decaid: Plugins on the '
+          'Decaid dashboard, the plugin\'s card, "Allow machine control". '
+          'A phone or browser cannot approve it.',
       'code': 'machine_control_not_granted',
     };
   }
@@ -4795,8 +4797,10 @@ class PluginManager {
               sourceName: name,
               id: machineControlNoticeId,
               message:
-                  'Allow $name to control the machine? It tried to change the '
-                  'machine state. Allow it in Settings > Plugins > $name.',
+                  '$name tried to control the machine and was refused. To '
+                  'allow it, on this device open Plugins on the Decaid '
+                  'dashboard and turn on "Allow machine control" on the $name '
+                  'card. A phone or browser cannot allow it.',
             ),
           )
           .catchError(

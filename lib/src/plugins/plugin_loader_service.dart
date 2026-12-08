@@ -1508,7 +1508,8 @@ class PluginLoaderService {
       _initialized && (_prefs.getBool(_machineControlKey(pluginId)) ?? false);
 
   /// Records the user's machine-control decision for [pluginId]. Only the
-  /// native Plugins screen and the REST route call this; plugins cannot.
+  /// native Plugins screen grants; the REST route only revokes, and plugins
+  /// cannot call either.
   Future<void> setMachineControlGrant(String pluginId, bool granted) async {
     _ensureActive();
     if (!_availablePluginsCache.containsKey(pluginId)) {

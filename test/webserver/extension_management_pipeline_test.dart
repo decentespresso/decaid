@@ -1171,9 +1171,15 @@ void main() {
           authorization: caller.authorization,
           body: {'granted': true},
         );
-        expect(granted.status, 200, reason: '${caller.name}: $granted');
-        expect(granted.json, {'id': _echoId, 'machineControl': true});
-        expect(service.machineControlGranted(_echoId), isTrue);
+        expect(granted.status, 403, reason: '${caller.name}: $granted');
+        expect(
+          (granted.json as Map)['code'],
+          'machine_control_forbidden',
+          reason: caller.name,
+        );
+        expect(service.machineControlGranted(_echoId), isFalse);
+        // Only native Settings grants; the route sees that grant and revokes.
+        await service.setMachineControlGrant(_echoId, true);
         final listed = await send('GET', '/api/v1/plugins');
         expect(
           (listed.json as List).singleWhere(
@@ -1192,7 +1198,7 @@ void main() {
           'PUT',
           '/api/v1/plugins/missing.reaplugin/machine-control',
           authorization: caller.authorization,
-          body: {'granted': true},
+          body: {'granted': false},
         );
         expect(missing.status, 404, reason: caller.name);
         final revoked = await send(
