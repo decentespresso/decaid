@@ -155,7 +155,9 @@ class StorageOperationCoordinator {
       _beginActive(namespace, active.future);
       try {
         await _awaitPublication(namespace);
+        if (abandoned) return;
         await beforeDispatch?.call();
+        if (abandoned) return;
         started = true;
         await backend();
       } finally {
