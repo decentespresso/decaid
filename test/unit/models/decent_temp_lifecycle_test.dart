@@ -16,6 +16,8 @@ class _TempTransport extends FakeBleTransport {
   bool failSubscribe = false;
   Completer<void>? subscriptionGate;
   final subscriptionStarted = Completer<void>();
+  Completer<void>? discoveryGate;
+  final discoveryStarted = Completer<void>();
 
   @override
   Future<void> connect() async {
@@ -31,9 +33,11 @@ class _TempTransport extends FakeBleTransport {
   }
 
   @override
-  Future<List<String>> discoverServices() async => [
-    DecentTemp.serviceIdentifier.long,
-  ];
+  Future<List<String>> discoverServices() async {
+    if (!discoveryStarted.isCompleted) discoveryStarted.complete();
+    await discoveryGate?.future;
+    return [DecentTemp.serviceIdentifier.long];
+  }
 
   @override
   Future<void> subscribe(
@@ -60,9 +64,17 @@ void main() {
   late _TempTransport transport;
   late DecentTemp sensor;
 
-  void setUpSensor({bool connected = false}) {
+  void setUpSensor({
+    bool connected = false,
+    Duration? initializationTeardownWait,
+  }) {
     transport = _TempTransport(connected: connected);
-    sensor = DecentTemp(transport: transport);
+    sensor = initializationTeardownWait == null
+        ? DecentTemp(transport: transport)
+        : DecentTemp(
+            transport: transport,
+            initializationTeardownWait: initializationTeardownWait,
+          );
     addTearDown(() async {
       await sensor.disconnect();
       await transport.dispose();
@@ -136,24 +148,86 @@ void main() {
     },
   );
 
+  test('disconnect during initialization fails the connect without a late '
+      'connected state', () async {
+    setUpSensor();
+    final states = <ConnectionState>[];
+    final subscription = sensor.connectionState.listen(states.add);
+    addTearDown(subscription.cancel);
+    transport.subscriptionGate = Completer<void>();
+    final connecting = sensor.onConnect();
+    final cancellation = expectLater(connecting, throwsA(isA<StateError>()));
+    await transport.subscriptionStarted.future;
+
+    final disconnecting = sensor.disconnect();
+    transport.subscriptionGate!.complete();
+    await disconnecting;
+    await cancellation;
+
+    expect(await sensor.connectionState.first, ConnectionState.disconnected);
+    expect(states, isNot(contains(ConnectionState.connected)));
+    expect(transport.disconnectCalls, 1);
+  });
+
+  test('cancellation fails every coalesced connect caller', () async {
+    setUpSensor();
+    transport.subscriptionGate = Completer<void>();
+    final first = sensor.onConnect();
+    final repeated = sensor.onConnect();
+    final firstFailure = expectLater(first, throwsA(isA<StateError>()));
+    final repeatedFailure = expectLater(repeated, throwsA(isA<StateError>()));
+    await transport.subscriptionStarted.future;
+
+    final disconnecting = sensor.disconnect();
+    transport.subscriptionGate!.complete();
+    await disconnecting;
+    await firstFailure;
+    await repeatedFailure;
+
+    expect(await sensor.connectionState.first, ConnectionState.disconnected);
+    expect(transport.disconnectCalls, 1);
+  });
+
   test(
-    'disconnect during initialization prevents a late connected state',
+    'disconnect during service discovery fails the connect and allows a retry',
     () async {
       setUpSensor();
+      transport.discoveryGate = Completer<void>();
+      final connecting = sensor.onConnect();
+      final cancellation = expectLater(connecting, throwsA(isA<StateError>()));
+      await transport.discoveryStarted.future;
+
+      final disconnecting = sensor.disconnect();
+      transport.discoveryGate!.complete();
+      await disconnecting;
+      await cancellation;
+
+      expect(await sensor.connectionState.first, ConnectionState.disconnected);
+
+      transport.discoveryGate = null;
+      await sensor.onConnect();
+      expect(await sensor.connectionState.first, ConnectionState.connected);
+    },
+  );
+
+  test(
+    'disconnect is not blocked indefinitely by a wedged initialization',
+    () async {
+      setUpSensor(initializationTeardownWait: const Duration(milliseconds: 50));
       final states = <ConnectionState>[];
       final subscription = sensor.connectionState.listen(states.add);
       addTearDown(subscription.cancel);
       transport.subscriptionGate = Completer<void>();
       final connecting = sensor.onConnect();
+      final failure = expectLater(connecting, throwsA(isA<StateError>()));
       await transport.subscriptionStarted.future;
 
-      final disconnecting = sensor.disconnect();
-      transport.subscriptionGate!.complete();
-      await Future.wait([connecting, disconnecting]);
-
+      await sensor.disconnect().timeout(const Duration(seconds: 5));
       expect(await sensor.connectionState.first, ConnectionState.disconnected);
+
+      transport.subscriptionGate!.complete();
+      await failure;
       expect(states, isNot(contains(ConnectionState.connected)));
-      expect(transport.disconnectCalls, 1);
     },
   );
 

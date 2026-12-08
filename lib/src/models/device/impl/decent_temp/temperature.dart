@@ -18,8 +18,19 @@ class DecentTemp implements Sensor {
 
   late Logger _log;
   final BLETransport _transport;
+  final Duration _initializationTeardownWait;
 
-  DecentTemp({required BLETransport transport}) : _transport = transport {
+  /// Upper bound for `disconnect()` to wait for an in-flight shared
+  /// initialization to settle. The BLE transport already bounds its own
+  /// operations (connect about 20 s, discovery about 15 s, subscription
+  /// about 5 s); this guard only matters for a transport that never
+  /// completes.
+  DecentTemp({
+    required BLETransport transport,
+    Duration initializationTeardownWait = const Duration(seconds: 30),
+  }) : _transport = transport,
+       // ignore: prefer_initializing_formals — named parameters cannot be private.
+       _initializationTeardownWait = initializationTeardownWait {
     _log = Logger("DecentTemp(${transport.name})");
   }
 
@@ -48,11 +59,30 @@ class DecentTemp implements Sensor {
       });
 
   Future<void> _disconnect() async {
-    await _connecting?.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    _connectionGeneration++;
+    final connecting = _connecting;
     await _tearDown();
+    if (connecting == null) return;
+    try {
+      await connecting.timeout(_initializationTeardownWait);
+    } on TimeoutException {
+      _log.warning(
+        'Initialization did not settle within $_initializationTeardownWait; '
+        'disconnect continues without it',
+      );
+    } catch (_) {
+      // The initialization failed; this disconnect owns its teardown.
+    }
   }
 
-  Future<void> _tearDown() async {
+  Future<void>? _tearingDown;
+
+  Future<void> _tearDown() =>
+      _tearingDown ??= _performTearDown().whenComplete(() {
+        _tearingDown = null;
+      });
+
+  Future<void> _performTearDown() async {
     try {
       await _transportSubscription?.cancel();
       _transportSubscription = null;
@@ -89,6 +119,7 @@ class DecentTemp implements Sensor {
   StreamSubscription<ConnectionState>? _transportSubscription;
   Future<void>? _connecting;
   Future<void>? _disconnecting;
+  int _connectionGeneration = 0;
 
   @override
   Future<void> onConnect() {
@@ -101,13 +132,14 @@ class DecentTemp implements Sensor {
   }
 
   Future<void> _initialize() async {
+    final generation = _connectionGeneration;
     _log.info("on connect (id=$deviceId)");
     _setConnectionState(.connecting);
     try {
       final transportState = await _transport.connectionState.first;
-      if (_disconnecting != null) return;
+      _checkConnectionGeneration(generation);
       if (transportState != .connected) await _transport.connect();
-      if (_disconnecting != null) return;
+      _checkConnectionGeneration(generation);
 
       var linkLostDuringInitialization = false;
       _transportSubscription = _transport.connectionState
@@ -122,7 +154,7 @@ class DecentTemp implements Sensor {
           });
 
       final services = await _transport.discoverServices();
-      if (_disconnecting != null) return;
+      _checkConnectionGeneration(generation);
       if (linkLostDuringInitialization) {
         throw StateError('Temperature sensor disconnected during discovery');
       }
@@ -133,13 +165,17 @@ class DecentTemp implements Sensor {
         );
       }
       await _registerNotifications();
-      if (_disconnecting != null) return;
+      _checkConnectionGeneration(generation);
       if (linkLostDuringInitialization) {
         throw StateError('Temperature sensor disconnected during subscription');
       }
       _setConnectionState(.connected);
     } catch (error, stackTrace) {
-      if (_disconnecting != null) return;
+      if (generation != _connectionGeneration) {
+        // A disconnect owns teardown for this generation; fail the shared
+        // connect future so no caller sees a successful cancelled connect.
+        rethrow;
+      }
       _log.warning('Failed to initialize temp', error, stackTrace);
       try {
         await _tearDown();
@@ -147,6 +183,14 @@ class DecentTemp implements Sensor {
         _log.warning('Failed to disconnect temp', error, stackTrace);
       }
       rethrow;
+    }
+  }
+
+  void _checkConnectionGeneration(int generation) {
+    if (generation != _connectionGeneration) {
+      throw StateError(
+        'Temperature sensor connection was cancelled by a disconnect',
+      );
     }
   }
 

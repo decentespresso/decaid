@@ -287,6 +287,23 @@ void main() {
       },
     );
 
+    test('cancelled sensor connect is not reported as connected', () async {
+      final sensor = _CancelledSensor(deviceId: 'sensor-cancelled');
+      mockDiscovery.addDevice(sensor);
+      await Future.delayed(Duration.zero);
+
+      final response = await sendPut(
+        '/api/v1/devices/connect',
+        body: jsonEncode({'deviceId': sensor.deviceId}),
+      );
+      final body = jsonDecode(await response.readAsString());
+
+      expect(response.statusCode, 503);
+      expect(body['outcome'], 'failed');
+      expect(body['state'], 'disconnected');
+      expect(body['connectionError']['kind'], 'sensorConnectFailed');
+    });
+
     test('connect failure returns 503 and the structured error', () async {
       final scale = _FailingTestScale(deviceId: 'scale-failure');
       mockDiscovery.addDevice(scale);
@@ -1067,6 +1084,19 @@ class _BlockingTestScale extends TestScale {
 
   @override
   Future<void> onConnect() => blocker.future;
+}
+
+class _CancelledSensor extends TestSensor {
+  _CancelledSensor({required super.deviceId})
+    : super(state: ConnectionState.disconnected);
+
+  @override
+  Future<void> onConnect() async {
+    connectCallCount++;
+    throw StateError(
+      'Temperature sensor connection was cancelled by a disconnect',
+    );
+  }
 }
 
 class _MetadataScale extends TestScale implements DeviceInformationCapable {
