@@ -370,6 +370,68 @@ void main() {
       },
     );
 
+    test(
+      'advertised size cap applies to a terminal redirect and cancels its body',
+      () async {
+        var cancelled = false;
+        final body = StreamController<List<int>>(
+          onCancel: () {
+            cancelled = true;
+          },
+        );
+        final requests = <Uri>[];
+        final client = MockClient.streaming((request, _) async {
+          requests.add(request.url);
+          return http.StreamedResponse(
+            body.stream,
+            302,
+            headers: {'location': '/next'},
+            contentLength: 4,
+          );
+        });
+
+        await expectLater(
+          releaseStreamRequest(
+            client,
+            Uri.parse(mirrorReleaseUrl),
+            maxRedirects: 0,
+            maxResponseBodyBytes: 3,
+            cancelResponseBodyOnRejection: true,
+          ),
+          throwsA(isA<ReleaseResponseSizeException>()),
+        );
+        expect(cancelled, isTrue);
+        expect(requests, [Uri.parse(mirrorReleaseUrl)]);
+      },
+    );
+
+    test(
+      'advertised size cap applies when redirect rejection is not cancellable',
+      () async {
+        final requests = <Uri>[];
+        final client = MockClient.streaming((request, _) async {
+          requests.add(request.url);
+          return http.StreamedResponse(
+            Stream.value([1, 2, 3, 4]),
+            302,
+            headers: {'location': '/next'},
+            contentLength: 4,
+          );
+        });
+
+        await expectLater(
+          releaseStreamRequest(
+            client,
+            Uri.parse(mirrorReleaseUrl),
+            maxResponseBodyBytes: 3,
+            cancelResponseBodyOnRejection: false,
+          ),
+          throwsA(isA<ReleaseResponseSizeException>()),
+        );
+        expect(requests, [Uri.parse(mirrorReleaseUrl)]);
+      },
+    );
+
     test('late send error after header timeout remains handled', () {
       fakeAsync((time) {
         final pending = Completer<http.StreamedResponse>();

@@ -476,7 +476,13 @@ final class MirrorReleaseResolver {
           allowMirrorRedirect: allowMirrorRedirect,
         ),
       );
-    } on ReleaseResponseSizeException {
+    } on ReleaseResponseSizeException catch (error) {
+      if (error.statusCode != null && error.statusCode != 200) {
+        throw http.ClientException(
+          'Release artifact returned HTTP ${error.statusCode}',
+          url,
+        );
+      }
       throw const MirrorArtifactIntegrityException('artifact is too large');
     } on ReleaseRedirectRejectedException {
       throw const MirrorArtifactSecurityException(

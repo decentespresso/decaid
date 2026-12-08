@@ -1044,6 +1044,200 @@ void main() {
     },
   );
 
+  test('oversized HTTP503 mirror response falls back to the exact pinned GitHub artifact', () async {
+    final requests = <http.BaseRequest>[];
+    var cancelled = false;
+    final body = StreamController<List<int>>(
+      onCancel: () {
+        cancelled = true;
+      },
+    );
+    final mirrorUrl = Uri.parse(
+      'https://fast.decentespresso.com:443/$_repo/releases/download/$_tag/$_asset',
+    );
+    final githubUrl = Uri.parse(
+      'https://github.com:443/$_repo/releases/download/$_tag/$_asset',
+    );
+    final resolver = MirrorReleaseResolver(
+      client: MockClient.streaming((request, _) async {
+        requests.add(request);
+        if (request.url.path.endsWith('/channels.json')) {
+          return http.StreamedResponse(
+            Stream.value(utf8.encode(_metadata())),
+            200,
+          );
+        }
+        if (request.url == mirrorUrl) {
+          return http.StreamedResponse(
+            body.stream,
+            503,
+            contentLength: _bytes.length + 1,
+          );
+        }
+        if (request.url == githubUrl) {
+          expect(
+            cancelled,
+            isTrue,
+            reason: 'HTTP503 error body must be cancelled before exact GitHub fallback send',
+          );
+          return http.StreamedResponse(
+            Stream.value(_bytes),
+            200,
+            contentLength: _bytes.length,
+          );
+        }
+        throw StateError('unexpected fixture destination: ${request.url}');
+      }),
+      now: () => _now,
+    );
+    final descriptor = await _resolve(resolver);
+    final result = await resolver.downloadWithSource(descriptor);
+
+    expect(
+      result.bytes,
+      _bytes,
+      reason: 'valid pinned fallback must install verified bytes',
+    );
+    expect(result.fromMirror, isFalse);
+    expect(cancelled, isTrue);
+    expect(requests.map((request) => request.url), [
+      Uri.parse('https://fast.decentespresso.com:443/$_repo/channels.json'),
+      descriptor.mirrorUrl,
+      descriptor.githubUrl,
+    ], reason: 'oversized HTTP503 must cancel and use only the exact fallback');
+  });
+
+  test('oversized approved redirect body is cancelled before following its destination', () async {
+    final requests = <http.BaseRequest>[];
+    var cancelled = false;
+    final body = StreamController<List<int>>(
+      onCancel: () {
+        cancelled = true;
+      },
+    );
+    late MirrorReleaseDescriptor descriptor;
+    final resolver = MirrorReleaseResolver(
+      client: MockClient.streaming((request, _) async {
+        requests.add(request);
+        if (request.url.path.endsWith('/channels.json')) {
+          return http.StreamedResponse(
+            Stream.value(utf8.encode(_metadata())),
+            200,
+          );
+        }
+        if (request.url == descriptor.mirrorUrl) {
+          return http.StreamedResponse(
+            body.stream,
+            302,
+            headers: {'location': descriptor.githubUrl.toString()},
+            contentLength: _bytes.length + 1,
+          );
+        }
+        if (request.url == descriptor.githubUrl) {
+          expect(
+            cancelled,
+            isTrue,
+            reason: 'oversized redirect body must be cancelled before approved destination send',
+          );
+          return http.StreamedResponse(Stream.value(_bytes), 200);
+        }
+        throw StateError('unexpected fixture destination: ${request.url}');
+      }),
+      now: () => _now,
+    );
+    descriptor = await _resolve(resolver);
+    final result = await resolver.downloadWithSource(descriptor);
+
+    expect(result.bytes, _bytes);
+    expect(result.fromMirror, isTrue);
+    expect(
+      cancelled,
+      isTrue,
+      reason: 'redirect body must be bounded and cancelled',
+    );
+    expect(requests.map((request) => request.url), [
+      Uri.parse('https://fast.decentespresso.com:443/$_repo/channels.json'),
+      descriptor.mirrorUrl,
+      descriptor.githubUrl,
+    ]);
+  });
+
+  test('streaming oversized HTTP503 mirror response falls back without integrity classification', () async {
+    final requests = <http.BaseRequest>[];
+    final resolver = MirrorReleaseResolver(
+      client: MockClient.streaming((request, _) async {
+        requests.add(request);
+        if (request.url.path.endsWith('/channels.json')) {
+          return http.StreamedResponse(
+            Stream.value(utf8.encode(_metadata())),
+            200,
+          );
+        }
+        if (request.url ==
+            Uri.parse(
+              'https://fast.decentespresso.com:443/$_repo/releases/download/$_tag/$_asset',
+            )) {
+          return http.StreamedResponse(
+            Stream.fromIterable([
+              _bytes,
+              [99],
+            ]),
+            503,
+          );
+        }
+        return http.StreamedResponse(Stream.value(_bytes), 200);
+      }),
+      now: () => _now,
+    );
+    final descriptor = await _resolve(resolver);
+    final result = await resolver.downloadWithSource(descriptor);
+
+    expect(
+      result.bytes,
+      _bytes,
+      reason: 'streaming HTTP503 fallback must remain verified',
+    );
+    expect(result.fromMirror, isFalse);
+    expect(requests.last.url, descriptor.githubUrl);
+  });
+
+  test('streaming oversized HTTP200 body is an integrity rejection without fallback', () async {
+    final requests = <http.BaseRequest>[];
+    final resolver = MirrorReleaseResolver(
+      client: MockClient.streaming((request, _) async {
+        requests.add(request);
+        if (request.url.path.endsWith('/channels.json')) {
+          return http.StreamedResponse(
+            Stream.value(utf8.encode(_metadata())),
+            200,
+          );
+        }
+        if (request.url.path.contains('/releases/download/')) {
+          return http.StreamedResponse(
+            Stream.fromIterable([
+              _bytes,
+              [99],
+            ]),
+            200,
+          );
+        }
+        throw StateError('unexpected fixture destination: ${request.url}');
+      }),
+      now: () => _now,
+    );
+    final descriptor = await _resolve(resolver);
+
+    await expectLater(
+      resolver.download(descriptor),
+      throwsA(isA<MirrorArtifactIntegrityException>()),
+      reason: 'streaming oversized 200 body is a hard integrity failure',
+    );
+    expect(requests.map((request) => request.url), [
+      Uri.parse('https://fast.decentespresso.com:443/$_repo/channels.json'),
+      descriptor.mirrorUrl,
+    ]);
+  });
+
   test('known oversized content length is an integrity rejection', () async {
     final requests = <http.BaseRequest>[];
     final metadata = _metadata();
@@ -1305,7 +1499,15 @@ void main() {
       reason: 'MIRROR_REDIRECT_GUARD',
     );
     expect(
-      requests.where((request) => request.url == descriptor.githubUrl),
+      requests.map((request) => request.url),
+      [
+        Uri.parse('https://fast.decentespresso.com:443/$_repo/channels.json'),
+        descriptor.mirrorUrl,
+      ],
+      reason: 'forbidden redirect must be rejected before any destination send',
+    );
+    expect(
+      requests.where((request) => request.url.host == 'evil.example'),
       isEmpty,
     );
   });
