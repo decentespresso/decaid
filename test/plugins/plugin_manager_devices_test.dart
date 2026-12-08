@@ -649,6 +649,7 @@ void main() {
         jsCode:
             '''
         function createPlugin(host) {
+          let transportRef;
           return {
             id: "cleanup-transport.plugin",
             onLoad() {
@@ -660,6 +661,7 @@ void main() {
                 dataChannels: [{ key: "relativeHumidity", type: "number" }]
               }, {
                 connect(transport) {
+                  transportRef = transport;
                   return transport.open({
                     kind: "websocket",
                     url: "ws://127.0.0.1:${server.port}/x"
@@ -668,8 +670,8 @@ void main() {
                     return {};
                   });
                 },
-                disconnect() {
-                  return host.transport.close(globalThis.cleanupTransportHandle)
+                disconnect(_payload, capability) {
+                  return transportRef.close(globalThis.cleanupTransportHandle, capability)
                     .then(() => {
                       globalThis.disconnectClosed =
                         (globalThis.disconnectClosed || 0) + 1;
@@ -795,12 +797,12 @@ void main() {
                       .then(() => host.emit("ordinary", "ok"))
                       .catch(error => host.emit("ordinary", error.code));
                 },
-                async disconnect() {
+                async disconnect(_payload, capability) {
                   await transportRef.send(handle, {
                     type: "text",
                     data: "CLEANUP"
-                  });
-                  await transportRef.close(handle);
+                  }, capability);
+                  await transportRef.close(handle, capability);
                 },
                 execute() {}
               }).then((device) => host.emit("registered", device.deviceId));
@@ -1021,6 +1023,7 @@ void main() {
             '''
         function createPlugin(host) {
           let transportHandle;
+          let transportRef;
           return {
             id: "unload-delayed-connect.plugin",
             onLoad() {
@@ -1032,6 +1035,7 @@ void main() {
                 dataChannels: [{ key: "relativeHumidity", type: "number" }]
               }, {
                 async connect(transport) {
+                  transportRef = transport;
                   globalThis.connectStarted = true;
                   const opened = await transport.open({
                     kind: "websocket",
@@ -1059,13 +1063,13 @@ void main() {
                     };
                   });
                 },
-                disconnect() {
+                disconnect(_payload, capability) {
                   const handle = transportHandle;
                   transportHandle = null;
                   globalThis.disconnectCalls =
                     (globalThis.disconnectCalls || 0) + 1;
                   return handle
-                    ? host.transport.close(handle)
+                    ? transportRef.close(handle, capability)
                     : Promise.resolve();
                 },
                 execute() { return {}; }
@@ -1528,8 +1532,10 @@ void main() {
         function createPlugin(host) {
           function makeHandlers(instanceKey) {
             let transportHandle;
+            let transportRef;
             return {
               async connect(transport) {
+                transportRef = transport;
                 await new Promise((resolve) => {
                   globalThis.connectGates[instanceKey] = resolve;
                 });
@@ -1546,13 +1552,13 @@ void main() {
                   throw error;
                 }
               },
-              disconnect() {
+              disconnect(_payload, capability) {
                 const handle = transportHandle;
                 transportHandle = null;
                 globalThis.disconnectCounts[instanceKey] =
                   (globalThis.disconnectCounts[instanceKey] || 0) + 1;
                 return handle
-                  ? host.transport.close(handle)
+                  ? transportRef.close(handle, capability)
                   : Promise.resolve();
               },
               execute() { return {}; }
@@ -1735,8 +1741,10 @@ void main() {
         function createPlugin(host) {
           function makeHandlers(instanceKey) {
             let transportHandle;
+            let transportRef;
             return {
               async connect(transport) {
+                transportRef = transport;
                 await new Promise((resolve) => {
                   globalThis.connectGates[instanceKey] = resolve;
                 });
@@ -1753,13 +1761,13 @@ void main() {
                   throw error;
                 }
               },
-              disconnect() {
+              disconnect(_payload, capability) {
                 const handle = transportHandle;
                 transportHandle = null;
                 globalThis.disconnectCounts[instanceKey] =
                   (globalThis.disconnectCounts[instanceKey] || 0) + 1;
                 return handle
-                  ? host.transport.close(handle)
+                  ? transportRef.close(handle, capability)
                   : Promise.resolve();
               },
               execute() { return {}; }

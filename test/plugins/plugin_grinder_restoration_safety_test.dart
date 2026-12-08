@@ -36,57 +36,56 @@ void main() {
     expect(grinder.latestSnapshot, isNull);
   });
 
-  test(
-    'native stop reaches its scoped loopback backend during restoration',
-    () async {
-      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      final sockets = <WebSocket>[];
-      final frames = <dynamic>[];
-      final frameReceived = Completer<void>();
-      server.listen((request) async {
-        final socket = await WebSocketTransformer.upgrade(request);
-        sockets.add(socket);
-        socket.listen((frame) {
-          frames.add(frame);
-          if (!frameReceived.isCompleted) frameReceived.complete();
-        });
+  test('an unrelated callback cannot borrow cleanup authority while a stop '
+      'invocation is active', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final sockets = <WebSocket>[];
+    final frames = <dynamic>[];
+    final frameReceived = Completer<void>();
+    server.listen((request) async {
+      final socket = await WebSocketTransformer.upgrade(request);
+      sockets.add(socket);
+      socket.listen((frame) {
+        frames.add(frame);
+        if (!frameReceived.isCompleted) frameReceived.complete();
       });
-      final harness = await ExtensionManagementHarness.start();
-      addTearDown(() async {
-        await harness.dispose();
-        for (final socket in sockets) {
-          await socket.close();
-        }
-        await server.close(force: true);
-      });
-      const pluginId = 'restoration-native-stop.reaplugin';
-      final manifest = PluginManifest(
-        id: pluginId,
-        name: pluginId,
-        author: 'Test',
-        description: 'Test',
-        version: '1.0.0',
-        apiVersion: 1,
-        permissions: const {
-          PluginPermissions.emit,
-          PluginPermissions.networkWebsocket,
-        },
-        settings: const {},
-        api: PluginApi(endpoints: []),
-        drivers: [
-          PluginDriverDeclaration.fromJson({
-            'id': 'grinder',
-            'type': 'grinder',
-            'capabilities': ['startStop'],
-          }),
-        ],
-      );
-      await harness.manager.loadPlugin(
-        id: pluginId,
-        manifest: manifest,
-        settings: const {},
-        jsCode:
-            '''
+    });
+    final harness = await ExtensionManagementHarness.start();
+    addTearDown(() async {
+      await harness.dispose();
+      for (final socket in sockets) {
+        await socket.close();
+      }
+      await server.close(force: true);
+    });
+    const pluginId = 'restoration-native-stop.reaplugin';
+    final manifest = PluginManifest(
+      id: pluginId,
+      name: pluginId,
+      author: 'Test',
+      description: 'Test',
+      version: '1.0.0',
+      apiVersion: 1,
+      permissions: const {
+        PluginPermissions.emit,
+        PluginPermissions.networkWebsocket,
+      },
+      settings: const {},
+      api: PluginApi(endpoints: []),
+      drivers: [
+        PluginDriverDeclaration.fromJson({
+          'id': 'grinder',
+          'type': 'grinder',
+          'capabilities': ['startStop'],
+        }),
+      ],
+    );
+    await harness.manager.loadPlugin(
+      id: pluginId,
+      manifest: manifest,
+      settings: const {},
+      jsCode:
+          '''
         function createPlugin(host) {
           let context;
           let handle;
@@ -105,27 +104,28 @@ void main() {
                     handle = opened.handle;
                     await context.publish({state: "idle"});
                   },
-                  async stop() {
-                    globalThis.staleCleanup = () => context.transport.send(handle, {
+                  async stop(_payload, capability) {
+                    globalThis.releaseStop = null;
+                    globalThis.noCapability = () => context.transport.send(handle, {
                       type: "text",
-                      data: "STALE"
+                      data: "NO_CAPABILITY"
                     }).then(
-                      () => host.emit("staleCleanup", "ok"),
-                      (error) => host.emit("staleCleanup", error.code || error.name)
+                      () => host.emit("noCapability", "ok"),
+                      (error) => host.emit("noCapability", error.code || error.name)
                     );
-                    __transportRequest(
-                      pluginBridgeToken,
-                      pluginGeneration,
-                      "forged",
-                      "send",
-                      {handle: handle, payload: {type: "text", data: "FORGED"}},
-                      "device_" + pluginGeneration + "_" + __deviceNonce + "_1",
-                      "forged-connect"
+                    globalThis.wrongCapability = () => context.transport.send(handle, {
+                      type: "text",
+                      data: "WRONG_CAPABILITY"
+                    }, "wrong-capability").then(
+                      () => host.emit("wrongCapability", "ok"),
+                      (error) => host.emit("wrongCapability", error.code || error.name)
                     );
+                    host.emit("stopReady", "ready");
+                    await new Promise((resolve) => { globalThis.releaseStop = resolve; });
                     await context.transport.send(handle, {
                       type: "text",
                       data: "STOP"
-                    });
+                    }, capability);
                     await context.publish({state: "idle"});
                   },
                   start() { return context.publish({state: "grinding"}); },
@@ -137,41 +137,57 @@ void main() {
           };
         }
       ''',
-      );
-      await Future<void>.delayed(Duration.zero);
-      final grinder = harness.manager.deviceService.registeredGrinders.single;
-      await grinder.onConnect();
-      expect(grinder.latestSnapshot?.state, GrinderState.idle);
-      final restoration = harness.manager.admission.tryAcquireRestoration();
-      expect(restoration.isAdmitted, isTrue);
-      addTearDown(() => harness.manager.admission.release(restoration.value!));
+    );
+    await Future<void>.delayed(Duration.zero);
+    final grinder = harness.manager.deviceService.registeredGrinders.single;
+    await grinder.onConnect();
+    expect(grinder.latestSnapshot?.state, GrinderState.idle);
+    final restoration = harness.manager.admission.tryAcquireRestoration();
+    expect(restoration.isAdmitted, isTrue);
+    addTearDown(() => harness.manager.admission.release(restoration.value!));
 
-      await expectLater(
-        grinder.start(),
-        throwsA(
-          isA<GrinderOperationException>().having(
-            (error) => error.code,
-            'code',
-            'maintenance',
-          ),
+    await expectLater(
+      grinder.start(),
+      throwsA(
+        isA<GrinderOperationException>().having(
+          (error) => error.code,
+          'code',
+          'maintenance',
         ),
-      );
-      await grinder.stop();
-      final staleCleanup = harness.manager.emitStream
-          .where((event) => event['event'] == 'staleCleanup')
-          .map((event) => event['payload'] as String)
-          .first;
-      harness.evaluate('globalThis.staleCleanup();');
-      expect(
-        await staleCleanup.timeout(const Duration(seconds: 2)),
-        'maintenance',
-        reason: 'STALE_CONTEXT_CLEANUP_AUTHORITY',
-      );
-      await frameReceived.future.timeout(const Duration(seconds: 2));
-      expect(frames, ['STOP'], reason: 'STALE_CONTEXT_CLEANUP_AUTHORITY');
-      expect(grinder.latestSnapshot?.state, GrinderState.idle);
-    },
-  );
+      ),
+    );
+    final stop = grinder.stop();
+    final stopReady = harness.manager.emitStream
+        .where((event) => event['event'] == 'stopReady')
+        .map((event) => event['payload'] as String)
+        .first;
+    await stopReady.timeout(const Duration(seconds: 2));
+    final noCapability = harness.manager.emitStream
+        .where((event) => event['event'] == 'noCapability')
+        .map((event) => event['payload'] as String)
+        .first;
+    final wrongCapability = harness.manager.emitStream
+        .where((event) => event['event'] == 'wrongCapability')
+        .map((event) => event['payload'] as String)
+        .first;
+    harness.evaluate('globalThis.noCapability();');
+    harness.evaluate('globalThis.wrongCapability();');
+    expect(
+      await noCapability.timeout(const Duration(seconds: 2)),
+      'maintenance',
+    );
+    expect(
+      await wrongCapability.timeout(const Duration(seconds: 2)),
+      'maintenance',
+    );
+    expect(frames, isEmpty, reason: 'SAME_CONTEXT_CLEANUP_AUTHORITY_LEAK');
+
+    harness.evaluate('globalThis.releaseStop();');
+    await frameReceived.future.timeout(const Duration(seconds: 2));
+    await stop;
+    expect(frames, ['STOP'], reason: 'SAME_CONTEXT_CLEANUP_AUTHORITY_LEAK');
+    expect(grinder.latestSnapshot?.state, GrinderState.idle);
+  });
 
   test(
     'a pending stop invocation cannot authorize a foreign registration send',
@@ -258,14 +274,14 @@ void main() {
                     })).handle;
                     await context.publish({state: "idle"});
                   },
-                  async stop() {
+                  async stop(_payload, capability) {
                     await new Promise((resolve) => {
                       globalThis.releaseFirstStop = resolve;
                     });
                     await firstContext.transport.send(firstHandle, {
                       type: "text",
                       data: "STOP_ONE"
-                    });
+                    }, capability);
                     await firstContext.publish({state: "idle"});
                   },
                   start() { return firstContext.publish({state: "grinding"}); },

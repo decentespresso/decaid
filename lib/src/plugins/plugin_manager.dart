@@ -1040,12 +1040,12 @@ class PluginManager {
           }
           try {
             const handlerResult = operation === "connect"
-              ? handler(entry.connectTransport(invocationId, payload))
+              ? handler(entry.connectTransport(invocationId, payload), invocationId)
               : operation === "setGrindSetting"
-              ? handler(payload.setting)
+              ? handler(payload.setting, invocationId)
               : operation === "setRpm"
-              ? handler(payload.rpm)
-              : handler(payload);
+              ? handler(payload.rpm, invocationId)
+              : handler(payload, invocationId);
             const promise = __nativeReflectApply(
               __nativePromiseResolve,
               __NativePromise,
@@ -1451,10 +1451,16 @@ class PluginManager {
             registrationHandle,
           )
         : null;
+    final capability = data['capability'];
     final cleanupGatt =
         type == 'gatt' &&
         actualBleRegistrationHandle != null &&
-        _hasCleanupWindow(pluginId, generation, actualBleRegistrationHandle);
+        _hasCleanupWindow(
+          pluginId,
+          generation,
+          actualBleRegistrationHandle,
+          capability is String ? capability : null,
+        );
     final timedOut = invocationId is String
         ? _timedOutDeviceInvocations[invocationId]
         : null;
@@ -1870,7 +1876,13 @@ class PluginManager {
     String pluginId,
     int generation,
     String registrationHandle,
-  ) => _cleanupWindows.containsKey((pluginId, generation, registrationHandle));
+    String? invocationId,
+  ) =>
+      invocationId != null &&
+      _cleanupWindows[(pluginId, generation, registrationHandle)]?.contains(
+            invocationId,
+          ) ==
+          true;
 
   Future<Map<String, dynamic>> _invokeDeviceHandler(
     String pluginId,
@@ -2305,6 +2317,7 @@ class PluginManager {
     final restricted = _isRestrictedGeneration(pluginId, generation);
     final rawPayload = msg['payload'];
     final targetHandle = rawPayload is Map ? rawPayload['handle'] : null;
+    final capability = rawPayload is Map ? rawPayload['capability'] : null;
     final targetTransportClaim = type == 'send' || type == 'close'
         ? targetHandle is String
               ? _transportService.deviceConnectClaim(
@@ -2326,18 +2339,16 @@ class PluginManager {
           pluginId,
           generation,
           targetTransportClaim.registrationHandle,
+          capability is String ? capability : null,
         );
-    final cleanupTransportClose =
+    final retiringTransportClose =
         type == 'close' &&
         targetTransportClaim != null &&
-        _hasCleanupWindow(
-          pluginId,
-          generation,
-          targetTransportClaim.registrationHandle,
-        ) &&
         _isDeviceDisconnectCleanup(pluginId, generation) &&
         _plugins[pluginId]?.state == PluginRuntimeState.stopping;
-    if (!current && !cleanupTransportClose && !cleanupTransportInvocation) {
+    final cleanupTransportClose =
+        retiringTransportClose && cleanupTransportInvocation;
+    if (!current && !retiringTransportClose && !cleanupTransportInvocation) {
       _replyTransport(
         requestId,
         bridgeToken,
@@ -2525,6 +2536,12 @@ class PluginManager {
             throw const PluginTransportException(
               'Restore-triggered action is restricted',
               code: 'restoration_restricted',
+            );
+          }
+          if (retiringTransportClose && !cleanupTransportInvocation) {
+            throw const PluginTransportException(
+              'Transport close refused during host maintenance',
+              code: 'maintenance',
             );
           }
           if (cleanupTransportInvocation) {
@@ -2777,7 +2794,7 @@ class PluginManager {
             );
           });
         };
-        const __transportOpen = (options, deviceConnect) => {
+        const __transportOpen = (options, deviceConnect, capability) => {
           const kind = options && options.kind;
           if (kind === "websocket" && !${manifest.permissions.contains(PluginPermissions.networkWebsocket)}) {
             return rejectPermission("network.websocket");
@@ -2791,7 +2808,10 @@ class PluginManager {
           if (kind !== "websocket" && kind !== "tcp" && kind !== "tls") {
             return Promise.reject(new Error("transport.open: unknown transport kind"));
           }
-          return __transportCall("open", options || {}, deviceConnect);
+          const requestPayload = capability === undefined
+            ? (options || {})
+            : {...(options || {}), capability: capability};
+          return __transportCall("open", requestPayload, deviceConnect);
         };
         const __transportOnEvent = (handle, callback) => {
           if (typeof callback !== "function") {
@@ -2802,10 +2822,14 @@ class PluginManager {
             pluginBridgeToken, pluginGeneration, "onEvent_" + (++__transportSeq), "onEvent", { handle: handle }
           );
         };
-        const __transportSend = (handle, payload) =>
-          __transportCall("send", { handle: handle, payload: payload });
-        const __transportClose = (handle) =>
-          __transportCall("close", { handle: handle });
+        const __transportSend = (handle, payload, capability) =>
+          __transportCall("send", capability === undefined
+            ? { handle: handle, payload: payload }
+            : { handle: handle, payload: payload, capability: capability });
+        const __transportClose = (handle, capability) =>
+          __transportCall("close", capability === undefined
+            ? { handle: handle }
+            : { handle: handle, capability: capability });
         const transport = {
           open(options) { return __transportOpen(options, null); },
           onEvent: __transportOnEvent,
@@ -2813,24 +2837,28 @@ class PluginManager {
           close: __transportClose
         };
         const __connectTransport = (registrationHandle, invocationId) => Object.freeze({
-          open(options) {
+          open(options, capability) {
             const currentInvocationId = typeof invocationId === "function" ? invocationId() : invocationId;
             return __transportOpen(options, {
               registrationHandle: registrationHandle,
               invocationId: currentInvocationId
-            });
+            }, capability);
           },
           onEvent: __transportOnEvent,
-          send(handle, payload) {
+          send(handle, payload, capability) {
             const currentInvocationId = typeof invocationId === "function" ? invocationId() : invocationId;
-            return __transportCall("send", { handle: handle, payload: payload }, {
+            return __transportCall("send", capability === undefined
+              ? { handle: handle, payload: payload }
+              : { handle: handle, payload: payload, capability: capability }, {
               registrationHandle: registrationHandle,
               invocationId: currentInvocationId
             });
           },
-          close(handle) {
+          close(handle, capability) {
             const currentInvocationId = typeof invocationId === "function" ? invocationId() : invocationId;
-            return __transportCall("close", { handle: handle }, {
+            return __transportCall("close", capability === undefined
+              ? { handle: handle }
+              : { handle: handle, capability: capability }, {
               registrationHandle: registrationHandle,
               invocationId: currentInvocationId
             });
@@ -2840,11 +2868,14 @@ class PluginManager {
         let __deviceSeq = 0;
         const __deviceNonce = Math.random().toString(36).slice(2);
 
-        const __deviceCall = (type, payload, deviceInvocationId) => {
+        const __deviceCall = (type, payload, deviceInvocationId, capability) => {
           return new Promise((resolve, reject) => {
             const requestId = pluginId + "_device_" + pluginGeneration + "_" + __deviceNonce + "_" + (++__deviceSeq);
             __deviceRegisterPending(requestId, { bridgeToken: pluginBridgeToken, resolve: resolve, reject: reject });
-            pluginHostBridge.deviceRequest(pluginBridgeToken, pluginGeneration, requestId, type, payload, deviceInvocationId);
+            const requestPayload = capability === undefined
+              ? payload
+              : {...payload, capability: capability};
+            pluginHostBridge.deviceRequest(pluginBridgeToken, pluginGeneration, requestId, type, requestPayload, deviceInvocationId);
           });
         };
         const declaredDrivers = ${jsonEncode(manifest.drivers.map((driver) => driver.toJson()).toList())};

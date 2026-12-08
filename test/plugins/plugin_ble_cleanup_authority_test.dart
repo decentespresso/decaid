@@ -56,8 +56,19 @@ function createPlugin(host) {
             async start() {
               await context.gatt.writeWithResponse('180f', '2a19', 'AQ==');
             },
-            async stop() {
-              await context.gatt.writeWithResponse('180f', '2a19', 'Ag==');
+            async stop(_payload, capability) {
+              globalThis.releaseStop = null;
+              globalThis.noCapability = () => context.gatt.writeWithResponse(
+                '180f', '2a19', 'Aw==')
+                .then(() => host.emit('noCapability', 'ok'))
+                .catch(error => host.emit('noCapability', error.code));
+              globalThis.wrongCapability = () => context.gatt.writeWithResponse(
+                '180f', '2a19', 'BA==', 'wrong-capability')
+                .then(() => host.emit('wrongCapability', 'ok'))
+                .catch(error => host.emit('wrongCapability', error.code));
+              host.emit('stopReady', 'ready');
+              await new Promise(resolve => { globalThis.releaseStop = resolve; });
+              await context.gatt.writeWithResponse('180f', '2a19', 'Ag==', capability);
             }
           };
         }
@@ -122,7 +133,37 @@ void main() {
       ),
       reason: 'BLE_CLEANUP_AUTHORITY_WIDENED',
     );
-    await grinder.stop();
+    final stop = grinder.stop();
+    final stopReady = manager.emitStream
+        .where((event) => event['event'] == 'stopReady')
+        .map((event) => event['payload'])
+        .first;
+    await stopReady.timeout(const Duration(seconds: 2));
+    final noCapability = manager.emitStream
+        .where((event) => event['event'] == 'noCapability')
+        .map((event) => event['payload'])
+        .first;
+    final wrongCapability = manager.emitStream
+        .where((event) => event['event'] == 'wrongCapability')
+        .map((event) => event['payload'])
+        .first;
+    manager.js.evaluate('globalThis.noCapability();');
+    manager.js.evaluate('globalThis.wrongCapability();');
+    expect(
+      await noCapability.timeout(const Duration(seconds: 2)),
+      'maintenance',
+    );
+    expect(
+      await wrongCapability.timeout(const Duration(seconds: 2)),
+      'maintenance',
+    );
+    expect(
+      transport.writes,
+      isEmpty,
+      reason: 'GATT_SAME_CONTEXT_CLEANUP_AUTHORITY_LEAK',
+    );
+    manager.js.evaluate('globalThis.releaseStop();');
+    await stop;
     expect(
       transport.writes,
       hasLength(1),
