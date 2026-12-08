@@ -306,6 +306,40 @@ or setting that fixes it; a skin can show it to the user as is. HTTP bearer
 tokens are not confidential on the LAN; use a trusted network until Decaid has
 an HTTPS listener (#925).
 
+### Bundled skins in protected mode
+
+With protection OFF (compatibility mode, the default) the bundled skins work as
+before. With protection ON, these requests need an `extensions:manage` token:
+the raw machine socket (`/ws/v1/machine/raw`), firmware upload, apply and
+cancel, calibration and scale-calibration writes, advanced machine settings,
+machine settings reset, and a `push` or `two_way` `POST /api/v1/data/sync`.
+Decaid does not give a skin such a token: the one it injects into skin pages
+has only `account:proxy`. Screens of streamline-js, insight-js, Beanie,
+WorkFlow-Skin, NSX and passione that use these routes therefore get 401 and
+change nothing; the rest of each skin keeps working.
+
+To use those screens, pick one of:
+
+- **Do it natively, where Decaid has a screen.** **Advanced > Debug view**,
+  then the machine: **Calibration** (flow, pressure, temperature) and
+  **Firmware Update**. These call the machine in-process and need no token in
+  either mode. Advanced machine settings, scale calibration, machine settings
+  reset, the raw socket and sync have no native screen.
+- **Turn protected mode off for the change.** In **Settings > Security**, switch
+  off **Require authorization for extension management**, make the change in
+  the skin, and switch it back on. The setting is read on every request, so no
+  restart is needed. While it is off, any client on the network can use these
+  routes and manage extensions.
+- **Give the skin a token**, if the skin asks for one as described above.
+  Create it under **Settings > Security > API tokens** with **Manage plugins
+  and skins**. A skin that does not ask for a token cannot send one.
+
+Settings > Security is a native screen. It stays reachable when the API or a
+skin refuses a request: leave the skin with the system back gesture (Android),
+the edge swipe (iOS), **View > Back to Dashboard** (macOS) or the window menu's
+**Back to Dashboard** (Windows), then **Settings > Security**. None of these
+steps goes through the API or the skin.
+
 ### Live Camera Access on Android, iOS and macOS
 
 An installed skin in the embedded Android, iOS or macOS WebView can request a
