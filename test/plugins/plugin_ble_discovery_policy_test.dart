@@ -340,6 +340,110 @@ void main() {
     expect((await candidate).deviceId, 'plugin:ble.sensor:humidity:aa:bb');
   });
 
+  group('name predicate list', () {
+    Future<void> loadNameList(_Fixture fixture, String id) =>
+        fixture.manager.loadPlugin(
+          id: id,
+          settings: {},
+          manifest: testManifest(
+            id,
+            permissions: {
+              PluginPermissions.emit,
+              PluginPermissions.transportBle,
+            },
+            drivers: [
+              PluginDriverDeclaration(
+                id: 'humidity',
+                type: PluginDriverType.sensor,
+                ble: PluginBleMatcher.fromJson({
+                  'name': [
+                    {'prefix': 'bookoo'},
+                    {'exact': 'Humidity Probe'},
+                  ],
+                }),
+              ),
+            ],
+          ),
+          jsCode: bleSensorSource.replaceAll('ble.sensor', id),
+        );
+
+    Future<domain.Device> seen(_Fixture fixture, String deviceId) => fixture
+        .discovery
+        .devices
+        .map(
+          (devices) =>
+              devices.where((device) => device.deviceId.endsWith(deviceId)),
+        )
+        .firstWhere((matches) => matches.isNotEmpty)
+        .then((matches) => matches.single)
+        .timeout(const Duration(seconds: 2));
+
+    Future<Object?> settledDecision(_Fixture fixture, String id) async {
+      for (var attempt = 0; attempt < 50; attempt++) {
+        final diagnostics = await fixture.discovery.diagnostics();
+        final decision =
+            (diagnostics['pluginOwnership'] as Map)[id]?['decision'];
+        if (decision != null && decision != 'pending') return decision;
+        await pumpEventQueue();
+      }
+      fail('No ownership decision for $id');
+    }
+
+    test(
+      'claims each listed name and leaves an unrelated device alone',
+      () async {
+        final fixture = _Fixture();
+        addTearDown(fixture.dispose);
+        await fixture.start();
+        await loadNameList(fixture, 'name.list');
+
+        final bookoo = seen(fixture, 'aa:bb');
+        fixture.advertise();
+        expect((await bookoo).deviceId, 'plugin:name.list:humidity:aa:bb');
+
+        final probe = seen(fixture, 'cc:dd');
+        fixture.platform.updateScanResult(
+          BleDevice(deviceId: 'CC:DD', name: 'humidity probe', services: []),
+        );
+        expect((await probe).deviceId, 'plugin:name.list:humidity:cc:dd');
+
+        fixture.platform.updateScanResult(
+          BleDevice(deviceId: 'EE:FF', name: 'Humidity Probe 2', services: []),
+        );
+        expect(await settledDecision(fixture, 'ee:ff'), 'native');
+        expect(
+          fixture.devices
+              .expand((list) => list)
+              .where((device) => device.deviceId.contains('ee:ff')),
+          isEmpty,
+        );
+        expect(fixture.manager.bleService.bindingCount, 2);
+      },
+    );
+
+    test(
+      'conflicts with a second definite match and unload restores native',
+      () async {
+        final fixture = _Fixture();
+        addTearDown(fixture.dispose);
+        await fixture.start();
+        await loadNameList(fixture, 'name.list');
+        await fixture.load('competitor');
+        fixture.advertise();
+        expect(await settledDecision(fixture, 'aa:bb'), 'conflict');
+        expect(fixture.devices.expand((list) => list), isEmpty);
+
+        final competitor = fixture.next;
+        await fixture.manager.unloadPlugin('name.list');
+        expect((await competitor).deviceId, 'plugin:competitor:humidity:aa:bb');
+
+        final native = seen(fixture, 'AA:BB');
+        await fixture.manager.unloadPlugin('competitor');
+        expect((await native).implementation, DeviceImplementation.bookooScale);
+      },
+    );
+  });
+
   test('pending system evidence reaches normal scan deadline without native fallback', () async {
     final fixture = _Fixture(scanDuration: const Duration(milliseconds: 30));
     addTearDown(fixture.dispose);

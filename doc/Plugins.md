@@ -869,11 +869,21 @@ typed adapter for each driver type.
 Accepting a declaration does not grant GATT access. See
 `doc/plans/issue-809-design.md` for the remaining implementation and tests.
 
-The matcher supports one case-insensitive `name` predicate (`exact`, `prefix`,
+The matcher supports a case-insensitive `name` predicate (`exact`, `prefix`,
 or `contains`, 1-248 characters), and/or `serviceUuids` (1-64 UUIDs). It does not
 trim names. UUIDs accept 16-, 32-, and 128-bit forms and serialize as lowercase
 128-bit UUIDs. Name and service predicates combine with AND; the service list
 uses any-of semantics. Unknown keys and unconstrained matchers are invalid.
+
+`name` may also be a list of 1-64 predicates, for a device family whose models
+advertise unrelated names. The name condition holds when any entry matches, and
+one invalid entry rejects the whole matcher. Each form serializes as declared.
+The list form needs Decaid 0.9.5 or later; earlier versions reject the manifest,
+so the plugin does not load there.
+
+```json
+{"match": {"name": [{"prefix": "lunar"}, {"prefix": "pearl"}]}}
+```
 
 Incomplete evidence remains indeterminate. A complete observation proving a
 required name is absent makes the matcher a non-match. The evidence cache keeps
