@@ -242,7 +242,7 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
   int _watchAdvertisementsSinceProbe = 0;
   bool _watchHeardPreferred = false;
   ({bool heardAny, bool heardPreferred})? _lastLoggedWatchInterval;
-  String? _lastPreferredIgnoreReason;
+  final Set<String> _loggedPreferredIgnoreReasons = {};
   int _osScanStarts = 0;
 
   void _resetWatchAdvertisementTracking() {
@@ -250,21 +250,24 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
     _watchAdvertisementsSinceProbe = 0;
     _watchHeardPreferred = false;
     _lastLoggedWatchInterval = null;
-    _lastPreferredIgnoreReason = null;
+    _loggedPreferredIgnoreReasons.clear();
   }
 
   void _noteWatchAdvertisement(String deviceId) {
     _watchHeardAdvertisement = true;
     _watchAdvertisementsSinceProbe++;
-    if (normalizeBleDeviceId(deviceId) == _watchedPreferredId) {
+    if (_isWatchedPreferred(deviceId)) {
       _watchHeardPreferred = true;
     }
   }
 
-  String? get _watchedPreferredId =>
+  bool _isWatchedPreferred(String physicalId) =>
       switch (_watchRequested?.preferredDeviceId) {
-        final id? => normalizeBleDeviceId(id),
-        null => null,
+        final preferredId? => _preferenceNamesPhysicalDevice(
+          preferredId,
+          physicalId,
+        ),
+        null => false,
       };
 
   void _logWatchInterval() {
@@ -281,10 +284,11 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
     );
   }
 
-  void _notePreferredIgnored(String deviceId, String reason) {
-    if (deviceId != _watchedPreferredId) return;
-    if (reason == _lastPreferredIgnoreReason) return;
-    _lastPreferredIgnoreReason = reason;
+  void _notePreferredIgnored(String deviceId, int generation, String reason) {
+    if (generation != _scanGeneration || !_isWatchedPreferred(deviceId)) {
+      return;
+    }
+    if (!_loggedPreferredIgnoreReasons.add(reason)) return;
     log.info('Ignoring preferred device $deviceId: $reason');
   }
 
@@ -297,18 +301,31 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
     log.info('OS scan stop (owner: ${owner.name})');
   }
 
-  Future<void> _logScaleWatchStart(DeviceWatchFilter filter) async {
+  Future<void> _logScaleWatchStart(
+    DeviceWatchFilter filter,
+    int generation,
+  ) async {
     final preferredId = filter.preferredDeviceId;
     if (preferredId == null) return;
     final app = _appLifecycleState()?.name ?? 'unknown';
     final id = normalizeBleDeviceId(preferredId);
-    final cached = _devices[id];
+    final cached = _cachedPreferredDevice(preferredId);
     final cachedState = cached == null
         ? 'none'
         : (await _cachedConnectionState(cached))?.name ?? 'unknown';
+    if (generation != _scanGeneration) return;
     log.info(
       'Scale watch started: app=$app, preferred=$id, cached=$cachedState',
     );
+  }
+
+  Device? _cachedPreferredDevice(String preferredId) {
+    for (final MapEntry(key: physicalId, value: device) in _devices.entries) {
+      if (_preferenceNamesPhysicalDevice(preferredId, physicalId)) {
+        return device;
+      }
+    }
+    return null;
   }
 
   bool _watchWentSilentSinceProbe() {
@@ -634,7 +651,7 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
     _armWatchRefresh();
     _armWatchLiveness();
     log.info('Background device watch started (prefix: $namePrefix)');
-    unawaited(_logScaleWatchStart(filter));
+    unawaited(_logScaleWatchStart(filter, generation));
   }
 
   void _armWatchLiveness() {
@@ -1292,7 +1309,7 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
         final state = await _cachedConnectionState(existing);
         if (!identical(_devices[deviceId], existing)) return;
         if (plugins?.registry.isClaimed(deviceId) == true) {
-          _notePreferredIgnored(deviceId, 'plugin claim');
+          _notePreferredIgnored(deviceId, generation, 'plugin claim');
           return;
         }
         if (state == null ||
@@ -1300,12 +1317,17 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
             state == ConnectionState.disconnecting) {
           _notePreferredIgnored(
             deviceId,
+            generation,
             'cached state ${state?.name ?? 'unknown'}',
           );
           return;
         }
         if (state == ConnectionState.discovered && plugins == null) {
-          _notePreferredIgnored(deviceId, 'cached state discovered');
+          _notePreferredIgnored(
+            deviceId,
+            generation,
+            'cached state discovered',
+          );
           return;
         }
         if (state == ConnectionState.connected) {
@@ -1315,6 +1337,7 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
               nativeLink == BleConnectionState.connecting) {
             _notePreferredIgnored(
               deviceId,
+              generation,
               'cached state connected, native link '
               '${nativeLink?.name ?? 'unknown'}',
             );
@@ -1328,6 +1351,7 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
               latestState == ConnectionState.disconnecting) {
             _notePreferredIgnored(
               deviceId,
+              generation,
               'cached state ${latestState?.name ?? 'unknown'}',
             );
             return;
@@ -1338,6 +1362,7 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
               nativeLink == BleConnectionState.connecting) {
             _notePreferredIgnored(
               deviceId,
+              generation,
               'cached state connected, native link '
               '${nativeLink?.name ?? 'unknown'}',
             );
@@ -1351,6 +1376,7 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
               finalState == ConnectionState.disconnecting) {
             _notePreferredIgnored(
               deviceId,
+              generation,
               'cached state ${finalState?.name ?? 'unknown'}',
             );
             return;
@@ -1364,7 +1390,11 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
         if (state == ConnectionState.discovered &&
             decision?.kind == PluginBleOwnership.plugin &&
             plugins!.matchesCandidate(existing, decision!.drivers.single)) {
-          _notePreferredIgnored(deviceId, 'cached plugin candidate current');
+          _notePreferredIgnored(
+            deviceId,
+            generation,
+            'cached plugin candidate current',
+          );
           return;
         }
         if (state == ConnectionState.discovered &&
@@ -1372,15 +1402,23 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
             previousDecision?.registryRevision == decision!.registryRevision &&
             existing.implementation ==
                 DeviceMatcher.implementationForName(name)) {
-          _notePreferredIgnored(deviceId, 'cached native candidate current');
+          _notePreferredIgnored(
+            deviceId,
+            generation,
+            'cached native candidate current',
+          );
           return;
         }
         if (plugins?.registry.isClaimed(deviceId) == true) {
-          _notePreferredIgnored(deviceId, 'plugin claim');
+          _notePreferredIgnored(deviceId, generation, 'plugin claim');
           return;
         }
         if (!await _evictCachedDevice(deviceId, existing)) {
-          _notePreferredIgnored(deviceId, 'cached device not evicted');
+          _notePreferredIgnored(
+            deviceId,
+            generation,
+            'cached device not evicted',
+          );
           return;
         }
         await plugins?.discardInactive(existing);
@@ -1388,7 +1426,11 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
 
       if (decision?.kind == PluginBleOwnership.pending ||
           decision?.kind == PluginBleOwnership.conflict) {
-        _notePreferredIgnored(deviceId, 'ownership ${decision!.kind.name}');
+        _notePreferredIgnored(
+          deviceId,
+          generation,
+          'ownership ${decision!.kind.name}',
+        );
         return;
       }
       if (decision?.kind != PluginBleOwnership.plugin && name.isEmpty) return;
@@ -1599,4 +1641,11 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
     }
     if (!_watchStateSubject.isClosed) await _watchStateSubject.close();
   }
+}
+
+bool _preferenceNamesPhysicalDevice(String preferredId, String physicalId) {
+  final preferred = normalizeBleDeviceId(preferredId);
+  final physical = normalizeBleDeviceId(physicalId);
+  if (preferred == physical) return true;
+  return preferred.startsWith('plugin:') && preferred.endsWith(':$physical');
 }
