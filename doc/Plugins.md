@@ -546,7 +546,7 @@ origin check and are judged by the credential policy instead.
 
 | Routes | What they are |
 |--------|---------------|
-| The 18 plugin and skin routes decaid#1031 put behind `extensions:manage` (and that need a token only while extension management protection is ON): those marked **yes** in [Plugin Lifecycle Management](#plugin-lifecycle-management-rest-api) and the skin routes in `doc/Skins.md` (`doc/Api.md` lists them all), except `PUT /api/v1/plugins/:id/machine-control`, which only the user changes | The plugin and skin management operations |
+| The 18 plugin and skin routes decaid#1031 put behind `extensions:manage` (and that need a token only while extension management protection is ON): those marked **yes** in [Plugin Lifecycle Management](#plugin-lifecycle-management-rest-api) and the skin routes in `doc/Skins.md` (`doc/Api.md` lists them all), except `PUT /api/v1/plugins/:id/machine-control`, which no plugin calls | The plugin and skin management operations |
 | `GET /api/v1/plugins`, `GET /api/v1/plugins/{id}/settings` | Reading plugins and their settings |
 | `GET /api/v1/webui/skins`, `GET /api/v1/webui/skins/default`, `GET /api/v1/webui/skins/{id}`, `GET /api/v1/webui/server/status` | Reading skins and the skin server |
 | `POST /api/v1/settings` with a JSON object holding only `defaultSkinId` or `automaticUpdateCheck` | The settings that choose the default skin and turn automatic update checks on or off (plugin and skin updates are installed; app updates are only offered) |
@@ -906,32 +906,39 @@ machine. There is no manifest permission for it: a stock Decaid rejects unknown
 permission names, so the grant is a host-side, per-plugin setting the user turns
 on.
 
+**Machine control is approved only in native Settings on the device that runs
+Decaid, normally the tablet.** There, open **Plugins** on the Decaid dashboard
+and turn on **Allow machine control** on the plugin's card (shown for plugins
+holding `api`). A phone or any other browser on the LAN, including Streamline or
+another skin opened there, cannot grant it: there is no network approval. Those
+clients use the grants already approved on the tablet, so a plugin approved
+there works the same whichever device the user drives Decaid from. When a
+plugin is refused, the fix is that one step on the tablet.
+
 - Without the grant the call does not reach the API. `fetch` resolves (it does
   not reject) with `status` 403 and a JSON body
-  `{"error": "Plugin <id> is not allowed to control the machine; ...",
-  "code": "machine_control_not_granted"}`, and Decaid shows a notice
-  "Allow <plugin name> to control the machine?" under the plugin's name, once
-  per load of the plugin: later refused writes do not raise it again, even
-  after the user dismisses it, until the plugin is reloaded. Handle the 403 by
-  telling the user to allow it; retrying does not help.
-- The user allows or forbids it with the "Allow machine control" switch on the
-  plugin's card in Settings > Plugins (shown for plugins holding `api`), or a
-  client calls `PUT /api/v1/plugins/<id>/machine-control` with
-  `{"granted": true}` or `{"granted": false}` (an extension-management route:
-  `extensions:manage` token while protection is ON). `GET /api/v1/plugins`
-  reports it as `machineControl`.
-- No plugin can change a grant: `host.localApi` refuses the route, and a plugin
-  `fetch` to it on the host answers 403 `machine_control_forbidden`, whatever
-  the protection mode. Nor can a page a plugin serves: the route answers 403
-  `machine_control_forbidden` in both modes to a request whose `Origin` is the
-  API origin itself (only plugin endpoints serve pages there) or whose `Referer`
-  is a plugin page under `/api/v1/plugins/`. A plugin's runtime cannot go
-  through a skin either: its `fetch` cannot install, pick or serve one (see
-  [HTTP Requests](#http-requests)). A page the plugin serves, once the user
-  opens it, makes browser requests and in compatibility mode can install a
-  skin as it can manage plugins (see [Plugin isolation](#plugin-isolation));
-  turn extension management protection ON to close that. Skins the user
-  installed, other clients and the native Plugins screen are unaffected.
+  `{"error": "Plugin <id> is not allowed to control the machine. ...",
+  "code": "machine_control_not_granted"}`, and Decaid shows a notice under the
+  plugin's name: "<plugin name> tried to control the machine and was refused.
+  To allow it, on this device open Plugins on the Decaid dashboard and turn on
+  "Allow machine control" on the <plugin name> card. A phone or browser cannot
+  allow it." It is shown once per load of the plugin: later refused writes do
+  not raise it again, even after the user dismisses it, until the plugin is
+  reloaded. Handle the 403 by telling the user to approve the plugin on the
+  tablet; retrying does not help.
+- The switch on the card both allows and forbids it. `GET /api/v1/plugins`
+  reports it as `machineControl`. `PUT /api/v1/plugins/<id>/machine-control`
+  with `{"granted": false}` revokes it (an extension-management route:
+  `extensions:manage` token while protection is ON); `{"granted": true}`
+  answers 403 `machine_control_forbidden` from every caller, in both modes.
+- No plugin can change a grant, not even revoke one: `host.localApi` refuses
+  the route, and a plugin `fetch` to it on the host answers 403
+  `machine_control_forbidden`, whatever the protection mode. Nor can a page a
+  plugin serves: the route answers 403 `machine_control_forbidden` in both modes
+  to a request whose `Origin` is the API origin itself (only plugin endpoints
+  serve pages there) or whose `Referer` is a plugin page under
+  `/api/v1/plugins/`. Skins and other clients can revoke a grant; only the
+  native Plugins screen gives one.
 - The grant constrains the plugin's JavaScript runtime only. A page the plugin
   serves (see [Serving HTTP Endpoints](#serving-http-endpoints)) runs in a
   browser on the API origin, and its own requests are browser requests under
@@ -2416,7 +2423,7 @@ OFF):
 | POST | `/api/v1/plugins/:id/enable` | yes | Load plugin + enable auto-load on startup |
 | POST | `/api/v1/plugins/:id/disable` | yes | Unload plugin + disable auto-load |
 | PUT | `/api/v1/plugins/:id/source` | yes | Create or overwrite `manifest.json` + `plugin.js` |
-| PUT | `/api/v1/plugins/:id/machine-control` | yes | Allow (`{"granted": true}`) or forbid machine control for the plugin ([details](#machine-control-grant)) |
+| PUT | `/api/v1/plugins/:id/machine-control` | yes | Revoke machine control for the plugin (`{"granted": false}`); granting is native Settings on the device only ([details](#machine-control-grant)) |
 | DELETE | `/api/v1/plugins/:id` | yes | Remove plugin (unload + delete files) |
 | POST | `/api/v1/plugins/install` | yes | Not supported (501); use the GitHub endpoints below |
 | POST | `/api/v1/plugins/install/github-release` | yes | Install from a GitHub release asset |

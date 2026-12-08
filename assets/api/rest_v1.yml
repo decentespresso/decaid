@@ -4492,9 +4492,14 @@ paths:
 
   /api/v1/plugins/{id}/machine-control:
     put:
-      summary: Allow or forbid a plugin to control the machine
+      summary: Revoke a plugin's machine-control grant
       description: >
-        Grants or revokes the plugin's machine-control grant. Without it, a
+        Revokes the plugin's machine-control grant (`{"granted": false}`).
+        The grant itself is approved only in native Settings on the device
+        that runs Decaid (Plugins on the Decaid dashboard, the plugin's
+        card, "Allow machine control"); `{"granted": true}` answers 403
+        `machine_control_forbidden` in both modes, so no phone, browser or
+        other network client can grant it. Without the grant, a
         plugin `fetch` that writes (any method but GET/HEAD) to the host's
         own /api/v1/machine/* routes resolves with status 403 and
         `{"error": ..., "code": "machine_control_not_granted"}`, and the host
@@ -4538,7 +4543,7 @@ paths:
                   type: boolean
       responses:
         "200":
-          description: Grant updated
+          description: Grant revoked
           content:
             application/json:
               schema:
@@ -4571,7 +4576,8 @@ paths:
             with this status in both modes, before any change. In both modes,
             a request from a page served on the API origin or with a plugin
             page as its `Referer` is refused with `code`
-            `machine_control_forbidden`.
+            `machine_control_forbidden`, and so is `{"granted": true}` from
+            any caller.
           content:
             application/json:
               schema:
@@ -10267,7 +10273,8 @@ components:
           type: boolean
           description: >
             Whether the user allowed this plugin to write the host's machine
-            control routes (see PUT /api/v1/plugins/{id}/machine-control).
+            control routes. Approved only in native Settings on the device;
+            see PUT /api/v1/plugins/{id}/machine-control.
         pendingUpdate:
           allOf:
             - $ref: '#/components/schemas/PluginPendingUpdate'

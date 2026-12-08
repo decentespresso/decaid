@@ -333,7 +333,8 @@ final class PluginsHandler {
       return jsonForbidden({
         'error':
             'A plugin page cannot change machine-control grants; the user '
-            'changes them in Settings > Plugins',
+            'changes them on the device: Plugins on the Decaid dashboard, '
+            'the plugin\'s card, "Allow machine control"',
         'code': 'machine_control_forbidden',
       });
     }
@@ -354,6 +355,15 @@ final class PluginsHandler {
     final granted = json is Map ? json['granted'] : null;
     if (granted is! bool) {
       return jsonBadRequest({'error': 'granted must be a boolean'});
+    }
+    if (granted) {
+      return jsonForbidden({
+        'error':
+            'Machine control is approved only on the device: Plugins on the '
+            'Decaid dashboard, the plugin\'s card, "Allow machine control". '
+            'This route can only revoke it.',
+        'code': 'machine_control_forbidden',
+      });
     }
     if (pluginService.getPluginManifest(id) == null) {
       return jsonNotFound({'error': 'Plugin not found: $id'});

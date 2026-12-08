@@ -1463,7 +1463,7 @@ one explicitly requested source rather than running the batch update check.
 | POST | `/api/v1/plugins/:id/disable` | Unload plugin + disable auto-load | | required |
 | DELETE | `/api/v1/plugins/:id` | Remove plugin (unload + delete files) | | required |
 | PUT | `/api/v1/plugins/:id/source` | Create or overwrite `manifest.json` + `plugin.js` | | required |
-| PUT | `/api/v1/plugins/:id/machine-control` | Body `{"granted": true\|false}`: allow or forbid the plugin's `fetch` writes to `/api/v1/machine/*` ([details](Plugins.md#machine-control-grant)) | | required |
+| PUT | `/api/v1/plugins/:id/machine-control` | Body `{"granted": false}`: revoke the plugin's grant for `fetch` writes to `/api/v1/machine/*`. Granting is native Settings on the device only; `{"granted": true}` answers 403 `machine_control_forbidden` ([details](Plugins.md#machine-control-grant)) | | required |
 | POST | `/api/v1/plugins/install` | Not supported — returns 501 naming the GitHub endpoints | | required |
 | POST | `/api/v1/plugins/install/github-release` | Install from a GitHub release asset; tag must equal the manifest version | | required |
 | POST | `/api/v1/plugins/install/github-branch` | Install from a GitHub branch; the resolved commit drives updates | | required |
