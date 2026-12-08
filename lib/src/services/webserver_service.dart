@@ -516,6 +516,9 @@ Future<ApiListener> startWebServer(
       unawaited(dataExportHandler.dispose());
     },
   );
+  // The plugin checks on fetch and host.transport protect the port this
+  // listener actually binds, not a second copy of the number.
+  pluginService.pluginManager.hostApiPort = () => apiListener.port;
   try {
     await apiListener.start();
   } catch (error) {

@@ -187,9 +187,12 @@ class PluginManager {
   final int maxFetchResponseBytes;
   final Duration pluginHttpTimeout;
 
-  /// Port of the host's own REST API, the target of the checks on plugin
-  /// `fetch` and `host.transport`.
-  int hostApiPort;
+  /// Port the host's own REST API listens on, the target of the checks on
+  /// plugin `fetch` and `host.transport`. Read at every check; the web server
+  /// wires it to its API listener, so the checks follow the port it actually
+  /// bound. Null while no API listener is wired, when there is no host API to
+  /// reach.
+  int? Function() hostApiPort;
   final Duration decentProxyTimeout;
   final Duration localApiTimeout;
   final Duration transportCloseTimeout;
@@ -268,6 +271,7 @@ class PluginManager {
             pluginIds.contains(session.$1) &&
             _pluginGenerations[session.$1] == session.$2,
       );
+  static int? _noHostApi() => null;
 
   PluginManager({
     required this.kvStore,
@@ -276,7 +280,7 @@ class PluginManager {
     this.fetchTimeout = const Duration(seconds: 30),
     this.maxFetchResponseBytes = 10 * 1024 * 1024,
     this.pluginHttpTimeout = const Duration(seconds: 30),
-    this.hostApiPort = 8080,
+    this.hostApiPort = _noHostApi,
     this.decentProxyTimeout = const Duration(seconds: 30),
     this.localApiTimeout = const Duration(seconds: 60),
     JavascriptRuntime Function()? createJsRuntime,
@@ -4616,7 +4620,8 @@ class PluginManager {
   /// Whether [address]:[port] is this device's own API: the API port on
   /// loopback, the unspecified address or one of this device's interfaces.
   Future<bool> _isHostApiPeer(InternetAddress address, int port) async {
-    if (port != hostApiPort) return false;
+    final apiPort = hostApiPort();
+    if (apiPort == null || port != apiPort) return false;
     var raw = address.rawAddress;
     if (raw.length == 16 &&
         raw.take(10).every((byte) => byte == 0) &&

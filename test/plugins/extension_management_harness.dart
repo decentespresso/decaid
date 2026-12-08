@@ -436,7 +436,7 @@ class ExtensionManagementHarness {
       0,
     );
     apiListenerPort = server.port;
-    loader.pluginManager.hostApiPort = server.port;
+    loader.pluginManager.hostApiPort = () => server.port;
 
     return ExtensionManagementHarness._(
       tempDir: tempDir,
