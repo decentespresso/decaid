@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -107,14 +106,21 @@ void main() {
                     await context.publish({state: "idle"});
                   },
                   async stop() {
+                    globalThis.staleCleanup = () => context.transport.send(handle, {
+                      type: "text",
+                      data: "STALE"
+                    }).then(
+                      () => host.emit("staleCleanup", "ok"),
+                      (error) => host.emit("staleCleanup", error.code || error.name)
+                    );
                     __transportRequest(
                       pluginBridgeToken,
                       pluginGeneration,
                       "forged",
                       "send",
                       {handle: handle, payload: {type: "text", data: "FORGED"}},
-                      null,
-                      "restoration-native-stop.reaplugin_1_device_2"
+                      "device_" + pluginGeneration + "_" + __deviceNonce + "_1",
+                      "forged-connect"
                     );
                     await context.transport.send(handle, {
                       type: "text",
@@ -151,8 +157,18 @@ void main() {
         ),
       );
       await grinder.stop();
+      final staleCleanup = harness.manager.emitStream
+          .where((event) => event['event'] == 'staleCleanup')
+          .map((event) => event['payload'] as String)
+          .first;
+      harness.evaluate('globalThis.staleCleanup();');
+      expect(
+        await staleCleanup.timeout(const Duration(seconds: 2)),
+        'maintenance',
+        reason: 'STALE_CONTEXT_CLEANUP_AUTHORITY',
+      );
       await frameReceived.future.timeout(const Duration(seconds: 2));
-      expect(frames, ['STOP'], reason: 'FORGED_INVOCATION_AUTHORITY_LEAK');
+      expect(frames, ['STOP'], reason: 'STALE_CONTEXT_CLEANUP_AUTHORITY');
       expect(grinder.latestSnapshot?.state, GrinderState.idle);
     },
   );
@@ -225,6 +241,7 @@ void main() {
         function createPlugin(host) {
           let firstContext;
           let firstHandle;
+          let secondContext;
           let secondHandle;
           return {
             id: "$pluginId",
@@ -259,30 +276,15 @@ void main() {
                 {driverId: "grinder-two", instanceId: "two", name: "Grinder Two"},
                 {
                   async connect(context) {
+                    secondContext = context;
                     secondHandle = (await context.transport.open({
                       kind: "websocket",
                       url: "ws://127.0.0.1:${server.port}/"
                     })).handle;
-                    globalThis.sendForeign = (invocationId) =>
-                      new Promise((resolve, reject) => {
-                        const requestId = "foreign_send";
-                        __transportRegister(requestId, {
-                          bridgeToken: pluginBridgeToken,
-                          resolve: resolve,
-                          reject: reject
-                        });
-                        __transportRequest(
-                          pluginBridgeToken,
-                          pluginGeneration,
-                          requestId,
-                          "send",
-                          {
-                            handle: secondHandle,
-                            payload: {type: "text", data: "FOREIGN"}
-                          },
-                          "foreign-registration",
-                          invocationId
-                        );
+                    globalThis.sendForeign = () =>
+                      secondContext.transport.send(secondHandle, {
+                        type: "text",
+                        data: "FOREIGN"
                       }).then(
                         () => host.emit("foreign", "ok"),
                         (error) => host.emit("foreign", error.code || error.name)
@@ -321,23 +323,24 @@ void main() {
 
       final stop = firstGrinder.stop();
       expect(harness.manager.activePendingDeviceInvocationCount, 1);
-      final pendingId = harness.manager.pendingDeviceInvocationIds.single;
       final foreign = harness.manager.emitStream
           .where((event) => event['event'] == 'foreign')
           .map((event) => event['payload'] as String)
           .first;
-      harness.evaluate('globalThis.sendForeign(${jsonEncode(pendingId)});');
+      harness.evaluate('globalThis.sendForeign();');
       expect(
         await foreign.timeout(const Duration(seconds: 2)),
-        'restoration_restricted',
-        reason: 'FOREIGN_STOP_AUTHORITY_LEAK',
+        'maintenance',
+        reason: 'CROSS_REGISTRATION_CLEANUP_AUTHORITY',
       );
-      expect(frames, isEmpty, reason: 'FOREIGN_STOP_AUTHORITY_LEAK');
+      expect(frames, isEmpty, reason: 'CROSS_REGISTRATION_CLEANUP_AUTHORITY');
 
       harness.evaluate('globalThis.releaseFirstStop();');
       await frameReceived.future.timeout(const Duration(seconds: 2));
       await stop;
-      expect(frames, ['STOP_ONE'], reason: 'FOREIGN_STOP_AUTHORITY_LEAK');
+      expect(frames, [
+        'STOP_ONE',
+      ], reason: 'CROSS_REGISTRATION_CLEANUP_AUTHORITY');
     },
   );
 

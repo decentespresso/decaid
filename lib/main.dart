@@ -898,13 +898,21 @@ Future<void> startDecaidNormalServices({
   final notificationCenter = NotificationCenter(preferences: sharedPreferences);
   final pluginStorageStore = HiveStoreService(defaultNamespace: "plugins");
   await pluginStorageStore.initialize();
-  pluginService = PluginLoaderService(
+  late PluginLoaderService configuredPluginService;
+  Future<T> serializePublication<T>(
+    Set<String> namespaces,
+    Future<T> Function() action,
+  ) => configuredPluginService.pluginManager.storageCoordinator
+      .serializePublication(namespaces, action);
+  final ownershipRegistry = PluginStorageOwnershipRegistry(
+    namespaceIdentity: pluginStorageStore.namespaceIdentity,
+    preferences: sharedPreferences,
+    serializePublication: serializePublication,
+  );
+  pluginService = configuredPluginService = PluginLoaderService(
     notifications: notificationCenter,
     kvStore: pluginStorageStore,
-    ownershipRegistry: PluginStorageOwnershipRegistry(
-      namespaceIdentity: pluginStorageStore.namespaceIdentity,
-      preferences: sharedPreferences,
-    ),
+    ownershipRegistry: ownershipRegistry,
     decentProxyService: decentProxyService,
     credentialStore: credentialStore,
     deviceService: pluginDeviceService,

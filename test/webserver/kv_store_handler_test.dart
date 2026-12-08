@@ -154,6 +154,81 @@ void main() {
     expect(authorized.statusCode, 200);
   });
 
+  test(
+    'queued REST write crossing ownership publication is refused at dispatch',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final ownership = PluginStorageOwnershipRegistry(
+        namespaceIdentity: (namespace) => namespace.toLowerCase(),
+        preferencesKey: 'kv.crossing.ownership',
+        serializePublication: coordinator.serializePublication,
+      );
+      await ownership.initialize();
+      final tokens = ProxyTokenService()
+        ..registerToken(
+          'manager',
+          const ProxyCaller(
+            id: 'manager',
+            scopes: {ProxyTokenService.scopeExtensionsManage},
+          ),
+        );
+      final guardedApp = Router().plus;
+      KvStoreHandler(
+        coordinator: coordinator,
+        store: store,
+        ownership: ownership,
+      ).addRoutes(guardedApp);
+      final guarded = const Pipeline()
+          .addMiddleware(
+            extensionManagementBrowserOriginMiddleware(
+              ExtensionManagementBrowserOrigins(
+                apiListenerPort: () => 8080,
+                pagePorts: () => const {25707},
+                deviceAddresses: () async => const {'192.168.12.64'},
+              ),
+            ),
+          )
+          .addMiddleware(
+            extensionManagementAuthMiddleware(
+              tokens,
+              requireExtensionManagementAuthorization: () async => true,
+            ),
+          )
+          .addHandler(guardedApp.call);
+
+      final gate = Completer<void>();
+      store.gate = gate;
+      final earlier = coordinator.write(
+        'crossing',
+        'key',
+        () => store.set(namespace: 'crossing', key: 'key', value: 'earlier'),
+      );
+      final queued = guarded(
+        Request(
+          'POST',
+          Uri.parse('http://localhost/api/v1/store/crossing/key'),
+          body: '"unauthorized"',
+        ),
+      );
+      await pumpEventQueue();
+
+      final publication = ownership.registerExplicit(
+        pluginId: 'crossing',
+        namespace: 'crossing',
+      );
+      gate.complete();
+      await earlier;
+      await publication;
+      expect(ownership.ownerForNamespace('crossing'), 'crossing');
+
+      final response = await queued;
+      expect(response.statusCode, 401);
+      expect(store.log, ['set earlier']);
+      expect(coordinator.isQuarantined('crossing', 'key'), isFalse);
+      expect(await store.get(namespace: 'crossing', key: 'key'), 'earlier');
+    },
+  );
+
   test('a foreign browser origin cannot use protected storage in compatibility mode', () async {
     SharedPreferences.setMockInitialValues({});
     final ownership = PluginStorageOwnershipRegistry(

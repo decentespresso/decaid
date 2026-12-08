@@ -1185,7 +1185,14 @@ storage that the caller is not authorized to read is omitted from `store.json`
 and reported only by the generic `omissions: ["protected_plugin_storage"]`
 flag; no protected namespace or value is disclosed. A resulting import or sync
 that cannot complete all selected work reports an incomplete status rather than
-success.
+success. Export authorization is linearized by reading the ownership snapshot
+and authorization decision before section serialization; the ZIP is serialized
+against that snapshot. Ownership is rechecked after ZIP finalization and again
+immediately before HTTP response delivery (after the file-length await) or
+before a sync push starts its request body. A post-serialization ownership
+change disposes the temporary archive and refuses delivery with retryable
+`409` / `ownership_changed` and the generic message `ownership changed during
+export; retry`; no protected value, namespace, or plugin identity is included.
 
 `POST /api/v1/data/import` preserves its section-keyed response body. `200`
 means at least one recognized section was processed and every processed section
@@ -1245,7 +1252,10 @@ pass begins. ZIP bombs, duplicate names, encrypted/unsupported entries, CRC
 failures, truncation, Zip64, and malformed JSON all fail safely. A 30-second
 idle request body is cancelled with `408`.
 - **Sync** pulls stream the remote response into a temporary ZIP; pushes
-export locally and stream the file with a known content length.
+export locally and stream the file with a known content length. The push uses
+this same ownership snapshot linearization: ownership is read before section
+serialization, checked after ZIP finalization, and checked again immediately
+before the request body is sent.
 - **Native transfer** downloads the localhost export into a temporary file
 (validating HTTP status and `application/zip` before presenting a
 destination), shares it via the OS share sheet on iOS/Android, and streams

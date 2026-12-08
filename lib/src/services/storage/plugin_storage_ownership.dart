@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:reaprime/src/util/safe_path.dart';
+import 'package:reaprime/src/services/storage/storage_operation_coordinator.dart';
 
 class OwnershipCommitRevoked implements Exception {
   static const marker = 'REVOKED_OWNERSHIP_COMMIT';
@@ -42,6 +43,7 @@ class PluginStorageOwnershipRegistry {
 
   final String Function(String namespace) namespaceIdentity;
   final String preferencesKey;
+  final StoragePublicationSerializer? serializePublication;
   SharedPreferences? _preferences;
   final Map<String, PluginStorageOwnershipRecord> _recordsByNamespace = {};
   final Map<String, String> _namespaceByPlugin = {};
@@ -53,6 +55,7 @@ class PluginStorageOwnershipRegistry {
     required this.namespaceIdentity,
     this.preferencesKey = defaultPreferencesKey,
     this._preferences,
+    this.serializePublication,
   });
 
   bool get isInitialized => _initialized;
@@ -280,8 +283,29 @@ class PluginStorageOwnershipRegistry {
           if (commitGuard != null && !await commitGuard()) {
             throw const OwnershipCommitRevoked();
           }
-          await _persist(normalized);
-          _replace(normalized);
+          Future<void> persist() async {
+            await _persist(normalized);
+            _replace(normalized);
+          }
+
+          final serializer = serializePublication;
+          if (serializer == null) {
+            await persist();
+          } else {
+            final nextByNamespace = {
+              for (final record in normalized)
+                record.namespace: record.pluginId,
+            };
+            final changedNamespaces =
+                {..._recordsByNamespace.keys, ...nextByNamespace.keys}
+                    .where(
+                      (namespace) =>
+                          _recordsByNamespace[namespace]?.pluginId !=
+                          nextByNamespace[namespace],
+                    )
+                    .toSet();
+            await serializer(changedNamespaces, persist);
+          }
         })
         .whenComplete(() {
           next.complete();

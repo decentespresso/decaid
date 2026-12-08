@@ -30,6 +30,7 @@ typedef PluginStorageMaintenance = Future<T> Function<T>(
   Future<bool> Function(String pluginId)? reloadEligibility,
   Future<bool> Function()? safetyCheck,
   Future<bool> Function()? preRetirementRevalidation,
+  void Function(T value)? onActionCommitted,
   RestorationLease? restorationLease,
 });
 
@@ -312,16 +313,31 @@ class KvStoreExportSection implements DataExportSection {
       if (maintenance == null || pluginIds.isEmpty) return await restore();
       final currentAuthorization = _currentAuthorization;
       final safety = _restoreSafety;
-      return await maintenance(
-        pluginIds,
-        restore,
-        restorationLease: _restorationLease,
-        reloadEligibility: (_) async =>
-            (currentAuthorization == null || await currentAuthorization()) &&
-            (safety == null || !containsProtectedStorage || await safety()),
-        safetyCheck: containsProtectedStorage ? safety : null,
-        preRetirementRevalidation: currentMutationGuard,
-      );
+      SectionImportResult? committed;
+      try {
+        return await maintenance(
+          pluginIds,
+          restore,
+          restorationLease: _restorationLease,
+          reloadEligibility: (_) async =>
+              (currentAuthorization == null || await currentAuthorization()) &&
+              (safety == null || !containsProtectedStorage || await safety()),
+          safetyCheck: containsProtectedStorage ? safety : null,
+          preRetirementRevalidation: currentMutationGuard,
+          onActionCommitted: (value) => committed = value,
+        );
+      } catch (error) {
+        if (committed == null) rethrow;
+        return SectionImportResult(
+          imported: committed!.imported,
+          skipped: committed!.skipped,
+          errors: [
+            ...committed!.errors,
+            'Plugin storage was restored, but plugin reload failed: $error',
+          ],
+          warnings: committed!.warnings,
+        );
+      }
     } finally {
       if (ownedLease != null) admission!.release(ownedLease);
     }

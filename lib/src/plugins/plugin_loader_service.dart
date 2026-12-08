@@ -839,6 +839,7 @@ class PluginLoaderService {
     Future<bool> Function(String pluginId)? reloadEligibility,
     Future<bool> Function()? safetyCheck,
     Future<bool> Function()? preRetirementRevalidation,
+    void Function(T value)? onActionCommitted,
     RestorationLease? restorationLease,
   }) {
     RestorationLease? ownedLease;
@@ -866,6 +867,7 @@ class PluginLoaderService {
           reloadEligibility: reloadEligibility,
           safetyCheck: safetyCheck,
           preRetirementRevalidation: preRetirementRevalidation,
+          onActionCommitted: onActionCommitted,
         );
       }
       return _withPluginMutationLock(ids[index], () => locked(index + 1));
@@ -883,6 +885,7 @@ class PluginLoaderService {
     Future<bool> Function(String pluginId)? reloadEligibility,
     Future<bool> Function()? safetyCheck,
     Future<bool> Function()? preRetirementRevalidation,
+    void Function(T value)? onActionCommitted,
   }) async {
     _ensureActive();
     final previouslyRunning = [
@@ -916,6 +919,7 @@ class PluginLoaderService {
       }
       value = await action();
       completed = true;
+      onActionCommitted?.call(value as T);
     } catch (error, stackTrace) {
       failure = error;
       failureStack = stackTrace;
