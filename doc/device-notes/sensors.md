@@ -8,11 +8,15 @@ requests share the same initialization. After a disconnect or failed
 initialization, the next connection request initializes the sensor again.
 
 A disconnect during initialization cancels that shared connect: every coalesced
-caller sees the connect future fail with `StateError`, no `connected` state is
-published for the cancelled attempt, and teardown runs once. Disconnect waits
-for the cancelled initialization only up to a bounded teardown wait, then
-proceeds without it, so a wedged transport cannot block disconnect
-indefinitely; the next connect starts a new generation.
+caller sees the connect future fail with `StateError` immediately, no
+`connected` state is published for the cancelled attempt, and teardown runs
+once. If the cancelled attempt is still running when the disconnect's bounded
+teardown wait expires, it is quarantined: further connects fail promptly with
+a recovery-in-progress `StateError` (they never join the cancelled work) until
+it settles; stale notification callbacks are generation-fenced and its
+subscription is removed best-effort. Once it settles, the next connect starts
+a new generation. Transport operations, including the native disconnect, keep
+their own bounds.
 
 On hardware, check the sensor's state in `GET /api/v1/devices` and verify that
 fresh readings arrive on `/ws/v1/sensors/<id>/snapshot`. Repeat both checks

@@ -60,18 +60,28 @@ class DecentTemp implements Sensor {
 
   Future<void> _disconnect() async {
     _connectionGeneration++;
-    final connecting = _connecting;
+    final pending = _connectCompleter;
+    _connectCompleter = null;
+    if (pending != null && !pending.isCompleted) {
+      pending.completeError(
+        StateError(
+          'Temperature sensor connection was cancelled by a disconnect',
+        ),
+      );
+    }
     await _tearDown();
-    if (connecting == null) return;
+    final initialization = _initializationWork;
+    if (initialization == null) return;
     try {
-      await connecting.timeout(_initializationTeardownWait);
+      await initialization.timeout(_initializationTeardownWait);
     } on TimeoutException {
       _log.warning(
-        'Initialization did not settle within $_initializationTeardownWait; '
-        'disconnect continues without it',
+        'Cancelled initialization did not settle within '
+        '$_initializationTeardownWait; it stays quarantined until the '
+        'transport operation completes',
       );
     } catch (_) {
-      // The initialization failed; this disconnect owns its teardown.
+      // The cancelled initialization failed; this disconnect owns its teardown.
     }
   }
 
@@ -117,7 +127,8 @@ class DecentTemp implements Sensor {
     ConnectionState.discovered,
   );
   StreamSubscription<ConnectionState>? _transportSubscription;
-  Future<void>? _connecting;
+  Completer<void>? _connectCompleter;
+  Future<void>? _initializationWork;
   Future<void>? _disconnecting;
   int _connectionGeneration = 0;
 
@@ -126,13 +137,42 @@ class DecentTemp implements Sensor {
     final disconnecting = _disconnecting;
     if (disconnecting != null) return disconnecting.then((_) => onConnect());
     if (_connectionStateController.value == .connected) return Future.value();
-    return _connecting ??= _initialize().whenComplete(() {
-      _connecting = null;
-    });
+
+    final pending = _connectCompleter;
+    if (pending != null) return pending.future;
+    if (_initializationWork != null) {
+      return Future.error(
+        StateError(
+          'Temperature sensor connection recovery is in progress; retry '
+          'after the previous attempt settles',
+        ),
+      );
+    }
+
+    final completer = Completer<void>();
+    _connectCompleter = completer;
+    final generation = _connectionGeneration;
+    final work = _initialize(generation);
+    _initializationWork = work;
+    work.then(
+      (_) {
+        _retireAttempt(work, completer);
+        if (!completer.isCompleted) completer.complete();
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        _retireAttempt(work, completer);
+        if (!completer.isCompleted) completer.completeError(error, stackTrace);
+      },
+    );
+    return completer.future;
   }
 
-  Future<void> _initialize() async {
-    final generation = _connectionGeneration;
+  void _retireAttempt(Future<void> work, Completer<void> completer) {
+    if (identical(_initializationWork, work)) _initializationWork = null;
+    if (identical(_connectCompleter, completer)) _connectCompleter = null;
+  }
+
+  Future<void> _initialize(int generation) async {
     _log.info("on connect (id=$deviceId)");
     _setConnectionState(.connecting);
     try {
@@ -164,8 +204,11 @@ class DecentTemp implements Sensor {
           'Discovered services: $services',
         );
       }
-      await _registerNotifications();
-      _checkConnectionGeneration(generation);
+      await _registerNotifications(generation);
+      if (generation != _connectionGeneration) {
+        await _unsubscribeStaleNotifications();
+        _checkConnectionGeneration(generation);
+      }
       if (linkLostDuringInitialization) {
         throw StateError('Temperature sensor disconnected during subscription');
       }
@@ -208,15 +251,37 @@ class DecentTemp implements Sensor {
     }
   }
 
-  Future<void> _registerNotifications() async {
+  Future<void> _registerNotifications(int generation) async {
     await _transport.subscribe(
       serviceIdentifier.long,
       temperatureCharacteristic.long,
-      _parseNotification,
+      (data) => _parseNotification(generation, data),
     );
   }
 
-  void _parseNotification(List<int> data) {
+  /// Removes a notification subscription installed by a cancelled attempt.
+  /// New attempts are quarantined until that attempt settles, so this cannot
+  /// remove a replacement generation's subscription.
+  Future<void> _unsubscribeStaleNotifications() async {
+    try {
+      await _transport.unsubscribe(
+        serviceIdentifier.long,
+        temperatureCharacteristic.long,
+      );
+    } catch (error, stackTrace) {
+      _log.warning(
+        'Failed to remove a cancelled temperature subscription',
+        error,
+        stackTrace,
+      );
+    }
+  }
+
+  void _parseNotification(int generation, List<int> data) {
+    if (generation != _connectionGeneration ||
+        _connectionStateController.value != ConnectionState.connected) {
+      return;
+    }
     var b = ByteData(2);
     b.setInt8(0, data[1]);
     b.setInt8(1, data[0]);
