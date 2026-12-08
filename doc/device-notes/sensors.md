@@ -7,6 +7,13 @@ temperature service and subscribed to notifications. Concurrent connection
 requests share the same initialization. After a disconnect or failed
 initialization, the next connection request initializes the sensor again.
 
+A disconnect during initialization cancels that shared connect: every coalesced
+caller sees the connect future fail with `StateError`, no `connected` state is
+published for the cancelled attempt, and teardown runs once. Disconnect waits
+for the cancelled initialization only up to a bounded teardown wait, then
+proceeds without it, so a wedged transport cannot block disconnect
+indefinitely; the next connect starts a new generation.
+
 On hardware, check the sensor's state in `GET /api/v1/devices` and verify that
 fresh readings arrive on `/ws/v1/sensors/<id>/snapshot`. Repeat both checks
 after disconnecting and reconnecting the sensor.
