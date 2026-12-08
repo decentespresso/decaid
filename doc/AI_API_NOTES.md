@@ -323,8 +323,11 @@ section, or for development and automation from `--extensions-token` or the
   before any header is sent, against `request.connectionInfo`, so a host name
   cannot resolve one way for the check and another for the connection. Raw
   `tcp`/`tls` to the API port is refused for the same reason: raw bytes cannot
-  be attributed to a route. Pages a plugin serves are browser requests and stay
-  under the browser-origin and credential rules.
+  be attributed to a route. The API port these checks compare with is
+  `PluginManager.hostApiPort`, which `startWebServer` wires to the
+  `ApiListener`'s bound port; do not give it a port of its own. Pages a plugin
+  serves are browser requests and stay under the browser-origin and credential
+  rules.
 - A bearer the token service recognises is removed from the request before
   handlers run, so plugin-defined endpoints never see it.
 - The scope is independent of `account:proxy`; each middleware checks its own.
