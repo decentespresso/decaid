@@ -2337,6 +2337,10 @@ Decaid answers:
 | 401 | `{"error":"Invalid token"}` | The token is unknown or was revoked |
 | 403 | `{"error":"Token is not scoped for extensions:manage"}` | The token is valid but has another scope, such as an account-proxy token |
 
+Each body also carries a `remedy` string naming the fix (the token to create
+under **Settings > Security > API tokens**, or protected mode in **Settings >
+Security**); branch on the status and `error`, not on `remedy`.
+
 With protection OFF, those routes ignore the header entirely, so a client that
 still sends an expired or revoked token keeps working like any other legacy
 client. A malformed or wrong-scope credential is not an error while OFF either.

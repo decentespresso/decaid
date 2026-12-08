@@ -12,6 +12,10 @@ const unadmittedHostError =
     'This device only answers its IP address, localhost, .local names and '
     'the host names in the allowedHostNames setting';
 
+const unadmittedHostRemedy =
+    'Use the device IP address, localhost or a .local name, or add this host '
+    'name under Settings > Security > Allowed host names on the device';
+
 final _log = Logger('RequestHost');
 
 final class RequestHost {
@@ -123,7 +127,10 @@ Middleware admittedHostMiddleware(Set<String> Function() allowedNames) {
       );
       return Response(
         403,
-        body: jsonEncode({'error': unadmittedHostError}),
+        body: jsonEncode({
+          'error': unadmittedHostError,
+          'remedy': unadmittedHostRemedy,
+        }),
         headers: const {
           'content-type': 'application/json',
           'cache-control': 'no-store',

@@ -9,6 +9,24 @@ import 'package:reaprime/src/services/account/proxy_token_service.dart';
 import 'package:reaprime/src/services/webserver/proxy_auth_middleware.dart';
 import 'package:reaprime/src/services/webserver/request_host.dart';
 
+/// Remedies sent with the protected-mode refusals, so a caller can tell which
+/// setting or credential fixes the request.
+const missingTokenRemedy =
+    'Protected mode is on (Settings > Security on the device). Send '
+    '"Authorization: Bearer <token>" with an extensions:manage token created '
+    'under Settings > Security > API tokens ("Manage plugins and skins"), or '
+    'turn protected mode off there';
+
+const invalidTokenRemedy =
+    'The token is unknown or was revoked. Create a new extensions:manage token '
+    'under Settings > Security > API tokens ("Manage plugins and skins") on the '
+    'device';
+
+const unscopedTokenRemedy =
+    'This token lacks the extensions:manage scope. Create one with "Manage '
+    'plugins and skins" under Settings > Security > API tokens on the device, '
+    'or turn protected mode off there';
+
 const extensionManagementGrantContextKey = 'decaid.extensionManagementGrant';
 
 const _authorizationContextKey = 'decaid.extensionManagementAuthorization';
@@ -311,16 +329,18 @@ final class ExtensionManagementRevalidator {
     if (!await _resolveRequirement(_readRequirement)) return null;
     final caller = _bearer == null ? null : _tokens?.validate(_bearer);
     if (caller == null) {
-      return _unauthorized(
-        _presentedBearer
-            ? 'Invalid token'
-            : 'Missing or malformed bearer token',
-      );
+      return _presentedBearer
+          ? _unauthorized('Invalid token', invalidTokenRemedy)
+          : _unauthorized(
+              'Missing or malformed bearer token',
+              missingTokenRemedy,
+            );
     }
     if (!caller.scopes.contains(ProxyTokenService.scopeExtensionsManage)) {
       return _json(
         403,
         'Token is not scoped for ${ProxyTokenService.scopeExtensionsManage}',
+        unscopedTokenRemedy,
       );
     }
     return null;
@@ -358,7 +378,8 @@ final class ExtensionManagementAuthorization {
         false;
   }
 
-  Future<Response?> denial() async {
+  /// [alternative] names a way around the credential, put before the remedy.
+  Future<Response?> denial({String? alternative}) async {
     final grant = _grant;
     if (grant != null) {
       return grant.isActive
@@ -366,18 +387,22 @@ final class ExtensionManagementAuthorization {
           : _unauthorized('Plugin extension-management authority has ended');
     }
     if (!await _mode.requireAuthorization()) return null;
+    String remedy(String credential) =>
+        alternative == null ? credential : '$alternative. $credential';
     final caller = _caller;
     if (caller == null) {
-      return _unauthorized(
-        _presentedBearer
-            ? 'Invalid token'
-            : 'Missing or malformed bearer token',
-      );
+      return _presentedBearer
+          ? _unauthorized('Invalid token', remedy(invalidTokenRemedy))
+          : _unauthorized(
+              'Missing or malformed bearer token',
+              remedy(missingTokenRemedy),
+            );
     }
     if (!caller.scopes.contains(ProxyTokenService.scopeExtensionsManage)) {
       return _json(
         403,
         'Token is not scoped for ${ProxyTokenService.scopeExtensionsManage}',
+        remedy(unscopedTokenRemedy),
       );
     }
     return null;
@@ -415,12 +440,17 @@ Middleware extensionManagementAuthMiddleware(
         requireExtensionManagementAuthorization,
       );
 
-      if (await policy.matches(request) ||
+      final privileged = await policy.matches(request);
+      if (privileged ||
           (request.context[admittedBrowserRequestContextKey] != true &&
               await sideEffectGets.matches(request))) {
         final refusal = await _authorize(
           authorization,
           '${request.method} /${request.url.path}',
+          alternative: privileged
+              ? null
+              : 'Send POST /${request.url.path} instead: the GET form is '
+                    'deprecated and the POST form needs no token',
         );
         if (refusal != null) return refusal;
       }
@@ -446,7 +476,10 @@ Future<Response?> requireExtensionManagement(
 }) async {
   final authorization = request.context[_authorizationContextKey];
   if (authorization is! ExtensionManagementAuthorization) {
-    return _unauthorized('Missing or malformed bearer token');
+    return _unauthorized(
+      'Missing or malformed bearer token',
+      missingTokenRemedy,
+    );
   }
   return _authorize(authorization, action);
 }
@@ -489,9 +522,10 @@ bool holdsExtensionManagementCredential(Request request) {
 
 Future<Response?> _authorize(
   ExtensionManagementAuthorization authorization,
-  String action,
-) async {
-  final denial = await authorization.denial();
+  String action, {
+  String? alternative,
+}) async {
+  final denial = await authorization.denial(alternative: alternative);
   if (denial == null) {
     _log.info('$action authorized for ${authorization.callerDescription}');
   } else {
@@ -557,14 +591,14 @@ final class ExtensionManagementRouteMatcher {
       (await _router.call(request)).statusCode == _matchedStatus;
 }
 
-Response _unauthorized(String error) => Response(
+Response _unauthorized(String error, [String? remedy]) => Response(
   401,
-  body: jsonEncode({'error': error}),
+  body: jsonEncode({'error': error, 'remedy': ?remedy}),
   headers: {'content-type': 'application/json', 'www-authenticate': 'Bearer'},
 );
 
-Response _json(int status, String error) => Response(
+Response _json(int status, String error, String remedy) => Response(
   status,
-  body: jsonEncode({'error': error}),
+  body: jsonEncode({'error': error, 'remedy': remedy}),
   headers: {'content-type': 'application/json'},
 );

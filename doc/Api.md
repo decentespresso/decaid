@@ -264,6 +264,14 @@ answers:
 | 401 | Unknown or revoked token | `{"error":"Invalid token"}` |
 | 403 | Known token without `extensions:manage` (for example an `account:proxy` token) | `{"error":"Token is not scoped for extensions:manage"}` |
 
+Each of these bodies also carries a `remedy` string naming the fix: send
+`Authorization: Bearer <token>` with an `extensions:manage` token created under
+**Settings > Security > API tokens** (**Manage plugins and skins**), or turn
+protected mode off in **Settings > Security** on the device. On the deprecated
+`GET /api/v1/devices/scan` it names the `POST` form first, which needs no token.
+Clients should branch on the status and `error`; the `remedy` text is for
+people and may be reworded.
+
 The scope is independent of the account-proxy scopes: an `extensions:manage`
 token cannot use `/api/v1/account/proxy/`, and an `account:proxy` token
 (including the skin token injected into served skin pages) gets 403 here while
@@ -366,6 +374,8 @@ header is one of:
 
 Any other `Host` is refused with `403` and
 `{"error":"This device only answers its IP address, localhost, .local names and the host names in the allowedHostNames setting"}`
+plus a `remedy` (use the IP address, `localhost` or a `.local` name, or add the
+name under **Settings > Security > Allowed host names** on the device)
 before any handler runs, for every method and for WebSocket upgrades, whether or
 not the request looks like it came from a browser. Names compare
 case-insensitively and without a trailing dot. `Forwarded` and `X-Forwarded-*`
@@ -427,6 +437,18 @@ including routes added later and plugin-defined routes:
   policy did not admit is refused with `403` even if it reaches a socket handler
   some other way.
 
+Each of these `403` bodies also carries a `remedy` string. None of them can be
+lifted by a setting or a token; the fix is where the request comes from:
+
+| `error` | `remedy` says |
+|---|---|
+| `This API does not accept requests from this browser origin` | Call the API from a page the device serves (a skin, a plugin page or the API docs) on the address the request was sent to; a page on another origin, such as a skin development server, must proxy the API and remove `Origin` |
+| `This API only answers browsers on the device address` | Open the page at the device's IP address or `localhost`; a reverse proxy must not add `Forwarded` or `X-Forwarded-*` to browser requests |
+| `This API does not accept browser requests started by another site` | Open the URL directly (typed or bookmarked) or from a page the device serves on the same address |
+
+A browser does not show a script the body of a refused WebSocket upgrade; the
+`remedy` is visible to `curl` and in the browser's network panel.
+
 API responses carry `Vary: Origin`, so a cache never serves one origin's answer
 to another. The two answers that do not depend on the origin lack it: the host
 name rule's `403` and the `302` or `403` of the
@@ -442,7 +464,11 @@ plugin's `ui` page in an `<iframe>` but a page elsewhere cannot frame an
 API-origin page to trick a click. A policy the route sets itself is kept and
 this one added to it. Skin pages and the docs viewer carry
 `frame-ancestors 'self'`. A request under an IPv6 literal, which a CSP source
-cannot name, or with forwarding headers gets `'self'` only.
+cannot name, or with forwarding headers gets `'self'` only. A refused frame
+has no response body; the browser blocks it and logs the CSP violation in its
+console. No setting widens the list: open the page directly at the device
+address, or frame plugin pages only from a skin on the same host name (not an
+IPv6 literal).
 
 Requests without `Origin`, `Referer` and `Sec-Fetch-*` are only subject to the
 host name rule: Home Assistant, `curl`, MCP clients, native app code and

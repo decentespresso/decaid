@@ -156,6 +156,9 @@ void main() {
     ),
   );
 
+  Future<Map<String, Object?>> bodyOf(Response response) async =>
+      (jsonDecode(await response.readAsString()) as Map).cast();
+
   Future<String?> errorOf(Response response) async {
     final body = await response.readAsString();
     try {
@@ -177,7 +180,10 @@ void main() {
         host: '$_deviceAddress:8080',
       );
       expect(response.statusCode, 403);
-      expect(await errorOf(response), _crossOriginError);
+      expect(await bodyOf(response), {
+        'error': _crossOriginError,
+        'remedy': crossOriginRequestRemedy,
+      });
       expect(response.headers['access-control-allow-origin'], isNull);
       expect(reached, isEmpty);
     });
@@ -437,8 +443,10 @@ void main() {
           );
           expect(response.statusCode, 403, reason: '$host $forwarded');
           expect(
-            await errorOf(response),
-            host.startsWith('rebind') ? unadmittedHostError : _hostError,
+            await bodyOf(response),
+            host.startsWith('rebind')
+                ? {'error': unadmittedHostError, 'remedy': unadmittedHostRemedy}
+                : {'error': _hostError, 'remedy': untrustedBrowserHostRemedy},
           );
         }
       }
@@ -465,7 +473,10 @@ void main() {
           headers: {'referer': 'https://evil.example/page'},
         );
         expect(foreign.statusCode, 403);
-        expect(await errorOf(foreign), _crossSiteError);
+        expect(await bodyOf(foreign), {
+          'error': _crossSiteError,
+          'remedy': crossSiteRequestRemedy,
+        });
         expect(reached, isEmpty);
         final own = await send(
           'GET',
@@ -795,6 +806,10 @@ void main() {
         protectedMode = true;
         final refused = await send(method, path, headers: headers);
         expect(refused.statusCode, 401);
+        expect(await bodyOf(refused), {
+          'error': 'Missing or malformed bearer token',
+          'remedy': missingTokenRemedy,
+        });
         final accepted = await send(
           method,
           path,
@@ -836,6 +851,13 @@ void main() {
         protectedMode = true;
         final refused = await blindGet();
         expect(refused.statusCode, 401);
+        expect(await bodyOf(refused), {
+          'error': 'Missing or malformed bearer token',
+          'remedy':
+              'Send POST /api/v1/devices/scan instead: the GET form is '
+              'deprecated and the POST form needs no token. '
+              '$missingTokenRemedy',
+        });
         expect(reached, isEmpty);
 
         final authorized = await send(
@@ -998,7 +1020,10 @@ void main() {
         ),
       );
       expect(response.statusCode, 403);
-      expect(await errorOf(response), _crossOriginError);
+      expect(await bodyOf(response), {
+        'error': _crossOriginError,
+        'remedy': crossOriginRequestRemedy,
+      });
       expect(opened, isFalse);
     });
   });

@@ -68,6 +68,13 @@ info:
       address a navigation from an HTTPS site carries none of these headers
       and is handled like a non-browser client.
 
+    Every one of these refusals, and the protected-mode 401 and 403, also
+    carries a `remedy` string that names the fix: the setting (Settings >
+    Security > Allowed host names, Settings > Security protected mode), the
+    header, or the credential (an `extensions:manage` bearer token from
+    Settings > Security > API tokens). Branch on the status and `error`; the
+    `remedy` text is for people and may be reworded.
+
     A device origin is scheme `http` on localhost, 127.0.0.1, ::1 or a
     numeric address currently assigned to a local network interface that is
     also the address in the request's `Host`, on the live skin page port, the

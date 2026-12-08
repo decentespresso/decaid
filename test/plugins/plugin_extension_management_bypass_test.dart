@@ -6,6 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:reaprime/src/services/webserver/extension_management_auth.dart';
+import 'package:reaprime/src/services/webserver_service.dart'
+    show crossOriginRequestRemedy, untrustedBrowserHostRemedy;
 
 import 'extension_management_harness.dart';
 
@@ -1420,6 +1422,9 @@ void main() {
           } else {
             expect(jsonDecode(outcome.body), {
               'error': error,
+              'remedy': error == forwardedBrowserError
+                  ? untrustedBrowserHostRemedy
+                  : crossOriginRequestRemedy,
             }, reason: '${request.method} ${request.path} via $host');
           }
         }
@@ -1737,6 +1742,7 @@ void main() {
           expect(outcome.status, 403, reason: '$path: ${outcome.body}');
           expect(jsonDecode(outcome.body), {
             'error': refusedError,
+            'remedy': crossOriginRequestRemedy,
           }, reason: path);
           expect(
             outcome.headers['access-control-allow-origin'],
@@ -1806,7 +1812,10 @@ void main() {
               403,
               reason: '$peer protected=$protected: ${refused.body}',
             );
-            expect(jsonDecode(refused.body), {'error': refusedError});
+            expect(jsonDecode(refused.body), {
+              'error': refusedError,
+              'remedy': crossOriginRequestRemedy,
+            });
             expect(
               refused.headers['access-control-allow-origin'],
               isNull,
