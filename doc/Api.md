@@ -575,10 +575,14 @@ a `POST` form that takes the same query parameters:
   while keeping `Referer` and `Sec-Fetch-*`; see
   [Developing against a device](Skins.md#3-connect-to-gateway-during-development).
 - **Protected mode and skins.** With protection ON the
-  [privileged machine routes](#privileged-machine-routes) need an
-  `extensions:manage` token, which skin pages do not have, so a skin's
-  calibration, advanced-settings, settings-reset and firmware screens answer 401
-  and the raw machine socket is for native clients holding a token.
+  [privileged machine routes](#privileged-machine-routes) and a `push` or
+  `two_way` sync need an `extensions:manage` token. Decaid gives skin pages none
+  (the token it injects has only `account:proxy`), so a skin's calibration,
+  scale-calibration, advanced-settings, settings-reset, firmware and
+  push/two-way sync screens answer 401 unless the skin asks the user for a token
+  (see [Skins.md](Skins.md)), and the raw machine socket is for clients holding
+  a token. See [Bundled skins in protected mode](Skins.md#bundled-skins-in-protected-mode)
+  for what to configure.
 
 Extension management routes, imports, settings and syncs go through the same
 policy and answer with the same `403` body; there is no separate
