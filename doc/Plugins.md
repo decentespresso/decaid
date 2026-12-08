@@ -460,7 +460,13 @@ Bounds and ordering apply to legacy and version 2 commands alike:
   existing invocation-bound transport or device session; that capability ends
   with the invocation or session, and it never enables the whole generation.
   Retired-generation cleanup keeps its existing stop, abort, disconnect, GATT
-  read, and transport-close behavior.
+  read, and transport-close behavior. During host maintenance, cleanup handlers
+  must pass the invocation capability supplied by the host as the trailing
+  argument to their transport or GATT operation. A saved connect context or
+  transport/GATT object alone confers no maintenance authority; missing or
+  mismatched capabilities are refused. Ordinary operation outside maintenance
+  is unchanged. Handlers that ignore the supplied capability continue to work
+  normally, but cannot perform maintenance-time cleanup through that context.
 
 ### `host.decentProxy(path, options)`
 Call the Decent account proxy without exposing stored credentials to plugin code. `GET` requires the read-only `proxy.decent_api` permission. `POST` requires the distinct write permission `proxy.decent_api.write` **and** is restricted to an explicit path allowlist (currently only `support/api/shot_upload`); other methods/paths are rejected and logged. The first request from each plugin id pauses for approval in Decaid's native UI. Explicit allow and deny decisions are remembered; denial or timeout rejects the call before any upstream request.

@@ -34,27 +34,32 @@ const __bindBleDriver = (driverId, factory) => {
       };
       if (!cleanup) sessions.set(authority, record);
       else cleanups.add(record);
-      const call = (operation, args = {}) => record.disconnected
+      const call = (operation, args = {}, callCapability) => record.disconnected
         ? Promise.reject(stale()) : __deviceCall('gatt', {
         registrationHandle: handle, authority, operation, args
-      }).then(result => result.value);
+      }, undefined, callCapability).then(result => result.value);
       const gatt = Object.freeze({
-        discoverServices: () => call('discoverServices'),
-        read: (service, characteristic) => call('read', {service, characteristic}),
-        writeWithResponse: (service, characteristic, data) =>
-          call('write', {service, characteristic, data, withResponse: true}),
-        writeWithoutResponse: (service, characteristic, data) =>
-          call('write', {service, characteristic, data, withResponse: false}),
-        async subscribe(service, characteristic, callback) {
+        discoverServices: callCapability => call('discoverServices', {}, callCapability),
+        read: (service, characteristic, callCapability) =>
+          call('read', {service, characteristic}, callCapability),
+        writeWithResponse: (service, characteristic, data, callCapability) =>
+          call('write', {service, characteristic, data, withResponse: true}, callCapability),
+        writeWithoutResponse: (service, characteristic, data, callCapability) =>
+          call('write', {service, characteristic, data, withResponse: false}, callCapability),
+        async subscribe(service, characteristic, callback, callCapability) {
           if (typeof callback !== 'function') throw new Error('subscribe requires a callback');
           const listener = 'listener_' + (++__deviceSeq);
           callbacks.set(listener, callback);
           try {
-            const result = await call('subscribe', {service, characteristic, listener});
+            const result = await call(
+              'subscribe',
+              {service, characteristic, listener},
+              callCapability,
+            );
             if (result.replacedListener) callbacks.delete(result.replacedListener);
             return Object.freeze({
-              async unsubscribe() {
-                await call('unsubscribe', {subscription: result.subscription});
+              async unsubscribe(unsubscribeCapability) {
+                await call('unsubscribe', {subscription: result.subscription}, unsubscribeCapability);
                 callbacks.delete(listener);
               }
             });
@@ -104,7 +109,7 @@ const __bindBleDriver = (driverId, factory) => {
       });
     };
     const boundHandlers = {...handlers};
-    boundHandlers.disconnect = payload => handlers.disconnect(context(payload, true));
+    boundHandlers.disconnect = (payload, capability) => handlers.disconnect(context(payload, true, capability), capability);
     boundHandlers.bleEvent = async event => {
       const record = sessions.get(event.session);
       if (!record) return;

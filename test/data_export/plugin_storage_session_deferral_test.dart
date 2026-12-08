@@ -133,7 +133,7 @@ Future<PluginGrinder> _loadGrinder(
         if (handle === null) return;
         const closing = handle;
         handle = null;
-        return context.transport.close(closing);
+        return context.transport.close(closing, capability);
       ''';
   await harness.manager.loadPlugin(
     id: pluginId,
@@ -159,7 +159,7 @@ Future<PluginGrinder> _loadGrinder(
                   handle = opened.handle;
                   await context.publish({state: "idle"});
                 },
-                disconnect() { $disconnect },
+                disconnect(_payload, capability) { $disconnect },
                 start() { return context.publish({state: "grinding"}); },
                 stop() { return context.publish({state: "idle"}); }
               }
