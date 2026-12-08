@@ -376,7 +376,7 @@ for a shared or commercial deployment.
 | Tokenless LAN client, including Home Assistant and MCP | Legacy behaviour, no credential | Needs `extensions:manage` |
 | Skin or DYE2 page using `fetch`, no bearer | Legacy behaviour | 401 on protected operations |
 | Plugin with ordinary `api`, using `fetch` for its own settings, enable, disable or removal | Legacy behaviour | 401/403 on protected operations |
-| Plugin using `fetch` for any other plugin route (another plugin's id, its own source or update approval, install, update), any skin route, a settings body holding `webUiPath`, `defaultSkinId` or `automaticUpdateCheck`, or raw `host.transport` to the API port | 403, refused before the request is sent | 403, refused before the request is sent |
+| Plugin using `fetch` for any other plugin route (another plugin's id, its own source or update approval, install, update), any skin route, a settings body holding `webUiPath`, `defaultSkinId` or `automaticUpdateCheck`, or raw `host.transport` to the API port | 403 `plugin_management_forbidden` (`host_api_forbidden` for raw TCP), refused before the request is sent; use `host.localApi` with `manage.extensions` instead | Same |
 | Named token with `extensions:manage` | Allowed | Allowed |
 | Approved `manage.extensions` plugin via `host.localApi` | Allowed | Allowed |
 | Trusted native Flutter controls | Allowed | Allowed |

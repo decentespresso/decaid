@@ -836,9 +836,14 @@ Plugin `fetch` requires `api`. Declared HTTP endpoints also require `api` before
 Decaid dispatches a request to the plugin.
 
 `fetch` can reach Decaid's own API at `localhost:8080` or the device address,
-but it does so as an ordinary network client with no authority. Use
+but it does so as an ordinary network client with no authority. Plugin and skin
+management from a plugin goes through
 [`host.localApi`](#hostlocalapipath-options) with the `manage.extensions`
-permission for the plugin and skin management routes.
+permission, in both modes. A plugin that gets `plugin_management_forbidden`
+needs one change: declare `manage.extensions` and send the same request through
+`host.localApi` instead of `fetch`. It reaches every plugin and skin management
+route and the `defaultSkinId` and `automaticUpdateCheck` settings, which is
+everything this refusal covers except `webUiPath`, a setting no plugin changes.
 
 - These writes never leave the device: any plugin route for another plugin's
   id (`enable`, `disable`, `settings`, `source`, `update/approve`, `DELETE`);
@@ -851,7 +856,7 @@ permission for the plugin and skin management routes.
   `defaultSkinId` or `automaticUpdateCheck`, whatever their values. The skin
   runs as the app's main page with a trusted origin, so a skin the plugin could
   install or pick would manage plugins for it. `fetch` resolves with `403` and
-  `{"error":"Plugin <id> cannot manage other plugins, or install, update or rewrite plugins or skins, through fetch; ...","code":"plugin_management_forbidden"}`.
+  `{"error":"Plugin <id> cannot manage plugins or skins through fetch. Use host.localApi instead (requires the manage.extensions permission): it reaches the plugin and skin management routes and the defaultSkinId and automaticUpdateCheck settings.","code":"plugin_management_forbidden"}`.
   This holds in both modes, for every plugin including one with
   `manage.extensions`, and for every spelling of the path. The check runs
   against the peer the request is connected to, before any header is sent, so
@@ -1706,7 +1711,7 @@ enabled state or pending update, install or update plugins, remove one,
 rewrite or approve an update of its own code to gain permissions, or install,
 pick or serve a skin that would do any of that for it, and `host.transport`
 cannot reach the API port (see [HTTP Requests](#http-requests)). Only
-`host.localApi` with `manage.extensions` manages other plugins. Pages a
+`host.localApi` with `manage.extensions` manages plugins and skins. Pages a
 plugin serves are not covered: when the user opens one in a browser, its
 requests are browser requests, and in compatibility mode a browser request can
 manage any plugin without a credential, as before. Turn extension management
@@ -2337,10 +2342,12 @@ open, script and read a page from another.
 Calls from plugin JavaScript through `fetch` work in compatibility mode only for
 the plugin's own settings, enabled state and removal; every other plugin route,
 every skin management route and settings writes holding `webUiPath`,
-`defaultSkinId` or `automaticUpdateCheck` are refused in both modes, and raw
-`host.transport` connections to the API port are refused. With protection ON
-the remaining calls need a token the plugin must not hold, so switch them to
-`host.localApi`. Reading routes such as
+`defaultSkinId` or `automaticUpdateCheck` are refused in both modes
+(`plugin_management_forbidden`), and raw `host.transport` connections to the
+API port are refused. The supported replacement for all of them, plugin and
+skin management alike, is `host.localApi` with `manage.extensions`. With
+protection ON the remaining calls need a token the plugin must not hold, so
+switch them to `host.localApi` too. Reading routes such as
 `GET /api/v1/plugins` and `GET /api/v1/plugins/:id/settings` are unchanged in
 both modes.
 
