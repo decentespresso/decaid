@@ -4,6 +4,48 @@ Read this when writing tests, choosing test tiers, debugging widget tests, or ad
 
 ## Test Commands
 
+Flutter CI runs the checked-out `test/**/*_test.dart` inventory as six deterministic
+largest-first shards. `tool/ci/flutter_test_timings.json` is scheduling data only: it
+was measured from Actions run 48239527576 (API head
+`fa00a76703a5edc3f0e12bcb7094628e39b92f76`, checkout merge ref
+`6692075c807e768860522697eab550cb65958fe3`) and must never decide test membership.
+New files use the median positive loading-plus-active weight; removed historical files
+are ignored. To refresh, download the `flutter-test-events*` artifacts from a successful
+pinned-SDK run with `gh run download`. Read them as text with `parse_events` from
+`tool/ci/summarize_flutter_tests.py` (never execute artifact content). Require successful
+`done`, all expected files, and no duplicate paths across shards. For each file in
+`report["files"]`, keep only `path`, `loading_ms`, and `active_ms`; sort by `path`.
+Set `source_run`, `source_head_sha` (Actions API), and `source_checkout_sha` (checkout
+step) in the version-1 JSON. Compare unsharded and six-shard runs at the same revision
+before reporting wall time, queue/setup time, and runner-minutes.
+
+Each shard retains raw machine stdout, validates one complete `start`/`allSuites`/`done`
+stream and matches its observed suite paths to its checked-out assignment. Compare
+full visible test identities/results and skip reasons offline using the raw events.
+A success receipt is emitted only after stream validation and the 20-second active-suite gate. The stable `Analyze / test` aggregate
+requires successful policy, static, manifest, and matrix jobs plus exactly one receipt
+for each of the six shard indices; missing, duplicate, malformed, or cross-run receipts
+fail closed. Paths containing `?` are rejected because Flutter treats it as a test
+name/line/column selector even when passed as a separate argv item.
+
+Local helper and workflow checks:
+
+```bash
+python3 tool/ci/flutter_test_shards_test.py
+python3 tool/ci/summarize_flutter_tests_test.py
+actionlint .github/workflows/pr-checks.yml
+python3 tool/ci/flutter_test_shards.py manifest \
+  --timings tool/ci/flutter_test_timings.json --source-sha "$(git rev-parse HEAD)" \
+  --output build/test-results/flutter-manifest.json
+python3 tool/ci/flutter_test_shards.py run \
+  --manifest build/test-results/flutter-manifest.json \
+  --events build/test-results/flutter-events-0.json --shard 0 -- \
+  flutter test --no-pub --machine --concurrency=4
+python3 tool/ci/flutter_test_shards.py verify \
+  --manifest build/test-results/flutter-manifest.json \
+  --events build/test-results/flutter-events-0.json --shard 0
+```
+
 ```bash
 flutter test                              # All tests
 flutter test test/path/to_test.dart       # Specific file
