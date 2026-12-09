@@ -470,54 +470,54 @@ jobs:
         retention-days: 7
   flutter-aggregate:
     name: Analyze / test
-    needs:
-    - contribution-policy
-    - flutter
-    - flutter-manifest
-    - flutter-shard
+    needs: [contribution-policy, flutter, flutter-manifest, flutter-shard]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-    - name: Check out repository
-      uses: actions/checkout@v7
-      with:
-        fetch-depth: 1
-    - name: Download all same-run manifest producer artifacts
-      if: always()
-      continue-on-error: true
-      uses: actions/download-artifact@v8
-      with:
-        pattern: flutter-ci-manifest-${{ github.run_id }}-*
-        path: build/aggregate-manifest
-        merge-multiple: false
-    - name: Download immutable shard and static receipts
-      if: always()
-      continue-on-error: true
-      uses: actions/download-artifact@v8
-      with:
-        pattern: flutter-ci-receipt-${{ github.run_id }}-*
-        path: build/receipts
-        merge-multiple: false
-    - name: Enforce complete Flutter aggregate
-      env:
-        CONTRIBUTION_RESULT: ${{ needs.contribution-policy.result }}
-        STATIC_RESULT: ${{ needs.flutter.result }}
-        MANIFEST_RESULT: ${{ needs.flutter-manifest.result }}
-        SHARD_RESULT: ${{ needs.flutter-shard.result }}
-      run: |
-        python3 tool/ci/flutter_test_shards.py aggregate \
-          --receipts build/receipts \
-          --shards 6 \
-          --status "contribution-policy=$CONTRIBUTION_RESULT" \
-          --status "static=$STATIC_RESULT" \
-          --status "manifest=$MANIFEST_RESULT" \
-          --status "shard-matrix=$SHARD_RESULT" \
-          --manifest build/aggregate-manifest \
-          --root "$GITHUB_WORKSPACE" \
-          --jobs-url "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all" \
-          --event "$GITHUB_EVENT_PATH" \
-          --workflow-sha "$GITHUB_WORKFLOW_SHA"
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Download all same-run manifest producer artifacts
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          pattern: flutter-ci-manifest-${{ github.run_id }}-*
+          path: build/aggregate-manifest
+          merge-multiple: false
+
+      - name: Download immutable shard and static receipts
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          pattern: flutter-ci-receipt-${{ github.run_id }}-*
+          path: build/receipts
+          merge-multiple: false
+
+      - name: Enforce complete Flutter aggregate
+        env:
+          CONTRIBUTION_RESULT: ${{ needs.contribution-policy.result }}
+          STATIC_RESULT: ${{ needs.flutter.result }}
+          MANIFEST_RESULT: ${{ needs.flutter-manifest.result }}
+          SHARD_RESULT: ${{ needs.flutter-shard.result }}
+        run: |
+          python3 tool/ci/flutter_test_shards.py aggregate \
+            --receipts build/receipts \
+            --shards 6 \
+            --status "contribution-policy=$CONTRIBUTION_RESULT" \
+            --status "static=$STATIC_RESULT" \
+            --status "manifest=$MANIFEST_RESULT" \
+            --status "shard-matrix=$SHARD_RESULT" \
+            --manifest build/aggregate-manifest \
+            --root "$GITHUB_WORKSPACE" \
+            --jobs-url "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all" \
+            --event "$GITHUB_EVENT_PATH" \
+            --workflow-sha "$GITHUB_WORKFLOW_SHA"
+
   build-smoke:
     name: Linux build smoke
     needs: contribution-policy
