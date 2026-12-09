@@ -49,11 +49,20 @@ requires a valid decoded weight frame, not an arbitrary notification.
 
 Weights arrive in the unit shown on the scale's display. The status message
 (`0x08`) carries it in frame byte 5, masked with `0x7F`: 1 kilograms, 2 grams,
-5 ounces. Weights are converted to grams before they are published. Until a
-status message arrives in a connection, weights are treated as grams; if none
-has arrived by the end of initialization, the driver requests one with
-message `0x06` and 16 zero bytes. An unknown unit code keeps the last known
-unit. The unit resets to grams on every connection.
+5 ounces. Weights are converted to grams before they are published.
+
+No weight is published until a status message with a recognised unit arrives
+in the connection, whatever unit the scale shows. Readiness still needs only a
+valid weight frame, so the scale connects, stays connected and accepts tare
+while weight is withheld. Battery level is published with weight, so it is
+withheld too. If no recognised unit has arrived by the
+end of initialization, the driver requests one with message `0x06` and 16
+zero bytes, and repeats the request on every heartbeat (3 s) until one
+arrives; a failed write is retried on the next heartbeat. If none has arrived
+10 s into the connection, `Acaia weight withheld: unit unknown` is logged once
+at WARNING with the cause: no reply, or the unrecognised code. An unknown unit
+code never replaces a recognised one. Every connection starts with the unit
+unknown.
 
 ## AtomHeart Eclair
 

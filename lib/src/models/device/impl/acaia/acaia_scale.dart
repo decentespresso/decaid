@@ -95,6 +95,7 @@ class AcaiaScale implements Scale {
     List<int>.filled(16, 0),
   );
   static const _statusUnitOffset = 5;
+  static const _unknownUnitWarningDelay = Duration(seconds: 10);
   static const _units = <int, ({String name, double grams})>{
     1: (name: 'kilograms', grams: 1000),
     2: (name: 'grams', grams: 1),
@@ -113,6 +114,7 @@ class AcaiaScale implements Scale {
   StreamSubscription<ConnectionState>? _disconnectSubscription;
   Timer? _maintenanceTimer;
   Timer? _watchdogTimer;
+  Timer? _unknownUnitTimer;
   List<int> _buffer = [];
   bool _partialFramePending = false;
   DateTime _lastValidFrame = clock.now();
@@ -122,6 +124,7 @@ class AcaiaScale implements Scale {
   bool _badBatteryLogged = false;
   bool _statusReceived = false;
   int? _unitCode;
+  int? _unrecognisedUnitCode;
   double _gramsPerUnit = 1;
 
   AcaiaScale({
@@ -231,8 +234,10 @@ class AcaiaScale implements Scale {
     _badBatteryLogged = false;
     _statusReceived = false;
     _unitCode = null;
+    _unrecognisedUnitCode = null;
     _gramsPerUnit = 1;
     _buffer = [];
+    _scheduleUnknownUnitWarning(generation);
     _partialFramePending = false;
     await _transport.subscribe(
       _serviceUuid,
@@ -269,20 +274,34 @@ class AcaiaScale implements Scale {
     if (!_hasValidWeight) {
       throw StateError('Acaia scale produced no valid weight');
     }
-    if (!_statusReceived) await _requestSettings();
+    if (_unitCode == null) await _requestSettings();
   }
 
   Future<void> _requestSettings() async {
     try {
-      await _write(_encode(0x06, _settingsRequestPayload));
+      if (!await _write(_encode(0x06, _settingsRequestPayload))) {
+        _log.fine('Acaia settings request not sent; retrying on heartbeat');
+      }
     } catch (error, stackTrace) {
       _log.warning('Acaia settings request failed', error, stackTrace);
     }
   }
 
+  void _scheduleUnknownUnitWarning(int generation) {
+    _unknownUnitTimer?.cancel();
+    _unknownUnitTimer = Timer(_unknownUnitWarningDelay, () {
+      if (generation != _generation || _unitCode != null) return;
+      final cause = _statusReceived
+          ? 'scale reported unrecognised unit code $_unrecognisedUnitCode'
+          : 'no settings reply';
+      _log.warning('Acaia weight withheld: unit unknown ($cause)');
+    });
+  }
+
   void _applyUnit(int code) {
     final unit = _units[code];
     if (unit == null) {
+      _unrecognisedUnitCode = code;
       _log.fine('Ignoring unknown Acaia weight unit $code');
       return;
     }
@@ -356,6 +375,11 @@ class AcaiaScale implements Scale {
       _log.warning('Acaia heartbeat timed out: $error');
     } catch (error, stackTrace) {
       _log.warning('Acaia heartbeat failed', error, stackTrace);
+    }
+    try {
+      if (_unitCode == null && _isCurrent(generation)) {
+        await _requestSettings();
+      }
     } finally {
       if (_isCurrent(generation)) _scheduleMaintenance(generation);
     }
@@ -396,6 +420,8 @@ class AcaiaScale implements Scale {
     _maintenanceTimer = null;
     _watchdogTimer?.cancel();
     _watchdogTimer = null;
+    _unknownUnitTimer?.cancel();
+    _unknownUnitTimer = null;
   }
 
   @override
@@ -731,9 +757,10 @@ class AcaiaScale implements Scale {
   void _decodeWeight(List<int> body) {
     final magnitude = (body[2] << 16) | (body[1] << 8) | body[0];
     final exponent = body[4];
+    _hasValidWeight = true;
+    if (_unitCode == null) return;
     var weight = magnitude / pow(10, exponent) * _gramsPerUnit;
     if ((body[5] & 0x02) != 0) weight *= -1;
-    _hasValidWeight = true;
     _streamController.add(
       ScaleSnapshot(
         timestamp: DateTime.now(),
