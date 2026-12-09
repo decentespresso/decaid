@@ -947,18 +947,23 @@ production BLE admission transport deliberately keeps native ownership until
 teardown is confirmed, and confirmed teardown has no total deadline, so the
 `disconnect()` future itself may remain pending; new requests do not join it.
 
+Every failed teardown — an ordinary disconnect, a failed initialization
+cleanup, or a failed late-link retirement — keeps the connection quarantined
+until a later cleanup is confirmed. While quarantined, connect requests fail
+promptly: the first starts one internal cleanup attempt, concurrent requests
+join it, and none of them wait for it; no automatic reconnect is chained.
+Once cleanup is confirmed, a fresh explicit request may initialize. A failed
+cleanup keeps the quarantine and a later request starts another attempt.
+
 Notification callbacks are fenced by connection generation, and a subscription
 installed by a cancelled attempt is removed best-effort when it completes. A
 cancelled attempt whose connect finishes after teardown ends retires the link
 it may have opened (joining an in-flight teardown or issuing one more
 confirmed teardown) before it settles; the quarantine ensures no replacement
-generation can be affected. If that retirement fails, the connection keeps a
-failed-retirement quarantine: later connects first retry the confirmed
-teardown and fail with the recovery-in-progress result until it succeeds — a
-failed retirement is never reported as recovered. Once the attempt settles,
-the next connect starts a fresh attempt. A transport that reports
-`disconnected` during initialization fails that connect; a link loss after
-`connected` is published is handled as an ordinary disconnect.
+generation can be affected. A failed retirement is never reported as
+recovered. A transport that reports `disconnected` during initialization
+fails that connect; a link loss after `connected` is published is handled as
+an ordinary disconnect.
 
 `PluginDeviceService` is a `DeviceDiscoveryService` that publishes `PluginScale`,
 `PluginGrinder`, and sensor adapters registered by plugin generations. They enter

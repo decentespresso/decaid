@@ -21,9 +21,15 @@ initialization wait expires, it is quarantined until it settles; stale
 notification callbacks are generation-fenced and its subscription is removed
 best-effort. A cancelled attempt whose connect finishes after teardown retires
 that link before settling, and the quarantine keeps it from affecting a
-replacement; if that retirement fails, the quarantine persists and later
-connects retry the confirmed teardown until it succeeds. Once it settles, the
-next connect starts a new generation.
+replacement.
+
+Every failed teardown — ordinary disconnect, failed initialization cleanup or
+failed late-link retirement — keeps the connection quarantined until a later
+cleanup is confirmed. While quarantined, connect requests fail promptly; the
+first starts one internal cleanup attempt, concurrent requests join it, and
+none wait for it or auto-reconnect. Once cleanup is confirmed, a fresh explicit
+request may initialize; a failed cleanup keeps the quarantine and a later
+request starts another attempt.
 
 On hardware, check the sensor's state in `GET /api/v1/devices` and verify that
 fresh readings arrive on `/ws/v1/sensors/<id>/snapshot`. Repeat both checks

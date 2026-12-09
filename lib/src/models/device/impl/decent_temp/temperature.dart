@@ -103,6 +103,7 @@ class DecentTemp implements Sensor {
     }
     await teardownDone;
     if (teardownError != null) {
+      _markCleanupPending();
       Error.throwWithStackTrace(teardownError!, teardownStack!);
     }
   }
@@ -152,19 +153,23 @@ class DecentTemp implements Sensor {
   Completer<void>? _connectCompleter;
   Future<void>? _initializationWork;
   Future<void>? _disconnecting;
-  bool _retirementPending = false;
-  Future<void>? _recoveryWork;
+  bool _cleanupPending = false;
+  int _cleanupEpoch = 0;
+  Future<void>? _cleanupWork;
   int _connectionGeneration = 0;
 
   @override
   Future<void> onConnect() {
-    // Never queue behind a disconnect or teardown: confirmed teardown has no
-    // total deadline on the production transport, so a retry fails promptly
-    // until the cancelled generation has retired.
+    // Never queue behind a disconnect, teardown or cleanup: confirmed teardown
+    // has no total deadline on the production transport, so a retry fails
+    // promptly until the cancelled generation has retired.
     if (_disconnecting != null) return Future.error(_recoveryInProgress());
 
-    if (_retirementPending) {
-      return _recoverRetirement().then((_) => onConnect());
+    if (_cleanupPending) {
+      // Start or join one internal cleanup attempt, but never make the caller
+      // wait for it.
+      _startCleanup();
+      return Future.error(_recoveryInProgress());
     }
 
     if (_connectionStateController.value == .connected) return Future.value();
@@ -201,23 +206,33 @@ class DecentTemp implements Sensor {
     'the previous operation settles',
   );
 
-  /// Finishes retiring a cancelled attempt whose late-link teardown failed.
-  Future<void> _recoverRetirement() =>
-      _recoveryWork ??= _retirePendingLink().whenComplete(() {
-        _recoveryWork = null;
-      });
+  /// Any failed teardown keeps the connection quarantined until a later
+  /// confirmed cleanup.
+  void _markCleanupPending() {
+    _cleanupPending = true;
+    _cleanupEpoch++;
+  }
 
-  Future<void> _retirePendingLink() async {
+  void _startCleanup() {
+    if (_cleanupWork != null) return;
+    final epoch = _cleanupEpoch;
+    late final Future<void> work;
+    work = _cleanupOnce(epoch).whenComplete(() {
+      if (identical(_cleanupWork, work)) _cleanupWork = null;
+    });
+    _cleanupWork = work;
+  }
+
+  Future<void> _cleanupOnce(int epoch) async {
     try {
       await _tearDown();
-      _retirementPending = false;
+      if (epoch == _cleanupEpoch) _cleanupPending = false;
     } catch (error, stackTrace) {
       _log.warning(
         'Failed to retire a cancelled connection',
         error,
         stackTrace,
       );
-      throw _recoveryInProgress();
     }
   }
 
@@ -282,6 +297,7 @@ class DecentTemp implements Sensor {
         await _tearDown();
       } catch (error, stackTrace) {
         _log.warning('Failed to disconnect temp', error, stackTrace);
+        _markCleanupPending();
       }
       rethrow;
     }
@@ -341,7 +357,7 @@ class DecentTemp implements Sensor {
     } catch (error, stackTrace) {
       // The late link is not proven retired; keep the connection quarantined
       // until a later connect confirms the cleanup.
-      _retirementPending = true;
+      _markCleanupPending();
       _log.warning(
         'Failed to retire a cancelled connection',
         error,
