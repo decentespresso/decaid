@@ -167,21 +167,51 @@ jobs:
 
   flutter:
     name: Flutter static checks
-    needs: contribution-policy
+    needs: [contribution-policy, flutter-manifest]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - name: Enforce contribution policy
-        if: needs.contribution-policy.result != 'success'
+      - name: Enforce policy and manifest checks
+        if: >-
+          needs.contribution-policy.result != 'success' || needs.flutter-manifest.result != 'success' ||
+          needs.flutter-manifest.outputs.manifest_artifact == '' || needs.flutter-manifest.outputs.dye2_version == ''
         run: |
-          echo "Contribution policy check failed; skipping test work." >&2
+          echo "Required policy or manifest inputs are missing; static checks cannot run. Rerun all jobs if needed." >&2
           exit 1
 
       - name: Check out repository
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+
+      - name: Download exact Flutter test manifest
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.flutter-manifest.outputs.manifest_artifact }}
+          path: build/test-results
+
+      - name: Fetch and validate external plugins before static checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./scripts/fetch_dye2_plugin.sh
+          ./scripts/fetch_shot_upload_plugin.sh
+          ./scripts/fetch_dcamp_plugin.sh
+          python3 tool/ci/flutter_ci_provenance.py verify \
+            --manifest build/test-results/flutter-manifest.json \
+            --root "$GITHUB_WORKSPACE" \
+            --output build/test-results/static-dependencies.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DYE2_VERSION: ${{ needs.flutter-manifest.outputs.dye2_version }}
+
+      - name: Initialize static receipt
+        run: |
+          python3 tool/ci/flutter_ci_provenance.py receipt \
+            --manifest build/test-results/flutter-manifest.json \
+            --job static --success false \
+            --output build/test-results/receipt.json
 
       - name: Check new test waits
         env:
@@ -235,15 +265,6 @@ jobs:
       # so populate them before any flutter command that touches assets
       # (analyze emits asset_directory_does_not_exist; test loads the
       # bundled_skins manifest at runtime).
-      - name: Fetch external plugins
-        shell: bash
-        run: |
-          ./scripts/fetch_dye2_plugin.sh
-          ./scripts/fetch_shot_upload_plugin.sh
-          ./scripts/fetch_dcamp_plugin.sh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
       # Tests only assert manifest shape (non-empty list of string IDs) and
       # `flutter analyze` only needs the asset dir to exist. Skip the real
       # bundler here — it makes 4+ unauthenticated api.github.com calls per
@@ -258,10 +279,31 @@ jobs:
       - name: Flutter analyze
         run: flutter analyze --no-pub
 
+      - name: Create static success receipt
+        if: success()
+        run: |
+          python3 tool/ci/flutter_ci_provenance.py receipt \
+            --manifest build/test-results/flutter-manifest.json \
+            --job static --success true --root "$GITHUB_WORKSPACE" \
+            --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --output build/test-results/receipt.json
+
+      - name: Upload static receipt
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: flutter-ci-receipt-${{ github.run_id }}-${{ github.run_attempt }}-static
+          path: build/test-results/receipt.json
+          if-no-files-found: error
+          retention-days: 7
+
 
   flutter-manifest:
     name: Flutter test manifest
     needs: contribution-policy
+    outputs:
+      dye2_version: ${{ steps.resolve-dye2.outputs.version }}
+      manifest_artifact: flutter-ci-manifest-${{ github.run_id }}-${{ github.run_attempt }}
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -277,24 +319,53 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Build checked-out test manifest
+      - name: Resolve DYE2 release once
+        id: resolve-dye2
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          version="$(gh release view --repo decentespresso/dye2 --json tagName -q .tagName)"
+          if [ -z "$version" ] || [ "$version" = null ]; then
+            echo "Could not resolve the latest DYE2 release" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch external plugins and build checked-out test manifest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DYE2_VERSION: ${{ steps.resolve-dye2.outputs.version }}
+        run: |
+          set -euo pipefail
+          ./scripts/fetch_dye2_plugin.sh
+          ./scripts/fetch_shot_upload_plugin.sh
+          ./scripts/fetch_dcamp_plugin.sh
           mkdir -p build/test-results
           python3 tool/ci/flutter_test_shards.py manifest \
             --root "$GITHUB_WORKSPACE" \
             --timings tool/ci/flutter_test_timings.json \
             --shards 6 \
             --source-sha "$(git rev-parse HEAD)" \
+            --output build/test-results/flutter-manifest-base.json
+          python3 tool/ci/flutter_ci_provenance.py attach \
+            --manifest build/test-results/flutter-manifest-base.json \
+            --root "$GITHUB_WORKSPACE" \
+            --checkout-sha "$(git rev-parse HEAD)" \
+            --workflow-ref "$GITHUB_WORKFLOW_REF" \
+            --workflow-sha "$GITHUB_WORKFLOW_SHA" \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --head-sha "$(python3 -c 'import json,os; print(json.load(open(os.environ["GITHUB_EVENT_PATH"]))["pull_request"]["head"]["sha"])')" \
             --output build/test-results/flutter-manifest.json
 
       - name: Upload Flutter test manifest
         uses: actions/upload-artifact@v7
         with:
-          name: flutter-test-manifest
+          name: flutter-ci-manifest-${{ github.run_id }}-${{ github.run_attempt }}
           path: build/test-results/flutter-manifest.json
           if-no-files-found: error
           retention-days: 7
-          overwrite: true
 
   flutter-shard:
     name: Flutter test shard ${{ matrix.shard }}
@@ -320,16 +391,33 @@ jobs:
           printf '{"version":1,"success":false,"shard":%s,"source_sha":"%s","suite_count":0,"visible_test_count":0,"successful_test_count":0,"skipped_test_count":0}\n' "$SHARD" "$(git rev-parse HEAD)" > build/test-results/receipt.json
 
       - name: Enforce policy and manifest checks
-        if: needs.contribution-policy.result != 'success' || needs.flutter-manifest.result != 'success'
+        if: >-
+          needs.contribution-policy.result != 'success' || needs.flutter-manifest.result != 'success' ||
+          needs.flutter-manifest.outputs.manifest_artifact == '' || needs.flutter-manifest.outputs.dye2_version == ''
         run: |
-          echo "A required policy or manifest check failed; shard cannot run." >&2
+          echo "Required policy or manifest inputs are missing; shard cannot run. Rerun all jobs if needed." >&2
           exit 1
 
-      - name: Download Flutter test manifest
-        uses: actions/download-artifact@v7
+      - name: Download exact Flutter test manifest
+        uses: actions/download-artifact@v8
         with:
-          name: flutter-test-manifest
+          name: ${{ needs.flutter-manifest.outputs.manifest_artifact }}
           path: build/test-results
+
+      - name: Fetch and validate external plugins before shard work
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./scripts/fetch_dye2_plugin.sh
+          ./scripts/fetch_shot_upload_plugin.sh
+          ./scripts/fetch_dcamp_plugin.sh
+          python3 tool/ci/flutter_ci_provenance.py verify \
+            --manifest build/test-results/flutter-manifest.json \
+            --root "$GITHUB_WORKSPACE" \
+            --output build/test-results/shard-dependencies.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DYE2_VERSION: ${{ needs.flutter-manifest.outputs.dye2_version }}
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -341,15 +429,6 @@ jobs:
 
       - name: Flutter pub get
         run: flutter pub get
-
-      - name: Fetch external plugins
-        shell: bash
-        run: |
-          ./scripts/fetch_dye2_plugin.sh
-          ./scripts/fetch_shot_upload_plugin.sh
-          ./scripts/fetch_dcamp_plugin.sh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Stub bundled_skins (CI only)
         run: |
@@ -414,21 +493,19 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: flutter-test-events-${{ matrix.shard }}
+          name: flutter-ci-events-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
           path: build/test-results/flutter-events.json
           if-no-files-found: error
           retention-days: 7
-          overwrite: true
 
       - name: Upload Flutter shard receipt
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: flutter-test-receipt-${{ matrix.shard }}
+          name: flutter-ci-receipt-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
           path: build/test-results/receipt.json
           if-no-files-found: error
           retention-days: 7
-          overwrite: true
 
   flutter-aggregate:
     name: Analyze / test
@@ -442,15 +519,21 @@ jobs:
         with:
           fetch-depth: 1
 
-      # Receipts are scoped to this workflow run by download-artifact. Matrix
-      # jobs overwrite same-named artifacts on reruns, so stale receipts cannot
-      # satisfy a rerun unless every current shard uploads one.
-      - name: Download shard receipts
+      - name: Download all same-run manifest producer artifacts
         if: always()
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
-          pattern: flutter-test-receipt-*
+          pattern: flutter-ci-manifest-${{ github.run_id }}-*
+          path: build/aggregate-manifest
+          merge-multiple: false
+
+      - name: Download immutable shard and static receipts
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          pattern: flutter-ci-receipt-${{ github.run_id }}-*
           path: build/receipts
           merge-multiple: false
 
@@ -468,7 +551,11 @@ jobs:
             --status "static=$STATIC_RESULT" \
             --status "manifest=$MANIFEST_RESULT" \
             --status "shard-matrix=$SHARD_RESULT" \
-            --root "$GITHUB_WORKSPACE"
+            --manifest build/aggregate-manifest \
+            --root "$GITHUB_WORKSPACE" \
+            --jobs-url "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all" \
+            --event "$GITHUB_EVENT_PATH" \
+            --workflow-sha "$GITHUB_WORKFLOW_SHA"
 
   build-smoke:
     name: Linux build smoke
@@ -632,6 +719,7 @@ jobs:
           python3 -m unittest tool/ci/test_release_filenames.py
           python3 tool/ci/summarize_flutter_tests_test.py
           python3 tool/ci/flutter_test_shards_test.py
+          python3 tool/ci/flutter_ci_provenance_test.py
           python3 tool/ci/check_native_serial_tests_test.py
           python3 scripts/test_release_dye2.py
           python3 tool/ci/check_pr_evidence_test.py

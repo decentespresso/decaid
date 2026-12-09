@@ -12,6 +12,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import flutter_ci_provenance
+
 
 SHARD_COUNT = 6
 DEFAULT_UNKNOWN_WEIGHT_MS = 1_000
@@ -44,6 +46,17 @@ def _id(value, name):
     if isinstance(value, bool) or not isinstance(value, (int, str)) or (isinstance(value, str) and not value):
         raise ShardError(f"{name} must be a non-empty ID")
     return value
+
+
+def _required_env_int(name):
+    value = os.environ.get(name)
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError) as error:
+        raise ShardError(f"{name} must be a positive integer") from error
+    if parsed < 1:
+        raise ShardError(f"{name} must be a positive integer")
+    return parsed
 
 
 def _canonical(path, label):
@@ -356,14 +369,35 @@ def compare_visible_tests(expected, observed):
     return True
 
 
-def aggregate_status(statuses, expected_shards, receipts, source_sha=None):
+def aggregate_status(statuses, expected_shards, receipts, source_sha=None, manifest=None):
     required = ("contribution-policy", "manifest", "static", "shard-matrix")
     failures = [name for name in required if statuses.get(name) != "success"]
     if set(statuses) - set(required):
         failures.append("unexpected dependency status")
     expected = set(expected_shards)
     seen = {}
+    assignments = {}
+    if manifest is not None:
+        try:
+            flutter_ci_provenance.validate_manifest_provenance(manifest)
+            if source_sha is not None and manifest.get("source_sha") != source_sha:
+                failures.append("manifest source SHA does not match aggregate checkout")
+            if manifest.get("shard_count") != SHARD_COUNT:
+                failures.append(f"manifest must contain exactly {SHARD_COUNT} shards")
+            shards = manifest.get("shards")
+            if isinstance(shards, list) and len(shards) == manifest.get("shard_count"):
+                assignments = {
+                    shard.get("index"): len(shard.get("files", []))
+                    for shard in shards if isinstance(shard, dict)
+                }
+            flutter_ci_provenance.validate_receipts(receipts, manifest)
+        except flutter_ci_provenance.ProvenanceError as error:
+            failures.append(str(error))
     for receipt in receipts:
+        if manifest is not None and isinstance(receipt, dict) and receipt.get("source_sha") != source_sha:
+            failures.append("receipt has the wrong source SHA")
+        if isinstance(receipt, dict) and receipt.get("job") == "static":
+            continue
         if not isinstance(receipt, dict) or isinstance(receipt.get("shard"), bool) or not isinstance(receipt.get("shard"), int):
             failures.append("malformed receipt")
             continue
@@ -371,7 +405,9 @@ def aggregate_status(statuses, expected_shards, receipts, source_sha=None):
         if shard in seen:
             failures.append(f"duplicate receipt {shard}")
         seen[shard] = receipt
-        if receipt.get("version") != 1 or receipt.get("success") is not True:
+        if manifest is not None and receipt.get("job") != f"shard-{shard}":
+            failures.append(f"receipt {shard} has the wrong role")
+        if type(receipt.get("version")) is not int or receipt.get("version") != 1 or receipt.get("success") is not True:
             failures.append(f"malformed or failed receipt {shard}")
         try:
             _sha(receipt.get("source_sha"), f"receipt {shard} source SHA")
@@ -380,15 +416,34 @@ def aggregate_status(statuses, expected_shards, receipts, source_sha=None):
         else:
             if source_sha is not None and receipt["source_sha"] != source_sha:
                 failures.append(f"receipt {shard} has the wrong source SHA")
-        if not isinstance(receipt.get("suite_count"), int) or isinstance(receipt.get("suite_count"), bool) or receipt["suite_count"] < 1:
+        suite_count = receipt.get("suite_count")
+        visible_count = receipt.get("visible_test_count")
+        passed_count = receipt.get("successful_test_count")
+        skipped_count = receipt.get("skipped_test_count")
+        if type(suite_count) is not int or suite_count < 1:
             failures.append(f"receipt {shard} has no suite count")
-        if not isinstance(receipt.get("visible_test_count"), int) or isinstance(receipt.get("visible_test_count"), bool) or receipt["visible_test_count"] < 1:
+        if type(visible_count) is not int or visible_count < 1:
             failures.append(f"receipt {shard} has no visible test count")
-        for field in ("successful_test_count", "skipped_test_count"):
-            if not isinstance(receipt.get(field), int) or isinstance(receipt.get(field), bool) or receipt[field] < 0:
-                failures.append(f"receipt {shard} has no {field}")
+        if type(passed_count) is not int or passed_count < 0:
+            failures.append(f"receipt {shard} has no successful_test_count")
+        if type(skipped_count) is not int or skipped_count < 0:
+            failures.append(f"receipt {shard} has no skipped_test_count")
+        if manifest is not None and shard in assignments and type(suite_count) is int:
+            if suite_count != assignments[shard]:
+                failures.append(f"receipt {shard} suite count does not match manifest assignment")
+            if type(visible_count) is int and visible_count < suite_count:
+                failures.append(f"receipt {shard} has fewer visible tests than suites")
+            if type(passed_count) is int and passed_count >= 0 and type(skipped_count) is int and skipped_count >= 0 and type(visible_count) is int and visible_count != passed_count + skipped_count:
+                failures.append(f"receipt {shard} visible count does not equal passed plus skipped")
     if set(seen) != expected or len(seen) != len(expected):
         failures.append("missing or unexpected shard receipts")
+    if manifest is not None:
+        static_receipts = [receipt for receipt in receipts if isinstance(receipt, dict) and receipt.get("job") == "static"]
+        shard_receipts = [receipt for receipt in receipts if isinstance(receipt, dict) and receipt.get("job") == "shard-" + str(receipt.get("shard"))]
+        if len(static_receipts) != 1 or static_receipts[0].get("success") is not True:
+            failures.append("missing or invalid static receipt")
+        if len(shard_receipts) != len(expected):
+            failures.append("missing or invalid shard provenance receipts")
     if failures:
         return False, "; ".join(failures)
     return True, "all required checks and shard receipts passed"
@@ -416,6 +471,24 @@ def _load_manifest(path, root):
     if manifest["shard_count"] != SHARD_COUNT:
         raise ShardError(f"manifest must contain exactly {SHARD_COUNT} shards")
     return manifest
+
+
+def select_receipt_artifacts(receipts_root, run_id, latest_jobs, shard_count):
+    receipts = []
+    selected = {}
+    for suffix, role in [("static", "static"), *[(str(i), f"shard-{i}") for i in range(shard_count)]]:
+        job_name = "Flutter static checks" if role == "static" else f"Flutter test shard {suffix}"
+        job = latest_jobs[job_name]
+        path = Path(receipts_root) / f"flutter-ci-receipt-{run_id}-{job['run_attempt']}-{suffix}" / "receipt.json"
+        try:
+            receipt = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            raise ShardError(f"missing or malformed selected receipt {path}: {error}") from error
+        if not isinstance(receipt, dict) or receipt.get("job") != role:
+            raise ShardError(f"selected receipt {path} has the wrong role")
+        receipts.append(receipt)
+        selected[role] = {"run_id": job["run_id"], "run_attempt": job["run_attempt"]}
+    return receipts, selected
 
 
 def main(argv=None):
@@ -446,6 +519,12 @@ def main(argv=None):
     aggregate_parser.add_argument("--status", action="append", default=[])
     aggregate_parser.add_argument("--shards", type=int, default=SHARD_COUNT)
     aggregate_parser.add_argument("--root", type=Path, default=Path.cwd())
+    aggregate_parser.add_argument("--manifest", type=Path, required=True)
+    jobs_source = aggregate_parser.add_mutually_exclusive_group(required=True)
+    jobs_source.add_argument("--jobs-url")
+    jobs_source.add_argument("--jobs-file", type=Path)
+    aggregate_parser.add_argument("--event", type=Path)
+    aggregate_parser.add_argument("--workflow-sha")
     args = parser.parse_args(argv)
     try:
         if args.command == "manifest":
@@ -461,17 +540,52 @@ def main(argv=None):
                     raise ShardError(f"malformed status: {item}")
                 name, value = item.split("=", 1)
                 statuses[name] = value
-            receipts = []
-            paths = sorted(args.receipts.glob("*/receipt.json"))
-            all_files = [path for path in args.receipts.rglob("*") if path.is_file()]
-            if any(path.name != "receipt.json" for path in all_files) or len(all_files) != len(paths):
-                raise ShardError("receipt artifact directory contains unexpected files")
-            for path in paths:
-                try:
-                    receipts.append(json.loads(path.read_text(encoding="utf-8")))
-                except (OSError, json.JSONDecodeError) as error:
-                    raise ShardError(f"malformed receipt {path}: {error}") from error
-            passed, message = aggregate_status(statuses, range(args.shards), receipts, _checkout_sha(args.root))
+            if args.event is None:
+                raise ShardError("aggregate requires the pull request event for head SHA")
+            run_id = _required_env_int("GITHUB_RUN_ID")
+            run_attempt = _required_env_int("GITHUB_RUN_ATTEMPT")
+            workflow_ref = os.environ.get("GITHUB_WORKFLOW_REF")
+            workflow_sha = os.environ.get("GITHUB_WORKFLOW_SHA")
+            if not workflow_ref or not workflow_sha:
+                raise ShardError("aggregate requires current workflow ref and SHA")
+            if args.workflow_sha != workflow_sha:
+                raise ShardError("workflow SHA argument does not match current workflow SHA")
+            try:
+                event = json.loads(args.event.read_text(encoding="utf-8"))
+                head_sha = event.get("pull_request", {}).get("head", {}).get("sha")
+                if args.jobs_file is not None:
+                    fixture = json.loads(args.jobs_file.read_text(encoding="utf-8"))
+                    if not isinstance(fixture, dict) or not isinstance(fixture.get("jobs"), list) or fixture.get("total_count") != len(fixture["jobs"]):
+                        raise ShardError("fixture job snapshot is incomplete")
+                    jobs = fixture["jobs"]
+                else:
+                    jobs = flutter_ci_provenance.fetch_public_jobs(args.jobs_url)
+                expected_names = {"Flutter test manifest", "Flutter static checks", "Analyze / test", *(f"Flutter test shard {i}" for i in range(args.shards))}
+                latest_jobs = flutter_ci_provenance.validate_job_snapshot(
+                    jobs, expected_names, head_sha, "Analyze / test", allow_unrelated=True,
+                    expected_workflow_sha=workflow_sha, expected_run_id=run_id,
+                    expected_run_attempt=run_attempt,
+                )
+                manifest_attempt = latest_jobs["Flutter test manifest"]["run_attempt"]
+                manifest_path = args.manifest / f"flutter-ci-manifest-{run_id}-{manifest_attempt}" / "flutter-manifest.json"
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                if args.shards != SHARD_COUNT:
+                    raise ShardError(f"aggregate requires exactly {SHARD_COUNT} shards")
+                checkout_sha = _checkout_sha(args.root)
+                validate_manifest(manifest, args.root, checkout_sha)
+                if manifest["shard_count"] != SHARD_COUNT:
+                    raise ShardError(f"manifest must contain exactly {SHARD_COUNT} shards")
+                manifest_provenance = flutter_ci_provenance.validate_manifest_context(
+                    manifest, checkout_sha, workflow_ref, workflow_sha, run_id, head_sha)
+                if manifest_provenance["run_attempt"] != manifest_attempt:
+                    raise ShardError("manifest provenance attempt does not match selected manifest job")
+                receipts, selected = select_receipt_artifacts(
+                    args.receipts, run_id, latest_jobs, args.shards)
+                flutter_ci_provenance.validate_receipts(receipts, manifest, selected)
+            except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError,
+                    flutter_ci_provenance.ProvenanceError) as error:
+                raise ShardError(str(error)) from error
+            passed, message = aggregate_status(statuses, range(args.shards), receipts, checkout_sha, manifest=manifest)
             print(message)
             return 0 if passed else 1
         manifest = _load_manifest(args.manifest, args.root)
@@ -486,7 +600,15 @@ def main(argv=None):
             return 0
         if args.command == "receipt":
             report = verify_events(_read_events(args.events), files, args.root)
-            receipt = {"version": 1, "success": True, "shard": args.shard, "source_sha": manifest["source_sha"], "suite_count": report["suite_count"], "visible_test_count": report["visible_test_count"], "successful_test_count": report["successful_test_count"], "skipped_test_count": report["skipped_test_count"]}
+            receipt = flutter_ci_provenance.build_receipt(
+                manifest, f"shard-{args.shard}", True,
+                root=args.root, run_id=int(os.environ.get("GITHUB_RUN_ID", manifest["provenance"]["run_id"])),
+                run_attempt=int(os.environ.get("GITHUB_RUN_ATTEMPT", manifest["provenance"]["run_attempt"])),
+                shard=args.shard, suite_count=report["suite_count"],
+                visible_test_count=report["visible_test_count"],
+                successful_test_count=report["successful_test_count"],
+                skipped_test_count=report["skipped_test_count"],
+            )
             args.output.parent.mkdir(parents=True, exist_ok=True)
             args.output.write_text(json.dumps(receipt, sort_keys=True) + "\n", encoding="utf-8")
             return 0
