@@ -878,6 +878,28 @@ On each DE1 connection, the firmware flow estimation multiplier is read into the
 Device implementations define their own readiness gate before `ScaleController`
 adopts them. See [`device-notes/scales.md`](device-notes/scales.md).
 
+#### Measurement discontinuities
+
+Scale drivers publish weight in grams. A driver that learns its published
+series is no longer comparable with what came before, such as an Acaia scale
+whose weighing unit was changed on the device, implements
+`MeasurementDiscontinuityScale` and emits a reason on
+`measurementDiscontinuities`. It emits at the moment it learns of the change
+and publishes nothing further until the new series is trustworthy.
+
+`ScaleController` watches the primary scale's discontinuities while it holds
+that scale, and stops watching when the scale disconnects or is replaced and on
+dispose. On an event it logs `Scale measurement discontinuity: <reason>` at
+INFO and starts a new measurement series without touching the connection: it
+advances `connectionGeneration`, clears the current weight snapshot and resets
+the control and display flow estimators. `connectionGeneration` therefore
+changes on every reconnect and on every discontinuity, and samples tagged with
+an older generation belong to an earlier series. `ShotSequencer` already
+treats a generation change as losing the scale: it disables stop-at-weight for
+the shot, or aborts an untared shot under `blockOnNoScale`. Its warning reads
+`Scale connection or measurement series changed during shot`, and the
+controller's INFO line gives the reason.
+
 #### Scale Power Settings
 
 `scalePowerMode` controls automatic primary-scale power management on machine
@@ -1379,14 +1401,14 @@ While the tare is unconfirmed, the sequencer sends another one at the scale's ta
 The decision is made when flow starts:
 
 - Zero confirmed, and the latest reading still within 0.5 g: stop-at-weight is armed.
-- `blockOnNoScale` enabled and zero not confirmed: the shot is aborted with an `abort` decision, reason `tareUnconfirmed`, the machine is sent to idle, and no shot is saved. This includes a connected scale that never reports. If all six preheat attempts fail, the abort happens during preheat instead. Losing or replacing the scale while the tare is unconfirmed aborts the same way.
+- `blockOnNoScale` enabled and zero not confirmed: the shot is aborted with an `abort` decision, reason `tareUnconfirmed`, the machine is sent to idle, and no shot is saved. This includes a connected scale that never reports. If all six preheat attempts fail, the abort happens during preheat instead. Losing or replacing the scale, or a [measurement discontinuity](#measurement-discontinuities), while the tare is unconfirmed aborts the same way.
 - `blockOnNoScale` disabled and zero not confirmed: stop-at-weight is disabled for the shot, the same as losing the scale, and the target volume fallback applies when one is configured.
 
 A tare sent during preheat can still land after flow starts, and the scales give no acknowledgement of when, or whether, a tare was applied. As best-effort detection, for two seconds after the last tare was sent, a reading that falls more than 1 g below the previous one during flow is treated as a late tare. It is handled like losing the scale after a confirmed tare: the shot continues without stop-at-weight. This does not bound the loss: a tare that lands later than that, or while less than 1 g is in the cup, is not detected and shifts the measured yield. The maintainer accepted this residual risk for #1243; a tare acknowledgement and shared confirmation contract are tracked in #1260.
 
 When a tare is confirmed, the scale controller's flow estimators are reset and the confirming reading's flow is zeroed. Otherwise a tare that lands on a cup still reading its weight leaves a large negative flow followed by a positive overshoot lasting several seconds.
 
-Losing the scale after a confirmed tare keeps the existing behaviour: the shot continues without stop-at-weight. Full gateway mode never tares. Cleaning and calibration shots never enable `blockOnNoScale`.
+Losing the scale, or a measurement discontinuity, after a confirmed tare keeps the existing behaviour: the shot continues without stop-at-weight. Full gateway mode never tares. Cleaning and calibration shots never enable `blockOnNoScale`.
 
 ### Hot water stop-at-weight
 

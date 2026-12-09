@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:logging/logging.dart';
 import 'package:reaprime/src/controllers/scale_controller.dart';
 import 'package:reaprime/src/models/device/device.dart';
 import 'package:reaprime/src/models/device/scale.dart';
@@ -9,6 +12,8 @@ import 'package:reaprime/src/models/device/device_implementation.dart';
 import 'package:reaprime/src/models/device/transport/data_transport.dart';
 import 'package:reaprime/src/models/errors.dart';
 import 'package:rxdart/subjects.dart';
+
+import '../../helpers/discontinuity_scale.dart';
 
 class _TrackingScale implements Scale {
   @override
@@ -437,5 +442,191 @@ void main() {
 
     await sub.cancel();
     controller.dispose();
+  });
+
+  group('measurement discontinuity', () {
+    final t0 = DateTime.utc(2026, 12, 9, 8);
+    DateTime at(int milliseconds) =>
+        t0.add(Duration(milliseconds: milliseconds));
+
+    test('advances the generation and clears the current weight while the '
+        'scale stays connected', () {
+      fakeAsync((async) {
+        final controller = ScaleController();
+        final scale = DiscontinuityScale('A');
+        final states = <ConnectionState>[];
+        controller.connectToScale(scale);
+        async.flushMicrotasks();
+        final subscription = controller.connectionState.listen(states.add);
+        async.flushMicrotasks();
+        scale.emitAt(at(0), 10.0);
+        async.flushMicrotasks();
+        final generation = controller.connectionGeneration;
+        expect(controller.currentWeightSnapshot, isNotNull);
+
+        scale.announceDiscontinuity('unit changed');
+        async.flushMicrotasks();
+
+        expect(controller.connectionGeneration, generation + 1);
+        expect(controller.currentWeightSnapshot, isNull);
+        expect(identical(controller.connectedScale(), scale), isTrue);
+        expect(scale.disconnected, isFalse);
+        expect(states, [ConnectionState.connected]);
+
+        scale.emitAt(at(100), 283.5);
+        async.flushMicrotasks();
+        expect(controller.currentWeightSnapshot!.weight, 283.5);
+        expect(
+          controller.currentWeightSnapshot!.connectionGeneration,
+          generation + 1,
+        );
+        subscription.cancel();
+        controller.dispose();
+      });
+    });
+
+    for (final announce in [false, true]) {
+      test(
+        announce
+            ? 'restarts flow estimation so a rescaled series shows no spike'
+            : 'a rescaled series without a discontinuity spikes the flow',
+        () {
+          fakeAsync((async) {
+            final controller = ScaleController();
+            final scale = DiscontinuityScale('A');
+            controller.connectToScale(scale);
+            async.flushMicrotasks();
+            final frames = <WeightSnapshot>[];
+            final subscription = controller.weightSnapshot.listen(frames.add);
+            for (var i = 0; i < 10; i++) {
+              scale.emitAt(at(i * 100), 10.0 + i * 0.1);
+            }
+            async.flushMicrotasks();
+
+            if (announce) scale.announceDiscontinuity('unit changed');
+            async.flushMicrotasks();
+            final before = frames.length;
+            for (var i = 0; i < 10; i++) {
+              scale.emitAt(at(1000 + i * 100), 28.35 * 11.0);
+            }
+            async.flushMicrotasks();
+
+            final after = frames.skip(before);
+            final peakControl = after
+                .map((frame) => frame.controlWeightFlow.abs())
+                .reduce(max);
+            final peakDisplay = after
+                .map((frame) => frame.weightFlow.abs())
+                .reduce(max);
+            if (announce) {
+              expect(peakControl, lessThan(1.0));
+              expect(peakDisplay, lessThan(1.0));
+            } else {
+              expect(peakControl, greaterThan(50.0));
+              expect(peakDisplay, greaterThan(2.0));
+            }
+            subscription.cancel();
+            controller.dispose();
+          });
+        },
+      );
+    }
+
+    test('logs the reason the driver gives', () {
+      fakeAsync((async) {
+        final records = <LogRecord>[];
+        final logSubscription = Logger.root.onRecord.listen(records.add);
+        final controller = ScaleController();
+        final scale = DiscontinuityScale('A');
+        controller.connectToScale(scale);
+        async.flushMicrotasks();
+
+        scale.announceDiscontinuity('unit changed from ounces to grams');
+        async.flushMicrotasks();
+
+        expect(
+          records.where(
+            (record) =>
+                record.loggerName == 'ScaleController' &&
+                record.level == Level.INFO &&
+                record.message.contains('unit changed from ounces to grams'),
+          ),
+          hasLength(1),
+        );
+        logSubscription.cancel();
+        controller.dispose();
+      });
+    });
+
+    test('an adopted scale is watched too', () {
+      fakeAsync((async) {
+        final controller = ScaleController();
+        final scale = DiscontinuityScale('A');
+        scale.onConnect();
+        controller.adoptScale(scale);
+        async.flushMicrotasks();
+        final generation = controller.connectionGeneration;
+
+        scale.announceDiscontinuity('unit changed');
+        async.flushMicrotasks();
+
+        expect(controller.connectionGeneration, generation + 1);
+        controller.dispose();
+      });
+    });
+
+    test('a disconnected scale is no longer watched', () {
+      fakeAsync((async) {
+        final controller = ScaleController();
+        final scale = DiscontinuityScale('A');
+        controller.connectToScale(scale);
+        async.flushMicrotasks();
+        expect(scale.discontinuitiesWatched, isTrue);
+
+        scale.disconnect();
+        async.flushMicrotasks();
+        final generation = controller.connectionGeneration;
+        scale.announceDiscontinuity('unit changed');
+        async.flushMicrotasks();
+
+        expect(scale.discontinuitiesWatched, isFalse);
+        expect(controller.connectionGeneration, generation);
+        controller.dispose();
+      });
+    });
+
+    test('a replaced scale is no longer watched', () {
+      fakeAsync((async) {
+        final controller = ScaleController();
+        final first = DiscontinuityScale('A');
+        final second = DiscontinuityScale('B');
+        controller.connectToScale(first);
+        async.flushMicrotasks();
+
+        controller.connectToScale(second);
+        async.flushMicrotasks();
+        final generation = controller.connectionGeneration;
+        first.announceDiscontinuity('unit changed');
+        async.flushMicrotasks();
+
+        expect(first.discontinuitiesWatched, isFalse);
+        expect(second.discontinuitiesWatched, isTrue);
+        expect(controller.connectionGeneration, generation);
+        controller.dispose();
+      });
+    });
+
+    test('dispose stops watching', () {
+      fakeAsync((async) {
+        final controller = ScaleController();
+        final scale = DiscontinuityScale('A');
+        controller.connectToScale(scale);
+        async.flushMicrotasks();
+
+        controller.dispose();
+
+        expect(scale.discontinuitiesWatched, isFalse);
+      });
+    });
   });
 }

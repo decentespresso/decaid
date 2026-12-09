@@ -36,6 +36,10 @@ abstract interface class DisconnectToSleepScale {
   bool get disconnectsToSleep;
 }
 
+abstract interface class MeasurementDiscontinuityScale {
+  Stream<String> get measurementDiscontinuities;
+}
+
 abstract interface class TareRetryIntervalScale {
   Duration get tareRetryInterval;
 }

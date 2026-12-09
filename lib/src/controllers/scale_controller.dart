@@ -15,6 +15,7 @@ class ScaleController {
 
   StreamSubscription<ConnectionState>? _scaleConnection;
   StreamSubscription<ScaleSnapshot>? _scaleSnapshot;
+  StreamSubscription<String>? _measurementDiscontinuities;
 
   String? _lastConnectedDeviceId;
   String? get lastConnectedDeviceId => _lastConnectedDeviceId;
@@ -36,6 +37,8 @@ class ScaleController {
     _scaleSnapshot = null;
     _scaleConnection?.cancel();
     _scaleConnection = null;
+    _measurementDiscontinuities?.cancel();
+    _measurementDiscontinuities = null;
     if (!_connectionController.isClosed) {
       _connectionController.close();
     }
@@ -96,6 +99,7 @@ class ScaleController {
     _scale = scale;
     _lastConnectedDeviceId = scale.deviceId;
     _scaleConnection = scale.connectionState.listen(_processConnection);
+    _watchMeasurementDiscontinuities(scale);
     if (scale is ScaleSnapshotHandoff) {
       (scale as ScaleSnapshotHandoff).activateSnapshots();
     }
@@ -149,23 +153,42 @@ class ScaleController {
     _scale = scale;
     _lastConnectedDeviceId = scale.deviceId;
     _scaleConnection = scale.connectionState.listen(_processConnection);
+    _watchMeasurementDiscontinuities(scale);
     if (scale is ScaleSnapshotHandoff) {
       (scale as ScaleSnapshotHandoff).activateSnapshots();
     }
   }
 
   void _onDisconnect() {
-    _connectionGeneration++;
     _snapshotSessionActive = false;
-    _currentWeightSnapshot = null;
     _scaleSnapshot?.cancel();
     _scaleConnection?.cancel();
+    _measurementDiscontinuities?.cancel();
     _scale = null;
     _scaleConnection = null;
+    _measurementDiscontinuities = null;
+    _startNewMeasurementSeries();
+  }
+
+  void _startNewMeasurementSeries() {
+    _connectionGeneration++;
+    _currentWeightSnapshot = null;
     _resetDisplayEstimator();
     _kalmanEstimator = null;
     _lastSnapshotTime = null;
     _flowSettleUntil = null;
+  }
+
+  void _watchMeasurementDiscontinuities(Scale scale) {
+    if (scale is! MeasurementDiscontinuityScale) return;
+    _measurementDiscontinuities = (scale as MeasurementDiscontinuityScale)
+        .measurementDiscontinuities
+        .listen(_onMeasurementDiscontinuity);
+  }
+
+  void _onMeasurementDiscontinuity(String reason) {
+    log.info('Scale measurement discontinuity: $reason');
+    _startNewMeasurementSeries();
   }
 
   Scale connectedScale() {

@@ -22,6 +22,7 @@ import 'package:reaprime/src/models/device/scale.dart';
 import 'package:reaprime/src/services/storage/storage_service.dart';
 import 'package:rxdart/rxdart.dart';
 
+import '../helpers/discontinuity_scale.dart';
 import '../helpers/test_de1.dart';
 import '../helpers/test_scale.dart';
 
@@ -1189,6 +1190,137 @@ void main() {
 
         shotSequencer.dispose();
       });
+    });
+
+    group('measurement discontinuity through the scale controller', () {
+      final t0 = DateTime(2026, 1, 15, 8, 0);
+      DateTime at(int milliseconds) =>
+          t0.add(Duration(milliseconds: milliseconds));
+
+      ShotSequencer discontinuitySequencer(
+        ScaleController controller, {
+        required bool blockOnNoScale,
+      }) => ShotSequencer(
+        scaleController: controller,
+        de1controller: de1Controller,
+        persistenceController: persistenceController,
+        targetProfile: profile,
+        targetYield: 36.0,
+        bypassSAW: false,
+        blockOnNoScale: blockOnNoScale,
+        weightFlowMultiplier: 0.0,
+        volumeFlowMultiplier: 0.0,
+        stepExitArbiterEnabled: true,
+      );
+
+      for (final announce in [false, true]) {
+        test(
+          announce
+              ? 'a discontinuity mid-pour disables SAW'
+              : 'a rescaled weight mid-pour fires SAW without a discontinuity',
+          () {
+            fakeAsync((async) {
+              final controller = ScaleController();
+              final scale = DiscontinuityScale('acaia');
+              controller.connectToScale(scale);
+              async.flushMicrotasks();
+              scale.emitAt(at(0), 0.0);
+              async.flushMicrotasks();
+              final shotSequencer = discontinuitySequencer(
+                controller,
+                blockOnNoScale: false,
+              );
+              async.elapse(const Duration(milliseconds: 10));
+
+              testDe1.emitStateAndSubstate(
+                MachineState.espresso,
+                MachineSubstate.preparingForShot,
+              );
+              async.elapse(const Duration(milliseconds: 10));
+              scale.emitAt(at(100), 0.0);
+              async.elapse(const Duration(milliseconds: 10));
+              testDe1.emitStateAndSubstate(
+                MachineState.espresso,
+                MachineSubstate.pouring,
+              );
+              async.elapse(const Duration(milliseconds: 10));
+              scale.emitAt(at(200), 0.0);
+              async.elapse(const Duration(milliseconds: 10));
+
+              if (announce) scale.announceDiscontinuity('unit changed');
+              async.flushMicrotasks();
+              scale.emitAt(at(300), 40.0);
+              async.elapse(const Duration(milliseconds: 10));
+              testDe1.emitStateAndSubstate(
+                MachineState.espresso,
+                MachineSubstate.pouring,
+              );
+              async.elapse(const Duration(milliseconds: 10));
+
+              if (announce) {
+                expect(testDe1.requestedStates, isEmpty);
+                expect(shotSequencer.scaleLost, isTrue);
+              } else {
+                expect(testDe1.requestedStates, contains(MachineState.idle));
+                expect(shotSequencer.scaleLost, isFalse);
+              }
+              shotSequencer.dispose();
+              controller.dispose();
+            });
+          },
+        );
+
+        test(
+          announce
+              ? 'a discontinuity while the strict preheat tare is pending '
+                    'aborts'
+              : 'a zero after the strict preheat tare confirms without a '
+                    'discontinuity',
+          () {
+            fakeAsync((async) {
+              final controller = ScaleController();
+              final scale = DiscontinuityScale('acaia');
+              controller.connectToScale(scale);
+              async.flushMicrotasks();
+              scale.emitAt(at(0), 170.7);
+              async.flushMicrotasks();
+              final decisions = <ShotDecision>[];
+              final shotSequencer = discontinuitySequencer(
+                controller,
+                blockOnNoScale: true,
+              );
+              shotSequencer.decisions.listen(decisions.add);
+              async.elapse(const Duration(milliseconds: 10));
+
+              testDe1.emitStateAndSubstate(
+                MachineState.espresso,
+                MachineSubstate.preparingForShot,
+              );
+              async.elapse(const Duration(milliseconds: 10));
+              if (announce) scale.announceDiscontinuity('unit changed');
+              async.flushMicrotasks();
+              scale.emitAt(at(100), 0.0);
+              async.elapse(const Duration(milliseconds: 10));
+
+              final aborts = decisions
+                  .where((d) => d.kind == ShotDecisionKind.abort)
+                  .map((d) => d.reason);
+              if (announce) {
+                expect(aborts, [ShotDecisionReason.tareUnconfirmed]);
+                expect(testDe1.requestedStates, contains(MachineState.idle));
+              } else {
+                expect(aborts, isEmpty);
+                expect(
+                  testDe1.requestedStates,
+                  isNot(contains(MachineState.idle)),
+                );
+              }
+              shotSequencer.dispose();
+              controller.dispose();
+            });
+          },
+        );
+      }
     });
 
     test('mixed step fires skipStep when firmware exit is far', () {

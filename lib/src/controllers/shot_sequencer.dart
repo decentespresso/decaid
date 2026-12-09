@@ -401,7 +401,8 @@ class ShotSequencer {
       return;
     }
     _disableStopAtWeight(
-      'Scale connection changed during shot (state: ${_state.name})',
+      'Scale connection or measurement series changed during shot '
+      '(state: ${_state.name})',
     );
   }
 
