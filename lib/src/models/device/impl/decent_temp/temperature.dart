@@ -21,10 +21,10 @@ class DecentTemp implements Sensor {
   final Duration _initializationTeardownWait;
 
   /// Upper bound for `disconnect()` to wait for an in-flight shared
-  /// initialization to settle. The BLE transport already bounds its own
-  /// operations (connect about 20 s, discovery about 15 s, subscription
-  /// about 5 s); this guard only matters for a transport that never
-  /// completes.
+  /// initialization to settle. Native connect and discovery have explicit
+  /// timeouts (about 20 s and 15 s), but notification subscription has no
+  /// explicit deadline; this guard bounds the disconnect wait for a
+  /// cancelled initialization that does not complete on its own.
   DecentTemp({
     required BLETransport transport,
     Duration initializationTeardownWait = const Duration(seconds: 30),
