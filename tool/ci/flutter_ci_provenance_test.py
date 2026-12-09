@@ -7,6 +7,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+
+FIXTURE = Path(__file__).parent / "fixtures/flutter_jobs_reuse.json"
+
 import flutter_ci_provenance as provenance
 
 
@@ -114,6 +117,12 @@ class FlutterCiProvenanceTest(unittest.TestCase):
         jobs = [
             {"id": 1, "run_id": 42, "name": "Flutter static checks", "run_attempt": 1,
              "head_sha": "b" * 40, "status": "completed", "conclusion": "success"},
+            {"id": 4, "run_id": 42, "name": "Flutter static checks", "run_attempt": 2,
+             "head_sha": "b" * 40, "status": "completed", "conclusion": "success",
+             "created_at": "2026-01-01T00:00:00Z", "started_at": "2026-01-01T00:00:01Z",
+             "completed_at": "2026-01-01T00:00:02Z", "runner_id": 1,
+             "steps": [{"name": "run", "number": 1, "status": "completed", "conclusion": "success",
+                        "started_at": "2026-01-01T00:00:01Z", "completed_at": "2026-01-01T00:00:02Z"}]},
             {"id": 2, "run_id": 42, "name": "Analyze / test", "run_attempt": 1,
              "head_sha": "b" * 40, "status": "completed", "conclusion": "failure"},
             {"id": 3, "run_id": 42, "name": "Analyze / test", "run_attempt": 2,
@@ -121,7 +130,7 @@ class FlutterCiProvenanceTest(unittest.TestCase):
         ]
         latest = provenance.validate_job_snapshot(
             jobs, {"Flutter static checks", "Analyze / test"}, "b" * 40,
-            "Analyze / test", expected_run_id=42, expected_run_attempt=2)
+            "Analyze / test", expected_run_id=42)
         self.assertEqual(latest["Analyze / test"]["run_attempt"], 2)
         with self.assertRaisesRegex(provenance.ProvenanceError, "wrong run_id"):
             provenance.validate_job_snapshot(
@@ -131,6 +140,231 @@ class FlutterCiProvenanceTest(unittest.TestCase):
             provenance.validate_job_snapshot(
                 [{**jobs[0], "run_attempt": 3}], {"Flutter static checks"}, "b" * 40,
                 "Flutter static checks", expected_run_attempt=2)
+
+    def test_captured_reuse_fixture_resolves_copy_rows_to_original_execution(self):
+        fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        expected_names = {"Flutter test manifest", "Flutter static checks", "Analyze / test",
+                          *(f"Flutter test shard {index}" for index in range(6))}
+        for job in fixture["jobs"]:
+            if job["name"] == "Analyze / test" and job["run_attempt"] == 2:
+                job["status"] = "in_progress"
+                job["conclusion"] = None
+        old_latest = {}
+        for job in fixture["jobs"]:
+            old_latest[job["name"]] = max(
+                (candidate for candidate in fixture["jobs"] if candidate["name"] == job["name"]),
+                key=lambda candidate: (candidate["run_attempt"], candidate["id"]),
+            )
+        self.assertEqual(old_latest["Flutter static checks"]["run_attempt"], 2)
+        latest = provenance.validate_job_snapshot(
+            fixture["jobs"], expected_names, "a" * 40, "Analyze / test",
+            expected_run_id=48329470707, expected_run_attempt=2)
+        maintenance = provenance.validate_job_snapshot(
+            fixture["jobs"], expected_names, "a" * 40, "Analyze / test",
+            expected_run_id=48329470707)
+        self.assertEqual(maintenance["Flutter static checks"]["run_attempt"], 1)
+        self.assertEqual(latest["Analyze / test"]["run_attempt"], 2)
+        self.assertEqual(latest["Flutter test shard 0"]["run_attempt"], 2)
+        for name in ("Flutter test manifest", "Flutter static checks",
+                     *(f"Flutter test shard {index}" for index in range(1, 6))):
+            self.assertEqual(latest[name]["run_attempt"], 1)
+
+    def test_current_success_without_execution_metadata_fails_closed(self):
+        jobs = [
+            {"id": 1, "run_id": 42, "name": "Flutter static checks", "run_attempt": 2,
+             "head_sha": "b" * 40, "status": "completed", "conclusion": "success"},
+            {"id": 2, "run_id": 42, "name": "Analyze / test", "run_attempt": 2,
+             "head_sha": "b" * 40, "status": "in_progress", "conclusion": None},
+        ]
+        with self.assertRaisesRegex(provenance.ProvenanceError, "missing execution metadata"):
+            provenance.validate_job_snapshot(
+                jobs, {"Flutter static checks", "Analyze / test"}, "b" * 40,
+                "Analyze / test", expected_run_id=42, expected_run_attempt=2)
+        with self.assertRaisesRegex(provenance.ProvenanceError, "missing execution metadata"):
+            provenance.validate_job_snapshot(
+                jobs, {"Flutter static checks", "Analyze / test"}, "b" * 40,
+                "Analyze / test", expected_run_id=42)
+
+    def test_missing_current_producer_view_fails_closed(self):
+        jobs = [
+            {"id": 1, "run_id": 42, "name": "Flutter static checks", "run_attempt": 1,
+             "head_sha": "b" * 40, "status": "completed", "conclusion": "success"},
+            {"id": 2, "run_id": 42, "name": "Analyze / test", "run_attempt": 2,
+             "head_sha": "b" * 40, "status": "in_progress", "conclusion": None},
+        ]
+        with self.assertRaisesRegex(provenance.ProvenanceError, "current run attempt"):
+            provenance.validate_job_snapshot(
+                jobs, {"Flutter static checks", "Analyze / test"}, "b" * 40,
+                "Analyze / test", expected_run_id=42, expected_run_attempt=2)
+
+    def test_copy_history_must_be_contiguous_and_valid(self):
+        fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        expected_names = {"Flutter test manifest", "Flutter static checks", "Analyze / test",
+                          *(f"Flutter test shard {index}" for index in range(6))}
+        for job in fixture["jobs"]:
+            if job["name"] == "Analyze / test" and job["run_attempt"] == 2:
+                job["status"] = "in_progress"
+                job["conclusion"] = None
+        copied = [dict(job) for job in fixture["jobs"]]
+        static_rows = [job for job in copied if job["name"] == "Flutter static checks"]
+        static_rows[-1]["runner_id"] = 0
+        with self.assertRaisesRegex(provenance.ProvenanceError, "runner"):
+            provenance.validate_job_snapshot(
+                copied, expected_names, "a" * 40, "Analyze / test",
+                expected_run_id=48329470707, expected_run_attempt=2)
+
+        copied = [dict(job) for job in fixture["jobs"]]
+        copied = [job for job in copied if not (
+            job["name"] == "Flutter static checks" and job["run_attempt"] == 1)]
+        with self.assertRaisesRegex(provenance.ProvenanceError, "preceding"):
+            provenance.validate_job_snapshot(
+                copied, expected_names, "a" * 40, "Analyze / test",
+                expected_run_id=48329470707, expected_run_attempt=2)
+
+        overlap = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        for job in overlap["jobs"]:
+            if job["name"] == "Analyze / test" and job["run_attempt"] == 2:
+                job["status"] = "in_progress"
+                job["conclusion"] = None
+            if job["name"] == "Flutter test shard 0" and job["run_attempt"] == 1:
+                job["conclusion"] = "success"
+            if job["name"] == "Flutter test shard 0" and job["run_attempt"] == 2:
+                job.update({"created_at": "2026-12-09T14:54:00Z", "started_at": "2026-12-09T14:55:52Z",
+                            "completed_at": "2026-12-09T15:02:00Z"})
+        with self.assertRaisesRegex(provenance.ProvenanceError, "overlaps"):
+            provenance.validate_job_snapshot(
+                overlap["jobs"], expected_names, "a" * 40, "Analyze / test",
+                expected_run_id=48329470707, expected_run_attempt=2)
+
+    def test_copy_execution_requires_monotonic_creation_and_nonzero_interval(self):
+        fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        expected_names = {"Flutter test manifest", "Flutter static checks", "Analyze / test",
+                          *(f"Flutter test shard {index}" for index in range(6))}
+        for job in fixture["jobs"]:
+            if job["name"] == "Analyze / test" and job["run_attempt"] == 2:
+                job["status"] = "in_progress"
+                job["conclusion"] = None
+        copied = json.loads(json.dumps(fixture["jobs"]))
+        prior = next(job for job in copied if job["name"] == "Flutter static checks" and job["run_attempt"] == 1)
+        current = next(job for job in copied if job["name"] == "Flutter static checks" and job["run_attempt"] == 2)
+        prior.update({"created_at": "2026-12-09T15:00:05Z", "started_at": "2026-12-09T15:00:06Z",
+                      "completed_at": "2026-12-09T15:00:07Z"})
+        current.update({"created_at": "2026-12-09T15:00:04Z", "started_at": "2026-12-09T15:00:02Z",
+                        "completed_at": "2026-12-09T15:00:03Z"})
+        for step in prior["steps"]:
+            step.update({"started_at": "2026-12-09T15:00:06Z", "completed_at": "2026-12-09T15:00:07Z"})
+        for step in current["steps"]:
+            step.update({"started_at": "2026-12-09T15:00:02Z", "completed_at": "2026-12-09T15:00:03Z"})
+        with self.assertRaisesRegex(provenance.ProvenanceError, "creation timestamps"):
+            provenance.validate_job_snapshot(
+                copied, expected_names, "a" * 40, "Analyze / test",
+                expected_run_id=48329470707, expected_run_attempt=2)
+
+        copied = json.loads(json.dumps(fixture["jobs"]))
+        current = next(job for job in copied if job["name"] == "Flutter static checks" and job["run_attempt"] == 2)
+        current["completed_at"] = current["started_at"]
+        with self.assertRaisesRegex(provenance.ProvenanceError, "nonzero execution interval"):
+            provenance.validate_job_snapshot(
+                copied, expected_names, "a" * 40, "Analyze / test",
+                expected_run_id=48329470707, expected_run_attempt=2)
+
+    def test_copy_step_identity_and_range_are_validated_in_both_rows(self):
+        fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        expected_names = {"Flutter test manifest", "Flutter static checks", "Analyze / test",
+                          *(f"Flutter test shard {index}" for index in range(6))}
+        for job in fixture["jobs"]:
+            if job["name"] == "Analyze / test" and job["run_attempt"] == 2:
+                job["status"] = "in_progress"
+                job["conclusion"] = None
+        malformed = json.loads(json.dumps(fixture["jobs"]))
+        for job in malformed:
+            if job["name"] == "Flutter static checks":
+                for step in job["steps"]:
+                    step["number"] = 1
+        with self.assertRaisesRegex(provenance.ProvenanceError, "step number"):
+            provenance.validate_job_snapshot(
+                malformed, expected_names, "a" * 40, "Analyze / test",
+                expected_run_id=48329470707, expected_run_attempt=2)
+
+        malformed = json.loads(json.dumps(fixture["jobs"]))
+        for job in malformed:
+            if job["name"] == "Flutter static checks":
+                job["steps"][0]["started_at"] = "2026-12-09T14:56:23Z"
+        with self.assertRaisesRegex(provenance.ProvenanceError, "execution range"):
+            provenance.validate_job_snapshot(
+                malformed, expected_names, "a" * 40, "Analyze / test",
+                expected_run_id=48329470707, expected_run_attempt=2)
+
+    def test_genuine_execution_rejects_later_created_prior_copy(self):
+        def producer(attempt, job_id, created, started, completed):
+            return {"id": job_id, "run_id": 42, "name": "Flutter static checks",
+                    "run_attempt": attempt, "head_sha": "b" * 40,
+                    "status": "completed", "conclusion": "success",
+                    "created_at": created, "started_at": started, "completed_at": completed,
+                    "runner_id": 1,
+                    "steps": [{"name": "run", "number": 1, "status": "completed",
+                               "conclusion": "success", "started_at": started,
+                               "completed_at": completed}]}
+
+        jobs = [
+            producer(1, 1, "2026-01-01T00:00:09Z", "2026-01-01T00:00:10Z", "2026-01-01T00:00:20Z"),
+            producer(2, 2, "2026-01-01T00:00:50Z", "2026-01-01T00:00:10Z", "2026-01-01T00:00:20Z"),
+            producer(3, 3, "2026-01-01T00:00:29Z", "2026-01-01T00:00:30Z", "2026-01-01T00:00:40Z"),
+            producer(4, 4, "2026-01-01T00:00:59Z", "2026-01-01T00:00:30Z", "2026-01-01T00:00:40Z"),
+            {"id": 5, "run_id": 42, "name": "Analyze / test", "run_attempt": 4,
+             "head_sha": "b" * 40, "status": "in_progress", "conclusion": None},
+        ]
+        with self.assertRaisesRegex(provenance.ProvenanceError, "creation order"):
+            provenance.validate_job_snapshot(
+                jobs, {"Flutter static checks", "Analyze / test"}, "b" * 40,
+                "Analyze / test", expected_run_id=42, expected_run_attempt=4)
+
+        jobs[1]["created_at"] = "2026-01-01T00:00:25Z"
+        latest = provenance.validate_job_snapshot(
+            jobs, {"Flutter static checks", "Analyze / test"}, "b" * 40,
+            "Analyze / test", expected_run_id=42, expected_run_attempt=4)
+        self.assertEqual(latest["Flutter static checks"]["run_attempt"], 3)
+
+    def test_fresh_execution_rejects_backward_prior_success(self):
+        def producer(attempt, job_id, created, started, completed):
+            return {"id": job_id, "run_id": 42, "name": "Flutter static checks",
+                    "run_attempt": attempt, "head_sha": "b" * 40,
+                    "status": "completed", "conclusion": "success",
+                    "created_at": created, "started_at": started, "completed_at": completed,
+                    "runner_id": 1,
+                    "steps": [{"name": "run", "number": 1, "status": "completed",
+                               "conclusion": "success", "started_at": started,
+                               "completed_at": completed}]}
+        jobs = [
+            producer(1, 1, "2026-01-01T00:00:00Z", "2026-01-01T00:00:10Z", "2026-01-01T00:00:20Z"),
+            producer(2, 2, "2026-01-01T00:00:01Z", "2026-01-01T00:00:02Z", "2026-01-01T00:00:03Z"),
+            {"id": 3, "run_id": 42, "name": "Analyze / test", "run_attempt": 2,
+             "head_sha": "b" * 40, "status": "in_progress", "conclusion": None},
+        ]
+        with self.assertRaisesRegex(provenance.ProvenanceError, "backward"):
+            provenance.validate_job_snapshot(
+                jobs, {"Flutter static checks", "Analyze / test"}, "b" * 40,
+                "Analyze / test", expected_run_id=42, expected_run_attempt=2)
+
+    def test_unsuccessful_history_does_not_ground_fresh_execution(self):
+        jobs = [
+            {"id": 1, "run_id": 42, "name": "Flutter static checks", "run_attempt": 1,
+             "head_sha": "b" * 40, "status": "completed", "conclusion": "cancelled"},
+            {"id": 2, "run_id": 42, "name": "Flutter static checks", "run_attempt": 2,
+             "head_sha": "b" * 40, "status": "completed", "conclusion": "skipped"},
+            {"id": 3, "run_id": 42, "name": "Flutter static checks", "run_attempt": 3,
+             "head_sha": "b" * 40, "status": "completed", "conclusion": "success",
+             "created_at": "2026-01-01T00:00:00Z", "started_at": "2026-01-01T00:00:01Z",
+             "completed_at": "2026-01-01T00:00:02Z", "runner_id": 1,
+             "steps": [{"name": "run", "number": 1, "status": "completed", "conclusion": "success",
+                        "started_at": "2026-01-01T00:00:01Z", "completed_at": "2026-01-01T00:00:02Z"}]},
+            {"id": 4, "run_id": 42, "name": "Analyze / test", "run_attempt": 3,
+             "head_sha": "b" * 40, "status": "in_progress", "conclusion": None},
+        ]
+        latest = provenance.validate_job_snapshot(
+            jobs, {"Flutter static checks", "Analyze / test"}, "b" * 40,
+            "Analyze / test", expected_run_id=42, expected_run_attempt=3)
+        self.assertEqual(latest["Flutter static checks"]["run_attempt"], 3)
 
     def test_job_snapshot_rejects_duplicate_and_out_of_context_jobs(self):
         jobs = [
