@@ -22,6 +22,7 @@ class De1DebugView extends StatefulWidget {
     required this.machine,
     required this.de1Controller,
     this.managedInstall,
+    this.managedBetaInstall,
   });
 
   static const routeName = '/debug_details';
@@ -29,6 +30,7 @@ class De1DebugView extends StatefulWidget {
   final De1Interface machine;
   final De1Controller? de1Controller;
   final FirmwareManagedInstallBinding? managedInstall;
+  final FirmwareManagedInstallBinding? managedBetaInstall;
 
   @override
   State<De1DebugView> createState() => _De1DebugViewState();
@@ -43,15 +45,13 @@ class _De1DebugViewState extends State<De1DebugView> {
       ? widget.de1Controller
       : null;
 
-  FirmwareManagedInstallClient? get _managedInstallClient =>
-      managedInstallClientFor(widget.managedInstall, widget.machine);
-
   @override
   void initState() {
     super.initState();
     _connection =
-        identical(widget.managedInstall?.machine, widget.machine) &&
-            _machineController != null
+        _machineController != null &&
+            (identical(widget.managedInstall?.machine, widget.machine) ||
+                identical(widget.managedBetaInstall?.machine, widget.machine))
         ? Future<void>.value()
         : widget.machine.onConnect();
   }
@@ -313,7 +313,14 @@ class _De1DebugViewState extends State<De1DebugView> {
   }
 
   Widget _buildMachineInfoCard(ShadThemeData theme) {
-    final managedInstall = _managedInstallClient;
+    final managedInstall = managedInstallClientFor(
+      widget.managedInstall,
+      widget.machine,
+    );
+    final betaInstall = managedInstallClientFor(
+      widget.managedBetaInstall,
+      widget.machine,
+    );
     return ShadCard(
       title: const Text('Machine Info'),
       child: Column(
@@ -334,13 +341,13 @@ class _De1DebugViewState extends State<De1DebugView> {
               child: const Text('Install published firmware'),
               onPressed: () => _openManagedInstall(managedInstall),
             ),
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Text(
-                'Online install from a published release. The file picker '
-                'above stays a separate local recovery action.',
-                style: theme.textTheme.muted,
-              ),
+          ],
+          if (betaInstall != null) ...[
+            const SizedBox(height: 8),
+            ShadButton.outline(
+              size: ShadButtonSize.sm,
+              child: const Text('Install published beta firmware'),
+              onPressed: () => _openManagedInstall(betaInstall, isBeta: true),
             ),
           ],
           const SizedBox(height: 16),
@@ -350,11 +357,15 @@ class _De1DebugViewState extends State<De1DebugView> {
     );
   }
 
-  Future<void> _openManagedInstall(FirmwareManagedInstallClient client) {
+  Future<void> _openManagedInstall(
+    FirmwareManagedInstallClient client, {
+    bool isBeta = false,
+  }) {
     return showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (dialogContext) => FirmwareManagedInstallDialog(client: client),
+      builder: (dialogContext) =>
+          FirmwareManagedInstallDialog(client: client, isBeta: isBeta),
     );
   }
 

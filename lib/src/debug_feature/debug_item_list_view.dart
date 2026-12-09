@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:reaprime/src/controllers/de1_controller.dart';
 import 'package:reaprime/src/controllers/device_controller.dart';
-import 'package:reaprime/src/debug_feature/bengle_pilot_build.dart';
+import 'package:reaprime/src/debug_feature/firmware_managed_install.dart';
+import 'package:reaprime/src/services/firmware/firmware_release_manifest.dart';
 import 'package:reaprime/src/models/device/de1_interface.dart';
 import 'package:reaprime/src/models/device/device.dart' as dev;
 import 'package:reaprime/src/models/device/scale.dart';
@@ -240,7 +241,14 @@ class DebugItemListView extends StatelessWidget {
           builder: (_) => De1DebugView(
             machine: device,
             de1Controller: de1Controller,
-            managedInstall: managedInstall?.call(device),
+            managedInstall: managedInstall?.call(
+              device,
+              FirmwareReleaseChannel.stable,
+            ),
+            managedBetaInstall: managedInstall?.call(
+              device,
+              FirmwareReleaseChannel.nightly,
+            ),
           ),
         ),
       );

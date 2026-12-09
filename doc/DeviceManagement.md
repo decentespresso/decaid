@@ -1665,15 +1665,19 @@ final stateManager = De1StateManager(
 
 ## Debugging Tips
 
-### Bengle firmware pilot
+### Install published Bengle firmware
 
-An explicitly configured Android debug build can offer a pinned Bengle beta in
-Machine Debug for a compatible Bengle already connected over Bluetooth. The
-same build can update multiple machines, one at a time. Prepare verifies the
-published package without writing to the machine. Only explicit confirmation on
-the same connection can start an upload. Staging is not activation: restart the
-machine and reopen the dialog to check the running build and source revision.
-Normal builds do not enable this pilot, and REST and skins cannot use it.
+Connect a compatible Bengle over USB or Bluetooth, then open Machine Debug.
+**Install published firmware** looks for a stable release on GitHub. Choose
+**Install published beta firmware** to look in the prerelease stream instead.
+New releases do not require a new Decaid build.
+
+Select the release and choose **Prepare install** to download and verify it.
+Check the machine serial and proposed build before choosing **Install now**.
+Wait for **Firmware staged** before restarting the machine. Reconnect and open
+the dialog again to check the running build and source revision. If the upload
+or readback fails, do not retry blindly; the local-file recovery path remains
+available. This is a native flow, not a REST or skin install route.
 
 ### Enable Detailed Logging
 
