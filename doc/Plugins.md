@@ -865,7 +865,9 @@ everything this refusal covers except `webUiPath`, a setting no plugin changes.
   environment, so the peer is the server itself. The check covers direct
   connections only: a relay on the network that forwards to this device's API
   port (a reverse proxy, or a router's hairpin NAT) is a different peer and is
-  outside it, like any other client on the network.
+  outside it, like any other client on the network. Plugin `fetch` follows
+  redirects itself, with `HttpClient`'s rules, and checks every hop the same
+  way, so a redirect from another server cannot carry it to a refused route.
 - The plugin's own `settings`, `enable`, `disable` and `DELETE` answer 401
   while extension management protection is ON, whatever headers the plugin
   sets, and work in compatibility mode. Reading routes such as
@@ -873,12 +875,11 @@ everything this refusal covers except `webUiPath`, a setting no plugin changes.
   open in both modes.
 - `host.transport` cannot open a raw `tcp` or `tls` connection to the API port
   on this device (`host_api_forbidden`).
-- Backups and other plugins' storage: `POST /api/v1/data/import`,
-  `POST /api/v1/data/sync` in every mode, the pending-import routes under
-  `/api/v1/data/import/<id>`, and a `POST` or `DELETE` to
-  `/api/v1/store/<namespace>/<key>` for a namespace another plugin owns. A
-  backup or sync restores every plugin's storage and the skin and update
-  settings, and a push sends every plugin's storage away. `fetch` resolves
+- Backups and other plugins' storage: every route under `/api/v1/data/`
+  (export, import, the pending-import routes and sync in every mode), and
+  every `/api/v1/store/<namespace>` route, read or write, for a namespace
+  another plugin owns. A backup carries every plugin's storage, and a restore
+  or sync also sets the skin and update settings. `fetch` resolves
   with `403` and
   `{"error":"Plugin <id> cannot back up, restore or sync app data, or reach another plugin's storage, through fetch. It keeps its own data with host.storage.","code":"plugin_data_forbidden"}`,
   with the same peer check, in both modes and for every plugin including one
@@ -1735,7 +1736,7 @@ Realms do not separate `host.storage`. Its values live in one store that the
 REST API exposes at `/api/v1/store/<pluginId>/<key>`. With extension management
 protection ON those routes need an extension-management token for a plugin's
 namespace. In compatibility mode they are open to any client, as before, but
-another plugin's `fetch` cannot write them (`plugin_data_forbidden`). Keep
+not to another plugin's `fetch` (`plugin_data_forbidden`). Keep
 secrets in secure plugin settings, and do not let stored values decide what a
 plugin does with its permissions.
 
@@ -1919,8 +1920,8 @@ it in Decaid UI.
 - Storage is kept per plugin, but it is not private: the key-value store routes
   (`/api/v1/store/<namespace>/<key>`), which need no token, read and write the
   same data when the namespace is the plugin id, and backup import and sync
-  restore it. Another plugin's `fetch` cannot write it, or import or sync a
-  backup. A plugin holding `manage.extensions` must not take instructions,
+  restore it. Another plugin's `fetch` cannot reach it, or export, import or
+  sync a backup. A plugin holding `manage.extensions` must not take instructions,
   server addresses or credentials from `host.storage`; keep them in plugin
   settings, whose POST route is gated and whose secure values are never returned
 - No filesystem access beyond the plugin's own directory
@@ -2359,7 +2360,7 @@ the plugin's own settings, enabled state and removal; every other plugin route,
 every skin management route and settings writes holding `webUiPath`,
 `defaultSkinId` or `automaticUpdateCheck` are refused in both modes
 (`plugin_management_forbidden`), and raw `host.transport` connections to the
-API port are refused. Backup import, sync and writes to another plugin's
+API port are refused. Backup export, import and sync and another plugin's
 `/api/v1/store` namespace are refused too (`plugin_data_forbidden`), with no
 replacement. The supported replacement for all of them, plugin and
 skin management alike, is `host.localApi` with `manage.extensions`. With

@@ -666,6 +666,9 @@ void main() {
               '/api/v1/data/sync',
               jsonEncode({'target': 'http://127.0.0.1:9', 'mode': mode}),
             ),
+          ('GET', '/api/v1/data/export', null),
+          ('HEAD', '/api/v1/data/export', null),
+          ('GET', '/api/v1/data/import/pending', null),
           ('DELETE', '/api/v1/data/import/pending', null),
           ('POST', '/api/v1/data/import/pending/cancel', null),
           for (final spelling in [
@@ -674,6 +677,9 @@ void main() {
             owner.replaceFirst('d', '%64'),
             './/$owner',
           ]) ...[
+            ('GET', '/api/v1/store/$spelling', null),
+            ('GET', '/api/v1/store/$spelling?full=1', null),
+            ('GET', '/api/v1/store/$spelling/key', null),
             ('POST', '/api/v1/store/$spelling/key', 'true'),
             ('DELETE', '/api/v1/store/$spelling/key', null),
           ],
@@ -732,6 +738,130 @@ void main() {
             'POST /api/v1/store/$client/key',
             'POST /api/v1/store/streamlineSettings/key',
           ]);
+        });
+
+        test('a redirect never carries fetch into app data', () async {
+          final targets = [
+            '/api/v1/data/export',
+            '/api/v1/store/$owner',
+            '/api/v1/store/$owner/key',
+          ];
+          final redirector = await HttpServer.bind(
+            InternetAddress.loopbackIPv4,
+            0,
+          );
+          addTearDown(() => redirector.close(force: true));
+          redirector.listen((request) async {
+            final segments = request.uri.pathSegments;
+            request.response
+              ..statusCode = int.parse(segments[1])
+              ..headers.set(
+                'location',
+                harness.url(harness.loopback, targets[int.parse(segments[0])]),
+              );
+            await request.response.close();
+          });
+
+          for (var target = 0; target < targets.length; target++) {
+            for (final (method, status) in [
+              ('GET', 301),
+              ('GET', 302),
+              ('GET', 303),
+              ('GET', 307),
+              ('GET', 308),
+              ('POST', 303),
+            ]) {
+              final outcome = await harness.fetch(
+                client,
+                'http://127.0.0.1:${redirector.port}/$target/$status',
+                method: method,
+                body: method == 'POST' ? '{}' : null,
+              );
+              expectPluginDataRefused(
+                outcome,
+                reason: '$method $status to ${targets[target]}',
+              );
+            }
+          }
+          expect(harness.socketHits, isEmpty);
+        });
+
+        test('redirects follow HttpClient\'s rules', () async {
+          final seen = <Map<String, Object?>>[];
+          final second = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+          addTearDown(() => second.close(force: true));
+          second.listen((request) async {
+            seen.add({
+              'path': request.uri.path,
+              'authorization': request.headers.value('authorization'),
+              'cookie': request.headers.value('cookie'),
+              'x-plugin': request.headers.value('x-plugin'),
+            });
+            await request.response.close();
+          });
+          final first = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+          addTearDown(() => first.close(force: true));
+          // /<mode>/<n> redirects n times on this server, then answers 200
+          // (mode here) or redirects to the second server (mode there).
+          first.listen((request) async {
+            final [mode, n] = request.uri.pathSegments;
+            final hops = int.parse(n);
+            seen.add({
+              'path': request.uri.path,
+              'authorization': request.headers.value('authorization'),
+            });
+            if (hops > 0) {
+              request.response
+                ..statusCode = 302
+                ..headers.set('location', '/$mode/${hops - 1}');
+            } else if (mode == 'there') {
+              request.response
+                ..statusCode = 302
+                ..headers.set(
+                  'location',
+                  'http://127.0.0.1:${second.port}/landed',
+                );
+            }
+            await request.response.close();
+          });
+          const sent = {
+            'authorization': 'Bearer plugin-own',
+            'cookie': 'a=b',
+            'x-plugin': 'kept',
+          };
+
+          final across = await harness.fetch(
+            client,
+            'http://127.0.0.1:${first.port}/there/1',
+            headers: sent,
+          );
+          expect(across.status, 200, reason: '$across');
+          expect(seen.last, {
+            'path': '/landed',
+            'authorization': null,
+            'cookie': null,
+            'x-plugin': 'kept',
+          });
+
+          seen.clear();
+          final within = await harness.fetch(
+            client,
+            'http://127.0.0.1:${first.port}/here/5',
+            headers: sent,
+          );
+          expect(within.status, 200, reason: '$within');
+          expect(seen, hasLength(6));
+          expect(
+            seen.map((hop) => hop['authorization']),
+            everyElement('Bearer plugin-own'),
+          );
+
+          final tooMany = await harness.fetch(
+            client,
+            'http://127.0.0.1:${first.port}/here/6',
+          );
+          expect(tooMany.resolved, isFalse, reason: '$tooMany');
+          expect('$tooMany', contains('Redirect limit exceeded'));
         });
 
         test('another server\'s data routes stay reachable', () async {
