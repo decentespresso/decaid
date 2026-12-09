@@ -13,8 +13,10 @@ void main() {
     });
 
     test('UTC time keeps its Z', () {
-      expect(toIso8601WithOffset(DateTime.utc(2026, 8, 18, 8, 49, 12)),
-          '2026-08-18T08:49:12.000Z');
+      expect(
+        toIso8601WithOffset(DateTime.utc(2026, 8, 18, 8, 49, 12)),
+        '2026-08-18T08:49:12.000Z',
+      );
     });
   });
 
