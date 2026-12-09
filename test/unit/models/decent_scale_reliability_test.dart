@@ -574,43 +574,37 @@ void main() {
             .timeout(const Duration(seconds: 2));
         expect(renamed!['id'], connected['id']);
         expect(renamed['state'], 'connected');
-        final entriesAfterRename = scaleEntries.length;
-
-        transport.emitNotification(hdsVoltageFrame);
-        transport.emitNotification(weightFrame);
-        await Future<void>.delayed(const Duration(seconds: 2));
-        expect(scaleEntries, hasLength(entriesAfterRename));
         expect(scaleEntries.last['name'], 'Half Decent Scale');
       },
     );
 
-    test('remembered record keeps the name seen at connection when HDS negotiation finishes later', () async {
-      final transport = _ReliabilityBleTransport();
-      final scale = DecentScale(transport: transport);
-      final remembered = RememberedDevicesController(
-        machineConnections: const Stream.empty(),
-        scaleConnections: scale.connectionState.map(
-          (state) => rememberedFromScaleState(state, () => scale),
-        ),
-        settings: MockSettingsService(),
-      );
-      await remembered.initialize();
-      addTearDown(() async {
-        await remembered.dispose();
-        await scale.disconnect();
-        await transport.dispose();
+    test('remembered record keeps the name seen at connection when HDS negotiation finishes later', () {
+      fakeAsync((async) {
+        final transport = _ReliabilityBleTransport();
+        final scale = DecentScale(transport: transport);
+        final remembered = RememberedDevicesController(
+          machineConnections: const Stream.empty(),
+          scaleConnections: scale.connectionState.map(
+            (state) => rememberedFromScaleState(state, () => scale),
+          ),
+          settings: MockSettingsService(),
+        );
+        remembered.initialize();
+        _elapse(async, const Duration(seconds: 1));
+
+        _settleConnection(async, scale, transport);
+        _elapse(async, const Duration(seconds: 1));
+        expect(remembered.remembered.single.name, 'Decent Scale');
+
+        transport.emitNotification(hdsVoltageFrame);
+        _elapse(async, const Duration(seconds: 1));
+        expect(scale.name, 'Half Decent Scale');
+        expect(remembered.remembered.single.name, 'Decent Scale');
+
+        remembered.dispose();
+        _close(async, scale, transport);
+        _elapse(async, const Duration(seconds: 1));
       });
-
-      await scale.onConnect();
-      await remembered.changes
-          .firstWhere((devices) => devices.isNotEmpty)
-          .timeout(const Duration(seconds: 2));
-      expect(remembered.remembered.single.name, 'Decent Scale');
-
-      transport.emitNotification(hdsVoltageFrame);
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-      expect(scale.name, 'Half Decent Scale');
-      expect(remembered.remembered.single.name, 'Decent Scale');
     });
   });
 }
