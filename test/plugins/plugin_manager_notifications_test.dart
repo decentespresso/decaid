@@ -194,9 +194,10 @@ void main() {
   test(
     'validation and capacity rejections are explicit and targeted',
     () async {
-      final events = <Map<String, dynamic>>[];
-      final subscription = manager.emitStream.listen(events.add);
-      addTearDown(subscription.cancel);
+      // One result per notify: the validation rejection, five accepted
+      // notices and the capacity rejection. Wait for all seven rather than a
+      // fixed delay, because each result round-trips through the plugin.
+      final collected = manager.emitStream.take(7).toList();
       await load(
         'first',
         reportResults: true,
@@ -205,6 +206,7 @@ void main() {
       for (let i = 0; i < 6; i++) host.notify({id: String(i), message: 'Attention'});
     ''',
       );
+      final events = await collected;
       final results = events.map((event) => event['payload'] as Map).toList();
       expect(results.first['reason'], 'validation');
       expect(results.first['id'], 'valid-id');
