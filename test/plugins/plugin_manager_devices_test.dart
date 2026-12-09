@@ -1180,6 +1180,141 @@ void main() {
     },
   );
 
+  test(
+    'a retained realm reports only its own timed-out device result',
+    () async {
+      final server = await _startWsServer((ws) {
+        ws.listen((data) {});
+      });
+      final nativeOpen = Completer<WebSocket>();
+      final connectorStarted = Completer<void>();
+      final deviceService = PluginDeviceService();
+      final deviceController = DeviceController([deviceService]);
+      await deviceController.initialize();
+      final sensorController = SensorController(controller: deviceController);
+      final admission = DeviceOperationAdmission();
+      JavascriptRuntime? retiredRealm;
+      final manager = PluginManager(
+        kvStore: FakeKeyValueStoreService(),
+        admission: admission,
+        deviceService: deviceService,
+        deviceInvocationTimeout: const Duration(milliseconds: 30),
+        debugPrepareRealm: (_, js) => retiredRealm = js,
+        connectWebSocket: (url, {protocols}) {
+          if (!connectorStarted.isCompleted) connectorStarted.complete();
+          return nativeOpen.future;
+        },
+      );
+      addTearDown(() async {
+        await manager.dispose();
+        sensorController.dispose();
+        deviceController.dispose();
+      });
+      const pluginId = 'retained-realm.plugin';
+      final events = <String>[];
+      final eventSubscription = manager.emitStream
+          .map((event) => event['event'] as String)
+          .listen(events.add);
+      addTearDown(eventSubscription.cancel);
+      final registered = manager.emitStream
+          .where((event) => event['event'] == 'registered')
+          .map((event) => event['payload'] as String)
+          .first;
+      await manager.loadPlugin(
+        id: pluginId,
+        manifest: testManifest(
+          pluginId,
+          permissions: const {
+            PluginPermissions.emit,
+            PluginPermissions.networkWebsocket,
+          },
+          drivers: const [
+            PluginDriverDeclaration(
+              id: 'humidity',
+              type: PluginDriverType.sensor,
+            ),
+          ],
+        ),
+        settings: const {},
+        jsCode:
+            '''
+        function createPlugin(host) {
+          return {
+            id: "$pluginId",
+            onLoad() {
+              globalThis.lateEmit = () => host.emit("late", "RETAINED_REALM_LEAK");
+              host.devices.register({
+                driverId: "humidity",
+                instanceId: "office",
+                name: "Office humidity",
+                vendor: "Test",
+                dataChannels: [{ key: "relativeHumidity", type: "number" }]
+              }, {
+                connect(transport) {
+                  return transport.open({
+                    kind: "websocket",
+                    url: "ws://127.0.0.1:${server.port}/x"
+                  }).then(() => ({}));
+                },
+                disconnect() { return Promise.resolve(); },
+                execute() { return {}; }
+              }).then((device) => {
+                globalThis.performUnregister = () =>
+                  device.unregister().then(() => {
+                    host.emit("unregistered", device.deviceId);
+                  });
+                host.emit("registered", device.deviceId);
+              });
+            }
+          };
+        }
+      ''',
+      );
+
+      final deviceId = await registered.timeout(const Duration(seconds: 2));
+      final sensor = await sensorController.sensorRegistry
+          .map((sensors) => sensors[deviceId])
+          .where((sensor) => sensor != null)
+          .cast<Sensor>()
+          .first;
+      await sensor.connectionState
+          .where((state) => state == ConnectionState.connecting)
+          .first
+          .timeout(const Duration(seconds: 2));
+      await connectorStarted.future.timeout(const Duration(seconds: 2));
+      final unregistered = manager.emitStream
+          .where((event) => event['event'] == 'unregistered')
+          .first;
+      _js(manager).evaluate('globalThis.performUnregister();');
+      await unregistered.timeout(const Duration(seconds: 2));
+
+      await manager.unloadPlugin(pluginId);
+      expect(manager.loadedPlugins, isEmpty);
+      expect(manager.unresolvedTimedOutDeviceInvocationCount, 1);
+      expect(manager.bridgeTokenCount, 1, reason: 'LATE_RESULT_UNRECONCILED');
+
+      final realm = retiredRealm!;
+      realm.evaluate('globalThis.lateEmit();');
+      while (realm.executePendingJob() > 0) {}
+      await pumpEventQueue();
+      expect(events, isNot(contains('late')), reason: 'RETAINED_REALM_LEAK');
+
+      final disposing = manager.dispose();
+      nativeOpen.complete(
+        await WebSocket.connect('ws://127.0.0.1:${server.port}/x'),
+      );
+      await disposing;
+      for (var i = 0; i < 100 && manager.bridgeTokenCount > 0; i++) {
+        await pumpEventQueue();
+      }
+      expect(manager.bridgeTokenCount, 0, reason: 'LATE_RESULT_UNRECONCILED');
+      expect(manager.unresolvedTimedOutDeviceInvocationCount, 0);
+      expect(admission.unresolvedBackendCount, 0);
+      expect(manager.liveTransportCount, 0);
+      expect(events, isNot(contains('late')), reason: 'RETAINED_REALM_LEAK');
+    },
+  );
+
   test('direct unregister and dispose retain a timed-out connect lease until settlement', () async {
     final server = await _startWsServer((ws) {
       ws.listen((data) {});

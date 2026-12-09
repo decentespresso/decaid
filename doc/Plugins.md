@@ -1687,7 +1687,9 @@ earlier visit can send the user to a port nothing is listening on.
    `createPlugin()` is called, then `onLoad(settings)`
 3. **Running**: Plugin receives events via `onEvent()` and can emit events
 4. **Unloading**: `onUnload()` is called for cleanup, then the plugin's realm is
-   disposed with every timer and pending request it still held
+   disposed with every timer and pending request it still held. If a device
+   handler timed out while its connection was still being opened, the realm is
+   kept until that handler settles; until then it can only report that result.
 5. **Removal**: Plugin files are deleted from storage
 
 A reload is an unload followed by a load, so it always starts from a fresh
