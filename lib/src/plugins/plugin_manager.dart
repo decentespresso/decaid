@@ -164,6 +164,11 @@ class PluginManager {
 
   final Map<String, PluginRuntime> _plugins = {};
   final Map<String, _PluginRealm> _realms = {};
+
+  /// Retired realms kept alive only so a timed-out device invocation whose
+  /// native backend is still in flight can report its late result and release
+  /// its admission lease. A retained realm can send nothing else.
+  final Set<_PluginRealm> _retainedRealms = {};
   final JavascriptRuntime Function() _createJsRuntime;
   @visibleForTesting
   final void Function(String pluginId, JavascriptRuntime js)? debugPrepareRealm;
@@ -254,8 +259,8 @@ class PluginManager {
       .fold(0, (count, operations) => count + operations.length);
   bool get hasRegisteredPluginDevices => deviceService.hasRegistrations;
   int get trackedPluginGenerationCount => _pluginGenerations.length;
-  int get bridgeTokenCount => _realms.length;
-  int get liveRealmCount => _realms.length;
+  int get bridgeTokenCount => _realms.length + _retainedRealms.length;
+  int get liveRealmCount => _realms.length + _retainedRealms.length;
   int get reconciledTimedOutDeviceInvocationCount =>
       _reconciledTimedOutDeviceInvocations;
   int get unresolvedTimedOutDeviceInvocationCount =>
@@ -558,7 +563,8 @@ class PluginManager {
     Map<String, dynamic> msg,
     String channel,
   ) {
-    if (!identical(_realms[realm.pluginId], realm)) {
+    if (!identical(_realms[realm.pluginId], realm) &&
+        !_isRetainedRealmResult(realm, msg, channel)) {
       _log.warning('Rejected $channel message from a retired plugin realm');
       return null;
     }
@@ -672,7 +678,65 @@ class PluginManager {
     if (identical(_realms[realm.pluginId], realm)) {
       _realms.remove(realm.pluginId);
     }
+    if (_hasTimedOutDeviceInvocations(realm.pluginId, realm.generation)) {
+      _retainedRealms.add(realm);
+      return;
+    }
+    _retainedRealms.remove(realm);
     realm.js.dispose();
+  }
+
+  bool _hasTimedOutDeviceInvocations(String pluginId, int generation) =>
+      _timedOutDeviceInvocations.values.any(
+        (invocation) =>
+            invocation.pluginId == pluginId &&
+            invocation.generation == generation,
+      );
+
+  /// A retained realm may only report the result of one of its own timed-out
+  /// device invocations.
+  bool _isRetainedRealmResult(
+    _PluginRealm realm,
+    Map<String, dynamic> msg,
+    String channel,
+  ) {
+    if (!_retainedRealms.contains(realm) ||
+        channel != 'devices' ||
+        msg['type'] != 'invocationResult') {
+      return false;
+    }
+    final payload = msg['payload'];
+    final invocationId = payload is Map ? payload['invocationId'] : null;
+    final timedOut = invocationId is String
+        ? _timedOutDeviceInvocations[invocationId]
+        : null;
+    return timedOut != null &&
+        timedOut.pluginId == realm.pluginId &&
+        timedOut.generation == realm.generation;
+  }
+
+  void _releaseSettledRetainedRealms() {
+    for (final realm in _retainedRealms.toList()) {
+      if (!_hasTimedOutDeviceInvocations(realm.pluginId, realm.generation)) {
+        _disposeRealm(realm);
+      }
+    }
+  }
+
+  /// The realm a reply belongs to: the current realm, or a retained one that
+  /// still awaits the reply to finish a timed-out invocation.
+  _PluginRealm? _realmForReply(String pluginId, Object? bridgeToken) {
+    final current = _realms[pluginId];
+    if (current != null &&
+        (bridgeToken == null || current.bridgeToken == bridgeToken)) {
+      return current;
+    }
+    for (final realm in _retainedRealms) {
+      if (realm.pluginId == pluginId && realm.bridgeToken == bridgeToken) {
+        return realm;
+      }
+    }
+    return current;
   }
 
   void _bootstrapRealm(_PluginRealm realm) {
@@ -2080,7 +2144,7 @@ class PluginManager {
     String? code,
   }) {
     try {
-      _realmOf(pluginId)?.evaluate(
+      _realmForReply(pluginId, bridgeToken)?.evaluate(
         'globalThis.__handleDeviceReply('
         '${jsonEncode({'requestId': requestId, 'bridgeToken': ?bridgeToken, 'result': result, 'error': error, 'code': code})});',
       );
@@ -2413,6 +2477,7 @@ class PluginManager {
       if (timedOut.admissionLease != null) {
         admission.release(timedOut.admissionLease!);
       }
+      _releaseSettledRetainedRealms();
       return;
     }
     _pendingDeviceInvocations.remove(invocationId);
@@ -2491,6 +2556,7 @@ class PluginManager {
         );
       }
     }
+    _releaseSettledRetainedRealms();
   }
 
   void _rejectDeviceInvocations(
@@ -2864,7 +2930,7 @@ class PluginManager {
     String? code,
   }) {
     try {
-      _realmOf(pluginId)?.evaluate(
+      _realmForReply(pluginId, bridgeToken)?.evaluate(
         'globalThis.__handleTransportReply('
         '${jsonEncode({'requestId': requestId, 'bridgeToken': ?bridgeToken, 'result': result, 'error': error, 'code': code})});',
       );
