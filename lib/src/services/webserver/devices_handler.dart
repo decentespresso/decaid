@@ -104,7 +104,11 @@ class DevicesStateAggregator {
         }
         existing.$2.cancel();
       }
-      final sub = device.connectionState.skip(1).listen((_) => _emitState());
+      final sub = Rx.merge<Object>([
+        device.connectionState.skip(1),
+        if (device is DeviceNameChangeCapable)
+          (device as DeviceNameChangeCapable).nameChanges,
+      ]).listen((_) => _emitState());
       _deviceStateSubs[device.deviceId] = (device, sub);
     }
   }
