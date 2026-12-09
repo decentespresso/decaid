@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:reaprime/src/controllers/de1_controller.dart';
+import 'package:reaprime/src/controllers/device_controller.dart';
 import 'package:reaprime/src/debug_feature/debug_item_details_view.dart';
 import 'package:reaprime/src/debug_feature/firmware_managed_install.dart';
 import 'package:reaprime/src/debug_feature/firmware_upload_progress.dart';
@@ -16,6 +18,16 @@ import 'package:shadcn_ui/shadcn_ui.dart';
 
 import '../helpers/test_de1.dart';
 import '../unit/services/firmware/package_fixtures.dart';
+
+final class _SessionMachine extends TestDe1 {
+  int connectCalls = 0;
+
+  @override
+  Stream<bool> get ready => const Stream.empty();
+
+  @override
+  Future<void> onConnect() async => connectCalls++;
+}
 
 const String _sessionId = 'session-managed-install';
 const int _connectionGeneration = 3;
@@ -262,6 +274,7 @@ _Harness _harness({int installedBuild = 1300}) {
 Future<void> _pumpView(
   WidgetTester tester, {
   required TestDe1 machine,
+  De1Controller? controller,
   FirmwareManagedInstallBinding? binding,
   bool tabletViewport = false,
 }) async {
@@ -280,7 +293,7 @@ Future<void> _pumpView(
         home: De1DebugView(
           key: ValueKey(machine),
           machine: machine,
-          de1Controller: null,
+          de1Controller: controller,
           managedInstall: binding,
         ),
       ),
@@ -317,6 +330,30 @@ Future<void> _acknowledge(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('opening a managed debug view preserves the current session', (
+    tester,
+  ) async {
+    final harness = _harness();
+    addTearDown(harness.close);
+    final controller = De1Controller(controller: DeviceController([]));
+    addTearDown(controller.dispose);
+    final machine = _SessionMachine();
+    controller.adoptDevice(machine);
+
+    await _pumpView(
+      tester,
+      machine: machine,
+      controller: controller,
+      binding: FirmwareManagedInstallBinding(
+        machine: machine,
+        client: harness.client,
+      ),
+    );
+
+    expect(find.byKey(managedFirmwareEntryKey), findsOneWidget);
+    expect(machine.connectCalls, 0, reason: 'must not renew the bound session');
+  });
+
   testWidgets('offers the entry only for the exact bound machine', (
     tester,
   ) async {
@@ -973,10 +1010,9 @@ void main() {
 
     report!(0.4);
     await tester.pump();
-    await tester.runAsync(
-      () async =>
-          await Future<void>.delayed(const Duration(milliseconds: 1100)),
-    );
+    const estimateThreshold = Duration(milliseconds: 1100);
+    // real-time-test: the dialog estimates from a real Stopwatch
+    await tester.runAsync(() => Future<void>.delayed(estimateThreshold));
     report(0.6);
     await tester.pump();
     expect(find.text('60%'), findsOneWidget);

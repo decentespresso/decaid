@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:reaprime/src/controllers/de1_controller.dart';
 import 'package:reaprime/src/controllers/device_controller.dart';
+import 'package:reaprime/src/debug_feature/bengle_pilot_build.dart';
 import 'package:reaprime/src/models/device/de1_interface.dart';
 import 'package:reaprime/src/models/device/device.dart' as dev;
 import 'package:reaprime/src/models/device/scale.dart';
@@ -13,12 +14,14 @@ class DebugItemListView extends StatelessWidget {
     super.key,
     required this.controller,
     required this.de1Controller,
+    this.managedInstall,
   });
 
   static const routeName = '/debug';
 
   final DeviceController controller;
   final De1Controller de1Controller;
+  final FirmwareManagedInstallBindingBuilder? managedInstall;
 
   @override
   Widget build(BuildContext context) {
@@ -234,8 +237,11 @@ class DebugItemListView extends StatelessWidget {
       Navigator.push(
         context,
         MaterialPageRoute(
-          builder: (_) =>
-              De1DebugView(machine: device, de1Controller: de1Controller),
+          builder: (_) => De1DebugView(
+            machine: device,
+            de1Controller: de1Controller,
+            managedInstall: managedInstall?.call(device),
+          ),
         ),
       );
     } else if (device is Scale) {

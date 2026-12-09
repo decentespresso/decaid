@@ -69,19 +69,21 @@ Future<void> _pumpMachine(WidgetTester tester, _UploadDe1 machine) async {
   await tester.pumpAndSettle();
 }
 
-Future<void> _drain(WidgetTester tester) async {
-  for (var attempt = 0; attempt < 6; attempt++) {
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 20)),
-    );
-    await tester.pump(const Duration(milliseconds: 100));
-  }
-}
+bool get _localUploadShown =>
+    find.byKey(firmwareUploadProgressKey).evaluate().isNotEmpty;
 
 Future<void> _openLocalUpload(WidgetTester tester) async {
   await tester.tap(find.text('Firmware Update'));
-  await tester.pump();
-  await _drain(tester);
+  for (var turn = 0; turn < 500 && !_localUploadShown; turn++) {
+    await tester.runAsync(() => pumpEventQueue(times: 1));
+    await tester.pump();
+  }
+  expect(
+    find.byKey(firmwareUploadProgressKey),
+    findsOneWidget,
+    reason: 'the picked file was never read into the local upload dialog',
+  );
+  await tester.pump(const Duration(milliseconds: 300));
 }
 
 String _estimate(WidgetTester tester) =>
@@ -142,7 +144,8 @@ void main() {
     expect(find.textContaining('Staged'), findsNothing);
 
     machine.upload.complete();
-    await _drain(tester);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('Updating firmware…'), findsNothing);
     expect(find.byKey(firmwareUploadProgressKey), findsNothing);
   });

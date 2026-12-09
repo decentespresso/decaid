@@ -391,10 +391,14 @@ class De1Controller {
   Future<void> _shotSettingsUpdate(De1ShotSettings data) async {
     _shotSettingsDebounce?.cancel();
     final generation = _connectionGeneration;
+    final device = _de1;
+    if (device == null) return;
+    bool stillCurrent() =>
+        generation == _connectionGeneration && identical(_de1, device);
     _shotSettingsDebounce = Timer(
       ConnectionTimings.shotSettingsDebounce,
       () async {
-        if (generation != _connectionGeneration || _de1 == null) {
+        if (!stillCurrent()) {
           _log.fine(
             'Shot settings debounce fired after disconnect '
             '(gen=$generation, current=$_connectionGeneration) — skipping',
@@ -403,7 +407,7 @@ class De1Controller {
         }
         _log.info('Processing shot settings update (debounced)');
         try {
-          await _processShotSettingsUpdate(data);
+          await _processShotSettingsUpdate(data, device, stillCurrent);
         } on DeviceNotConnectedException catch (e) {
           _log.fine('Shot settings update aborted by disconnect: $e');
         } on MmrTimeoutException catch (e) {
@@ -416,8 +420,13 @@ class De1Controller {
     );
   }
 
-  Future<void> _processShotSettingsUpdate(De1ShotSettings data) async {
-    var steamFlow = await connectedDe1().getSteamFlow();
+  Future<void> _processShotSettingsUpdate(
+    De1ShotSettings data,
+    De1Interface device,
+    bool Function() stillCurrent,
+  ) async {
+    final steamFlow = await device.getSteamFlow();
+    if (!stillCurrent()) return;
     _steamDataController.add(
       SteamSettings(
         duration: data.targetSteamDuration,
@@ -425,7 +434,8 @@ class De1Controller {
         flow: steamFlow,
       ),
     );
-    var hwFlow = await connectedDe1().getHotWaterFlow();
+    final hwFlow = await device.getHotWaterFlow();
+    if (!stillCurrent()) return;
     _hotWaterDataController.add(
       HotWaterData(
         volume: data.targetHotWaterVolume,
@@ -434,18 +444,19 @@ class De1Controller {
         duration: data.targetHotWaterDuration,
       ),
     );
-    {
-      var flow = await connectedDe1().getFlushFlow();
-      var time = await connectedDe1().getFlushTimeout();
-      var temp = await connectedDe1().getFlushTemperature();
-      _rinseStream.add(
-        RinseData(
-          flow: flow,
-          duration: time.toInt(),
-          targetTemperature: temp.toInt(),
-        ),
-      );
-    }
+    final flow = await device.getFlushFlow();
+    if (!stillCurrent()) return;
+    final time = await device.getFlushTimeout();
+    if (!stillCurrent()) return;
+    final temp = await device.getFlushTemperature();
+    if (!stillCurrent()) return;
+    _rinseStream.add(
+      RinseData(
+        flow: flow,
+        duration: time.toInt(),
+        targetTemperature: temp.toInt(),
+      ),
+    );
   }
 
   De1Interface connectedDe1() {
@@ -1136,6 +1147,7 @@ class De1Controller {
   }
 
   Future<void> dispose() async {
+    _connectionGeneration++;
     _shotSettingsDebounce?.cancel();
     _shotSettingsDebounce = null;
     for (final sub in _subscriptions) {
