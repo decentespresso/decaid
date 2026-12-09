@@ -334,7 +334,7 @@ jobs:
     needs:
     - contribution-policy
     - flutter-manifest
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
