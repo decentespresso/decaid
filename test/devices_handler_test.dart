@@ -367,17 +367,26 @@ void main() {
         await expectLater(sensor.disconnect(), throwsA(isA<StateError>()));
         transport.failDisconnect = false;
 
-        // Hold the recovery cleanup that the next API connect starts.
+        // Hold the recovery cleanup that the next API connects start.
         transport.teardownGate = Completer<void>();
         final attemptsBefore = transport.disconnectAttempts;
-        final response = await sendPut(
-          '/api/v1/devices/connect',
-          body: jsonEncode({'deviceId': sensor.deviceId}),
-        ).timeout(const Duration(seconds: 2));
-        final body = jsonDecode(await response.readAsString());
-        expect(response.statusCode, 503);
-        expect(body['outcome'], 'failed');
-        expect(body['state'], 'disconnected');
+        final responses = await Future.wait([
+          sendPut(
+            '/api/v1/devices/connect',
+            body: jsonEncode({'deviceId': sensor.deviceId}),
+          ),
+          sendPut(
+            '/api/v1/devices/connect',
+            body: jsonEncode({'deviceId': sensor.deviceId}),
+          ),
+        ]).timeout(const Duration(seconds: 2));
+        for (final response in responses) {
+          final body = jsonDecode(await response.readAsString());
+          expect(response.statusCode, 503);
+          expect(body['outcome'], 'failed');
+          expect(body['state'], 'disconnected');
+        }
+        // Concurrent requests share one cleanup attempt.
         expect(transport.disconnectAttempts, attemptsBefore + 1);
 
         // Release the cleanup; a subsequent connect recovers.
