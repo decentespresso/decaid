@@ -60,6 +60,9 @@ class DecentTemp implements Sensor {
 
   Future<void> _disconnect() async {
     _connectionGeneration++;
+    // Readiness flips immediately: API callers can no longer observe a
+    // connected sensor while the native teardown is still running.
+    _setConnectionState(.disconnected);
     final pending = _connectCompleter;
     _connectCompleter = null;
     if (pending != null && !pending.isCompleted) {
@@ -70,9 +73,19 @@ class DecentTemp implements Sensor {
       );
     }
     // Confirmed native teardown can take arbitrarily long by transport
-    // policy; it runs while the cancelled initialization is awaited here
-    // only within the configured bound.
+    // policy. Observe its result immediately so a failure can never surface
+    // as an unhandled asynchronous error while the cancelled initialization
+    // is awaited here (only within the configured bound).
     final teardown = _tearDown();
+    Object? teardownError;
+    StackTrace? teardownStack;
+    final teardownDone = teardown.then<void>(
+      (_) {},
+      onError: (Object error, StackTrace stackTrace) {
+        teardownError = error;
+        teardownStack = stackTrace;
+      },
+    );
     final initialization = _initializationWork;
     if (initialization != null) {
       try {
@@ -88,7 +101,10 @@ class DecentTemp implements Sensor {
         // teardown.
       }
     }
-    await teardown;
+    await teardownDone;
+    if (teardownError != null) {
+      Error.throwWithStackTrace(teardownError!, teardownStack!);
+    }
   }
 
   Future<void>? _tearingDown;
@@ -136,6 +152,8 @@ class DecentTemp implements Sensor {
   Completer<void>? _connectCompleter;
   Future<void>? _initializationWork;
   Future<void>? _disconnecting;
+  bool _retirementPending = false;
+  Future<void>? _recoveryWork;
   int _connectionGeneration = 0;
 
   @override
@@ -144,6 +162,10 @@ class DecentTemp implements Sensor {
     // total deadline on the production transport, so a retry fails promptly
     // until the cancelled generation has retired.
     if (_disconnecting != null) return Future.error(_recoveryInProgress());
+
+    if (_retirementPending) {
+      return _recoverRetirement().then((_) => onConnect());
+    }
 
     if (_connectionStateController.value == .connected) return Future.value();
 
@@ -178,6 +200,26 @@ class DecentTemp implements Sensor {
     'Temperature sensor connection recovery is in progress; retry after '
     'the previous operation settles',
   );
+
+  /// Finishes retiring a cancelled attempt whose late-link teardown failed.
+  Future<void> _recoverRetirement() =>
+      _recoveryWork ??= _retirePendingLink().whenComplete(() {
+        _recoveryWork = null;
+      });
+
+  Future<void> _retirePendingLink() async {
+    try {
+      await _tearDown();
+      _retirementPending = false;
+    } catch (error, stackTrace) {
+      _log.warning(
+        'Failed to retire a cancelled connection',
+        error,
+        stackTrace,
+      );
+      throw _recoveryInProgress();
+    }
+  }
 
   Future<void> _initialize(int generation) async {
     _log.info("on connect (id=$deviceId)");
@@ -297,6 +339,9 @@ class DecentTemp implements Sensor {
     try {
       await _tearDown();
     } catch (error, stackTrace) {
+      // The late link is not proven retired; keep the connection quarantined
+      // until a later connect confirms the cleanup.
+      _retirementPending = true;
       _log.warning(
         'Failed to retire a cancelled connection',
         error,

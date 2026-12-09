@@ -929,9 +929,13 @@ discovered and notifications are subscribed. Concurrent connect requests share
 one initialization. A disconnect cancels that attempt: the shared connect
 future fails with `StateError` immediately, so REST/WS callers cannot report a
 connected outcome for a cancelled attempt, and every coalesced caller observes
-the same failure. Teardown runs once (overlapping disconnects share one
-transport close), and no `connected` state is published for a cancelled
-generation.
+the same failure. The published state also flips to `disconnected` at
+cancellation start, before native teardown finishes, so the REST/WS
+already-connected shortcut cannot return a stale connected outcome during
+retirement. Teardown runs once (overlapping disconnects share one transport
+close), and no `connected` state is published for a cancelled generation. A
+teardown failure is reported through `disconnect()` with its original error;
+it is never lost as an unobserved asynchronous error.
 
 Connect requests are never queued behind a disconnect: while a disconnect or
 its teardown is pending, they fail promptly with a `StateError`
@@ -948,10 +952,13 @@ installed by a cancelled attempt is removed best-effort when it completes. A
 cancelled attempt whose connect finishes after teardown ends retires the link
 it may have opened (joining an in-flight teardown or issuing one more
 confirmed teardown) before it settles; the quarantine ensures no replacement
-generation can be affected. Once the attempt settles, the next connect starts
-a fresh attempt. A transport that reports `disconnected` during initialization
-fails that connect; a link loss after `connected` is published is handled as
-an ordinary disconnect.
+generation can be affected. If that retirement fails, the connection keeps a
+failed-retirement quarantine: later connects first retry the confirmed
+teardown and fail with the recovery-in-progress result until it succeeds — a
+failed retirement is never reported as recovered. Once the attempt settles,
+the next connect starts a fresh attempt. A transport that reports
+`disconnected` during initialization fails that connect; a link loss after
+`connected` is published is handled as an ordinary disconnect.
 
 `PluginDeviceService` is a `DeviceDiscoveryService` that publishes `PluginScale`,
 `PluginGrinder`, and sensor adapters registered by plugin generations. They enter
