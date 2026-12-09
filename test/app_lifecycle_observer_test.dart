@@ -13,6 +13,7 @@ import 'package:reaprime/src/services/account/account_consent_store.dart';
 import 'package:reaprime/src/services/account/decent_account_service.dart';
 import 'package:reaprime/src/services/app_log_upload_service.dart';
 import 'package:reaprime/src/services/android_updater.dart';
+import 'package:reaprime/src/services/firmware/firmware_release_discovery_service.dart';
 import 'package:reaprime/src/services/simulated_device_service.dart';
 import 'package:reaprime/src/services/update_check_service.dart';
 import 'package:reaprime/src/services/webserver/extension_management_auth.dart';
@@ -58,6 +59,26 @@ class _FakeConnectionManager extends Fake implements ConnectionManager {
 }
 
 class _FakeCredentialStore extends Fake implements CredentialStore {}
+
+class _FakeFirmwareDiscovery extends Fake
+    implements FirmwareReleaseDiscoveryService {
+  _FakeFirmwareDiscovery({this.calls});
+
+  final List<String>? calls;
+  int triggerCalls = 0;
+  int disposeCalls = 0;
+
+  @override
+  void triggerAutomaticCheck() {
+    triggerCalls++;
+  }
+
+  @override
+  Future<void> dispose() async {
+    calls?.add('firmware');
+    disposeCalls++;
+  }
+}
 
 class _FakeUpdateCheckService extends Fake implements UpdateCheckService {
   _FakeUpdateCheckService({this.calls});
@@ -409,6 +430,64 @@ void main() {
     observer.dispose();
 
     expect(updates.disposeCalls, 0);
+  });
+
+  testWidgets('firmware metadata checks follow resume only', (tester) async {
+    final discovery = _FakeFirmwareDiscovery();
+    final observer = app.AppLifecycleObserver(
+      firmwareReleaseDiscovery: discovery,
+    );
+
+    for (final state in [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+    ]) {
+      observer.didChangeAppLifecycleState(state);
+    }
+    expect(discovery.triggerCalls, 0);
+
+    observer.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    expect(discovery.triggerCalls, 1);
+
+    observer.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    expect(
+      discovery.triggerCalls,
+      2,
+      reason: 'every resume triggers; the shared cadence bounds the request',
+    );
+    expect(discovery.disposeCalls, 0);
+    observer.dispose();
+  });
+
+  testWidgets('terminal cleanup releases one firmware discovery owner', (
+    tester,
+  ) async {
+    final calls = <String>[];
+    final connectionsShutdown = Completer<void>();
+    final discovery = _FakeFirmwareDiscovery(calls: calls);
+    final connectionManager = _FakeConnectionManager(
+      calls: calls,
+      shutdown: () => connectionsShutdown.future,
+    );
+    final observer = app.AppLifecycleObserver(
+      connectionManager: connectionManager,
+      firmwareReleaseDiscovery: discovery,
+    );
+
+    observer.didChangeAppLifecycleState(AppLifecycleState.detached);
+    await tester.pump();
+
+    expect(calls, ['firmware', 'connections']);
+    expect(discovery.disposeCalls, 1);
+
+    observer.didChangeAppLifecycleState(AppLifecycleState.detached);
+    await tester.pump();
+    final exit = observer.didRequestAppExit();
+    connectionsShutdown.complete();
+    await expectLater(exit, completion(AppExitResponse.exit));
+
+    expect(discovery.disposeCalls, 1);
   });
 
   testWidgets('terminal cleanup cancels the scheduled update initialization', (

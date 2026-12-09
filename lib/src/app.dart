@@ -66,6 +66,7 @@ import 'package:reaprime/src/account/account_page.dart';
 import 'package:reaprime/src/settings/data_management_page.dart';
 import 'package:reaprime/src/settings/device_management_page.dart';
 import 'package:reaprime/src/settings/advanced_page.dart';
+import 'package:reaprime/src/settings/firmware_release_check_section.dart';
 import 'package:reaprime/src/settings/plugins_settings_view.dart';
 import 'package:reaprime/src/skin_selector/skin_selector_page.dart';
 
@@ -273,6 +274,7 @@ class MyApp extends StatefulWidget {
     required this.connectionManager,
     required this.scanStateGuardian,
     this.updateCheckService,
+    this.firmwareReleaseCheck,
     this.macosUpdater,
     this.beanStorage,
     this.grinderStorage,
@@ -304,6 +306,7 @@ class MyApp extends StatefulWidget {
   final ConnectionManager connectionManager;
   final ScanStateGuardian scanStateGuardian;
   final UpdateCheckService? updateCheckService;
+  final FirmwareReleaseCheckRequest? firmwareReleaseCheck;
   final MacOSUpdater? macosUpdater;
   final BeanStorageService? beanStorage;
   final GrinderStorageService? grinderStorage;
@@ -705,6 +708,7 @@ class _MyAppState extends State<MyApp> {
                       return AdvancedPage(
                         controller: widget.settingsController,
                         credentials: widget.credentials,
+                        firmwareReleaseCheck: widget.firmwareReleaseCheck,
                       );
                     case AccountPage.routeName:
                       if (widget.decentAccountService == null) {

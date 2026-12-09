@@ -118,6 +118,7 @@ import 'package:reaprime/src/services/webserver/info_handler.dart';
 import 'package:reaprime/src/services/webserver/ble_diagnostics_handler.dart';
 import 'package:reaprime/src/services/webserver/debug_handler.dart';
 import 'package:reaprime/src/services/firmware/bundled_firmware_catalog.dart';
+import 'package:reaprime/src/services/firmware/firmware_release_discovery_service.dart';
 import 'package:reaprime/src/services/webserver/wifi_scale_handler.dart';
 import 'package:reaprime/src/services/wifi/wifi_scale_discovery_service.dart';
 import 'package:mime/mime.dart';
@@ -198,6 +199,7 @@ Future<ApiListener> startWebServer(
   DecentProxyService? decentProxyService,
   ProxyTokenService? proxyTokenService,
   UpdateCheckService? updateCheckService,
+  FirmwareReleaseDiscoveryService? firmwareReleaseDiscovery,
   required PluginSourceService pluginSourceService,
   GithubCredentialProvider? credentials,
 }) async {
@@ -211,6 +213,7 @@ Future<ApiListener> startWebServer(
   final firmwareHandler = FirmwareHandler(
     controller: de1Controller,
     catalog: BundledFirmwareCatalog(bundle: rootBundle),
+    discovery: firmwareReleaseDiscovery?.check,
   );
   final scaleHandler = ScaleHandler(
     controller: scaleController,

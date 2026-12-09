@@ -99,6 +99,7 @@ import 'package:reaprime/src/services/listener_recovery_coordinator.dart';
 import 'package:reaprime/src/ui/webserver_port_conflict_app.dart';
 import 'package:reaprime/src/services/macos_updater.dart';
 import 'package:reaprime/src/services/update_check_service.dart';
+import 'package:reaprime/src/services/firmware/firmware_release_discovery_service.dart';
 import 'package:reaprime/src/webui_support/webui_service.dart';
 import 'package:reaprime/src/cli/cli_args.dart';
 import 'package:reaprime/src/webui_support/webui_storage.dart';
@@ -111,6 +112,7 @@ import 'src/launcher/launcher_view.dart';
 import 'src/services/app_startup_coordinator.dart';
 import 'src/services/foreground_service.dart';
 import 'src/services/network/multicast_lock_service.dart';
+import 'src/settings/firmware_release_check_section.dart';
 import 'src/settings/machine_settings_store.dart';
 import 'src/settings/settings_controller.dart';
 import 'src/settings/settings_service.dart';
@@ -969,6 +971,26 @@ Future<void> startDecaidNormalServices({
     credentials: githubCredentials,
   );
 
+  FirmwareReleaseDiscoveryService? firmwareReleaseDiscovery;
+  try {
+    final support = await AppDirectories.support;
+    firmwareReleaseDiscovery = FirmwareReleaseDiscoveryService(
+      client: http.Client(),
+      stateDirectory: Directory(
+        p.join(support, firmwareReleaseDiscoveryDirectoryName),
+      ),
+      automaticChecksEnabled:
+          SharedPreferencesSettingsService().automaticUpdateCheck,
+    );
+  } catch (error, stackTrace) {
+    log.warning(
+      'Firmware release discovery unavailable; metadata checks report '
+      'discovery_unconfigured',
+      error,
+      stackTrace,
+    );
+  }
+
   final macosUpdater = Platform.isMacOS && !BuildInfo.appStore
       ? MacOSUpdater()
       : null;
@@ -1045,6 +1067,7 @@ Future<void> startDecaidNormalServices({
             decentProxyService: decentProxyService,
             proxyTokenService: proxyTokenService,
             updateCheckService: updateCheckService,
+            firmwareReleaseDiscovery: firmwareReleaseDiscovery,
             credentials: githubCredentials,
           );
         } on WebServerPortInUse {
@@ -1055,6 +1078,7 @@ Future<void> startDecaidNormalServices({
       },
     );
   } on WebServerPortInUse catch (e) {
+    await firmwareReleaseDiscovery?.dispose();
     log.severe(
       'port ${e.port} already in use; refusing to boot without the API',
     );
@@ -1136,6 +1160,7 @@ Future<void> startDecaidNormalServices({
       Level.FINE;
 
   updateCheckService.scheduleInitialize();
+  firmwareReleaseDiscovery?.triggerAutomaticCheck();
 
   final warmupLogger = WarmupLogger(machines: de1Controller.de1);
 
@@ -1147,6 +1172,7 @@ Future<void> startDecaidNormalServices({
       appLogUploadService: appLogUploadService,
       warmupLogger: warmupLogger,
       updateCheckService: updateCheckService,
+      firmwareReleaseDiscovery: firmwareReleaseDiscovery,
       settingsController: settingsController,
       listenerRecoveryCoordinator: listenerRecoveryCoordinator,
     ),
@@ -1187,6 +1213,12 @@ Future<void> startDecaidNormalServices({
         displayController: displayController,
         accountConsentStore: accountConsentStore,
         credentials: githubCredentials,
+        firmwareReleaseCheck: firmwareReleaseDiscovery == null
+            ? null
+            : () => firmwareReleaseDiscovery!.check(
+                family: firmwareAutomaticCheckFamily,
+                channel: firmwareAutomaticCheckChannel,
+              ),
         listenerRecoveryCoordinator: listenerRecoveryCoordinator,
       ),
     ),
@@ -1201,6 +1233,7 @@ class AppLifecycleObserver with WidgetsBindingObserver {
   final AppLogUploadService? appLogUploadService;
   final WarmupLogger? warmupLogger;
   final UpdateCheckService? updateCheckService;
+  final FirmwareReleaseDiscoveryService? firmwareReleaseDiscovery;
   final SettingsController? settingsController;
   final ListenerRecoveryCoordinator? listenerRecoveryCoordinator;
 
@@ -1214,6 +1247,7 @@ class AppLifecycleObserver with WidgetsBindingObserver {
     this.appLogUploadService,
     this.warmupLogger,
     this.updateCheckService,
+    this.firmwareReleaseDiscovery,
     this.settingsController,
     this.listenerRecoveryCoordinator,
   }) {
@@ -1236,6 +1270,7 @@ class AppLifecycleObserver with WidgetsBindingObserver {
       _log.info("state: resumed");
 
       updateCheckService?.onAppResumed();
+      firmwareReleaseDiscovery?.triggerAutomaticCheck();
       final recoverListeners = listenerRecoveryCoordinator?.onResumed();
       if (recoverListeners != null) {
         unawaited(
@@ -1285,6 +1320,11 @@ class AppLifecycleObserver with WidgetsBindingObserver {
       _log.warning('Update service disposal failed', error, stackTrace);
     }
     try {
+      await firmwareReleaseDiscovery?.dispose();
+    } catch (error, stackTrace) {
+      _log.warning('Firmware discovery disposal failed', error, stackTrace);
+    }
+    try {
       await connectionManager?.shutdown();
     } catch (error, stackTrace) {
       _log.warning('Connection shutdown failed', error, stackTrace);
@@ -1331,6 +1371,7 @@ class AppRoot extends StatefulWidget {
   final DisplayController displayController;
   final AccountConsentStore? accountConsentStore;
   final GithubCredentialProvider credentials;
+  final FirmwareReleaseCheckRequest? firmwareReleaseCheck;
   final ListenerRecoveryCoordinator? listenerRecoveryCoordinator;
 
   const AppRoot({
@@ -1362,6 +1403,7 @@ class AppRoot extends StatefulWidget {
     required this.displayController,
     this.accountConsentStore,
     required this.credentials,
+    this.firmwareReleaseCheck,
     this.listenerRecoveryCoordinator,
   });
 
@@ -1467,6 +1509,7 @@ class _AppRootState extends State<AppRoot> {
         displayController: widget.displayController,
         accountConsentStore: widget.accountConsentStore,
         credentials: widget.credentials,
+        firmwareReleaseCheck: widget.firmwareReleaseCheck,
         listenerRecoveryCoordinator: widget.listenerRecoveryCoordinator,
         startupCoordinator: _startupCoordinator,
       ),
