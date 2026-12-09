@@ -68,6 +68,7 @@ import 'package:reaprime/src/models/device/managed_firmware_upload.dart';
 import 'package:reaprime/src/models/device/simulated_device.dart';
 import 'package:reaprime/src/models/device/transport/data_transport.dart';
 import 'package:reaprime/src/models/errors.dart';
+import 'package:reaprime/src/services/firmware/bengle_firmware_release.dart';
 import 'package:reaprime/src/services/firmware/firmware_activation_reconciler.dart';
 import 'package:reaprime/src/services/firmware/firmware_activation_store.dart';
 import 'package:reaprime/src/services/firmware/firmware_managed_apply.dart';
@@ -1095,9 +1096,6 @@ final class _BenglePilotIdentityReader
   }
 }
 
-/// The one compatibility rule this flow adds: only a Bengle artifact for a
-/// Bengle is a candidate at all. Which published build and baseline that is, is
-/// the injected release check's and package acquirer's evidence.
 final class _BenglePilotCompatibility
     implements FirmwareManagedCompatibilityEvaluator {
   const _BenglePilotCompatibility();
@@ -1119,8 +1117,12 @@ final class _BenglePilotCompatibility
         reasonCodes: ['unsupported_model'],
       );
     }
-    return const FirmwareManagedCompatibilityAssessment(
+    return FirmwareManagedCompatibilityAssessment(
       outcome: FirmwareManagedCompatibility.compatible,
+      unknownCodes: [
+        if (bengleArtifactRequiresMs24(artifact))
+          bengleMs24BootloaderUnverifiedWarning,
+      ],
     );
   }
 }

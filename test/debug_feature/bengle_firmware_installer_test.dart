@@ -18,6 +18,7 @@ import 'package:reaprime/src/models/device/scale.dart';
 import 'package:reaprime/src/models/device/scale_calibration.dart';
 import 'package:reaprime/src/models/device/transport/data_transport.dart';
 import 'package:reaprime/src/models/firmware_wake_window.dart';
+import 'package:reaprime/src/services/firmware/bengle_firmware_release.dart';
 import 'package:reaprime/src/services/firmware/firmware_activation_store.dart';
 import 'package:reaprime/src/services/firmware/firmware_managed_apply.dart';
 import 'package:reaprime/src/services/firmware/firmware_online_preview.dart';
@@ -27,6 +28,8 @@ import 'package:reaprime/src/services/firmware/firmware_release_source.dart';
 
 import '../helpers/mock_device_discovery_service.dart';
 import '../helpers/test_de1.dart';
+import '../unit/services/firmware/bengle_firmware_release_test.dart'
+    show ReleasePackage, ReleaseSource, compressedReleaseImage;
 import '../unit/services/firmware/package_fixtures.dart';
 
 /// The synthetic Bengle fixture pins this source and declares its first seven
@@ -53,6 +56,7 @@ final class _FakeBengle extends TestDe1
   int managedUploads = 0;
   int guardApprovals = 0;
   int legacyUploads = 0;
+  Uint8List? stagedImage;
   final List<double> progress = [];
   Completer<void>? uploadGate;
 
@@ -93,6 +97,7 @@ final class _FakeBengle extends TestDe1
     if (pending != null) await pending.future;
     guard(managedFirmwareBoundary!);
     guardApprovals++;
+    stagedImage = Uint8List.fromList(fwImage);
     onProgress(1);
   }
 
@@ -561,6 +566,72 @@ void main() {
   });
 
   group('one install', () {
+    test(
+      'stages the exact MS24 image after acknowledging the warning',
+      () async {
+        final release = ReleasePackage(image: compressedReleaseImage());
+        final source = ReleaseSource([release]);
+        final provider = BengleFirmwareRelease(client: source.client);
+        addTearDown(source.client.close);
+        final harness = _harness();
+        addTearDown(harness.close);
+        final installer = BengleFirmwareInstaller(
+          controller: _controller,
+          store: harness.store,
+          checkRelease: provider.check,
+          packageAcquirer: provider,
+          evidenceReader: harness.reader,
+          clock: harness.clock.call,
+        );
+        final machine = _FakeBengle(transport: TransportType.serial);
+        addTearDown(machine.dispose);
+        harness.reader.byMachine[machine] = _evidence(
+          build: 400,
+          transport: TransportType.serial,
+        );
+        await _connect(machine);
+
+        final client = await _clientFor(
+          installer,
+          machine,
+          channel: FirmwareReleaseChannel.nightly,
+        );
+        final prepared = await _prepareFirstCandidate(client);
+        expect(prepared.status, FirmwareOnlinePreviewStatus.prepared);
+        expect(source.archiveRequests, hasLength(1));
+        expect(machine.managedUploads, 0);
+        final preview = prepared.preview!;
+        expect(
+          preview.warningCodes,
+          contains('bengle_ms24_bootloader_unverified'),
+        );
+        final refused = await client.confirm(
+          confirmation: FirmwareOnlineConfirmation(
+            operationId: preview.operationId,
+            candidate: _identityOf(preview.candidate),
+            warningCodes: const [],
+            userConfirmed: true,
+          ),
+        );
+        expect(refused.reason, FirmwareOnlineConfirmRefusal.warningsMismatch);
+        expect(machine.managedUploads, 0);
+        client.abandon(operationId: preview.operationId);
+
+        final fresh = await _prepareFirstCandidate(client);
+        expect(
+          fresh.status,
+          FirmwareOnlinePreviewStatus.prepared,
+          reason: fresh.reason,
+        );
+        final outcome = await _confirmPrepared(client, fresh);
+        expect(outcome.status, FirmwareOnlineConfirmStatus.staged);
+        expect(machine.managedUploads, 1);
+        expect(machine.guardApprovals, 1);
+        expect(machine.legacyUploads, 0);
+        expect(machine.stagedImage, orderedEquals(release.imageBytes));
+      },
+    );
+
     test('stages exactly one guarded transfer and reports progress', () async {
       final harness = _harness();
       addTearDown(harness.close);
