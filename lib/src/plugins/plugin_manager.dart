@@ -4582,6 +4582,24 @@ class PluginManager {
     }
   }
 
+  /// Headers a redirect never repeats: the next hop has its own host and no
+  /// body.
+  static const _messageHeaders = {
+    'host',
+    'content-length',
+    'transfer-encoding',
+  };
+
+  /// Headers HttpClient sends after a redirect only to the same origin.
+  static const _credentialHeaders = {
+    'authorization',
+    'www-authenticate',
+    'proxy-authorization',
+    'proxy-authenticate',
+    'cookie',
+    'cookie2',
+  };
+
   static final _extensionManagementRoutes = ExtensionManagementRouteMatcher(
     extensionManagementRoutes,
   );
@@ -4613,7 +4631,7 @@ class PluginManager {
     HttpConnectionInfo? peer,
   ) async {
     final path = _routePath(uri);
-    final dataRoute = _isDataRoute(pluginId, method, path);
+    final dataRoute = _isDataRoute(pluginId, path);
     if (!dataRoute && !await _managesExtensions(pluginId, method, path, body)) {
       return null;
     }
@@ -4640,13 +4658,11 @@ class PluginManager {
     };
   }
 
-  /// Whether [method] [path] is a write a plugin's `fetch` may not make to
-  /// app data: a backup restore, a sync or a pending import, or another
-  /// plugin's storage namespace. These carry every plugin's storage and the
-  /// skin and update settings, so a plugin would reach other plugins through
-  /// them.
-  bool _isDataRoute(String pluginId, String method, String path) {
-    if (method == 'GET' || method == 'HEAD') return false;
+  /// Whether [path] is app data a plugin's `fetch` may not reach: a backup,
+  /// a restore, a sync or a pending import, or another plugin's storage
+  /// namespace. These carry every plugin's storage and the skin and update
+  /// settings, so a plugin would reach other plugins through them.
+  bool _isDataRoute(String pluginId, String path) {
     final route = path.toLowerCase();
     if (route.startsWith('/api/v1/data/')) return true;
     final segments = path.split('/');
@@ -4753,41 +4769,70 @@ class PluginManager {
     _PendingOp op,
     Map<String, dynamic> msg,
   ) async {
-    final uri = Uri.parse(msg['url'] as String);
-    final method = ((msg['method'] as String?) ?? 'GET').toUpperCase();
-    final headers = msg['headers'] as Map? ?? {};
-    final body = msg['body'];
+    var uri = Uri.parse(msg['url'] as String);
+    var method = ((msg['method'] as String?) ?? 'GET').toUpperCase();
+    final headers = {
+      for (final MapEntry(:key, :value)
+          in (msg['headers'] as Map? ?? {}).entries)
+        key.toString(): value.toString(),
+    };
+    Object? body = msg['body'];
 
-    final request = await _getHttpClient().openUrl(method, uri);
-    op.request = request;
-    // Checked against the peer this request is connected to, before any
-    // header is sent, so no host name can resolve one way here and another
-    // way for the connection.
-    final refusal = await _hostApiFetchRefusal(
-      op.pluginId,
-      method,
-      uri,
-      body,
-      request.connectionInfo,
-    );
-    if (refusal != null) {
-      request.abort();
-      return {
-        'id': int.parse(op.requestId),
-        'status': 403,
-        'headers': {'content-type': 'application/json'},
-        'body': jsonEncode(refusal),
-      };
-    }
-    headers.forEach((k, v) {
-      request.headers.set(k.toString(), v.toString());
-    });
-    if (body != null) {
-      request.add(
-        body is String ? utf8.encode(body) : utf8.encode(jsonEncode(body)),
+    // Redirects are followed here rather than by HttpClient, so every hop
+    // passes the same check, with HttpClient's rules: GET and HEAD follow
+    // 301, 302, 303, 307 and 308, a POST follows 303 as a GET, credentials
+    // go only to the same origin, and a sixth redirect fails.
+    HttpClientResponse response;
+    for (var redirects = 0; ; redirects++) {
+      final request = await _getHttpClient().openUrl(method, uri)
+        ..followRedirects = false;
+      op.request = request;
+      // Checked against the peer this request is connected to, before any
+      // header is sent, so no host name can resolve one way here and another
+      // way for the connection.
+      final refusal = await _hostApiFetchRefusal(
+        op.pluginId,
+        method,
+        uri,
+        body,
+        request.connectionInfo,
       );
+      if (refusal != null) {
+        request.abort();
+        return {
+          'id': int.parse(op.requestId),
+          'status': 403,
+          'headers': {'content-type': 'application/json'},
+          'body': jsonEncode(refusal),
+        };
+      }
+      headers.forEach(request.headers.set);
+      if (body != null) {
+        request.add(
+          body is String ? utf8.encode(body) : utf8.encode(jsonEncode(body)),
+        );
+      }
+      response = await request.close();
+      final location = response.headers.value(HttpHeaders.locationHeader);
+      if (location == null || !response.isRedirect) break;
+      await response.drain<void>();
+      if (redirects == 5) {
+        throw const RedirectException('Redirect limit exceeded', []);
+      }
+      final next = uri.resolve(location);
+      final sameOrigin =
+          next.isScheme(uri.scheme) &&
+          next.host == uri.host &&
+          next.port == uri.port;
+      headers.removeWhere((name, _) {
+        final lower = name.toLowerCase();
+        return _messageHeaders.contains(lower) ||
+            (!sameOrigin && _credentialHeaders.contains(lower));
+      });
+      uri = next;
+      if (method == 'POST') method = 'GET';
+      body = null;
     }
-    final response = await request.close();
     final bytes = await response.fold<List<int>>([], (acc, chunk) {
       if (acc.length + chunk.length > maxFetchResponseBytes) {
         throw StateError(
