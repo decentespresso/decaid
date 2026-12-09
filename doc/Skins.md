@@ -229,7 +229,8 @@ the API stays unauthenticated in both modes. The full list is in
 There is no loopback or update-check exception in either mode: with protection
 ON, `POST /api/v1/webui/skins/update` and `POST /api/v1/plugins/update` need the
 same credential as the other management routes, and the
-`automaticUpdateCheck` setting only governs the app's own scheduled checks.
+`automaticUpdateCheck` setting only governs the app's own scheduled checks
+(app, skin, plugin and firmware metadata checks) and never a manual call.
 
 A skin page's management calls are also checked against its browser `Origin`,
 in both modes and before any handler work. The trusted skin origin is the live
@@ -762,6 +763,203 @@ managed firmware updates. `updateAvailable: false` does not necessarily mean
 "up to date": `not_newer` means the installed build is current or newer,
 while `model_incompatible` and eligibility status `unknown` describe different
 states that should not be presented as current.
+
+#### Online Firmware Release Check
+```http
+POST /api/v1/machine/firmware/check
+Content-Type: application/json
+
+{"machineFamily": "de1", "channel": "stable"}
+```
+
+Ask the host to run one manual metadata check of the published firmware release
+stream. This is a separate, additive call: the bundled catalog above is
+unchanged, no machine connection is required, and nothing is downloaded,
+installed or scheduled. Send `machineFamily` (`de1` or `bengle`); `channel`
+(`stable` or `nightly`) defaults to `stable` only when omitted, so a nightly
+stream is only ever checked when it is asked for explicitly.
+
+Read `status`, not the HTTP code: `available` and `none_published` are complete
+answers about the stream, while `incomplete`, `unavailable` and `failed` are
+not and must never be shown as current. `reason` distinguishes a rate limit
+(with `retryAt`), an unavailable source, a rejected newest release
+(`selected_release_malformed`, with no older release substituted) and a source
+this host has not configured (`discovery_unconfigured`). `candidate` is the
+observed release's immutable identity for a later operation; it carries no
+download URL, so do not treat its presence as an install permission, as a
+version comparison against the installed machine, or as an active firmware
+state. `staleEvidence` is older evidence attached to a check that did not
+complete and is never current.
+
+The host may also check this source on its own: at startup and on app resume it
+checks the DE1 stable stream at most once per 24 hours, following the
+`automaticUpdateCheck` setting, and it never downloads or installs a firmware
+package and never writes to a machine (it only keeps its own metadata evidence
+locally).
+That never changes what this call returns and never pre-empts it. This host
+registers the published DE1 metadata profile only, so a stream of another
+family, or a release whose metadata this build cannot validate, is `failed`
+with `selected_release_malformed` rather than reported as current.
+
+#### Online Firmware Install Preview
+```http
+POST /api/v1/machine/firmware/online/prepare
+Content-Type: application/json
+
+{"candidate": {"repository": "decentespresso/decent-firmware", "releaseId": 123456789, "releaseTag": "de1-stable-v1.2.3", "releaseVersion": "1.2.3", "machineFamily": "de1", "channel": "stable", "isPrerelease": false, "descriptorAssetId": 11, "descriptorByteLength": 640, "descriptorSha256": "<64 lowercase hex>", "archiveAssetId": 12, "archiveByteLength": 4096, "archiveSha256": "<64 lowercase hex>"}}
+```
+
+Ask the host to prepare one short-lived preview of a candidate the check above
+observed. Send back the `candidate` object unchanged: it is the only accepted
+field, and the host rejects an unknown, missing or mistyped field with `400`
+before touching the source or the machine. A complete, well-formed candidate
+that the fresh check no longer reports is not a `400`; that answer is `200`
+with `refused` and `candidate_not_current`. Do not add a URL, path, token or
+machine field; there is none to supply.
+
+Read `status`, not the HTTP code. `refused` means the host understood the
+request and prepared nothing: the fresh recheck was not a complete `available`
+answer for that exact candidate, or the machine is disconnected, unidentified,
+incompatible, unsupported, blocked by unresolved evidence, or the package could
+not be verified. `reason` is a stable code for that case, and `unavailable`
+simply means this host has no preview capability. Proving a package invalid
+requires fetching it, so a refusal does not report what was or was not
+downloaded. Only one preview exists at a time, so a second request is refused
+until the current one is abandoned or expires; a refused second request leaves
+the current preview in place.
+
+A `prepared` response carries `preview` with `operationId`, the trusted
+`candidate`, `target`, `installedBuild` (or null), `expectedBuild`,
+`compatibility`, `warningCodes` and `expiresAt`. Present that as a review of one
+candidate - `compatible_with_unknowns` means the host admitted it while some
+facts were unevidenced - and never as an approval, an install permission or an
+active firmware state. The preview expires after a short lifetime that no read
+renews, and nothing survives an app restart.
+
+```http
+DELETE /api/v1/machine/firmware/online/proposals/{operationId}
+```
+
+Abandon exactly the preview whose `operationId` is named, percent-encoded once
+as a single path component. The answer always carries `status`, `reason` and the
+echoed `operationId`: `abandoned`, `refused` with `unknown_operation` for a
+repeated, stale or unrelated id, `refused` with `expired` when the lifetime
+elapsed first, `refused` with `release_in_progress` while a confirmed apply of
+that preview is in flight so its proposal cannot be released yet, or
+`unavailable` when this host has no preview capability. A refused abandonment
+never affects any other proposal.
+
+#### Online Firmware Confirmation and Cancellation
+
+These two calls are absent from the default host. Each needs its own dedicated
+admission decision from the host, which answers for exactly the request you
+send; the preview id, the candidate echo and the warning acknowledgement are not
+permission, and no existing scope, account or preference is reused. Without one,
+both answer `200` with `status` `unavailable` and `reason`
+`operation_unconfigured`, and a denial answers `refused` with `not_authorized`.
+There is no skin-side way to become authorized: if this host has not installed
+one, present the operation as unavailable rather than as an error.
+
+```http
+POST /api/v1/machine/firmware/online/proposals/{operationId}/confirm
+Content-Type: application/json
+
+{"candidate": {...the preview's exact candidate object...}, "userConfirmed": true, "warningCodes": ["...the previewed codes..."]}
+```
+
+Confirm exactly the preview you were shown. Send its `candidate` object and
+`warningCodes` back unchanged and set `userConfirmed` to `true` only after a user
+explicitly affirmed installing that preview. The body is closed: an unknown
+field (`force`, a URL, a path, a token, a machine field), a missing or mistyped
+field, a malformed code or more than 16 codes returns `400` before anything is
+touched; `userConfirmed: false` is `200` with `refused` and
+`confirmation_required`. A changed candidate is `candidate_mismatch`, codes that
+are not exactly the previewed ones are `warnings_mismatch` (a repeated code is
+`warnings_duplicate`), a superseded or ended operation is `unknown_operation` or
+`expired`, a confirmation already in flight is `confirm_in_progress`, and a
+preview that already submitted its one acknowledgement cannot be confirmed
+again.
+
+Read `status`, not the HTTP code, and never treat `200` as a running firmware
+version. `refused` means nothing was applied, dispatched or erased by this
+request. `not_started` means the transfer is proven not to have erased, so the
+machine was not written to; unresolved durable evidence may still block a new
+preview. `indeterminate` means the machine may already have been erased: do not
+retry, do not re-confirm and do not claim success. `staged` means the package was
+verified and recorded for the next restart or power cycle, and it is still not
+active: show it as awaiting a restart and a fresh readback. `reason` is a stable
+code. `activation` is null or `{state, requiresFreshReadback}` with `state`
+`transfer_intent` or `staged` and `requiresFreshReadback` always `true`; it
+never carries a record, store path, session, generation, serial or machine
+identity. This call performs no fresh readback, so historical `verified_active`
+evidence is reported as a null `activation`, never as an active version. A lost
+response is not a retry: repeating the call cannot mint a second confirmation.
+
+```http
+POST /api/v1/machine/firmware/online/proposals/{operationId}/cancel
+```
+
+Request a stop for the confirmation this host admitted for exactly that
+`operationId`. Send no request field, with the body absent or `{}`; an explicit
+`null`, a scalar, an array or any field is a `400`. `requested` means only
+that a stop was requested, so it never proves that nothing was erased, that the
+transfer ended or that the machine is unchanged, and a stop requested after the
+machine may already have been erased leaves the confirmation `indeterminate`. Do
+not present `requested` as a completed cancellation and do not poll it for a
+result: the confirmation's own response carries the terminal `not_started` or
+`indeterminate`. A repeated request for the same in-flight operation is
+acknowledged as a request again. An id this host's admission did not admit is
+never `cancel_not_in_flight`: a denial answers `refused` with `not_authorized`
+before any binding is consulted, while an unknown, stale, expired, ended or
+unrelated id is `refused` with `cancel_not_in_flight` and affects nothing - it
+cannot stop a later preview, a raw or bundled upload, or the legacy firmware
+cancel call.
+
+```http
+GET /api/v1/machine/firmware/online/proposals/{operationId}/activation
+```
+
+Read the durable activation record of one operation. This call reads only that
+record: no machine, no release source, no readback and no write, so it is also
+the way to find out what an earlier call recorded after an app restart. It needs
+its own `status` admission from the host, so a permission granted to a
+confirmation, a cancellation or a preview does not read it; without one it answers
+`200` with `status` `unavailable` and `reason` `operation_unconfigured`, and a
+denial answers `unavailable` with `not_authorized`.
+
+`status` is one of `unknown_operation` (no record), `unreadable` (the record
+cannot be interpreted; `reason` is a stable problem code, not a raw message),
+`transfer_indeterminate` (the intent is recorded and the transfer outcome is
+unknown), `staged` (the transfer completed and still awaits a fresh readback) or
+`verified_previously`. Treat `staged` as waiting and `verified_previously` as
+history: it means a matching readback was observed once, never that the machine
+runs that firmware now. No field carries a serial, machine identity, session,
+candidate, digest or path.
+
+```http
+POST /api/v1/machine/firmware/online/proposals/{operationId}/activation
+```
+
+Ask the host for one readback and reconciliation of exactly that staged
+operation. Send no request field, with the body absent or `{}`; an explicit
+`null`, a scalar, an array or any field is a `400`, and there is no way to submit
+evidence, a build, a revision or a confirmation of your own. It needs its own
+`reconcile` admission; without one it answers `unavailable` with
+`operation_unconfigured`, and a denial answers `refused` with `not_authorized`.
+
+Read `status`, not the HTTP code. `verified_active` is the only outcome that says
+this call verified the firmware, and then `freshness` says how the readback was
+placed after the transfer (`after_restart` or `after_reconnect`). `mismatch`,
+`inconclusive`, `not_persisted`, `transfer_indeterminate`,
+`verified_previously`, `unknown_operation`, `unreadable` and `refused` are all
+non-verifications: show the operation as unresolved or as history, never as
+active, and never retry a `mismatch` or a `not_persisted` with `write_indeterminate`
+as though it had succeeded - re-read the status instead. `reconcile_in_progress`
+means another reconciliation is running, `store_changed` means the record is no
+longer the staged record this call admitted (another target, candidate, state or
+reported transfer time), and `capture_lost` means the connection the readback was
+taken from was no longer live. Neither writes anything. This call does not
+measure a power cycle and does not ask the user to perform one.
 
 #### Get Machine State
 ```http

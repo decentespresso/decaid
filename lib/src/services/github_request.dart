@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:http/http.dart' as http;
 import 'package:reaprime/src/services/github_credentials.dart';
 import 'package:reaprime/src/services/github_rate_limit.dart';
@@ -10,12 +12,17 @@ class GithubRequestException extends RemoteServiceException {
   final DateTime? resetAt;
   final bool credentialRejected;
 
+  /// Server-requested wait from a `Retry-After` header, if the response carried
+  /// one. Secondary limits report it without exhausting the primary quota.
+  final Duration? retryAfter;
+
   GithubRequestException(
     this.message, {
     int statusCode = 0,
     this.rateLimited = false,
     this.resetAt,
     this.credentialRejected = false,
+    this.retryAfter,
     String? userMessageOverride,
   }) : super(
          statusCode,
@@ -82,6 +89,7 @@ Future<http.Response> githubGet(
   Map<String, String> headers = const {},
   bool allowNotModified = false,
   GithubCredentialProvider? credentials,
+  ReleaseResponseLimits? bounds,
 }) async {
   final provider = credentials;
   final authorization = provider == null
@@ -100,12 +108,20 @@ Future<http.Response> githubGet(
   }
   final ownedClient = client == null ? http.Client() : null;
   try {
-    final response = await _sendFollowingApiRedirects(
-      client ?? ownedClient!,
-      Uri.parse(url),
-      headers: headers,
-      authorization: authorization,
-    );
+    final response = bounds == null
+        ? await _sendFollowingApiRedirects(
+            client ?? ownedClient!,
+            Uri.parse(url),
+            headers: headers,
+            authorization: authorization,
+          )
+        : await _sendBoundedApiRequest(
+            client ?? ownedClient!,
+            Uri.parse(url),
+            headers: headers,
+            authorization: authorization,
+            bounds: bounds,
+          );
     if (response.statusCode == 200 ||
         (allowNotModified && response.statusCode == 304)) {
       if (authorization.containsSecret(response.body)) {
@@ -143,6 +159,7 @@ Future<http.Response> githubGet(
       rateLimited: limited,
       resetAt: limited ? rateLimit.resetAtFor(identityKey) : null,
       credentialRejected: credentialRejected,
+      retryAfter: _retryAfterOf(response),
     );
   } catch (error) {
     if (error is GithubRequestException) rethrow;
@@ -161,6 +178,82 @@ Future<http.Response> githubGet(
 
 const _maxApiRedirects = 5;
 const _redirectStatuses = {301, 302, 307, 308};
+
+Duration? _retryAfterOf(http.Response response) {
+  final seconds = int.tryParse(response.headers['retry-after']?.trim() ?? '');
+  if (seconds == null || seconds <= 0 || seconds > 86400) return null;
+  return Duration(seconds: seconds);
+}
+
+/// Reads one API response under [bounds] without following redirects, so a
+/// bounded caller cannot be handed an unbounded or off-origin body.
+///
+/// Headers and body share one [ReleaseResponseLimits.timeout] budget, and
+/// cleanup waits at most [releaseCleanupBound], so this returns even when the
+/// injected client never completes [http.Client.send] and ignores the abort
+/// signal.
+Future<http.Response> _sendBoundedApiRequest(
+  http.Client client,
+  Uri uri, {
+  required Map<String, String> headers,
+  required GithubCredentialSnapshot authorization,
+  required ReleaseResponseLimits bounds,
+}) async {
+  final abort = Completer<void>();
+  final timer = Timer(bounds.timeout, () {
+    if (!abort.isCompleted) abort.complete();
+  });
+  final stopwatch = Stopwatch()..start();
+  try {
+    final request =
+        http.AbortableRequest('GET', uri, abortTrigger: abort.future)
+          ..headers.addAll(
+            githubRequestHeaders(
+              uri,
+              headers: headers,
+              authorization: authorization,
+            ),
+          )
+          ..followRedirects = false;
+    final http.StreamedResponse response;
+    try {
+      final left = bounds.timeout - stopwatch.elapsed;
+      if (left <= Duration.zero) {
+        throw ReleaseResponseBoundsException(ReleaseResponseBound.timedOut);
+      }
+      response = await client
+          .send(request)
+          .timeout(
+            left,
+            onTimeout: () => throw ReleaseResponseBoundsException(
+              ReleaseResponseBound.timedOut,
+            ),
+          );
+    } on http.RequestAbortedException {
+      throw ReleaseResponseBoundsException(ReleaseResponseBound.timedOut);
+    }
+    if (_redirectStatuses.contains(response.statusCode)) {
+      await cancelBoundedStream(response.stream);
+      throw GithubRequestException(
+        'GitHub returned an unexpected redirect.',
+        statusCode: response.statusCode,
+      );
+    }
+    final bounded = await readBoundedResponse(
+      response,
+      limits: bounds,
+      abort: abort,
+      request: request,
+      remaining: bounds.timeout - stopwatch.elapsed,
+    );
+    if (abort.isCompleted) {
+      throw ReleaseResponseBoundsException(ReleaseResponseBound.timedOut);
+    }
+    return bounded;
+  } finally {
+    timer.cancel();
+  }
+}
 
 Future<http.Response> _sendFollowingApiRedirects(
   http.Client client,
