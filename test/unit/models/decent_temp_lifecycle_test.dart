@@ -535,6 +535,27 @@ void main() {
     },
   );
 
+  test('a successful disconnect confirms a pending cleanup', () async {
+    setUpSensor();
+    await sensor.onConnect();
+    transport.failDisconnect = true;
+    await expectLater(sensor.disconnect(), throwsA(isA<StateError>()));
+    expect(await sensor.connectionState.first, ConnectionState.disconnected);
+
+    // A repeated explicit disconnect succeeds and confirms the cleanup.
+    transport.failDisconnect = false;
+    await sensor.disconnect();
+
+    // The next connect must initialize directly, without a spurious
+    // recovery-in-progress failure or another cleanup teardown.
+    final attemptsBefore = transport.disconnectAttempts;
+    final connectCallsBefore = transport.connectCalls;
+    await sensor.onConnect();
+    expect(await sensor.connectionState.first, ConnectionState.connected);
+    expect(transport.connectCalls, connectCallsBefore + 1);
+    expect(transport.disconnectAttempts, attemptsBefore);
+  });
+
   test('an ordinary failed disconnect keeps the cleanup quarantine', () async {
     setUpSensor();
     await sensor.onConnect();

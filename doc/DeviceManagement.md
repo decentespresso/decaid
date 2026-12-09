@@ -952,8 +952,10 @@ cleanup, or a failed late-link retirement — keeps the connection quarantined
 until a later cleanup is confirmed. While quarantined, connect requests fail
 promptly: the first starts one internal cleanup attempt, concurrent requests
 join it, and none of them wait for it; no automatic reconnect is chained.
-Once cleanup is confirmed, a fresh explicit request may initialize. A failed
-cleanup keeps the quarantine and a later request starts another attempt.
+A successful explicit disconnect is itself a confirmed cleanup and clears the
+quarantine; otherwise, once a background cleanup is confirmed, a fresh
+explicit request may initialize. A failed cleanup keeps the quarantine and a
+later request starts another attempt.
 
 Notification callbacks are fenced by connection generation, and a subscription
 installed by a cancelled attempt is removed best-effort when it completes. A

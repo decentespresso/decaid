@@ -59,6 +59,7 @@ class DecentTemp implements Sensor {
       });
 
   Future<void> _disconnect() async {
+    final cleanupEpoch = _cleanupEpoch;
     _connectionGeneration++;
     // Readiness flips immediately: API callers can no longer observe a
     // connected sensor while the native teardown is still running.
@@ -106,6 +107,8 @@ class DecentTemp implements Sensor {
       _markCleanupPending();
       Error.throwWithStackTrace(teardownError!, teardownStack!);
     }
+    // A successful confirmed teardown is itself a confirmed cleanup.
+    if (cleanupEpoch == _cleanupEpoch) _cleanupPending = false;
   }
 
   Future<void>? _tearingDown;
