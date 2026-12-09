@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 import flutter_test_shards
+import flutter_ci_provenance
 
 
 def event(kind, time=1, **fields):
@@ -64,6 +65,30 @@ class FlutterTestShardsTest(unittest.TestCase):
             flutter_test_shards.verify_events(complete("failure"), ["test/a_test.dart"], "/x")
         report = flutter_test_shards.verify_events(complete(skipped=True), ["test/a_test.dart"], "/x")
         self.assertEqual(report["visible_tests"][0][2], "skipped")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "test").mkdir()
+            files = [f"test/{name}_test.dart" for name in "abcdef"]
+            for path in files:
+                (root / path).write_text("", encoding="utf-8")
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            subprocess.run(["git", "-C", str(root), "config", "user.email", "test@example.invalid"], check=True)
+            subprocess.run(["git", "-C", str(root), "config", "user.name", "Test"], check=True)
+            subprocess.run(["git", "-C", str(root), "add", "test"], check=True)
+            subprocess.run(["git", "-C", str(root), "commit", "-qm", "tests"], check=True)
+            checkout = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+            manifest_path = root / "manifest.json"
+            manifest_path.write_text(json.dumps(flutter_test_shards.build_manifest(files, {}, 6, checkout)), encoding="utf-8")
+            events_path = root / "events.jsonl"
+            all_skipped = complete(skipped=True)
+            all_skipped[1]["suite"]["path"] = str(root / "test/a_test.dart")
+            events_path.write_text("".join(json.dumps(item) + "\n" for item in all_skipped), encoding="utf-8")
+            verified = subprocess.run([
+                "python3", "tool/ci/flutter_test_shards.py", "verify", "--root", str(root),
+                "--manifest", str(manifest_path), "--events", str(events_path), "--shard", "0",
+            ], capture_output=True, text=True)
+            self.assertEqual(verified.returncode, 0, verified.stderr)
+            self.assertIn("0 passed, 1 skipped", verified.stdout)
         with self.assertRaisesRegex(flutter_test_shards.ShardError, "error event"):
             flutter_test_shards.verify_events(complete()[:-1] + [event("error", testID=1, error="bad"), complete()[-1]], ["test/a_test.dart"], "/x")
 
@@ -98,6 +123,59 @@ class FlutterTestShardsTest(unittest.TestCase):
             with self.assertRaises(flutter_test_shards.ShardError):
                 flutter_test_shards.validate_manifest(manifest, root, self.source_sha)
 
+    def test_aggregate_rejects_mismatched_dependency_fingerprints(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "test").mkdir()
+            files = [f"test/{name}_test.dart" for name in "abcdef"]
+            for path in files:
+                (root / path).write_text("", encoding="utf-8")
+            for plugin_id, version in (("dye2.reaplugin", "1.2.3"), ("shot-upload.reaplugin", "0.2.4"), ("dcamp.reaplugin", "0.1.2")):
+                plugin = root / "assets/plugins" / plugin_id
+                plugin.mkdir(parents=True)
+                (plugin / "manifest.json").write_text(json.dumps({"id": plugin_id, "version": version}), encoding="utf-8")
+                (plugin / "plugin.js").write_text("createPlugin();", encoding="utf-8")
+            manifest = flutter_ci_provenance.attach_manifest_provenance(
+                flutter_test_shards.build_manifest(files, {}, 6, self.source_sha),
+                root, self.source_sha, "workflow", "c" * 40, 42, 1, "b" * 40)
+            statuses = {name: "success" for name in ("contribution-policy", "manifest", "static", "shard-matrix")}
+            valid_static = flutter_ci_provenance.build_receipt(manifest, "static", True, root=root)
+            valid_receipts = [valid_static]
+            for index in range(6):
+                receipt = flutter_ci_provenance.build_receipt(manifest, f"shard-{index}", True, root=root)
+                receipt.update({"shard": index, "suite_count": 1, "visible_test_count": 1,
+                                "successful_test_count": 1, "skipped_test_count": 0})
+                valid_receipts.append(receipt)
+            passed, message = flutter_test_shards.aggregate_status(
+                statuses, range(6), valid_receipts, self.source_sha, manifest=manifest)
+            self.assertTrue(passed, message)
+
+            fingerprint_mismatch = [dict(receipt) for receipt in valid_receipts]
+            fingerprint_mismatch[1]["dependency_fingerprint"] = "0" * 64
+            passed, message = flutter_test_shards.aggregate_status(
+                statuses, range(6), fingerprint_mismatch, self.source_sha, manifest=manifest)
+            self.assertFalse(passed)
+            self.assertIn("dependency_fingerprint", message)
+
+            for field, value, diagnostic in (
+                ("suite_count", 2, "suite count does not match manifest assignment"),
+                ("visible_test_count", True, "has no visible test count"),
+                ("visible_test_count", 0, "has no visible test count"),
+                ("successful_test_count", True, "has no successful_test_count"),
+                ("skipped_test_count", -1, "has no skipped_test_count"),
+                ("visible_test_count", 3, "visible count does not equal passed plus skipped"),
+            ):
+                malformed = [dict(receipt) for receipt in valid_receipts]
+                malformed[1][field] = value
+                if field == "visible_test_count" and value == 3:
+                    malformed[1]["successful_test_count"] = 1
+                    malformed[1]["skipped_test_count"] = 1
+                with self.subTest(field=field, value=value):
+                    passed, message = flutter_test_shards.aggregate_status(
+                        statuses, range(6), malformed, self.source_sha, manifest=manifest)
+                    self.assertFalse(passed)
+                    self.assertIn(diagnostic, message)
+
     def test_aggregate_requires_exact_success_receipts_and_matching_sha(self):
         statuses = {name: "success" for name in ("contribution-policy", "manifest", "static", "shard-matrix")}
         receipts = [{"version": 1, "shard": i, "success": True, "source_sha": self.source_sha, "suite_count": 1, "visible_test_count": 1, "successful_test_count": 1, "skipped_test_count": 0} for i in range(2)]
@@ -105,6 +183,12 @@ class FlutterTestShardsTest(unittest.TestCase):
         self.assertFalse(flutter_test_shards.aggregate_status(statuses, range(2), receipts[:1], self.source_sha)[0])
         self.assertFalse(flutter_test_shards.aggregate_status({**statuses, "static": "cancelled"}, range(2), receipts, self.source_sha)[0])
         self.assertFalse(flutter_test_shards.aggregate_status(statuses, range(2), [{**receipts[0], "source_sha": "b" * 40}, receipts[1]], self.source_sha)[0])
+
+    def test_exact_selected_receipt_path_requires_static_and_ignores_old_extra(self):
+        jobs = {"Flutter static checks": {"run_id": 42, "run_attempt": 2}}
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(flutter_test_shards.ShardError, "selected receipt"):
+                flutter_test_shards.select_receipt_artifacts(directory, 42, jobs, 0)
 
     def test_subprocess_run_preserves_exact_argv(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -142,10 +226,149 @@ class FlutterTestShardsTest(unittest.TestCase):
         aggregate = workflow.split("  flutter-aggregate:\n", 1)[1].split("  build-smoke:\n", 1)[0]
         self.assertIn("needs: [contribution-policy, flutter, flutter-manifest, flutter-shard]", aggregate)
         self.assertIn("if: always()", aggregate)
-        self.assertIn("pattern: flutter-test-receipt-*", aggregate)
+        self.assertIn("pattern: flutter-ci-manifest-${{ github.run_id }}-*", aggregate)
+        self.assertIn("pattern: flutter-ci-receipt-${{ github.run_id }}-*", aggregate)
         self.assertIn("actions/download-artifact@v8", aggregate)
+        self.assertIn("--jobs-url", aggregate)
         for name in ("contribution-policy", "static", "manifest", "shard-matrix"):
             self.assertIn(f'--status "{name}=', aggregate)
+
+    def test_aggregate_cli_reuses_selected_successes_from_previous_attempt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "test").mkdir()
+            files = [f"test/{name}_test.dart" for name in "abcdef"]
+            for path in files:
+                (root / path).write_text("", encoding="utf-8")
+            for plugin_id, version in (("dye2.reaplugin", "1.2.3"), ("shot-upload.reaplugin", "0.2.4"), ("dcamp.reaplugin", "0.1.2")):
+                plugin = root / "assets/plugins" / plugin_id
+                plugin.mkdir(parents=True)
+                (plugin / "manifest.json").write_text(json.dumps({"id": plugin_id, "version": version}), encoding="utf-8")
+                (plugin / "plugin.js").write_text("createPlugin();", encoding="utf-8")
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            subprocess.run(["git", "-C", str(root), "config", "user.email", "test@example.invalid"], check=True)
+            subprocess.run(["git", "-C", str(root), "config", "user.name", "Test"], check=True)
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(root), "commit", "-qm", "fixture"], check=True)
+            checkout = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+            base = flutter_test_shards.build_manifest(files, {}, 6, checkout)
+            manifest = flutter_ci_provenance.attach_manifest_provenance(
+                base, root, checkout, "repo/.github/workflows/pr-checks.yml@refs/pull/1/merge",
+                "c" * 40, 42, 1, "b" * 40)
+            manifest_root = root / "manifests"
+            artifact_manifest = manifest_root / "flutter-ci-manifest-42-1"
+            artifact_manifest.mkdir(parents=True)
+            (artifact_manifest / "flutter-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            receipts_root = root / "receipts"
+            for suffix, job in [("static", "static"), *[(str(i), f"shard-{i}") for i in range(6)]]:
+                artifact = receipts_root / f"flutter-ci-receipt-42-1-{suffix}"
+                artifact.mkdir(parents=True)
+                receipt = flutter_ci_provenance.build_receipt(manifest, job, True, root=root, run_id=42, run_attempt=1)
+                if job.startswith("shard-"):
+                    receipt.update({"shard": int(suffix), "suite_count": 1, "visible_test_count": 1, "successful_test_count": 1, "skipped_test_count": 0})
+                (artifact / "receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
+            stale = receipts_root / "flutter-ci-receipt-42-2-static"
+            stale.mkdir(parents=True)
+            (stale / "receipt.json").write_text(json.dumps({"success": False}), encoding="utf-8")
+            jobs = []
+            for job_id, name in [(1, "Flutter test manifest"), (2, "Flutter static checks"), *( (3 + i, f"Flutter test shard {i}") for i in range(6) ), (20, "Analyze / test")]:
+                jobs.append({"id": job_id, "run_id": 42, "name": name, "run_attempt": 1, "head_sha": "b" * 40, "status": "completed", "conclusion": "success"})
+            jobs.append({"id": 30, "run_id": 42, "name": "Analyze / test", "run_attempt": 2, "head_sha": "b" * 40, "status": "in_progress", "conclusion": None})
+            jobs_path = root / "jobs.json"
+            jobs_path.write_text(json.dumps({"total_count": len(jobs), "jobs": jobs}), encoding="utf-8")
+            event_path = root / "event.json"
+            event_path.write_text(json.dumps({"pull_request": {"head": {"sha": "b" * 40}}}), encoding="utf-8")
+            env = {**os.environ, "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "2",
+                   "GITHUB_WORKFLOW_REF": "repo/.github/workflows/pr-checks.yml@refs/pull/1/merge",
+                   "GITHUB_WORKFLOW_SHA": "c" * 40}
+            command = [
+                "python3", "tool/ci/flutter_test_shards.py", "aggregate", "--receipts", str(receipts_root),
+                "--shards", "6", "--status", "contribution-policy=success", "--status", "static=success",
+                "--status", "manifest=success", "--status", "shard-matrix=success", "--manifest", str(manifest_root),
+                "--root", str(root), "--jobs-file", str(jobs_path), "--event", str(event_path), "--workflow-sha", "c" * 40,
+            ]
+            result = subprocess.run(command, capture_output=True, text=True, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            for suffix, field, value, diagnostic in (
+                ("static", "manifest_run_id", 42.0, "receipt manifest_run_id must be a positive integer"),
+                ("0", "manifest_run_attempt", True, "receipt manifest_run_attempt must be a positive integer"),
+            ):
+                receipt_path = receipts_root / f"flutter-ci-receipt-42-1-{suffix}" / "receipt.json"
+                valid_receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+                malformed_receipt = dict(valid_receipt)
+                malformed_receipt[field] = value
+                receipt_path.write_text(json.dumps(malformed_receipt), encoding="utf-8")
+                rejected_manifest_run_value = subprocess.run(command, capture_output=True, text=True, env=env)
+                self.assertNotEqual(rejected_manifest_run_value.returncode, 0)
+                self.assertIn(diagnostic, rejected_manifest_run_value.stderr)
+                receipt_path.write_text(json.dumps(valid_receipt), encoding="utf-8")
+            for suffix in ("static", *(str(i) for i in range(6))):
+                receipt_path = receipts_root / f"flutter-ci-receipt-42-1-{suffix}" / "receipt.json"
+                valid_receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+                for invalid_version in ("missing", 999, True, "1"):
+                    malformed_receipt = dict(valid_receipt)
+                    if invalid_version == "missing":
+                        del malformed_receipt["version"]
+                    else:
+                        malformed_receipt["version"] = invalid_version
+                    receipt_path.write_text(json.dumps(malformed_receipt), encoding="utf-8")
+                    rejected_version = subprocess.run(command, capture_output=True, text=True, env=env)
+                    self.assertNotEqual(rejected_version.returncode, 0)
+                    self.assertIn("receipt version must be integer 1", rejected_version.stderr)
+                receipt_path.write_text(json.dumps(valid_receipt), encoding="utf-8")
+
+            malformed_base = flutter_test_shards.build_manifest([files[0]], {}, 1, checkout)
+            malformed = flutter_ci_provenance.attach_manifest_provenance(
+                malformed_base, root, checkout, "repo/.github/workflows/pr-checks.yml@refs/pull/1/merge",
+                "c" * 40, 42, 1, "b" * 40)
+            (artifact_manifest / "flutter-manifest.json").write_text(json.dumps(malformed), encoding="utf-8")
+            old_receipts = [{"version": 1, "shard": index, "success": True, "source_sha": checkout,
+                             "suite_count": 1, "visible_test_count": 1, "successful_test_count": 1,
+                             "skipped_test_count": 0} for index in range(6)]
+            statuses = {name: "success" for name in ("contribution-policy", "manifest", "static", "shard-matrix")}
+            self.assertTrue(flutter_test_shards.aggregate_status(statuses, range(6), old_receipts, checkout)[0])
+            self.assertFalse(flutter_test_shards.aggregate_status(
+                statuses, range(6), old_receipts, checkout, malformed)[0])
+            rejected = subprocess.run(command, capture_output=True, text=True, env=env)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("test inventory", rejected.stderr)
+            (artifact_manifest / "flutter-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            partial_receipt = flutter_ci_provenance.build_receipt(
+                manifest, "shard-0", True, root=root, run_id=42, run_attempt=2,
+                shard=0, suite_count=1, visible_test_count=1,
+                successful_test_count=1, skipped_test_count=0)
+            partial_artifact = receipts_root / "flutter-ci-receipt-42-2-0"
+            partial_artifact.mkdir(parents=True, exist_ok=True)
+            (partial_artifact / "receipt.json").write_text(json.dumps(partial_receipt), encoding="utf-8")
+            jobs[2]["run_attempt"] = 2
+            jobs_path.write_text(json.dumps({"total_count": len(jobs), "jobs": jobs}), encoding="utf-8")
+            partial = subprocess.run(command, capture_output=True, text=True, env=env)
+            self.assertEqual(partial.returncode, 0, partial.stderr + partial.stdout)
+
+            rerun_manifest = flutter_ci_provenance.attach_manifest_provenance(
+                base, root, checkout, "repo/.github/workflows/pr-checks.yml@refs/pull/1/merge",
+                "c" * 40, 42, 2, "b" * 40)
+            rerun_artifact = manifest_root / "flutter-ci-manifest-42-2"
+            rerun_artifact.mkdir()
+            (rerun_artifact / "flutter-manifest.json").write_text(json.dumps(rerun_manifest), encoding="utf-8")
+            for suffix in ("static", *(str(i) for i in range(6))):
+                old_artifact = receipts_root / f"flutter-ci-receipt-42-1-{suffix}"
+                new_artifact = receipts_root / f"flutter-ci-receipt-42-2-{suffix}"
+                new_artifact.mkdir(parents=True, exist_ok=True)
+                (new_artifact / "receipt.json").write_text(
+                    (old_artifact / "receipt.json").read_text(encoding="utf-8"), encoding="utf-8")
+            for job in jobs:
+                if job["name"] != "Analyze / test":
+                    job["run_attempt"] = 2
+            jobs_path.write_text(json.dumps({"total_count": len(jobs), "jobs": jobs}), encoding="utf-8")
+            rerun = subprocess.run([
+                "python3", "tool/ci/flutter_test_shards.py", "aggregate", "--receipts", str(receipts_root),
+                "--shards", "6", "--status", "contribution-policy=success", "--status", "static=success",
+                "--status", "manifest=success", "--status", "shard-matrix=success", "--manifest", str(manifest_root),
+                "--root", str(root), "--jobs-file", str(jobs_path), "--event", str(event_path), "--workflow-sha", "c" * 40,
+            ], capture_output=True, text=True, env=env)
+            self.assertNotEqual(rerun.returncode, 0)
+            self.assertIn("manifest_generation", rerun.stderr)
 
 
 if __name__ == "__main__":
