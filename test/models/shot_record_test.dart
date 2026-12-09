@@ -6,6 +6,23 @@ import 'package:reaprime/src/models/data/shot_snapshot.dart';
 import 'package:reaprime/src/models/device/machine.dart';
 
 void main() {
+  test('timestamp is serialized with its UTC offset and round-trips', () {
+    final local = DateTime(2026, 8, 18, 10, 49, 12);
+    final json = ShotRecord(
+      id: 'shot-tz',
+      timestamp: local,
+      measurements: const [],
+      workflow: WorkflowController().currentWorkflow,
+    ).toJson();
+    final ts = json['timestamp'] as String;
+    // Reader must be able to tell the real instant: an offset (or Z) is required.
+    expect(ts, matches(RegExp(r'([+-]\d{2}:\d{2}|Z)$')));
+    expect(DateTime.parse(ts).isAtSameMomentAs(local), isTrue);
+    final back = ShotRecord.fromJson(json);
+    expect(back.timestamp.isUtc, isFalse);
+    expect(back.timestamp, local);
+  });
+
   test('canonical constructor annotations stay authoritative when null', () {
     final serialized = ShotRecord(
       id: 'shot-1',

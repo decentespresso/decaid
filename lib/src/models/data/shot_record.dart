@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:reaprime/src/models/data/shot_annotations.dart';
 import 'package:reaprime/src/models/data/shot_snapshot.dart';
 import 'package:reaprime/src/models/data/workflow.dart';
+import 'package:reaprime/src/util/iso_time.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
 class ShotRecord {
@@ -50,7 +51,7 @@ class ShotRecord {
   Map<String, dynamic> toJson() {
     return {
       "id": id,
-      "timestamp": timestamp.toIso8601String(),
+      "timestamp": toIso8601WithOffset(timestamp),
       "createdAt": createdAt?.toUtc().toIso8601String(),
       "updatedAt": updatedAt?.toUtc().toIso8601String(),
       "measurements": measurements.map((e) => e.toJson()).toList(),
@@ -65,7 +66,7 @@ class ShotRecord {
   Map<String, dynamic> toJsonWithoutMeasurements() {
     return {
       "id": id,
-      "timestamp": timestamp.toIso8601String(),
+      "timestamp": toIso8601WithOffset(timestamp),
       "createdAt": createdAt?.toUtc().toIso8601String(),
       "updatedAt": updatedAt?.toUtc().toIso8601String(),
       "workflow": workflow.toJson(),
@@ -96,7 +97,7 @@ class ShotRecord {
       ann = ShotAnnotations.fromLegacyJson(json);
     }
 
-    final legacyTime = DateTime.parse(json["timestamp"]);
+    final legacyTime = parseIso8601Local(json["timestamp"]);
     final parsedCreatedAt = json["createdAt"] != null
         ? DateTime.parse(json["createdAt"] as String).toUtc()
         : null;
