@@ -8,18 +8,22 @@ requests share the same initialization. After a disconnect or failed
 initialization, the next connection request initializes the sensor again.
 
 A disconnect during initialization cancels that shared connect: every coalesced
-caller sees the connect future fail with `StateError` immediately, no
-`connected` state is published for the cancelled attempt, and teardown runs
-once. Connect requests are never queued behind the disconnect or its teardown:
-they fail promptly with a recovery-in-progress `StateError`. Confirmed native
-teardown has no total deadline by transport policy, so `disconnect()` may
-remain pending while requests fail promptly. If the cancelled attempt is still
-running when the disconnect's bounded initialization wait expires, it is
-quarantined until it settles; stale notification callbacks are
-generation-fenced and its subscription is removed best-effort. A cancelled
-attempt whose connect finishes after teardown retires that link before
-settling, and the quarantine keeps it from affecting a replacement. Once it
-settles, the next connect starts a new generation.
+caller sees the connect future fail with `StateError` immediately, the
+published state flips to `disconnected` at cancellation start (before native
+teardown finishes), no `connected` state is published for the cancelled
+attempt, and teardown runs once. Connect requests are never queued behind the
+disconnect or its teardown: they fail promptly with a recovery-in-progress
+`StateError`. Confirmed native teardown has no total deadline by transport
+policy, so `disconnect()` may remain pending while requests fail promptly; a
+teardown failure is reported through `disconnect()` with its original error.
+If the cancelled attempt is still running when the disconnect's bounded
+initialization wait expires, it is quarantined until it settles; stale
+notification callbacks are generation-fenced and its subscription is removed
+best-effort. A cancelled attempt whose connect finishes after teardown retires
+that link before settling, and the quarantine keeps it from affecting a
+replacement; if that retirement fails, the quarantine persists and later
+connects retry the confirmed teardown until it succeeds. Once it settles, the
+next connect starts a new generation.
 
 On hardware, check the sensor's state in `GET /api/v1/devices` and verify that
 fresh readings arrive on `/ws/v1/sensors/<id>/snapshot`. Repeat both checks

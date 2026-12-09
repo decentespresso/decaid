@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/models/device/device.dart';
+import 'package:reaprime/src/models/device/impl/decent_temp/temperature.dart';
 import 'package:reaprime/src/models/errors.dart';
 import 'package:shelf_plus/shelf_plus.dart';
 import 'package:reaprime/src/controllers/connection_error.dart';
@@ -17,6 +19,7 @@ import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:reaprime/src/services/webserver_service.dart';
 import 'package:rxdart/rxdart.dart';
 
+import 'helpers/fake_ble_transport.dart';
 import 'helpers/mock_de1_controller.dart';
 import 'helpers/mock_device_discovery_service.dart';
 import 'helpers/mock_device_scanner.dart';
@@ -302,6 +305,45 @@ void main() {
       expect(body['outcome'], 'failed');
       expect(body['state'], 'disconnected');
       expect(body['connectionError']['kind'], 'sensorConnectFailed');
+    });
+
+    test('connect during a connected sensor teardown fails instead of '
+        'reporting alreadyConnected', () async {
+      final transport = _TeardownGatedTempTransport();
+      final sensor = DecentTemp(transport: transport);
+      addTearDown(() async {
+        if (!transport.teardownGate.isCompleted) {
+          transport.teardownGate.complete();
+        }
+        await sensor.disconnect();
+        await transport.dispose();
+      });
+      mockDiscovery.addDevice(sensor);
+      await Future.delayed(Duration.zero);
+      await sensor.onConnect();
+
+      final disconnecting = sensor.disconnect();
+      await transport.teardownStarted.future;
+
+      final response = await sendPut(
+        '/api/v1/devices/connect',
+        body: jsonEncode({'deviceId': sensor.deviceId}),
+      );
+      final body = jsonDecode(await response.readAsString());
+      expect(response.statusCode, 503);
+      expect(body['outcome'], 'failed');
+      expect(body['state'], 'disconnected');
+
+      transport.teardownGate.complete();
+      await disconnecting;
+
+      final retry = await sendPut(
+        '/api/v1/devices/connect',
+        body: jsonEncode({'deviceId': sensor.deviceId}),
+      );
+      final retryBody = jsonDecode(await retry.readAsString());
+      expect(retry.statusCode, 200);
+      expect(retryBody['outcome'], 'connected');
     });
 
     test('connect failure returns 503 and the structured error', () async {
@@ -1096,6 +1138,45 @@ class _CancelledSensor extends TestSensor {
     throw StateError(
       'Temperature sensor connection was cancelled by a disconnect',
     );
+  }
+}
+
+/// Models a confirmed native teardown for the Decent Temp driver: the
+/// disconnect future stays pending until the test releases it.
+class _TeardownGatedTempTransport extends FakeBleTransport {
+  _TeardownGatedTempTransport() {
+    emitConnectionState(ConnectionState.connected);
+  }
+
+  final teardownGate = Completer<void>();
+  final teardownStarted = Completer<void>();
+
+  @override
+  Future<void> connect() async {
+    await super.connect();
+    emitConnectionState(ConnectionState.connected);
+  }
+
+  @override
+  Future<void> disconnect() async {
+    if (!teardownStarted.isCompleted) teardownStarted.complete();
+    await teardownGate.future;
+    await super.disconnect();
+    emitConnectionState(ConnectionState.disconnected);
+  }
+
+  @override
+  Future<List<String>> discoverServices() async => [
+    DecentTemp.serviceIdentifier.long,
+  ];
+
+  @override
+  Future<void> subscribe(
+    String serviceUUID,
+    String characteristicUUID,
+    void Function(Uint8List) callback,
+  ) async {
+    subscribers[characteristicUUID] = callback;
   }
 }
 

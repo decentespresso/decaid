@@ -24,6 +24,8 @@ class _TempTransport extends FakeBleTransport {
   final disconnectStarted = Completer<void>();
   bool unsubscribeSupported = false;
   int unsubscribeCalls = 0;
+  bool failDisconnect = false;
+  int disconnectAttempts = 0;
 
   @override
   Future<void> connect() async {
@@ -35,8 +37,10 @@ class _TempTransport extends FakeBleTransport {
 
   @override
   Future<void> disconnect() async {
+    disconnectAttempts++;
     if (!disconnectStarted.isCompleted) disconnectStarted.complete();
     await disconnectGate?.future;
+    if (failDisconnect) throw StateError('teardown failed');
     await super.disconnect();
     subscribers.clear();
     emitConnectionState(ConnectionState.disconnected);
@@ -357,6 +361,88 @@ void main() {
         ),
         isFalse,
       );
+    },
+  );
+
+  test('a teardown failure while initialization is held is reported, not unhandled', () async {
+    setUpSensor();
+    transport.failDisconnect = true;
+    transport.subscriptionGate = Completer<void>();
+    final connecting = sensor.onConnect();
+    final cancellation = expectLater(connecting, throwsA(isA<StateError>()));
+    await transport.subscriptionStarted.future;
+
+    final disconnecting = sensor.disconnect();
+    await cancellation;
+    // The teardown fails immediately while the initialization is still
+    // held; the error must be observed by disconnect, not escape into the
+    // zone as an unhandled asynchronous error.
+    await pumpEventQueue();
+    expect(await sensor.connectionState.first, ConnectionState.disconnected);
+
+    transport.subscriptionGate!.complete();
+    await expectLater(disconnecting, throwsA(isA<StateError>()));
+
+    transport.failDisconnect = false;
+    transport.subscriptionGate = null;
+    await sensor.onConnect();
+    expect(await sensor.connectionState.first, ConnectionState.connected);
+  });
+
+  test(
+    'a teardown failure after the cancelled initialization settles is reported',
+    () async {
+      setUpSensor();
+      transport.failDisconnect = true;
+      transport.disconnectGate = Completer<void>();
+      transport.subscriptionGate = Completer<void>();
+      final connecting = sensor.onConnect();
+      final cancellation = expectLater(connecting, throwsA(isA<StateError>()));
+      await transport.subscriptionStarted.future;
+
+      final disconnecting = sensor.disconnect();
+      await transport.disconnectStarted.future;
+      await cancellation;
+      transport.subscriptionGate!.complete();
+      await pumpEventQueue();
+      // The initialization has settled; let the teardown fail now.
+      transport.disconnectGate!.complete();
+      await expectLater(disconnecting, throwsA(isA<StateError>()));
+
+      transport.failDisconnect = false;
+      transport.disconnectGate = null;
+      transport.subscriptionGate = null;
+      await sensor.onConnect();
+      expect(await sensor.connectionState.first, ConnectionState.connected);
+    },
+  );
+
+  test(
+    'a failed late-link retirement keeps the quarantine until cleanup succeeds',
+    () async {
+      setUpSensor(initializationTeardownWait: const Duration(milliseconds: 50));
+      transport.connectGate = Completer<void>();
+      final connecting = sensor.onConnect();
+      final cancellation = expectLater(connecting, throwsA(isA<StateError>()));
+      await transport.connectStarted.future;
+
+      await sensor.disconnect().timeout(const Duration(seconds: 5));
+      await cancellation;
+      expect(await sensor.connectionState.first, ConnectionState.disconnected);
+
+      // The late connect completes after teardown and its retirement fails.
+      transport.failDisconnect = true;
+      transport.connectGate!.complete();
+      await pumpEventQueue();
+
+      // The link is not proven retired: retries must fail and retry cleanup.
+      await expectLater(sensor.onConnect(), throwsA(isA<StateError>()));
+
+      // Once the teardown succeeds, a fresh connect works.
+      transport.failDisconnect = false;
+      transport.connectGate = null;
+      await sensor.onConnect();
+      expect(await sensor.connectionState.first, ConnectionState.connected);
     },
   );
 
