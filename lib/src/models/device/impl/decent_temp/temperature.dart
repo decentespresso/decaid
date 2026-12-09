@@ -69,20 +69,26 @@ class DecentTemp implements Sensor {
         ),
       );
     }
-    await _tearDown();
+    // Confirmed native teardown can take arbitrarily long by transport
+    // policy; it runs while the cancelled initialization is awaited here
+    // only within the configured bound.
+    final teardown = _tearDown();
     final initialization = _initializationWork;
-    if (initialization == null) return;
-    try {
-      await initialization.timeout(_initializationTeardownWait);
-    } on TimeoutException {
-      _log.warning(
-        'Cancelled initialization did not settle within '
-        '$_initializationTeardownWait; it stays quarantined until the '
-        'transport operation completes',
-      );
-    } catch (_) {
-      // The cancelled initialization failed; this disconnect owns its teardown.
+    if (initialization != null) {
+      try {
+        await initialization.timeout(_initializationTeardownWait);
+      } on TimeoutException {
+        _log.warning(
+          'Cancelled initialization did not settle within '
+          '$_initializationTeardownWait; it stays quarantined until the '
+          'transport operation completes',
+        );
+      } catch (_) {
+        // The cancelled initialization failed; this disconnect owns its
+        // teardown.
+      }
     }
+    await teardown;
   }
 
   Future<void>? _tearingDown;
@@ -134,20 +140,16 @@ class DecentTemp implements Sensor {
 
   @override
   Future<void> onConnect() {
-    final disconnecting = _disconnecting;
-    if (disconnecting != null) return disconnecting.then((_) => onConnect());
+    // Never queue behind a disconnect or teardown: confirmed teardown has no
+    // total deadline on the production transport, so a retry fails promptly
+    // until the cancelled generation has retired.
+    if (_disconnecting != null) return Future.error(_recoveryInProgress());
+
     if (_connectionStateController.value == .connected) return Future.value();
 
     final pending = _connectCompleter;
     if (pending != null) return pending.future;
-    if (_initializationWork != null) {
-      return Future.error(
-        StateError(
-          'Temperature sensor connection recovery is in progress; retry '
-          'after the previous attempt settles',
-        ),
-      );
-    }
+    if (_initializationWork != null) return Future.error(_recoveryInProgress());
 
     final completer = Completer<void>();
     _connectCompleter = completer;
@@ -172,13 +174,27 @@ class DecentTemp implements Sensor {
     if (identical(_connectCompleter, completer)) _connectCompleter = null;
   }
 
+  StateError _recoveryInProgress() => StateError(
+    'Temperature sensor connection recovery is in progress; retry after '
+    'the previous operation settles',
+  );
+
   Future<void> _initialize(int generation) async {
     _log.info("on connect (id=$deviceId)");
     _setConnectionState(.connecting);
     try {
       final transportState = await _transport.connectionState.first;
       _checkConnectionGeneration(generation);
-      if (transportState != .connected) await _transport.connect();
+      if (transportState != .connected) {
+        await _transport.connect();
+        if (generation != _connectionGeneration) {
+          // The connect completed after this attempt was cancelled; retire
+          // the link it may have opened before failing. New attempts are
+          // quarantined until this attempt settles, so this cannot affect a
+          // replacement generation.
+          await _retireCancelledLink();
+        }
+      }
       _checkConnectionGeneration(generation);
 
       var linkLostDuringInitialization = false;
@@ -271,6 +287,18 @@ class DecentTemp implements Sensor {
     } catch (error, stackTrace) {
       _log.warning(
         'Failed to remove a cancelled temperature subscription',
+        error,
+        stackTrace,
+      );
+    }
+  }
+
+  Future<void> _retireCancelledLink() async {
+    try {
+      await _tearDown();
+    } catch (error, stackTrace) {
+      _log.warning(
+        'Failed to retire a cancelled connection',
         error,
         stackTrace,
       );

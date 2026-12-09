@@ -933,18 +933,25 @@ the same failure. Teardown runs once (overlapping disconnects share one
 transport close), and no `connected` state is published for a cancelled
 generation.
 
-A cancelled attempt that is still running when the disconnect's bounded wait
-(`initializationTeardownWait`) expires is quarantined: further connect requests
-fail promptly with a `StateError` recovery-in-progress result instead of
-silently joining the cancelled work, until that attempt settles. Notification
-callbacks are fenced by connection generation, and a subscription installed by
-a cancelled attempt is removed best-effort when it completes; the quarantine
-ensures no replacement generation can be affected. Once the attempt settles,
-the next connect starts a fresh attempt. The disconnect wait is bounded, and
-transport operations keep their own bounds (native connect about 20 s,
-discovery about 15 s, disconnect about 5 s). A transport that reports
-`disconnected` during initialization fails that connect; a link loss after
-`connected` is published is handled as an ordinary disconnect.
+Connect requests are never queued behind a disconnect: while a disconnect or
+its teardown is pending, they fail promptly with a `StateError`
+recovery-in-progress result. A cancelled attempt that is still running when
+the disconnect's bounded initialization wait (`initializationTeardownWait`)
+expires is likewise quarantined — further connects fail promptly instead of
+silently joining the cancelled work — until that attempt settles. The
+production BLE admission transport deliberately keeps native ownership until
+teardown is confirmed, and confirmed teardown has no total deadline, so the
+`disconnect()` future itself may remain pending; new requests do not join it.
+
+Notification callbacks are fenced by connection generation, and a subscription
+installed by a cancelled attempt is removed best-effort when it completes. A
+cancelled attempt whose connect finishes after teardown ends retires the link
+it may have opened (joining an in-flight teardown or issuing one more
+confirmed teardown) before it settles; the quarantine ensures no replacement
+generation can be affected. Once the attempt settles, the next connect starts
+a fresh attempt. A transport that reports `disconnected` during initialization
+fails that connect; a link loss after `connected` is published is handled as
+an ordinary disconnect.
 
 `PluginDeviceService` is a `DeviceDiscoveryService` that publishes `PluginScale`,
 `PluginGrinder`, and sensor adapters registered by plugin generations. They enter
