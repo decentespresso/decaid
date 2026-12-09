@@ -26,6 +26,7 @@ class _TempTransport extends FakeBleTransport {
   int unsubscribeCalls = 0;
   bool failDisconnect = false;
   int disconnectAttempts = 0;
+  Object? lastTeardownError;
 
   @override
   Future<void> connect() async {
@@ -40,7 +41,11 @@ class _TempTransport extends FakeBleTransport {
     disconnectAttempts++;
     if (!disconnectStarted.isCompleted) disconnectStarted.complete();
     await disconnectGate?.future;
-    if (failDisconnect) throw StateError('teardown failed');
+    if (failDisconnect) {
+      final error = StateError('teardown failed');
+      lastTeardownError = error;
+      throw error;
+    }
     await super.disconnect();
     subscribers.clear();
     emitConnectionState(ConnectionState.disconnected);
@@ -381,12 +386,25 @@ void main() {
     expect(await sensor.connectionState.first, ConnectionState.disconnected);
 
     transport.subscriptionGate!.complete();
-    await expectLater(disconnecting, throwsA(isA<StateError>()));
+    await expectLater(
+      disconnecting,
+      throwsA(same(transport.lastTeardownError)),
+    );
 
     transport.failDisconnect = false;
     transport.subscriptionGate = null;
+    final connectCallsBefore = transport.connectCalls;
+    // Recovery is explicit: the first request fails promptly while starting
+    // the cleanup; it must not connect or reuse the unretired link.
+    await expectLater(
+      sensor.onConnect().timeout(const Duration(seconds: 1)),
+      throwsA(isA<StateError>()),
+    );
+    await pumpEventQueue();
+    expect(transport.connectCalls, connectCallsBefore);
     await sensor.onConnect();
     expect(await sensor.connectionState.first, ConnectionState.connected);
+    expect(transport.connectCalls, connectCallsBefore + 1);
   });
 
   test(
@@ -407,13 +425,28 @@ void main() {
       await pumpEventQueue();
       // The initialization has settled; let the teardown fail now.
       transport.disconnectGate!.complete();
-      await expectLater(disconnecting, throwsA(isA<StateError>()));
+      Object? disconnectError;
+      try {
+        await disconnecting;
+        fail('disconnect should fail');
+      } catch (error) {
+        disconnectError = error;
+      }
+      expect(disconnectError, same(transport.lastTeardownError));
 
       transport.failDisconnect = false;
       transport.disconnectGate = null;
       transport.subscriptionGate = null;
+      final connectCallsBefore = transport.connectCalls;
+      await expectLater(
+        sensor.onConnect().timeout(const Duration(seconds: 1)),
+        throwsA(isA<StateError>()),
+      );
+      await pumpEventQueue();
+      expect(transport.connectCalls, connectCallsBefore);
       await sensor.onConnect();
       expect(await sensor.connectionState.first, ConnectionState.connected);
+      expect(transport.connectCalls, connectCallsBefore + 1);
     },
   );
 
@@ -435,12 +468,131 @@ void main() {
       transport.connectGate!.complete();
       await pumpEventQueue();
 
-      // The link is not proven retired: retries must fail and retry cleanup.
+      // The link is not proven retired: retries fail promptly and start the
+      // cleanup, which also fails while the fake keeps failing.
       await expectLater(sensor.onConnect(), throwsA(isA<StateError>()));
+      await pumpEventQueue();
 
-      // Once the teardown succeeds, a fresh connect works.
       transport.failDisconnect = false;
       transport.connectGate = null;
+      // The next request fails while starting the now-succeeding cleanup.
+      await expectLater(sensor.onConnect(), throwsA(isA<StateError>()));
+      await pumpEventQueue();
+
+      // Once cleanup is confirmed, a fresh connect works.
+      await sensor.onConnect();
+      expect(await sensor.connectionState.first, ConnectionState.connected);
+    },
+  );
+
+  test(
+    'a held recovery cleanup keeps failing prompt connects without new work',
+    () async {
+      setUpSensor(initializationTeardownWait: const Duration(milliseconds: 50));
+      transport.connectGate = Completer<void>();
+      final connecting = sensor.onConnect();
+      final cancellation = expectLater(connecting, throwsA(isA<StateError>()));
+      await transport.connectStarted.future;
+
+      await sensor.disconnect().timeout(const Duration(seconds: 5));
+      await cancellation;
+
+      // The late connect completes after teardown and its retirement fails.
+      transport.failDisconnect = true;
+      transport.connectGate!.complete();
+      await pumpEventQueue();
+      transport.failDisconnect = false;
+
+      // Hold the recovery cleanup.
+      transport.disconnectGate = Completer<void>();
+      final connectCallsBefore = transport.connectCalls;
+      final subscribeCallsBefore = transport.subscribeCalls;
+      final attemptsBefore = transport.disconnectAttempts;
+
+      await expectLater(
+        sensor.onConnect().timeout(const Duration(seconds: 1)),
+        throwsA(isA<StateError>()),
+      );
+      await expectLater(
+        sensor.onConnect().timeout(const Duration(seconds: 1)),
+        throwsA(isA<StateError>()),
+      );
+      expect(transport.disconnectAttempts, attemptsBefore + 1);
+      expect(transport.connectCalls, connectCallsBefore);
+      expect(transport.subscribeCalls, subscribeCallsBefore);
+
+      // A disconnect during recovery joins the same cleanup teardown.
+      final disconnecting = sensor.disconnect();
+      transport.disconnectGate!.complete();
+      await disconnecting.timeout(const Duration(seconds: 5));
+      await pumpEventQueue();
+
+      // Cleanup is confirmed; a fresh explicit connect initializes.
+      transport.connectGate = null;
+      transport.disconnectGate = null;
+      await sensor.onConnect();
+      expect(await sensor.connectionState.first, ConnectionState.connected);
+    },
+  );
+
+  test('an ordinary failed disconnect keeps the cleanup quarantine', () async {
+    setUpSensor();
+    await sensor.onConnect();
+    transport.failDisconnect = true;
+    final attemptsBefore = transport.disconnectAttempts;
+    Object? disconnectError;
+    try {
+      await sensor.disconnect();
+      fail('disconnect should fail');
+    } catch (error) {
+      disconnectError = error;
+    }
+    expect(disconnectError, same(transport.lastTeardownError));
+    expect(transport.disconnectAttempts, attemptsBefore + 1);
+    expect(await sensor.connectionState.first, ConnectionState.disconnected);
+
+    transport.failDisconnect = false;
+    final connectCallsBefore = transport.connectCalls;
+    // The next request fails promptly and starts the cleanup; it must not
+    // connect or reuse the unretired link.
+    await expectLater(
+      sensor.onConnect().timeout(const Duration(seconds: 1)),
+      throwsA(isA<StateError>()),
+    );
+    await pumpEventQueue();
+    expect(transport.connectCalls, connectCallsBefore);
+    expect(await sensor.connectionState.first, ConnectionState.disconnected);
+
+    await sensor.onConnect();
+    expect(await sensor.connectionState.first, ConnectionState.connected);
+    expect(transport.connectCalls, connectCallsBefore + 1);
+  });
+
+  test(
+    'a failed initialization cleanup keeps the cleanup quarantine',
+    () async {
+      setUpSensor();
+      transport.failSubscribe = true;
+      transport.failDisconnect = true;
+      await expectLater(sensor.onConnect(), throwsA(isA<StateError>()));
+
+      // The failed setup's cleanup also failed; the next request fails
+      // promptly and retries the cleanup.
+      await expectLater(
+        sensor.onConnect().timeout(const Duration(seconds: 1)),
+        throwsA(isA<StateError>()),
+      );
+      await pumpEventQueue();
+
+      transport.failDisconnect = false;
+      transport.failSubscribe = false;
+      // This request starts the succeeding cleanup and still fails promptly.
+      await expectLater(
+        sensor.onConnect().timeout(const Duration(seconds: 1)),
+        throwsA(isA<StateError>()),
+      );
+      await pumpEventQueue();
+
       await sensor.onConnect();
       expect(await sensor.connectionState.first, ConnectionState.connected);
     },

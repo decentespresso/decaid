@@ -312,9 +312,8 @@ void main() {
       final transport = _TeardownGatedTempTransport();
       final sensor = DecentTemp(transport: transport);
       addTearDown(() async {
-        if (!transport.teardownGate.isCompleted) {
-          transport.teardownGate.complete();
-        }
+        final gate = transport.teardownGate;
+        if (gate != null && !gate.isCompleted) gate.complete();
         await sensor.disconnect();
         await transport.dispose();
       });
@@ -322,6 +321,7 @@ void main() {
       await Future.delayed(Duration.zero);
       await sensor.onConnect();
 
+      transport.teardownGate = Completer<void>();
       final disconnecting = sensor.disconnect();
       await transport.teardownStarted.future;
 
@@ -334,7 +334,7 @@ void main() {
       expect(body['outcome'], 'failed');
       expect(body['state'], 'disconnected');
 
-      transport.teardownGate.complete();
+      transport.teardownGate!.complete();
       await disconnecting;
 
       final retry = await sendPut(
@@ -345,6 +345,53 @@ void main() {
       expect(retry.statusCode, 200);
       expect(retryBody['outcome'], 'connected');
     });
+
+    test(
+      'connect during a held recovery cleanup fails promptly, then recovers',
+      () async {
+        final transport = _TeardownGatedTempTransport();
+        final sensor = DecentTemp(transport: transport);
+        addTearDown(() async {
+          final gate = transport.teardownGate;
+          if (gate != null && !gate.isCompleted) gate.complete();
+          await sensor.disconnect();
+          await transport.dispose();
+        });
+        mockDiscovery.addDevice(sensor);
+        await Future.delayed(Duration.zero);
+        await sensor.onConnect();
+
+        // The ordinary teardown fails: the driver must keep the connection
+        // quarantined and expose it through the shared REST/WS handler.
+        transport.failDisconnect = true;
+        await expectLater(sensor.disconnect(), throwsA(isA<StateError>()));
+        transport.failDisconnect = false;
+
+        // Hold the recovery cleanup that the next API connect starts.
+        transport.teardownGate = Completer<void>();
+        final attemptsBefore = transport.disconnectAttempts;
+        final response = await sendPut(
+          '/api/v1/devices/connect',
+          body: jsonEncode({'deviceId': sensor.deviceId}),
+        ).timeout(const Duration(seconds: 2));
+        final body = jsonDecode(await response.readAsString());
+        expect(response.statusCode, 503);
+        expect(body['outcome'], 'failed');
+        expect(body['state'], 'disconnected');
+        expect(transport.disconnectAttempts, attemptsBefore + 1);
+
+        // Release the cleanup; a subsequent connect recovers.
+        transport.teardownGate!.complete();
+        await pumpEventQueue();
+        final retry = await sendPut(
+          '/api/v1/devices/connect',
+          body: jsonEncode({'deviceId': sensor.deviceId}),
+        );
+        final retryBody = jsonDecode(await retry.readAsString());
+        expect(retry.statusCode, 200);
+        expect(retryBody['outcome'], 'connected');
+      },
+    );
 
     test('connect failure returns 503 and the structured error', () async {
       final scale = _FailingTestScale(deviceId: 'scale-failure');
@@ -1148,8 +1195,11 @@ class _TeardownGatedTempTransport extends FakeBleTransport {
     emitConnectionState(ConnectionState.connected);
   }
 
-  final teardownGate = Completer<void>();
+  Completer<void>? teardownGate;
   final teardownStarted = Completer<void>();
+  bool failDisconnect = false;
+  int disconnectAttempts = 0;
+  Object? lastTeardownError;
 
   @override
   Future<void> connect() async {
@@ -1159,8 +1209,15 @@ class _TeardownGatedTempTransport extends FakeBleTransport {
 
   @override
   Future<void> disconnect() async {
+    disconnectAttempts++;
     if (!teardownStarted.isCompleted) teardownStarted.complete();
-    await teardownGate.future;
+    final gate = teardownGate;
+    if (gate != null) await gate.future;
+    if (failDisconnect) {
+      final error = StateError('teardown failed');
+      lastTeardownError = error;
+      throw error;
+    }
     await super.disconnect();
     emitConnectionState(ConnectionState.disconnected);
   }
