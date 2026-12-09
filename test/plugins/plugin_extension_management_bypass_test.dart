@@ -625,6 +625,138 @@ void main() {
     );
   });
 
+  group('app data and other plugins\' storage in both modes', () {
+    for (final required in [true, false]) {
+      group(required ? 'protected mode' : 'compatibility mode', () {
+        late ExtensionManagementHarness harness;
+        late String client;
+        late String owner;
+        late String steward;
+
+        setUp(() async {
+          harness = await ExtensionManagementHarness.start(
+            requireExtensionManagementAuthorization: required,
+          );
+          client = uniqueId('dataclient');
+          owner = uniqueId('dataowner');
+          steward = uniqueId('datasteward');
+          await harness.install(
+            client,
+            permissions: [...unprivilegedPermissions, 'pluginStorage'],
+          );
+          await harness.install(
+            owner,
+            permissions: [...unprivilegedPermissions, 'pluginStorage'],
+          );
+          await harness.install(
+            steward,
+            permissions: [...privilegedPermissions, 'pluginStorage'],
+          );
+        });
+
+        tearDown(() async {
+          await harness.dispose();
+        });
+
+        List<(String, String, Object?)> refusedRequests() => [
+          ('POST', '/api/v1/data/import', '{}'),
+          for (final mode in ['pull', 'push', 'two_way'])
+            (
+              'POST',
+              '/api/v1/data/sync',
+              jsonEncode({'target': 'http://127.0.0.1:9', 'mode': mode}),
+            ),
+          ('DELETE', '/api/v1/data/import/pending', null),
+          ('POST', '/api/v1/data/import/pending/cancel', null),
+          for (final spelling in [
+            owner,
+            owner.toUpperCase(),
+            owner.replaceFirst('d', '%64'),
+            './/$owner',
+          ]) ...[
+            ('POST', '/api/v1/store/$spelling/key', 'true'),
+            ('DELETE', '/api/v1/store/$spelling/key', null),
+          ],
+          ('POST', '/api/v1//store/./$owner/key', 'true'),
+        ];
+
+        Future<List<String>> hosts() async {
+          final interfaces = await NetworkInterface.list(
+            type: InternetAddressType.IPv4,
+            includeLoopback: false,
+          );
+          return [
+            harness.loopback,
+            'localhost',
+            for (final interface in interfaces)
+              for (final address in interface.addresses) address.address,
+          ];
+        }
+
+        for (final actor in ['a plugin', 'a manage.extensions plugin']) {
+          test('$actor cannot restore, sync or reach another plugin\'s '
+              'storage through fetch', () async {
+            final id = actor == 'a plugin' ? client : steward;
+            for (final host in await hosts()) {
+              for (final (method, path, body) in refusedRequests()) {
+                final outcome = await harness.fetch(
+                  id,
+                  harness.url(host, path),
+                  method: method,
+                  headers: {
+                    if (body != null) 'content-type': 'application/json',
+                  },
+                  body: body,
+                );
+                expectPluginDataRefused(
+                  outcome,
+                  reason: '$method $path via $host',
+                );
+              }
+            }
+            expect(harness.socketHits, isEmpty);
+          });
+        }
+
+        test('fetch still reaches its own and unowned storage', () async {
+          for (final namespace in [client, 'streamlineSettings']) {
+            await harness.fetch(
+              client,
+              harness.url(harness.loopback, '/api/v1/store/$namespace/key'),
+              method: 'POST',
+              headers: {'content-type': 'application/json'},
+              body: 'true',
+            );
+          }
+          expect(harness.socketHits, [
+            'POST /api/v1/store/$client/key',
+            'POST /api/v1/store/streamlineSettings/key',
+          ]);
+        });
+
+        test('another server\'s data routes stay reachable', () async {
+          final other = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+          addTearDown(() => other.close(force: true));
+          final seen = <String>[];
+          other.listen((request) async {
+            seen.add('${request.method} ${request.uri.path}');
+            await request.response.close();
+          });
+
+          final outcome = await harness.fetch(
+            client,
+            'http://127.0.0.1:${other.port}/api/v1/data/import',
+            method: 'POST',
+            body: '{}',
+          );
+
+          expect(outcome.status, 200, reason: '$outcome');
+          expect(seen, ['POST /api/v1/data/import']);
+        });
+      });
+    }
+  });
+
   group('the manage.extensions grant in both modes', () {
     for (final required in [true, false]) {
       group(required ? 'protected mode' : 'compatibility mode', () {
@@ -1623,6 +1755,17 @@ void expectPluginManagementRefused(ProbeOutcome outcome, {String? reason}) {
       contains('manage.extensions'),
     ),
     'code': 'plugin_management_forbidden',
+  }, reason: reason);
+}
+
+void expectPluginDataRefused(ProbeOutcome outcome, {String? reason}) {
+  expect(outcome.status, 403, reason: reason ?? '$outcome');
+  expect(outcome.jsonBody, {
+    'error': allOf(
+      contains('cannot back up, restore or sync app data'),
+      contains('host.storage'),
+    ),
+    'code': 'plugin_data_forbidden',
   }, reason: reason);
 }
 

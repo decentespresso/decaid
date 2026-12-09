@@ -198,6 +198,12 @@ class PluginManager {
   /// bound. Null while no API listener is wired, when there is no host API to
   /// reach.
   int? Function() hostApiPort;
+
+  /// Whether the storage [namespace] belongs to a plugin other than
+  /// [pluginId], checked before a plugin `fetch` reaches `/api/v1/store`. The
+  /// loader wires it to its storage ownership registry.
+  bool Function(String namespace, String pluginId) isForeignPluginStorage =
+      _noForeignPluginStorage;
   final Duration decentProxyTimeout;
   final Duration localApiTimeout;
   final Duration transportCloseTimeout;
@@ -277,6 +283,9 @@ class PluginManager {
             _pluginGenerations[session.$1] == session.$2,
       );
   static int? _noHostApi() => null;
+
+  static bool _noForeignPluginStorage(String namespace, String pluginId) =>
+      false;
 
   PluginManager({
     required this.kvStore,
@@ -4604,10 +4613,22 @@ class PluginManager {
     HttpConnectionInfo? peer,
   ) async {
     final path = _routePath(uri);
-    if (!await _managesExtensions(pluginId, method, path, body)) return null;
+    final dataRoute = _isDataRoute(pluginId, method, path);
+    if (!dataRoute && !await _managesExtensions(pluginId, method, path, body)) {
+      return null;
+    }
     if (peer != null &&
         !await _isHostApiPeer(peer.remoteAddress, peer.remotePort)) {
       return null;
+    }
+    if (dataRoute) {
+      return {
+        'error':
+            'Plugin $pluginId cannot back up, restore or sync app data, or '
+            'reach another plugin\'s storage, through fetch. It keeps its '
+            'own data with host.storage.',
+        'code': 'plugin_data_forbidden',
+      };
     }
     return {
       'error':
@@ -4617,6 +4638,21 @@ class PluginManager {
           'and the defaultSkinId and automaticUpdateCheck settings.',
       'code': 'plugin_management_forbidden',
     };
+  }
+
+  /// Whether [method] [path] is a write a plugin's `fetch` may not make to
+  /// app data: a backup restore, a sync or a pending import, or another
+  /// plugin's storage namespace. These carry every plugin's storage and the
+  /// skin and update settings, so a plugin would reach other plugins through
+  /// them.
+  bool _isDataRoute(String pluginId, String method, String path) {
+    if (method == 'GET' || method == 'HEAD') return false;
+    final route = path.toLowerCase();
+    if (route.startsWith('/api/v1/data/')) return true;
+    final segments = path.split('/');
+    return route.startsWith('/api/v1/store/') &&
+        segments.length > 4 &&
+        isForeignPluginStorage(segments[4], pluginId);
   }
 
   /// Whether [method] [path] with [body] is an extension-management write a

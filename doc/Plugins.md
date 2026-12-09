@@ -873,6 +873,18 @@ everything this refusal covers except `webUiPath`, a setting no plugin changes.
   open in both modes.
 - `host.transport` cannot open a raw `tcp` or `tls` connection to the API port
   on this device (`host_api_forbidden`).
+- Backups and other plugins' storage: `POST /api/v1/data/import`,
+  `POST /api/v1/data/sync` in every mode, the pending-import routes under
+  `/api/v1/data/import/<id>`, and a `POST` or `DELETE` to
+  `/api/v1/store/<namespace>/<key>` for a namespace another plugin owns. A
+  backup or sync restores every plugin's storage and the skin and update
+  settings, and a push sends every plugin's storage away. `fetch` resolves
+  with `403` and
+  `{"error":"Plugin <id> cannot back up, restore or sync app data, or reach another plugin's storage, through fetch. It keeps its own data with host.storage.","code":"plugin_data_forbidden"}`,
+  with the same peer check, in both modes and for every plugin including one
+  with `manage.extensions`. No `host.localApi` route replaces these. The
+  plugin's own namespace and namespaces no plugin owns, such as a skin's
+  settings, stay open.
 
 The rest of the API stays open to `fetch`, as it is to any client on the
 network. These rules apply to the plugin's JavaScript runtime. A page the
@@ -1722,8 +1734,8 @@ protection ON to require a token for them.
 Realms do not separate `host.storage`. Its values live in one store that the
 REST API exposes at `/api/v1/store/<pluginId>/<key>`. With extension management
 protection ON those routes need an extension-management token for a plugin's
-namespace, so another plugin's `fetch` cannot reach them; in compatibility mode
-they are open to any client, another plugin's `fetch` included, as before. Keep
+namespace. In compatibility mode they are open to any client, as before, but
+another plugin's `fetch` cannot write them (`plugin_data_forbidden`). Keep
 secrets in secure plugin settings, and do not let stored values decide what a
 plugin does with its permissions.
 
@@ -1907,7 +1919,8 @@ it in Decaid UI.
 - Storage is kept per plugin, but it is not private: the key-value store routes
   (`/api/v1/store/<namespace>/<key>`), which need no token, read and write the
   same data when the namespace is the plugin id, and backup import and sync
-  restore it. A plugin holding `manage.extensions` must not take instructions,
+  restore it. Another plugin's `fetch` cannot write it, or import or sync a
+  backup. A plugin holding `manage.extensions` must not take instructions,
   server addresses or credentials from `host.storage`; keep them in plugin
   settings, whose POST route is gated and whose secure values are never returned
 - No filesystem access beyond the plugin's own directory
@@ -2346,7 +2359,9 @@ the plugin's own settings, enabled state and removal; every other plugin route,
 every skin management route and settings writes holding `webUiPath`,
 `defaultSkinId` or `automaticUpdateCheck` are refused in both modes
 (`plugin_management_forbidden`), and raw `host.transport` connections to the
-API port are refused. The supported replacement for all of them, plugin and
+API port are refused. Backup import, sync and writes to another plugin's
+`/api/v1/store` namespace are refused too (`plugin_data_forbidden`), with no
+replacement. The supported replacement for all of them, plugin and
 skin management alike, is `host.localApi` with `manage.extensions`. With
 protection ON the remaining calls need a token the plugin must not hold, so
 switch them to `host.localApi` too. Reading routes such as
