@@ -18,18 +18,40 @@ class _TempTransport extends FakeBleTransport {
   final subscriptionStarted = Completer<void>();
   Completer<void>? discoveryGate;
   final discoveryStarted = Completer<void>();
+  Completer<void>? connectGate;
+  final connectStarted = Completer<void>();
+  Completer<void>? disconnectGate;
+  final disconnectStarted = Completer<void>();
+  bool unsubscribeSupported = false;
+  int unsubscribeCalls = 0;
 
   @override
   Future<void> connect() async {
+    if (!connectStarted.isCompleted) connectStarted.complete();
+    await connectGate?.future;
     await super.connect();
     emitConnectionState(ConnectionState.connected);
   }
 
   @override
   Future<void> disconnect() async {
+    if (!disconnectStarted.isCompleted) disconnectStarted.complete();
+    await disconnectGate?.future;
     await super.disconnect();
     subscribers.clear();
     emitConnectionState(ConnectionState.disconnected);
+  }
+
+  @override
+  Future<void> unsubscribe(
+    String serviceUUID,
+    String characteristicUUID,
+  ) async {
+    unsubscribeCalls++;
+    if (!unsubscribeSupported) {
+      return super.unsubscribe(serviceUUID, characteristicUUID);
+    }
+    subscribers.remove(characteristicUUID);
   }
 
   @override
@@ -139,6 +161,7 @@ void main() {
       );
       transport.emitConnectionState(ConnectionState.disconnected);
       await disconnected;
+      await pumpEventQueue();
       await sensor.onConnect();
 
       expect(await sensor.connectionState.first, ConnectionState.connected);
@@ -239,7 +262,9 @@ void main() {
       expect(await sensor.connectionState.first, ConnectionState.disconnected);
 
       // Releasing the old attempt must not publish connected, emit readings,
-      // or tear the transport down a second time.
+      // or tear the transport down a second time. The fake does not support
+      // unsubscribe here, so the stale callback remains installed and the
+      // generation fence is what drops the late frame.
       transport.subscriptionGate!.complete();
       await pumpEventQueue();
       transport.emitTemperature(2000);
@@ -275,4 +300,105 @@ void main() {
     await sensor.onConnect();
     expect(await sensor.connectionState.first, ConnectionState.connected);
   });
+
+  test('retries fail promptly while confirmed teardown is pending', () async {
+    setUpSensor(initializationTeardownWait: const Duration(milliseconds: 50));
+    transport.subscriptionGate = Completer<void>();
+    transport.disconnectGate = Completer<void>();
+    final connecting = sensor.onConnect();
+    final cancellation = expectLater(connecting, throwsA(isA<StateError>()));
+    await transport.subscriptionStarted.future;
+
+    final disconnecting = sensor.disconnect();
+    await transport.disconnectStarted.future;
+    await cancellation;
+    expect(transport.connectCalls, 1);
+
+    // Teardown is still pending: a retry must fail promptly instead of
+    // queueing behind the confirmed teardown.
+    await expectLater(sensor.onConnect(), throwsA(isA<StateError>()));
+    expect(transport.connectCalls, 1);
+
+    // Releasing teardown while the cancelled initialization is still
+    // blocked keeps the retry failing promptly (quarantine).
+    transport.disconnectGate!.complete();
+    await disconnecting;
+    await expectLater(sensor.onConnect(), throwsA(isA<StateError>()));
+
+    // Once the old attempt settles, a fresh connect works.
+    transport.subscriptionGate!.complete();
+    await pumpEventQueue();
+    transport.subscriptionGate = null;
+    transport.disconnectGate = null;
+    await sensor.onConnect();
+    expect(await sensor.connectionState.first, ConnectionState.connected);
+  });
+
+  test(
+    'a cancelled subscription is removed when the transport supports it',
+    () async {
+      setUpSensor(initializationTeardownWait: const Duration(milliseconds: 50));
+      transport.unsubscribeSupported = true;
+      transport.subscriptionGate = Completer<void>();
+      final first = sensor.onConnect();
+      final failure = expectLater(first, throwsA(isA<StateError>()));
+      await transport.subscriptionStarted.future;
+
+      await sensor.disconnect().timeout(const Duration(seconds: 5));
+      await failure;
+
+      transport.subscriptionGate!.complete();
+      await pumpEventQueue();
+
+      expect(transport.unsubscribeCalls, 1);
+      expect(
+        transport.subscribers.containsKey(
+          DecentTemp.temperatureCharacteristic.long,
+        ),
+        isFalse,
+      );
+    },
+  );
+
+  test(
+    'a cancelled connect that completes after teardown retires its link',
+    () async {
+      setUpSensor(initializationTeardownWait: const Duration(milliseconds: 50));
+      final states = <ConnectionState>[];
+      final stateSubscription = sensor.connectionState.listen(states.add);
+      addTearDown(stateSubscription.cancel);
+      final readings = <Map<String, dynamic>>[];
+      final dataSubscription = sensor.data.listen(readings.add);
+      addTearDown(dataSubscription.cancel);
+
+      transport.connectGate = Completer<void>();
+      final connecting = sensor.onConnect();
+      final cancellation = expectLater(connecting, throwsA(isA<StateError>()));
+      await transport.connectStarted.future;
+
+      await sensor.disconnect().timeout(const Duration(seconds: 5));
+      await cancellation;
+      expect(await sensor.connectionState.first, ConnectionState.disconnected);
+      expect(transport.disconnectCalls, 1);
+
+      // The connect is still blocked; retries fail promptly.
+      await expectLater(sensor.onConnect(), throwsA(isA<StateError>()));
+
+      // Let the cancelled connect complete after teardown: the link it
+      // opened is retired by a second teardown and nothing leaks.
+      transport.connectGate!.complete();
+      await pumpEventQueue();
+      expect(transport.disconnectCalls, 2);
+      expect(states, isNot(contains(ConnectionState.connected)));
+      expect(readings, isEmpty);
+
+      // The next attempt starts fresh and delivers readings.
+      transport.connectGate = null;
+      await sensor.onConnect();
+      expect(await sensor.connectionState.first, ConnectionState.connected);
+      transport.emitTemperature(2350);
+      await pumpEventQueue();
+      expect(readings.last, {'temperature': 23.5});
+    },
+  );
 }
