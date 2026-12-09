@@ -6,21 +6,60 @@ import 'package:reaprime/src/models/data/shot_snapshot.dart';
 import 'package:reaprime/src/models/device/machine.dart';
 
 void main() {
-  test('timestamp is serialized with its UTC offset and round-trips', () {
-    final local = DateTime(2026, 8, 18, 10, 49, 12);
-    final json = ShotRecord(
+  group('timestamps', () {
+    final zoned = RegExp(r'(Z|[+-]\d{2}:\d{2})$');
+    // One workflow for every record: each currentWorkflow has a fresh id.
+    final workflow = WorkflowController().currentWorkflow;
+    ShotRecord make(DateTime ts) => ShotRecord(
       id: 'shot-tz',
-      timestamp: local,
+      timestamp: ts,
       measurements: const [],
-      workflow: WorkflowController().currentWorkflow,
-    ).toJson();
-    final ts = json['timestamp'] as String;
-    // Reader must be able to tell the real instant: an offset (or Z) is required.
-    expect(ts, matches(RegExp(r'([+-]\d{2}:\d{2}|Z)$')));
-    expect(DateTime.parse(ts).isAtSameMomentAs(local), isTrue);
-    final back = ShotRecord.fromJson(json);
-    expect(back.timestamp.isUtc, isFalse);
-    expect(back.timestamp, local);
+      workflow: workflow,
+    );
+
+    test('full and metadata-only JSON always state a zone', () {
+      for (final ts in [
+        DateTime(2026, 8, 18, 10, 49, 12),
+        DateTime.utc(2026, 8, 18, 8, 49, 12),
+      ]) {
+        final r = make(ts);
+        for (final json in [r.toJson(), r.toJsonWithoutMeasurements()]) {
+          final s = json['timestamp'] as String;
+          expect(s, matches(zoned));
+          expect(DateTime.parse(s).isAtSameMomentAs(ts), isTrue);
+        }
+      }
+    });
+
+    test('export/import keeps the instant, and UTC stays UTC', () {
+      final local = make(DateTime(2026, 8, 18, 10, 49, 12));
+      final localBack = ShotRecord.fromJson(local.toJson());
+      expect(localBack.timestamp.isUtc, isFalse);
+      expect(localBack.timestamp, local.timestamp);
+
+      final utc = make(DateTime.utc(2026, 8, 18, 8, 49, 12));
+      final utcBack = ShotRecord.fromJson(utc.toJson());
+      expect(utcBack.timestamp.isUtc, isTrue);
+      expect(utcBack.timestamp, utc.timestamp);
+      expect(utcBack.toJson()['timestamp'], utc.toJson()['timestamp']);
+    });
+
+    test('the same instant in UTC and local form is the same content', () {
+      final utc = make(DateTime.utc(2026, 8, 18, 8, 49, 12));
+      final local = make(DateTime.utc(2026, 8, 18, 8, 49, 12).toLocal());
+      expect(utc.sameContent(local), isTrue);
+      expect(utc.sameContent(local, includeMeasurements: true), isTrue);
+      final later = make(DateTime.utc(2026, 8, 18, 8, 49, 13));
+      expect(utc.sameContent(later), isFalse);
+    });
+
+    test('a legacy timestamp with no zone still reads, as local time', () {
+      final json = make(DateTime.utc(2026, 8, 18)).toJson()
+        ..['timestamp'] = '2026-08-18T10:49:12.057802';
+      final r = ShotRecord.fromJson(json);
+      expect(r.timestamp.isUtc, isFalse);
+      expect(r.timestamp.hour, 10);
+    });
   });
 
   test('canonical constructor annotations stay authoritative when null', () {

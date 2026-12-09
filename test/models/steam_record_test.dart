@@ -79,4 +79,54 @@ void main() {
       expect(json['id'], equals('steam-3'));
     });
   });
+
+  group('timestamps', () {
+    final zoned = RegExp(r'(Z|[+-]\d{2}:\d{2})$');
+    SteamRecord make(DateTime ts) => SteamRecord(
+      id: 'steam-tz',
+      timestamp: ts,
+      measurements: const [],
+      workflow: _workflow(),
+    );
+
+    test('full and metadata-only JSON always state a zone', () {
+      for (final ts in [
+        DateTime(2026, 5, 18, 14, 0),
+        DateTime.utc(2026, 5, 18, 12, 0),
+      ]) {
+        final r = make(ts);
+        for (final json in [r.toJson(), r.toJsonWithoutMeasurements()]) {
+          final s = json['timestamp'] as String;
+          expect(s, matches(zoned));
+          expect(DateTime.parse(s).isAtSameMomentAs(ts), isTrue);
+        }
+      }
+    });
+
+    test('export/import keeps the instant, and UTC stays UTC', () {
+      final local = make(DateTime(2026, 5, 18, 14, 0));
+      expect(SteamRecord.fromJson(local.toJson()).timestamp, local.timestamp);
+      final utc = make(DateTime.utc(2026, 5, 18, 12, 0));
+      final back = SteamRecord.fromJson(utc.toJson());
+      expect(back.timestamp.isUtc, isTrue);
+      expect(back.timestamp, utc.timestamp);
+    });
+
+    test('offset and legacy timestamps read as local time', () {
+      final json = make(DateTime.utc(2026, 5, 18)).toJson();
+      final offset = SteamRecord.fromJson(
+        Map.of(json)..['timestamp'] = '2026-05-18T17:45:00.000+05:45',
+      );
+      expect(offset.timestamp.isUtc, isFalse);
+      expect(
+        offset.timestamp.isAtSameMomentAs(DateTime.utc(2026, 5, 18, 12)),
+        isTrue,
+      );
+      final legacy = SteamRecord.fromJson(
+        Map.of(json)..['timestamp'] = '2026-05-18T14:00:00.000',
+      );
+      expect(legacy.timestamp.isUtc, isFalse);
+      expect(legacy.timestamp.hour, 14);
+    });
+  });
 }
