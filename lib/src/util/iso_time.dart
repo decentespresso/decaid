@@ -19,7 +19,19 @@ String toIso8601WithOffset(DateTime t) {
   return '${t.toIso8601String()}$sign$hh:$mm';
 }
 
-/// Parses a timestamp written by [toIso8601WithOffset] (or an older one with no
-/// offset) back into a local [DateTime], so a round trip through JSON does not
-/// turn a local time into a UTC one.
-DateTime parseIso8601Local(String s) => DateTime.parse(s).toLocal();
+/// Parses a record timestamp from JSON without changing which moment it names.
+///
+/// - `…Z` (UTC) stays a UTC [DateTime], as [DateTime.parse] has always returned,
+///   so a UTC record read back and written again keeps its stored form.
+/// - `…+02:00` / `…-07:00` (an explicit offset, what [toIso8601WithOffset]
+///   writes) becomes a local [DateTime] for the same moment, so it displays in
+///   the device's time zone rather than as UTC digits.
+/// - No zone at all (older exports and API clients) is read as local time, as
+///   [DateTime.parse] does.
+DateTime parseIso8601Timestamp(String s) {
+  final t = DateTime.parse(s);
+  if (!t.isUtc) return t;
+  final trimmed = s.trimRight();
+  final explicitUtc = trimmed.endsWith('Z') || trimmed.endsWith('z');
+  return explicitUtc ? t : t.toLocal();
+}

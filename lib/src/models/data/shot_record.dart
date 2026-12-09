@@ -97,7 +97,7 @@ class ShotRecord {
       ann = ShotAnnotations.fromLegacyJson(json);
     }
 
-    final legacyTime = parseIso8601Local(json["timestamp"]);
+    final legacyTime = parseIso8601Timestamp(json["timestamp"]);
     final parsedCreatedAt = json["createdAt"] != null
         ? DateTime.parse(json["createdAt"] as String).toUtc()
         : null;

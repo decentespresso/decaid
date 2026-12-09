@@ -40,7 +40,7 @@ class SteamRecord {
   factory SteamRecord.fromJson(Map<String, dynamic> json) {
     return SteamRecord(
       id: json['id'] as String,
-      timestamp: parseIso8601Local(json['timestamp'] as String),
+      timestamp: parseIso8601Timestamp(json['timestamp'] as String),
       measurements: (json['measurements'] as List? ?? const [])
           .map((e) => SteamSnapshot.fromJson(e as Map<String, dynamic>))
           .toList(),

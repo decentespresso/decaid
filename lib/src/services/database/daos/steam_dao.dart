@@ -8,6 +8,39 @@ part 'steam_dao.g.dart';
 class SteamDao extends DatabaseAccessor<AppDatabase> with _$SteamDaoMixin {
   SteamDao(super.db);
 
+  // Chronological order over TEXT timestamps that may mix Z and +hh:mm forms:
+  // see ShotDao._chronological. Export and latest sort ids only, then fetch.
+  List<OrderingTerm> _chronological($SteamRecordsTable s, {required bool asc}) {
+    final mode = asc ? OrderingMode.asc : OrderingMode.desc;
+    return [
+      OrderingTerm(expression: s.timestamp.julianday, mode: mode),
+      OrderingTerm(expression: s.id, mode: mode),
+    ];
+  }
+
+  /// [_chronological] in the per-row form `select(...).orderBy` takes.
+  List<OrderClauseGenerator<$SteamRecordsTable>> _chronologicalRows({
+    required bool asc,
+  }) => [
+    for (final term in _chronological(steamRecords, asc: asc)) (_) => term,
+  ];
+
+  static const _latestIdSql =
+      'SELECT id FROM steam_records '
+      'ORDER BY julianday(timestamp) DESC, id DESC LIMIT 1';
+
+  Future<List<SteamRecord>> _rowsInOrder(List<String> ids) async {
+    if (ids.isEmpty) return const [];
+    final rows = await (select(
+      steamRecords,
+    )..where((s) => s.id.isIn(ids))).get();
+    final byId = {for (final r in rows) r.id: r};
+    return [
+      for (final id in ids)
+        if (byId[id] != null) byId[id]!,
+    ];
+  }
+
   Future<List<String>> getAllSteamIds() async {
     final query = selectOnly(steamRecords)..addColumns([steamRecords.id]);
     final rows = await query.get();
@@ -23,36 +56,37 @@ class SteamDao extends DatabaseAccessor<AppDatabase> with _$SteamDaoMixin {
   Future<List<SteamRecord>> getAllSteams() {
     return (select(
       steamRecords,
-    )..orderBy([(s) => OrderingTerm.desc(s.timestamp)])).get();
+    )..orderBy(_chronologicalRows(asc: false))).get();
   }
 
   Future<List<SteamRecord>> getSteamsForExport({
     int limit = 200,
     DateTime? cursorTimestamp,
     String? cursorId,
-  }) {
-    final query = select(steamRecords)
-      ..orderBy([
-        (s) => OrderingTerm.asc(s.timestamp),
-        (s) => OrderingTerm.asc(s.id),
-      ])
+  }) async {
+    final s = steamRecords;
+    final query = selectOnly(s)
+      ..addColumns([s.id])
+      ..orderBy(_chronological(s, asc: true))
       ..limit(limit);
     if (cursorTimestamp != null) {
       query.where(
-        (s) =>
-            s.timestamp.isBiggerThanValue(cursorTimestamp) |
+        s.timestamp.isBiggerThanValue(cursorTimestamp) |
             (s.timestamp.equals(cursorTimestamp) &
                 s.id.isBiggerThanValue(cursorId!)),
       );
     }
-    return query.get();
+    final ids = (await query.get()).map((r) => r.read(s.id)!).toList();
+    return _rowsInOrder(ids);
   }
 
-  Future<SteamRecord?> getLatestSteam() {
-    return (select(steamRecords)
-          ..orderBy([(s) => OrderingTerm.desc(s.timestamp)])
-          ..limit(1))
-        .getSingleOrNull();
+  Future<SteamRecord?> getLatestSteam() async {
+    final row = await customSelect(
+      _latestIdSql,
+      readsFrom: {steamRecords},
+    ).getSingleOrNull();
+    if (row == null) return null;
+    return getSteamById(row.read<String>('id'));
   }
 
   Future<SteamRecord?> getLatestSteamMeta() async {
@@ -62,7 +96,7 @@ class SteamDao extends DatabaseAccessor<AppDatabase> with _$SteamDaoMixin {
         .join(', ');
     final result = await customSelect(
       "SELECT $cols, '[]' AS measurements_json "
-      'FROM steam_records ORDER BY timestamp DESC LIMIT 1',
+      'FROM steam_records WHERE id = ($_latestIdSql)',
       readsFrom: {steamRecords},
     ).getSingleOrNull();
     if (result == null) return null;
