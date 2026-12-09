@@ -5,22 +5,20 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:reaprime/src/services/firmware/bengle_pilot_release.dart';
+import 'package:reaprime/src/services/firmware/bengle_firmware_release.dart';
 import 'package:reaprime/src/services/firmware/firmware_package.dart';
 import 'package:reaprime/src/services/firmware/firmware_release_manifest.dart';
 import 'package:reaprime/src/services/firmware/firmware_release_source.dart';
 
 import 'package_fixtures.dart';
 
-const String pilotRepository = 'decentespresso/decent-firmware';
-const String pilotSourceRepository = 'decentespresso/bengle';
-const String pilotSourceCommit = '0123456789abcdef0123456789abcdef01234567';
-const String pilotImagePath = 'images/main-cpu-image.bin';
-const String pilotDescriptorDigest =
-    '0000000000000000000000000000000000000000000000000000000000000000';
+const String releaseRepository = 'decentespresso/decent-firmware';
+const String releaseSourceRepository = 'decentespresso/bengle';
+const String releaseSourceCommit = '0123456789abcdef0123456789abcdef01234567';
+const String releaseImagePath = 'images/main-cpu-image.bin';
 
-const int pilotMarker = 0xBE100001;
-const int pilotCompressedMarker = 0xBE100001 | 0x000C0000;
+const int releaseMarker = 0xBE100001;
+const int releaseCompressedMarker = 0xBE100001 | 0x000C0000;
 
 /// The image-scoped checksum the format defines over a byte range.
 int checksumOf(List<int> bytes, [int start = 0, int? end]) {
@@ -35,13 +33,13 @@ int checksumOf(List<int> bytes, [int start = 0, int? end]) {
 
 /// One synthetic Bengle application image whose internals a negative fixture
 /// overrides one at a time.
-final class PilotImage {
-  PilotImage({
+final class ReleaseImage {
+  ReleaseImage({
     this.bodyByteCount = 4096,
     this.cpuByteCount = 2048,
     this.bleByteCount = 1024,
     int version = 478,
-    int boardMarker = pilotMarker,
+    int boardMarker = releaseMarker,
     int? checkSum,
     int? headerSum,
     int unusedChecksumValue = 0,
@@ -106,55 +104,51 @@ final class PilotImage {
   late final Uint8List bytes;
 
   Map<String, Object?> get headerJson => <String, Object?>{
-    'expectedHeaderBoardMarker': pilotMarker,
+    'expectedHeaderBoardMarker': releaseMarker,
     'expectedBodyByteCount': bodyByteCount,
     'expectedCpuByteCount': cpuByteCount,
     'expectedBleByteCount': bleByteCount,
   };
 }
 
-/// One coherent synthetic pilot package: image, root manifest, descriptor and
-/// the pinned candidate a supervising caller would hold.
-final class PilotPackage {
-  PilotPackage({
-    PilotImage? image,
-    Uint8List? imageBytes,
+/// One coherent synthetic Bengle release: image, root manifest, descriptor and
+/// the candidate a caller holds after a check.
+final class ReleasePackage {
+  ReleasePackage({
+    ReleaseImage? image,
     Map<String, Object?>? headerJson,
     this.releaseVersion = '1.0.0',
-    String? imageFormat,
+    this.channel = FirmwareReleaseChannel.nightly,
+    this.releaseId = 7001,
     int? imageByteLength,
     String? imageSha256,
     Map<String, Object?>? readback,
     bool omitReadback = false,
     List<Map<String, Object?>>? restrictions,
-    Map<String, Object?>? sourceOverride,
   }) {
-    final built = image ?? PilotImage();
-    this.imageBytes = imageBytes ?? built.bytes;
+    final built = image ?? ReleaseImage();
+    imageBytes = built.bytes;
     final artifactHeader = headerJson ?? built.headerJson;
     final artifact = <String, Object?>{
-      'id': 'bengle-nightly-main-cpu',
+      'id': 'bengle-${channel.wireName}-main-cpu',
       'machineFamily': 'bengle',
-      'channel': 'nightly',
+      'channel': channel.wireName,
       'supportedModels': const ['Bengle'],
       'build': 478,
       'versionLabel': '478',
-      'imageFormat': imageFormat ?? benglePilotImageFormat,
+      'imageFormat': bengleFirmwareImageFormat,
       'imageVariant': 'normal-application',
-      'imagePath': pilotImagePath,
-      'byteLength': imageByteLength ?? this.imageBytes.length,
-      'sha256': imageSha256 ?? sha256Of(this.imageBytes),
-      'releaseNotes': 'Synthetic pilot release.',
-      'source':
-          sourceOverride ??
-          <String, Object?>{
-            'repository': pilotSourceRepository,
-            'commit': pilotSourceCommit,
-            if (!omitReadback)
-              'readback':
-                  readback ??
-                  <String, Object?>{'sha7': '0123456', 'dirty': false},
-          },
+      'imagePath': releaseImagePath,
+      'byteLength': imageByteLength ?? imageBytes.length,
+      'sha256': imageSha256 ?? sha256Of(imageBytes),
+      'releaseNotes': 'Synthetic published release.',
+      'source': <String, Object?>{
+        'repository': releaseSourceRepository,
+        'commit': releaseSourceCommit,
+        if (!omitReadback)
+          'readback':
+              readback ?? <String, Object?>{'sha7': '0123456', 'dirty': false},
+      },
       'header': artifactHeader,
       if (restrictions != null)
         'compatibility': <String, Object?>{'restrictions': restrictions},
@@ -168,15 +162,15 @@ final class PilotPackage {
         name: 'manifest.json',
         content: utf8.encode(jsonEncode(manifestJson)),
       ),
-      SyntheticEntry(name: pilotImagePath, content: this.imageBytes),
+      SyntheticEntry(name: releaseImagePath, content: imageBytes),
     ]);
 
-    tag = 'bengle-nightly-v$releaseVersion';
+    tag = 'bengle-${channel.wireName}-v$releaseVersion';
     descriptorJson = <String, Object?>{
       'schemaVersion': 1,
       'releaseTag': tag,
       'machineFamily': 'bengle',
-      'channel': 'nightly',
+      'channel': channel.wireName,
       'releaseVersion': releaseVersion,
       'archive': <String, Object?>{
         'fileName': 'firmware-$tag.zip',
@@ -187,20 +181,20 @@ final class PilotPackage {
     };
     descriptor = FirmwareReleaseDescriptor.fromJson(
       descriptorJson,
-      imageFormatProfiles: const [BenglePilotImageFormatProfile()],
+      imageFormatProfiles: const [BengleFirmwareImageFormatProfile()],
     );
     descriptorBytes = utf8.encode(jsonEncode(descriptorJson));
     candidate = FirmwareReleaseCandidate(
-      repository: pilotRepository,
-      releaseId: 7001,
+      repository: releaseRepository,
+      releaseId: releaseId,
       releaseTag: tag,
       releaseVersion: descriptor.releaseVersion,
-      isPrerelease: true,
-      descriptorAssetId: 7002,
+      isPrerelease: channel.isPrerelease,
+      descriptorAssetId: releaseId + 1,
       descriptorUrl: descriptorUrlFor(tag),
       descriptorByteLength: descriptorBytes.length,
       descriptorSha256: sha256Of(descriptorBytes),
-      archiveAssetId: 7003,
+      archiveAssetId: releaseId + 2,
       archiveUrl: archiveUrlFor(tag),
       archiveByteLength: descriptor.archive.byteLength,
       archiveSha256: descriptor.archive.sha256,
@@ -209,6 +203,8 @@ final class PilotPackage {
   }
 
   final String releaseVersion;
+  final FirmwareReleaseChannel channel;
+  final int releaseId;
   late final Uint8List imageBytes;
   late final Map<String, Object?> manifestJson;
   late final Uint8List archiveBytes;
@@ -218,77 +214,61 @@ final class PilotPackage {
   late final List<int> descriptorBytes;
   late final FirmwareReleaseCandidate candidate;
 
-  String get descriptorSha256 => sha256Of(descriptorBytes);
+  Uri get descriptorUrl => descriptorUrlFor(tag);
 
-  FirmwareReleaseCandidate candidateWith({
-    String? releaseTag,
-    String? descriptorSha256,
-    int? archiveByteLength,
-    String? archiveSha256,
-  }) => FirmwareReleaseCandidate(
-    repository: candidate.repository,
-    releaseId: candidate.releaseId,
-    releaseTag: releaseTag ?? candidate.releaseTag,
-    releaseVersion: candidate.releaseVersion,
-    isPrerelease: candidate.isPrerelease,
-    descriptorAssetId: candidate.descriptorAssetId,
-    descriptorUrl: candidate.descriptorUrl,
-    descriptorByteLength: candidate.descriptorByteLength,
-    descriptorSha256: descriptorSha256 ?? candidate.descriptorSha256,
-    archiveAssetId: candidate.archiveAssetId,
-    archiveUrl: candidate.archiveUrl,
-    archiveByteLength: archiveByteLength ?? candidate.archiveByteLength,
-    archiveSha256: archiveSha256 ?? candidate.archiveSha256,
-    descriptor: candidate.descriptor,
-  );
+  Uri get archiveUrl => archiveUrlFor(tag);
 }
 
 String sha256Of(List<int> bytes) => sha256.convert(bytes).toString();
 
 Uri descriptorUrlFor(String tag) => Uri.https(
   'github.com',
-  '/$pilotRepository/releases/download/$tag/firmware-$tag.json',
+  '/$releaseRepository/releases/download/$tag/firmware-$tag.json',
 );
 
 Uri archiveUrlFor(String tag) => Uri.https(
   'github.com',
-  '/$pilotRepository/releases/download/$tag/firmware-$tag.zip',
+  '/$releaseRepository/releases/download/$tag/firmware-$tag.zip',
 );
 
-/// A controlled GitHub release listing and asset server for the pilot stream.
-final class PilotSource {
-  PilotSource({required this.package});
+/// A controlled GitHub release listing and asset server for the published
+/// firmware streams.
+final class ReleaseSource {
+  ReleaseSource(List<ReleasePackage> packages) : _packages = [...packages];
 
-  final PilotPackage package;
+  final List<ReleasePackage> _packages;
   final requests = <http.BaseRequest>[];
   final archiveRequests = <http.BaseRequest>[];
   bool listingDisabled = false;
 
+  void publish(ReleasePackage package) => _packages.add(package);
+
   List<Map<String, Object?>> listing() => [
-    {
-      'id': 7001,
-      'tag_name': package.tag,
-      'draft': false,
-      'prerelease': true,
-      'assets': [
-        {
-          'id': 7002,
-          'name': 'firmware-${package.tag}.json',
-          'browser_download_url': descriptorUrlFor(package.tag).toString(),
-        },
-        {
-          'id': 7003,
-          'name': 'firmware-${package.tag}.zip',
-          'browser_download_url': archiveUrlFor(package.tag).toString(),
-        },
-      ],
-    },
+    for (final package in _packages)
+      {
+        'id': package.releaseId,
+        'tag_name': package.tag,
+        'draft': false,
+        'prerelease': package.channel.isPrerelease,
+        'assets': [
+          {
+            'id': package.releaseId + 1,
+            'name': 'firmware-${package.tag}.json',
+            'browser_download_url': package.descriptorUrl.toString(),
+          },
+          {
+            'id': package.releaseId + 2,
+            'name': 'firmware-${package.tag}.zip',
+            'browser_download_url': package.archiveUrl.toString(),
+          },
+        ],
+      },
   ];
 
   late final http.Client client = MockClient.streaming((request, _) async {
     requests.add(request);
     if (listingDisabled) {
-      throw StateError('the pilot must not read the release listing here');
+      throw StateError('the source must not read the release listing here');
     }
     final url = request.url;
     if (url.host == 'api.github.com' && url.path.endsWith('/releases')) {
@@ -301,18 +281,21 @@ final class PilotSource {
     if (segments.length == 6 &&
         segments[2] == 'releases' &&
         segments[3] == 'download') {
-      if (segments[5].endsWith('.json')) {
+      for (final package in _packages) {
+        if (package.tag != segments[4]) continue;
+        if (segments[5].endsWith('.json')) {
+          return http.StreamedResponse(
+            Stream.value(package.descriptorBytes),
+            200,
+          );
+        }
+        archiveRequests.add(request);
         return http.StreamedResponse(
-          Stream.value(package.descriptorBytes),
+          Stream.value(package.archiveBytes),
           200,
+          contentLength: package.archiveBytes.length,
         );
       }
-      archiveRequests.add(request);
-      return http.StreamedResponse(
-        Stream.value(package.archiveBytes),
-        200,
-        contentLength: package.archiveBytes.length,
-      );
     }
     return http.StreamedResponse(Stream.value(const []), 404);
   });
@@ -320,28 +303,17 @@ final class PilotSource {
 
 http.Client unusedClient() => MockClient.streaming(
   (request, _) async =>
-      throw StateError('the pilot must not request ${request.url}'),
-);
-
-BenglePilotRelease pilotRelease({
-  required http.Client client,
-  required PilotPackage package,
-  String? tag,
-  String? descriptorSha256,
-}) => BenglePilotRelease(
-  client: client,
-  tag: tag ?? package.tag,
-  descriptorSha256: descriptorSha256 ?? package.descriptorSha256,
+      throw StateError('the source must not request ${request.url}'),
 );
 
 void main() {
-  group('BenglePilotImageHeader', () {
+  group('BengleFirmwareImageHeader', () {
     test('accepts a complete, verifiable raw image', () {
-      final image = PilotImage();
+      final image = ReleaseImage();
 
-      final header = BenglePilotImageHeader.verify(image.bytes);
+      final header = BengleFirmwareImageHeader.verify(image.bytes);
 
-      expect(header.boardMarker, pilotMarker);
+      expect(header.boardMarker, releaseMarker);
       expect(header.bodyByteCount, image.bodyByteCount);
       expect(header.cpuByteCount, image.cpuByteCount);
       expect(header.bleByteCount, image.bleByteCount);
@@ -349,10 +321,10 @@ void main() {
     });
 
     test('rejects an image whose block checksum does not match', () {
-      final image = PilotImage(corruptPayloadOffset: 16);
+      final image = ReleaseImage(corruptPayloadOffset: 16);
 
       expect(
-        () => BenglePilotImageHeader.verify(image.bytes),
+        () => BengleFirmwareImageHeader.verify(image.bytes),
         throwsA(
           isA<FirmwareImageHeaderRejected>().having(
             (error) => error.message,
@@ -364,10 +336,10 @@ void main() {
     });
 
     test('rejects an image whose image-wide checksum does not match', () {
-      final image = PilotImage(checkSum: 0x00000001);
+      final image = ReleaseImage(checkSum: 0x00000001);
 
       expect(
-        () => BenglePilotImageHeader.verify(image.bytes),
+        () => BengleFirmwareImageHeader.verify(image.bytes),
         throwsA(
           isA<FirmwareImageHeaderRejected>().having(
             (error) => error.message,
@@ -379,10 +351,10 @@ void main() {
     });
 
     test('rejects an image whose header checksum does not match', () {
-      final image = PilotImage(headerSum: 0x00000001);
+      final image = ReleaseImage(headerSum: 0x00000001);
 
       expect(
-        () => BenglePilotImageHeader.verify(image.bytes),
+        () => BengleFirmwareImageHeader.verify(image.bytes),
         throwsA(
           isA<FirmwareImageHeaderRejected>().having(
             (error) => error.message,
@@ -394,10 +366,10 @@ void main() {
     });
 
     test('rejects a non-zero unused checksum entry', () {
-      final image = PilotImage(unusedChecksumValue: 0x00000007);
+      final image = ReleaseImage(unusedChecksumValue: 0x00000007);
 
       expect(
-        () => BenglePilotImageHeader.verify(image.bytes),
+        () => BengleFirmwareImageHeader.verify(image.bytes),
         throwsA(
           isA<FirmwareImageHeaderRejected>().having(
             (error) => error.message,
@@ -409,10 +381,10 @@ void main() {
     });
 
     test('rejects a compressed-payload board marker', () {
-      final image = PilotImage(boardMarker: pilotCompressedMarker);
+      final image = ReleaseImage(boardMarker: releaseCompressedMarker);
 
       expect(
-        () => BenglePilotImageHeader.verify(image.bytes),
+        () => BengleFirmwareImageHeader.verify(image.bytes),
         throwsA(
           isA<FirmwareImageHeaderRejected>().having(
             (error) => error.message,
@@ -425,8 +397,8 @@ void main() {
 
     test('rejects bytes outside the declared block grid', () {
       expect(
-        () => BenglePilotImageHeader.verify(
-          PilotImage(trailingByteCount: 1).bytes,
+        () => BengleFirmwareImageHeader.verify(
+          ReleaseImage(trailingByteCount: 1).bytes,
         ),
         throwsA(
           isA<FirmwareImageHeaderRejected>().having(
@@ -437,7 +409,9 @@ void main() {
         ),
       );
       expect(
-        () => BenglePilotImageHeader.verify(PilotImage(truncateTo: 5000).bytes),
+        () => BengleFirmwareImageHeader.verify(
+          ReleaseImage(truncateTo: 5000).bytes,
+        ),
         throwsA(
           isA<FirmwareImageHeaderRejected>().having(
             (error) => error.message,
@@ -449,23 +423,23 @@ void main() {
     });
 
     test('rejects size fields the format does not allow', () {
-      final cases = <String, PilotImage>{
-        'zero body': PilotImage(bodyByteCount: 0),
+      final cases = <String, ReleaseImage>{
+        'zero body': ReleaseImage(bodyByteCount: 0),
         'body that fits the format but makes the image too large for upload':
-            PilotImage(
+            ReleaseImage(
               bodyByteCount: 1024 * 960,
               cpuByteCount: 32,
               bleByteCount: 32,
             ),
-        'unaligned cpu': PilotImage(cpuByteCount: 2049),
-        'cpu above the wall': PilotImage(
+        'unaligned cpu': ReleaseImage(cpuByteCount: 2049),
+        'cpu above the wall': ReleaseImage(
           bodyByteCount: 1024 * 900,
           cpuByteCount: 1024 * 384 + 32,
           bleByteCount: 32,
         ),
-        'zero ble': PilotImage(bleByteCount: 0),
-        'unaligned ble': PilotImage(bleByteCount: 1023),
-        'segments beyond the body': PilotImage(
+        'zero ble': ReleaseImage(bleByteCount: 0),
+        'unaligned ble': ReleaseImage(bleByteCount: 1023),
+        'segments beyond the body': ReleaseImage(
           bodyByteCount: 2048,
           cpuByteCount: 1024,
           bleByteCount: 1024 + 32,
@@ -473,7 +447,7 @@ void main() {
       };
       for (final entry in cases.entries) {
         expect(
-          () => BenglePilotImageHeader.verify(entry.value.bytes),
+          () => BengleFirmwareImageHeader.verify(entry.value.bytes),
           throwsA(isA<FirmwareImageHeaderRejected>()),
           reason: entry.key,
         );
@@ -482,7 +456,7 @@ void main() {
 
     test('rejects an image shorter than its header region', () {
       expect(
-        () => BenglePilotImageHeader.verify(Uint8List(4095)),
+        () => BengleFirmwareImageHeader.verify(Uint8List(4095)),
         throwsA(
           isA<FirmwareImageHeaderRejected>().having(
             (error) => error.message,
@@ -494,44 +468,44 @@ void main() {
     });
   });
 
-  group('BenglePilotImageFormatProfile', () {
+  group('BengleFirmwareImageFormatProfile', () {
     test('accepts the published header and readback vocabulary', () {
-      final package = PilotPackage();
+      final package = ReleasePackage();
 
       expect(package.descriptor.manifest.artifact.imageFormat, 'bengle');
       expect(
         package.descriptor.manifest.artifact.header.keys.toSet(),
-        benglePilotHeaderKeys,
+        bengleFirmwareHeaderKeys,
       );
     });
 
     test('rejects a header block outside the published vocabulary', () {
       final cases = <String, Map<String, Object?>>{
-        'extra key': {...PilotImage().headerJson, 'expectedVersion': 478},
-        'missing key': {...PilotImage().headerJson}
+        'extra key': {...ReleaseImage().headerJson, 'expectedVersion': 478},
+        'missing key': {...ReleaseImage().headerJson}
           ..remove('expectedBleByteCount'),
         'wrong marker': {
-          ...PilotImage().headerJson,
+          ...ReleaseImage().headerJson,
           'expectedHeaderBoardMarker': 0xDE100001,
         },
         'non-numeric body': {
-          ...PilotImage().headerJson,
+          ...ReleaseImage().headerJson,
           'expectedBodyByteCount': '4096',
         },
-        'zero cpu': {...PilotImage().headerJson, 'expectedCpuByteCount': 0},
+        'zero cpu': {...ReleaseImage().headerJson, 'expectedCpuByteCount': 0},
         'unaligned ble': {
-          ...PilotImage().headerJson,
+          ...ReleaseImage().headerJson,
           'expectedBleByteCount': 1000,
         },
         'segments beyond the body': {
-          ...PilotImage().headerJson,
+          ...ReleaseImage().headerJson,
           'expectedCpuByteCount': 3072,
           'expectedBleByteCount': 2048,
         },
       };
       for (final entry in cases.entries) {
         expect(
-          () => PilotPackage(headerJson: entry.value),
+          () => ReleasePackage(headerJson: entry.value),
           throwsA(isA<FirmwareReleaseFormatException>()),
           reason: entry.key,
         );
@@ -546,7 +520,7 @@ void main() {
         'unknown field': {'sha7': '0123456', 'dirty': false, 'branch': 'main'},
       };
       expect(
-        () => PilotPackage(omitReadback: true),
+        () => ReleasePackage(omitReadback: true),
         throwsA(
           isA<FirmwareReleaseFormatException>().having(
             (error) => error.reason,
@@ -558,7 +532,7 @@ void main() {
       );
       for (final entry in cases.entries) {
         expect(
-          () => PilotPackage(readback: entry.value),
+          () => ReleasePackage(readback: entry.value),
           throwsA(
             isA<FirmwareReleaseFormatException>().having(
               (error) => error.reason,
@@ -573,7 +547,7 @@ void main() {
 
     test('refuses a compatibility restriction it has no evidence for', () {
       expect(
-        () => PilotPackage(
+        () => ReleasePackage(
           restrictions: const [
             {'code': 'requires_bootloader', 'reason': 'Needs a newer image. '},
           ],
@@ -590,222 +564,231 @@ void main() {
   });
 
   group('check', () {
-    test('answers with the pinned stream candidate', () async {
-      final package = PilotPackage();
-      final source = PilotSource(package: package);
+    test('answers with the newest release of the requested stream without '
+        'downloading an archive', () async {
+      final package = ReleasePackage();
+      final source = ReleaseSource([package]);
+      final release = BengleFirmwareRelease(client: source.client);
 
-      final result = await pilotRelease(client: source.client, package: package)
-          .check(
-            family: FirmwareReleaseFamily.bengle,
-            channel: FirmwareReleaseChannel.nightly,
-          );
+      final result = await release.check(
+        family: FirmwareReleaseFamily.bengle,
+        channel: FirmwareReleaseChannel.nightly,
+      );
 
       expect(result.status, FirmwareReleaseCheckStatus.available);
       expect(result.candidate, isNotNull);
       expect(result.candidate!.releaseTag, package.tag);
-      expect(result.candidate!.descriptorSha256, package.descriptorSha256);
+      expect(result.candidate!.descriptorSha256, isNotNull);
       expect(source.archiveRequests, isEmpty);
     });
 
-    test('refuses a stream that points at another tag', () async {
-      final newer = PilotPackage(releaseVersion: '2.0.0');
-      final source = PilotSource(package: newer);
+    test('keeps the stable and nightly streams separate', () async {
+      final stable = ReleasePackage(
+        channel: FirmwareReleaseChannel.stable,
+        releaseVersion: '2.0.0',
+      );
+      final nightly = ReleasePackage(
+        channel: FirmwareReleaseChannel.nightly,
+        releaseVersion: '1.0.0',
+        releaseId: 7004,
+      );
+      final source = ReleaseSource([stable, nightly]);
+      final release = BengleFirmwareRelease(client: source.client);
 
-      final result =
-          await pilotRelease(
-            client: source.client,
-            package: newer,
-            tag: 'bengle-nightly-v1.0.0',
-            descriptorSha256: pilotDescriptorDigest,
-          ).check(
-            family: FirmwareReleaseFamily.bengle,
-            channel: FirmwareReleaseChannel.nightly,
-          );
+      final stableCheck = await release.check(
+        family: FirmwareReleaseFamily.bengle,
+        channel: FirmwareReleaseChannel.stable,
+      );
+      final nightlyCheck = await release.check(
+        family: FirmwareReleaseFamily.bengle,
+        channel: FirmwareReleaseChannel.nightly,
+      );
 
-      expect(result.status, FirmwareReleaseCheckStatus.failed);
-      expect(result.issue, FirmwareReleaseCheckIssue.selectedReleaseMalformed);
-      expect(result.candidate, isNull);
-      expect(result.isComplete, isFalse);
-      expect(result.detail, startsWith('pilot_pin_tag:'));
+      expect(stableCheck.status, FirmwareReleaseCheckStatus.available);
+      expect(nightlyCheck.status, FirmwareReleaseCheckStatus.available);
+      expect(stableCheck.candidate!.releaseTag, stable.tag);
+      expect(nightlyCheck.candidate!.releaseTag, nightly.tag);
       expect(source.archiveRequests, isEmpty);
-    });
-
-    test('refuses a descriptor that is not the pinned digest', () async {
-      final package = PilotPackage();
-      final source = PilotSource(package: package);
-
-      final result =
-          await pilotRelease(
-            client: source.client,
-            package: package,
-            descriptorSha256: pilotDescriptorDigest,
-          ).check(
-            family: FirmwareReleaseFamily.bengle,
-            channel: FirmwareReleaseChannel.nightly,
-          );
-
-      expect(result.status, FirmwareReleaseCheckStatus.failed);
-      expect(result.candidate, isNull);
-      expect(result.detail, startsWith('pilot_pin_descriptor:'));
     });
 
     test(
-      'refuses a stream it does not pin without reading the source',
+      'selects a release published after this instance was built without a pin',
       () async {
-        final package = PilotPackage();
-        final source = PilotSource(package: package)..listingDisabled = true;
-        final release = pilotRelease(client: source.client, package: package);
+        final first = ReleasePackage();
+        final source = ReleaseSource([first]);
+        final release = BengleFirmwareRelease(client: source.client);
 
-        final stable = await release.check(
+        final before = await release.check(
           family: FirmwareReleaseFamily.bengle,
-          channel: FirmwareReleaseChannel.stable,
+          channel: FirmwareReleaseChannel.nightly,
         );
-        final de1 = await release.check(
-          family: FirmwareReleaseFamily.de1,
+        expect(before.candidate!.releaseTag, first.tag);
+
+        final next = ReleasePackage(releaseVersion: '2.0.0', releaseId: 7004);
+        source.publish(next);
+
+        final after = await release.check(
+          family: FirmwareReleaseFamily.bengle,
           channel: FirmwareReleaseChannel.nightly,
         );
 
-        for (final result in [stable, de1]) {
-          expect(result.status, FirmwareReleaseCheckStatus.failed);
-          expect(result.candidate, isNull);
-          expect(result.detail, startsWith('pilot_stream:'));
-        }
+        expect(after.status, FirmwareReleaseCheckStatus.available);
+        expect(after.candidate!.releaseTag, next.tag);
+        expect(after.candidate!.releaseTag, isNot(first.tag));
+        expect(source.archiveRequests, isEmpty);
+      },
+    );
+
+    test(
+      'refuses a family it does not serve without reading the source',
+      () async {
+        final source = ReleaseSource([ReleasePackage()])
+          ..listingDisabled = true;
+        final release = BengleFirmwareRelease(client: source.client);
+
+        final de1 = await release.check(
+          family: FirmwareReleaseFamily.de1,
+          channel: FirmwareReleaseChannel.stable,
+        );
+
+        expect(de1.status, FirmwareReleaseCheckStatus.failed);
+        expect(de1.candidate, isNull);
+        expect(de1.isComplete, isFalse);
+        expect(de1.detail, startsWith('bengle_family:'));
         expect(source.requests, isEmpty);
       },
     );
   });
 
-  group('constructor', () {
-    test('pins one Bengle nightly tag and one descriptor digest', () {
-      final package = PilotPackage();
-
-      final release = pilotRelease(client: unusedClient(), package: package);
-
-      expect(release.pinnedTag.value, package.tag);
-      expect(release.pinnedDescriptorSha256, package.descriptorSha256);
-      expect(release.pinnedTag.family, FirmwareReleaseFamily.bengle);
-      expect(release.pinnedTag.channel, FirmwareReleaseChannel.nightly);
-    });
-
-    test('refuses a tag on another stream or family', () {
-      for (final tag in const [
-        'bengle-stable-v1.0.0',
-        'de1-nightly-v1.0.0',
-        'nightly-v1.0.0',
-      ]) {
-        expect(
-          () => BenglePilotRelease(
-            client: unusedClient(),
-            tag: tag,
-            descriptorSha256: pilotDescriptorDigest,
-          ),
-          throwsA(isA<ArgumentError>()),
-          reason: tag,
-        );
-      }
-    });
-
-    test('refuses a descriptor digest that is not a SHA-256', () {
-      for (final digest in const ['', 'ABCDEF', '${pilotDescriptorDigest}0']) {
-        expect(
-          () => BenglePilotRelease(
-            client: unusedClient(),
-            tag: 'bengle-nightly-v1.0.0',
-            descriptorSha256: digest,
-          ),
-          throwsA(isA<ArgumentError>()),
-          reason: digest,
-        );
-      }
-    });
-  });
-
   group('acquire', () {
-    Future<FirmwareReleaseCandidate?> check(BenglePilotRelease release) async =>
-        (await release.check(
-          family: FirmwareReleaseFamily.bengle,
-          channel: FirmwareReleaseChannel.nightly,
-        )).candidate;
+    Future<FirmwareReleaseCheck> check(
+      BengleFirmwareRelease release, {
+      FirmwareReleaseChannel channel = FirmwareReleaseChannel.nightly,
+    }) => release.check(family: FirmwareReleaseFamily.bengle, channel: channel);
 
-    test(
-      'rejects a caller-supplied copy of the checked descriptor digest',
-      () async {
-        final package = PilotPackage();
-        final source = PilotSource(package: package);
-        final release = pilotRelease(client: source.client, package: package);
-        expect(await check(release), isNotNull);
+    test('acquires and verifies the exact published archive', () async {
+      final package = ReleasePackage();
+      final source = ReleaseSource([package]);
+      final release = BengleFirmwareRelease(client: source.client);
 
-        final result = await release.acquire(candidate: package.candidate);
-
-        expect(
-          result.rejection,
-          FirmwarePackageRejection.pinnedCandidateMismatch,
-        );
-        expect(source.archiveRequests, isEmpty);
-      },
-    );
-
-    test('acquires and verifies the pinned archive', () async {
-      final package = PilotPackage();
-      final source = PilotSource(package: package);
-
-      final release = pilotRelease(client: source.client, package: package);
-      final candidate = await check(release);
+      final candidate = (await check(release)).candidate;
       expect(candidate, isNotNull);
-      final result = await release.acquire(candidate: candidate!);
+      expect(candidate!.releaseTag, package.tag);
+      expect(candidate.archiveSha256, package.descriptor.archive.sha256);
+
+      final result = await release.acquire(candidate: candidate);
 
       expect(result.status, FirmwarePackageStatus.verified);
       final verified = result.package!;
+      expect(verified.candidate, same(candidate));
       expect(verified.copyImageBytes(), package.imageBytes);
       expect(verified.releaseTag, package.tag);
       expect(verified.family, FirmwareReleaseFamily.bengle);
       expect(verified.channel, FirmwareReleaseChannel.nightly);
       expect(verified.imageSha256, sha256Of(package.imageBytes));
+      expect(verified.archiveByteLength, package.archiveBytes.length);
+      expect(verified.archiveSha256, package.descriptor.archive.sha256);
+      expect(verified.manifest.artifact.build, 478);
+      expect(
+        verified.manifest.artifact.imageVariant,
+        FirmwareReleaseImageVariant.normalApplication,
+      );
       expect(source.archiveRequests, hasLength(1));
     });
 
-    test('refuses a candidate from another tag without fetching', () async {
-      final package = PilotPackage();
-      final release = BenglePilotRelease(
-        client: unusedClient(),
-        tag: package.tag,
-        descriptorSha256: package.descriptorSha256,
-      );
-
-      final result = await release.acquire(
-        candidate: package.candidateWith(releaseTag: 'bengle-nightly-v1.0.1'),
-      );
-
-      expect(result.status, FirmwarePackageStatus.rejected);
-      expect(
-        result.rejection,
-        FirmwarePackageRejection.pinnedCandidateMismatch,
-      );
-      expect(result.detail, contains('pilot_pin_tag'));
-    });
-
-    test('refuses a candidate whose descriptor is not the pin', () async {
-      final package = PilotPackage();
-      final release = BenglePilotRelease(
-        client: unusedClient(),
-        tag: package.tag,
-        descriptorSha256: pilotDescriptorDigest,
-      );
+    test('rejects a candidate this instance never returned', () async {
+      final package = ReleasePackage();
+      final source = ReleaseSource([package]);
+      final release = BengleFirmwareRelease(client: source.client);
+      expect((await check(release)).candidate, isNotNull);
 
       final result = await release.acquire(candidate: package.candidate);
 
-      expect(result.status, FirmwarePackageStatus.rejected);
       expect(
         result.rejection,
         FirmwarePackageRejection.pinnedCandidateMismatch,
       );
-      expect(result.detail, contains('pilot_pin_descriptor'));
+      expect(result.detail, contains('bengle_observed_candidate'));
+      expect(source.archiveRequests, isEmpty);
+    });
+
+    test(
+      'acquires a newly published release and refuses the superseded one',
+      () async {
+        final first = ReleasePackage();
+        final source = ReleaseSource([first]);
+        final release = BengleFirmwareRelease(client: source.client);
+        final superseded = (await check(release)).candidate!;
+
+        final next = ReleasePackage(releaseVersion: '2.0.0', releaseId: 7004);
+        source.publish(next);
+        final selected = (await check(release)).candidate!;
+        expect(selected.releaseTag, next.tag);
+
+        final acquired = await release.acquire(candidate: selected);
+        expect(acquired.status, FirmwarePackageStatus.verified);
+        expect(acquired.package!.releaseTag, next.tag);
+        expect(acquired.package!.copyImageBytes(), next.imageBytes);
+
+        final stale = await release.acquire(candidate: superseded);
+        expect(stale.status, FirmwarePackageStatus.rejected);
+        expect(
+          stale.rejection,
+          FirmwarePackageRejection.pinnedCandidateMismatch,
+        );
+        expect(stale.detail, contains('bengle_observed_candidate'));
+        expect(source.archiveRequests, hasLength(1));
+      },
+    );
+
+    test(
+      'refuses a candidate of a stream this instance did not check',
+      () async {
+        final stable = ReleasePackage(channel: FirmwareReleaseChannel.stable);
+        final source = ReleaseSource([stable]);
+        final release = BengleFirmwareRelease(client: source.client);
+        expect(
+          (await check(release)).status,
+          FirmwareReleaseCheckStatus.nonePublished,
+        );
+
+        final result = await release.acquire(candidate: stable.candidate);
+
+        expect(
+          result.rejection,
+          FirmwarePackageRejection.pinnedCandidateMismatch,
+        );
+        expect(result.detail, contains('bengle_observed_candidate'));
+        expect(source.archiveRequests, isEmpty);
+      },
+    );
+
+    test('acquires the checked candidate of each stream', () async {
+      final stable = ReleasePackage(channel: FirmwareReleaseChannel.stable);
+      final nightly = ReleasePackage(releaseId: 7004);
+      final source = ReleaseSource([stable, nightly]);
+      final release = BengleFirmwareRelease(client: source.client);
+
+      final stableCandidate = (await check(
+        release,
+        channel: FirmwareReleaseChannel.stable,
+      )).candidate!;
+      final nightlyCandidate = (await check(release)).candidate!;
+
+      final stableResult = await release.acquire(candidate: stableCandidate);
+      final nightlyResult = await release.acquire(candidate: nightlyCandidate);
+
+      expect(stableResult.package!.releaseTag, stable.tag);
+      expect(stableResult.package!.channel, FirmwareReleaseChannel.stable);
+      expect(nightlyResult.package!.releaseTag, nightly.tag);
+      expect(nightlyResult.package!.channel, FirmwareReleaseChannel.nightly);
+      expect(source.archiveRequests, hasLength(2));
     });
 
     test('refuses a candidate from another family without fetching', () async {
       final de1 = SyntheticPackage();
-      final package = PilotPackage();
-      final release = pilotRelease(client: unusedClient(), package: package);
+      final source = ReleaseSource([ReleasePackage()]);
+      final release = BengleFirmwareRelease(client: source.client);
 
       final result = await release.acquire(candidate: de1.candidate);
 
@@ -815,27 +798,34 @@ void main() {
         FirmwarePackageRejection.pinnedCandidateMismatch,
       );
       expect(result.package, isNull);
+      expect(source.archiveRequests, isEmpty);
     });
 
     test('rejects an image whose header integrity fails', () async {
-      final package = PilotPackage(image: PilotImage(checkSum: 0x00000002));
-      final source = PilotSource(package: package);
+      final package = ReleasePackage(image: ReleaseImage(checkSum: 0x00000002));
+      final source = ReleaseSource([package]);
+      final release = BengleFirmwareRelease(client: source.client);
 
-      final release = pilotRelease(client: source.client, package: package);
-      final result = await release.acquire(candidate: (await check(release))!);
+      final result = await release.acquire(
+        candidate: (await check(release)).candidate!,
+      );
 
       expect(result.status, FirmwarePackageStatus.rejected);
       expect(result.rejection, FirmwarePackageRejection.invalidImageHeader);
       expect(result.package, isNull);
+      expect(source.archiveRequests, hasLength(1));
     });
 
     test('rejects a compressed-payload image', () async {
-      final package = PilotPackage(
-        image: PilotImage(boardMarker: pilotCompressedMarker),
+      final package = ReleasePackage(
+        image: ReleaseImage(boardMarker: releaseCompressedMarker),
       );
-      final source = PilotSource(package: package);
-      final release = pilotRelease(client: source.client, package: package);
-      final result = await release.acquire(candidate: (await check(release))!);
+      final source = ReleaseSource([package]);
+      final release = BengleFirmwareRelease(client: source.client);
+
+      final result = await release.acquire(
+        candidate: (await check(release)).candidate!,
+      );
 
       expect(result.status, FirmwarePackageStatus.rejected);
       expect(result.rejection, FirmwarePackageRejection.invalidImageHeader);
@@ -844,32 +834,26 @@ void main() {
     test(
       'rejects a manifest whose declared length is not its body grid',
       () async {
-        final image = PilotImage();
-        final package = PilotPackage(
-          image: image,
-          imageByteLength: 4096 + 8192,
-        );
-        final source = PilotSource(package: package);
+        final package = ReleasePackage(imageByteLength: 4096 + 8192);
+        final source = ReleaseSource([package]);
+        final release = BengleFirmwareRelease(client: source.client);
 
-        final result = await pilotRelease(
-          client: source.client,
-          package: package,
-        ).acquire(candidate: package.candidate);
+        final result = await release.acquire(candidate: package.candidate);
 
         expect(result.status, FirmwarePackageStatus.rejected);
         expect(result.rejection, FirmwarePackageRejection.manifestRejected);
-        expect(result.detail, contains('pilot_manifest_agreement'));
+        expect(result.detail, contains('bengle_manifest_agreement'));
         expect(source.archiveRequests, isEmpty);
       },
     );
 
     test(
-      'rejects a pinned image whose version differs from its manifest build',
+      'rejects an image whose version differs from its manifest build',
       () async {
-        final package = PilotPackage(image: PilotImage(version: 1));
-        final source = PilotSource(package: package);
-        final release = pilotRelease(client: source.client, package: package);
-        final candidate = await check(release);
+        final package = ReleasePackage(image: ReleaseImage(version: 1));
+        final source = ReleaseSource([package]);
+        final release = BengleFirmwareRelease(client: source.client);
+        final candidate = (await check(release)).candidate;
         expect(
           candidate,
           isNotNull,
@@ -885,17 +869,20 @@ void main() {
     );
 
     test('rejects a manifest whose header disagrees with the image', () async {
-      final image = PilotImage();
-      final package = PilotPackage(
+      final image = ReleaseImage();
+      final package = ReleasePackage(
         image: image,
         headerJson: <String, Object?>{
           ...image.headerJson,
           'expectedBodyByteCount': 3900,
         },
       );
-      final source = PilotSource(package: package);
-      final release = pilotRelease(client: source.client, package: package);
-      final result = await release.acquire(candidate: (await check(release))!);
+      final source = ReleaseSource([package]);
+      final release = BengleFirmwareRelease(client: source.client);
+
+      final result = await release.acquire(
+        candidate: (await check(release)).candidate!,
+      );
 
       expect(result.status, FirmwarePackageStatus.rejected);
       expect(result.rejection, FirmwarePackageRejection.invalidImageHeader);

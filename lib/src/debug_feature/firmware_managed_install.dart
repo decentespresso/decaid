@@ -47,6 +47,12 @@ final class FirmwareManagedInstallBinding {
   final FirmwareManagedInstallClient client;
 }
 
+typedef FirmwareManagedInstallBindingBuilder =
+    FirmwareManagedInstallBinding? Function(
+      De1Interface machine,
+      FirmwareReleaseChannel channel,
+    );
+
 abstract interface class FirmwareManagedInstallClient {
   FirmwareManagedInstallTarget? get target;
 
@@ -163,9 +169,14 @@ bool _supportedManagedInstallFamily(FirmwareReleaseFamily family) =>
     family == FirmwareReleaseFamily.bengle;
 
 class FirmwareManagedInstallDialog extends StatefulWidget {
-  const FirmwareManagedInstallDialog({super.key, required this.client});
+  const FirmwareManagedInstallDialog({
+    super.key,
+    required this.client,
+    this.isBeta = false,
+  });
 
   final FirmwareManagedInstallClient client;
+  final bool isBeta;
 
   @override
   State<FirmwareManagedInstallDialog> createState() =>
@@ -458,7 +469,11 @@ class _FirmwareManagedInstallDialogState
         !_confirmSubmitted &&
         (!needsAcknowledgement || _acknowledged);
     return ShadDialog(
-      title: const Text('Install published firmware'),
+      title: Text(
+        widget.isBeta
+            ? 'Install published beta firmware'
+            : 'Install published firmware',
+      ),
       description: const Text(
         'Installs a published release on this machine only. The file picker '
         'stays a separate local recovery action.',

@@ -1,25 +1,23 @@
 // ignore_for_file: prefer_initializing_formals
 
-/// Optional host-side pin for one supervised Bengle pilot release.
+/// Host-side release source for published Bengle firmware.
 ///
-/// It answers for exactly one release already published on the official Bengle
-/// nightly stream of [firmwareReleaseRepository], pinned by its exact tag and by
-/// the SHA-256 of its descriptor taken out of band. The descriptor pins the
-/// archive and the image, so pinning its digest pins those too.
+/// It answers for the two Bengle streams, stable and nightly, of the official
+/// anonymous provider over [firmwareReleaseRepository]. Each check selects the
+/// newest release of the requested stream from the published listing; nothing
+/// is pinned by this build, so a newly published release is selected by the
+/// next check on the same instance and no rebuild is needed per release.
 ///
-/// Only the opt-in native tester registers this profile. It reads release
-/// metadata anonymously and refuses the stream when the newest release differs
-/// from the pinned tag. It never schedules a check or contacts a machine.
-///
-/// What it proves is bounded by what a host can prove without the producer's
-/// keys. It verifies the public header, the 1 KiB block geometry, the 4 KiB
-/// header and checksum region, the per-block and image-wide checksums as stored,
-/// the exact image length those fields require, and agreement between the
-/// manifest and those bytes. It does not decrypt the payload and therefore
-/// checks no decrypted-payload checksum, and it makes no claim about a variant
-/// that the release manifest does not state: a factory or bootloader image is
-/// refused by the shared manifest model and by the exact digest pins, never by
-/// classifying these bytes.
+/// Acquisition accepts only the candidate this instance returned for that
+/// stream, so a caller-supplied or stale candidate never reaches the network.
+/// It then re-checks everything a host can prove without the producer's keys:
+/// the public header, the 1 KiB block geometry, the 4 KiB header and checksum
+/// region, the per-block and image-wide checksums as stored, the exact image
+/// length those fields require, and agreement between the manifest and those
+/// bytes. It does not decrypt the payload and therefore checks no
+/// decrypted-payload checksum, and it makes no claim about a variant that the
+/// release manifest does not state: a factory or bootloader image is refused by
+/// the shared manifest model, never by classifying these bytes.
 library;
 
 import 'dart:typed_data';
@@ -31,13 +29,13 @@ import 'package:reaprime/src/services/firmware/firmware_package.dart';
 import 'package:reaprime/src/services/firmware/firmware_release_manifest.dart';
 import 'package:reaprime/src/services/firmware/firmware_release_source.dart';
 
-/// The image format this pilot accepts. A manifest stating any other format has
-/// no profile here and is refused rather than reinterpreted.
-const String benglePilotImageFormat = 'bengle';
+/// The image format this release source accepts. A manifest stating any other
+/// format has no profile here and is refused rather than reinterpreted.
+const String bengleFirmwareImageFormat = 'bengle';
 
-/// The complete header vocabulary a pilot manifest must state, and the only
+/// The complete header vocabulary a Bengle manifest must state, and the only
 /// vocabulary it may state.
-const Set<String> benglePilotHeaderKeys = {
+const Set<String> bengleFirmwareHeaderKeys = {
   'expectedHeaderBoardMarker',
   'expectedBodyByteCount',
   'expectedCpuByteCount',
@@ -48,39 +46,39 @@ const Set<String> benglePilotHeaderKeys = {
 ///
 /// A compressed image sets a flag inside this word, so only the exact value is
 /// accepted; the flag is not masked off.
-const int benglePilotBoardMarker = 0xBE100001;
+const int bengleFirmwareBoardMarker = 0xBE100001;
 
 /// Hard wall on the declared body byte count.
-const int benglePilotMaxBodyByteCount =
+const int bengleFirmwareMaxBodyByteCount =
     De1FirmwareHeader.maxBengleFirmwareImageByteLength -
-    benglePilotHeaderRegionByteCount;
+    bengleFirmwareHeaderRegionByteCount;
 
 /// Hard wall on the declared CPU segment byte count.
-const int benglePilotMaxCpuByteCount = 1024 * (512 - 128);
+const int bengleFirmwareMaxCpuByteCount = 1024 * (512 - 128);
 
 /// Alignment the format requires of each declared segment.
-const int benglePilotSegmentAlignment = 32;
+const int bengleFirmwareSegmentAlignment = 32;
 
 /// Payload block size the per-block checksums are computed over.
-const int benglePilotBlockByteCount = 1024;
+const int bengleFirmwareBlockByteCount = 1024;
 
 /// Entries in the fixed checksum table that follows the header.
-const int benglePilotChecksumTableEntries = 1008;
+const int bengleFirmwareChecksumTableEntries = 1008;
 
 /// Bytes of the public header that precedes the checksum table.
-const int benglePilotHeaderByteCount = 64;
+const int bengleFirmwareHeaderByteCount = 64;
 
 /// Bytes of the header and checksum region that precedes the payload.
-const int benglePilotHeaderRegionByteCount =
-    benglePilotHeaderByteCount + benglePilotChecksumTableEntries * 4;
+const int bengleFirmwareHeaderRegionByteCount =
+    bengleFirmwareHeaderByteCount + bengleFirmwareChecksumTableEntries * 4;
 
-/// The only image bytes a supervised pilot caller may show or carry forward.
+/// The only image bytes this source may show or carry forward.
 ///
 /// [verify] interprets the public header of one image and proves the geometry,
 /// the length and the checksums the stored bytes carry. It does not decrypt
 /// anything and does not claim which variant produced the bytes.
-final class BenglePilotImageHeader {
-  const BenglePilotImageHeader._({
+final class BengleFirmwareImageHeader {
+  const BengleFirmwareImageHeader._({
     required this.checkSum,
     required this.boardMarker,
     required this.version,
@@ -93,7 +91,7 @@ final class BenglePilotImageHeader {
   /// Checksum over the checksum table and the payload as stored.
   final int checkSum;
 
-  /// The board marker word, accepted only as [benglePilotBoardMarker].
+  /// The board marker word, accepted only as [bengleFirmwareBoardMarker].
   final int boardMarker;
 
   /// The monotonic numeric version the producer stamped.
@@ -116,8 +114,8 @@ final class BenglePilotImageHeader {
 
   /// Proves [image] is one complete, self-consistent image of this format,
   /// throwing [FirmwareImageHeaderRejected] naming the first check that failed.
-  static BenglePilotImageHeader verify(Uint8List image) {
-    if (image.length < benglePilotHeaderRegionByteCount) {
+  static BengleFirmwareImageHeader verify(Uint8List image) {
+    if (image.length < bengleFirmwareHeaderRegionByteCount) {
       throw const FirmwareImageHeaderRejected(
         'image is shorter than its 4 KiB header and checksum region',
       );
@@ -133,28 +131,28 @@ final class BenglePilotImageHeader {
     final bleByteCount = field(20);
     final headerSum = field(60);
 
-    if (boardMarker != benglePilotBoardMarker) {
+    if (boardMarker != bengleFirmwareBoardMarker) {
       throw FirmwareImageHeaderRejected(
         'board marker 0x${boardMarker.toRadixString(16).padLeft(8, '0')} is '
         'not the raw application marker',
       );
     }
-    if (bodyByteCount <= 0 || bodyByteCount > benglePilotMaxBodyByteCount) {
+    if (bodyByteCount <= 0 || bodyByteCount > bengleFirmwareMaxBodyByteCount) {
       throw FirmwareImageHeaderRejected(
         'body byte count $bodyByteCount is outside 1..'
-        '$benglePilotMaxBodyByteCount',
+        '$bengleFirmwareMaxBodyByteCount',
       );
     }
     if (cpuByteCount <= 0 ||
-        cpuByteCount > benglePilotMaxCpuByteCount ||
-        cpuByteCount % benglePilotSegmentAlignment != 0 ||
+        cpuByteCount > bengleFirmwareMaxCpuByteCount ||
+        cpuByteCount % bengleFirmwareSegmentAlignment != 0 ||
         cpuByteCount > bodyByteCount) {
       throw FirmwareImageHeaderRejected(
         'cpu byte count $cpuByteCount is not an aligned segment inside the body',
       );
     }
     if (bleByteCount <= 0 ||
-        bleByteCount % benglePilotSegmentAlignment != 0 ||
+        bleByteCount % bengleFirmwareSegmentAlignment != 0 ||
         cpuByteCount + bleByteCount > bodyByteCount) {
       throw FirmwareImageHeaderRejected(
         'ble byte count $bleByteCount is not an aligned non-empty segment '
@@ -168,31 +166,32 @@ final class BenglePilotImageHeader {
     }
 
     final blockCount =
-        (bodyByteCount + benglePilotBlockByteCount - 1) ~/
-        benglePilotBlockByteCount;
+        (bodyByteCount + bengleFirmwareBlockByteCount - 1) ~/
+        bengleFirmwareBlockByteCount;
     final expectedByteCount =
-        benglePilotHeaderRegionByteCount +
-        blockCount * benglePilotBlockByteCount;
+        bengleFirmwareHeaderRegionByteCount +
+        blockCount * bengleFirmwareBlockByteCount;
     if (image.length != expectedByteCount) {
       throw FirmwareImageHeaderRejected(
         'image is ${image.length} bytes but its declared body needs '
         '$expectedByteCount',
       );
     }
-    if (_checksumOf(image, 0, benglePilotHeaderByteCount - 4) != headerSum) {
+    if (_checksumOf(image, 0, bengleFirmwareHeaderByteCount - 4) != headerSum) {
       throw const FirmwareImageHeaderRejected(
         'header checksum does not match the header fields',
       );
     }
 
     for (var block = 0; block < blockCount; block++) {
-      final stored = field(benglePilotHeaderByteCount + block * 4);
+      final stored = field(bengleFirmwareHeaderByteCount + block * 4);
       final payloadStart =
-          benglePilotHeaderRegionByteCount + block * benglePilotBlockByteCount;
+          bengleFirmwareHeaderRegionByteCount +
+          block * bengleFirmwareBlockByteCount;
       final computed = _checksumOf(
         image,
         payloadStart,
-        payloadStart + benglePilotBlockByteCount,
+        payloadStart + bengleFirmwareBlockByteCount,
       );
       if (stored != computed) {
         throw FirmwareImageHeaderRejected(
@@ -202,23 +201,23 @@ final class BenglePilotImageHeader {
     }
     for (
       var entry = blockCount;
-      entry < benglePilotChecksumTableEntries;
+      entry < bengleFirmwareChecksumTableEntries;
       entry++
     ) {
-      if (field(benglePilotHeaderByteCount + entry * 4) != 0) {
+      if (field(bengleFirmwareHeaderByteCount + entry * 4) != 0) {
         throw FirmwareImageHeaderRejected(
           'unused checksum entry $entry is not zero',
         );
       }
     }
-    if (_checksumOf(image, benglePilotHeaderByteCount, image.length) !=
+    if (_checksumOf(image, bengleFirmwareHeaderByteCount, image.length) !=
         checkSum) {
       throw const FirmwareImageHeaderRejected(
         'image checksum does not match its checksum table and payload',
       );
     }
 
-    return BenglePilotImageHeader._(
+    return BengleFirmwareImageHeader._(
       checkSum: checkSum,
       boardMarker: boardMarker,
       version: version,
@@ -231,10 +230,10 @@ final class BenglePilotImageHeader {
 }
 
 int _imageByteCountForBody(int bodyByteCount) =>
-    benglePilotHeaderRegionByteCount +
-    ((bodyByteCount + benglePilotBlockByteCount - 1) ~/
-            benglePilotBlockByteCount) *
-        benglePilotBlockByteCount;
+    bengleFirmwareHeaderRegionByteCount +
+    ((bodyByteCount + bengleFirmwareBlockByteCount - 1) ~/
+            bengleFirmwareBlockByteCount) *
+        bengleFirmwareBlockByteCount;
 
 int _checksumOf(Uint8List bytes, int start, int end) {
   var chk1 = 0;
@@ -247,11 +246,10 @@ int _checksumOf(Uint8List bytes, int start, int end) {
 }
 
 final RegExp _sha7Pattern = RegExp(r'^[0-9a-f]{7}$');
-final RegExp _sha256Pattern = RegExp(r'^[0-9a-f]{64}$');
 
 const Set<String> _readbackKeys = {'sha7', 'dirty'};
 
-/// The header expectations one pilot manifest states, validated once.
+/// The header expectations one Bengle manifest states, validated once.
 final class _HeaderExpectation {
   const _HeaderExpectation({
     required this.boardMarker,
@@ -269,35 +267,35 @@ final class _HeaderExpectation {
 
   static _HeaderExpectation parse(Map<String, Object?> header) {
     for (final key in header.keys) {
-      if (!benglePilotHeaderKeys.contains(key)) {
+      if (!bengleFirmwareHeaderKeys.contains(key)) {
         _rejectHeader('unexpected field "$key"');
       }
     }
-    for (final key in benglePilotHeaderKeys) {
+    for (final key in bengleFirmwareHeaderKeys) {
       if (!header.containsKey(key)) {
         _rejectHeader('missing field "$key"');
       }
     }
     final boardMarker = header['expectedHeaderBoardMarker'];
-    if (boardMarker is! int || boardMarker != benglePilotBoardMarker) {
+    if (boardMarker is! int || boardMarker != bengleFirmwareBoardMarker) {
       _rejectHeader(
-        'expectedHeaderBoardMarker must be $benglePilotBoardMarker',
+        'expectedHeaderBoardMarker must be $bengleFirmwareBoardMarker',
       );
     }
     final bodyByteCount = header['expectedBodyByteCount'];
     if (bodyByteCount is! int ||
         bodyByteCount <= 0 ||
-        bodyByteCount > benglePilotMaxBodyByteCount) {
+        bodyByteCount > bengleFirmwareMaxBodyByteCount) {
       _rejectHeader(
         'expectedBodyByteCount must be between 1 and '
-        '$benglePilotMaxBodyByteCount',
+        '$bengleFirmwareMaxBodyByteCount',
       );
     }
     final cpuByteCount = header['expectedCpuByteCount'];
     if (cpuByteCount is! int ||
         cpuByteCount <= 0 ||
-        cpuByteCount > benglePilotMaxCpuByteCount ||
-        cpuByteCount % benglePilotSegmentAlignment != 0 ||
+        cpuByteCount > bengleFirmwareMaxCpuByteCount ||
+        cpuByteCount % bengleFirmwareSegmentAlignment != 0 ||
         cpuByteCount > bodyByteCount) {
       _rejectHeader(
         'expectedCpuByteCount must be an aligned segment no larger than the '
@@ -307,7 +305,7 @@ final class _HeaderExpectation {
     final bleByteCount = header['expectedBleByteCount'];
     if (bleByteCount is! int ||
         bleByteCount <= 0 ||
-        bleByteCount % benglePilotSegmentAlignment != 0 ||
+        bleByteCount % bengleFirmwareSegmentAlignment != 0 ||
         cpuByteCount + bleByteCount > bodyByteCount) {
       _rejectHeader(
         'expectedBleByteCount must be an aligned non-empty segment that fits '
@@ -322,7 +320,7 @@ final class _HeaderExpectation {
     );
   }
 
-  void require(BenglePilotImageHeader header) {
+  void require(BengleFirmwareImageHeader header) {
     if (header.boardMarker != boardMarker) {
       throw FirmwareImageHeaderRejected(
         'image board marker 0x'
@@ -361,18 +359,18 @@ Never _rejectReadback(String message) => throw FirmwareReleaseFormatException(
   message,
 );
 
-/// The metadata contract of one pilot release: the published header vocabulary
+/// The metadata contract of one Bengle release: the published header vocabulary
 /// and a clean source readback, with no restriction code this build has no
 /// evidence for.
-final class BenglePilotImageFormatProfile
+final class BengleFirmwareImageFormatProfile
     implements FirmwareImageFormatProfile {
-  const BenglePilotImageFormatProfile();
+  const BengleFirmwareImageFormatProfile();
 
   @override
   FirmwareReleaseFamily get family => FirmwareReleaseFamily.bengle;
 
   @override
-  String get imageFormat => benglePilotImageFormat;
+  String get imageFormat => bengleFirmwareImageFormat;
 
   @override
   void validateHeaderExpectation(Map<String, Object?> header) =>
@@ -384,7 +382,7 @@ final class BenglePilotImageFormatProfile
     required String commit,
   }) {
     if (readback == null) {
-      _rejectReadback('a pilot release must state clean source readback');
+      _rejectReadback('a Bengle release must state clean source readback');
     }
     for (final key in readback.keys) {
       if (!_readbackKeys.contains(key)) {
@@ -415,7 +413,7 @@ final class BenglePilotImageFormatProfile
     if (restrictions == null || restrictions.isEmpty) return;
     throw FirmwareReleaseFormatException(
       FirmwareReleaseRejection.invalidCompatibilityRestrictions,
-      'a pilot release states no compatibility restriction this build has '
+      'a Bengle release states no compatibility restriction this build has '
       'evidence for, got "${restrictions.first.code}"',
     );
   }
@@ -423,9 +421,9 @@ final class BenglePilotImageFormatProfile
 
 /// The byte-header seam of the reusable package acquirer, carrying one
 /// manifest's declared expectations.
-final class _BenglePilotImageHeaderProfile
+final class _BengleFirmwareImageHeaderProfile
     implements FirmwareImageHeaderProfile {
-  const _BenglePilotImageHeaderProfile(this._expectation, this._build);
+  const _BengleFirmwareImageHeaderProfile(this._expectation, this._build);
 
   final _HeaderExpectation _expectation;
   final int _build;
@@ -434,11 +432,11 @@ final class _BenglePilotImageHeaderProfile
   FirmwareReleaseFamily get family => FirmwareReleaseFamily.bengle;
 
   @override
-  String get imageFormat => benglePilotImageFormat;
+  String get imageFormat => bengleFirmwareImageFormat;
 
   @override
   void validateImageHeader(Uint8List image) {
-    final header = BenglePilotImageHeader.verify(image);
+    final header = BengleFirmwareImageHeader.verify(image);
     if (header.version != _build) {
       throw FirmwareImageHeaderRejected(
         'image version ${header.version} disagrees with manifest build $_build',
@@ -448,91 +446,80 @@ final class _BenglePilotImageHeaderProfile
   }
 }
 
-final class _PinRefusal {
-  const _PinRefusal(this.reason, this.detail);
+final class _Refusal {
+  const _Refusal(this.reason, this.detail);
 
   final FirmwarePackageRejection reason;
   final String detail;
 }
 
-final class _PinAssessment {
-  const _PinAssessment.accepted(this.expectation) : refusal = null;
+final class _Assessment {
+  const _Assessment.accepted(this.expectation) : refusal = null;
 
-  const _PinAssessment.refused(_PinRefusal this.refusal) : expectation = null;
+  const _Assessment.refused(_Refusal this.refusal) : expectation = null;
 
-  final _PinRefusal? refusal;
+  final _Refusal? refusal;
   final _HeaderExpectation? expectation;
 }
 
 const int _maxDetailLength = 200;
 
-/// One supervised pilot pin: a Bengle nightly release, its exact tag and the
-/// out-of-band SHA-256 of its descriptor.
-final class BenglePilotRelease implements FirmwareManagedPackageAcquirer {
-  BenglePilotRelease({
-    required http.Client client,
-    required String tag,
-    required String descriptorSha256,
-  }) : _client = client,
-       _pin = _requirePinnedTag(tag),
-       _pinDigest = _requireDescriptorDigest(descriptorSha256);
+/// The published Bengle firmware source a normal build uses.
+///
+/// It reads release metadata anonymously and answers each requested stream on
+/// its own, and it holds no tag, digest or per-release pin: the newest release
+/// of that stream is selected, so a release published after a build ships is
+/// reachable by that build. It never schedules a check or contacts a machine.
+final class BengleFirmwareRelease implements FirmwareManagedPackageAcquirer {
+  BengleFirmwareRelease({required http.Client client}) : _client = client;
 
   final http.Client _client;
-  final FirmwareReleaseTag _pin;
-  final String _pinDigest;
 
-  static const BenglePilotImageFormatProfile _formatProfile =
-      BenglePilotImageFormatProfile();
+  static const BengleFirmwareImageFormatProfile _formatProfile =
+      BengleFirmwareImageFormatProfile();
 
-  FirmwareReleaseCandidate? _checkedCandidate;
+  final _observed =
+      <
+        (FirmwareReleaseFamily, FirmwareReleaseChannel),
+        FirmwareReleaseCandidate
+      >{};
 
-  /// The exact release tag this instance answers for.
-  FirmwareReleaseTag get pinnedTag => _pin;
-
-  /// The exact descriptor SHA-256 this instance answers for.
-  String get pinnedDescriptorSha256 => _pinDigest;
-
-  late final _releaseProvider = FirmwareReleaseProvider(
+  late final _provider = FirmwareReleaseProvider(
     client: _client,
     imageFormatProfiles: const [_formatProfile],
   );
 
-  /// Checks the pinned stream.
+  /// Checks one Bengle stream, selecting the newest release published on it.
   ///
-  /// A stream other than the pinned one, or a newest valid release that is not
-  /// the pinned tag or whose descriptor bytes are not the pinned digest, is
-  /// refused: the result carries no candidate and is not a complete answer, so
-  /// no caller can read it as the stream being current.
+  /// Any other family is refused without reading the source: this instance
+  /// answers for Bengle releases only. A selected release whose metadata fails
+  /// a package contract is refused rather than reported as available, so no
+  /// caller can carry it into preparation.
   Future<FirmwareReleaseCheck> check({
     required FirmwareReleaseFamily family,
     required FirmwareReleaseChannel channel,
   }) async {
-    if (family != _pin.family || channel != _pin.channel) {
+    if (family != FirmwareReleaseFamily.bengle) {
       return _refused(
         family,
         channel,
-        'pilot_stream: this pin answers only "${_pin.value}"',
+        'bengle_family: this source serves the Bengle family only',
       );
     }
-    _checkedCandidate = null;
-    final result = await _releaseProvider.check(
-      family: family,
-      channel: channel,
-    );
+    final result = await _provider.check(family: family, channel: channel);
     final candidate = result.candidate;
     if (candidate == null) return result;
-    final assessment = _assess(candidate);
-    final refusal = assessment.refusal;
+    final refusal = _assess(candidate).refusal;
     if (refusal != null) return _refused(family, channel, refusal.detail);
-    _checkedCandidate = candidate;
+    _observed[(family, channel)] = candidate;
     return result;
   }
 
-  /// Acquires and verifies the exact archive [candidate] pins, after re-proving
-  /// that candidate against this pin.
+  /// Acquires and verifies the exact archive the checked [candidate] names,
+  /// after re-proving that candidate's own contracts.
   ///
-  /// Only the candidate returned by this instance's check has a proven
-  /// descriptor digest.
+  /// Only a candidate this instance returned for its stream may be acquired, so
+  /// a forged, stale or reselected candidate is refused before any request.
   @override
   Future<FirmwarePackageResult> acquire({
     required FirmwareReleaseCandidate candidate,
@@ -543,10 +530,13 @@ final class BenglePilotRelease implements FirmwareManagedPackageAcquirer {
     if (refusal != null) {
       return FirmwarePackageResult.rejected(refusal.reason, refusal.detail);
     }
-    if (!identical(candidate, _checkedCandidate)) {
+    if (!identical(
+      candidate,
+      _observed[(candidate.family, candidate.channel)],
+    )) {
       return FirmwarePackageResult.rejected(
         FirmwarePackageRejection.pinnedCandidateMismatch,
-        'pilot_pin_descriptor: check the exact release before acquisition',
+        'bengle_observed_candidate: check the stream before acquisition',
       );
     }
     final expectation = assessment.expectation!;
@@ -554,7 +544,7 @@ final class BenglePilotRelease implements FirmwareManagedPackageAcquirer {
       client: _client,
       imageFormatProfiles: const [_formatProfile],
       imageHeaderProfiles: [
-        _BenglePilotImageHeaderProfile(
+        _BengleFirmwareImageHeaderProfile(
           expectation,
           candidate.descriptor.manifest.artifact.build,
         ),
@@ -563,56 +553,51 @@ final class BenglePilotRelease implements FirmwareManagedPackageAcquirer {
     return acquirer.acquire(candidate: candidate, cancellation: cancellation);
   }
 
-  _PinAssessment _assess(FirmwareReleaseCandidate candidate) {
+  _Assessment _assess(FirmwareReleaseCandidate candidate) {
     final descriptor = candidate.descriptor;
-    if (candidate.releaseTag != _pin.value || descriptor.tag != _pin) {
-      return _PinAssessment.refused(
-        _PinRefusal(
+    final tag = descriptor.tag;
+    if (candidate.releaseTag != tag.value) {
+      return const _Assessment.refused(
+        _Refusal(
           FirmwarePackageRejection.pinnedCandidateMismatch,
-          'pilot_pin_tag: release "${candidate.releaseTag}" is not the pinned '
-          '"${_pin.value}"',
+          'bengle_descriptor_tag: the candidate does not name its own '
+          'descriptor tag',
         ),
       );
     }
-    if (candidate.isPrerelease != _pin.channel.isPrerelease ||
-        descriptor.machineFamily != _pin.family ||
-        descriptor.channel != _pin.channel) {
-      return const _PinAssessment.refused(
-        _PinRefusal(
+    if (tag.family != FirmwareReleaseFamily.bengle ||
+        descriptor.machineFamily != tag.family ||
+        descriptor.channel != tag.channel ||
+        candidate.isPrerelease != tag.channel.isPrerelease) {
+      return const _Assessment.refused(
+        _Refusal(
           FirmwarePackageRejection.pinnedCandidateMismatch,
-          'pilot_pin_channel: release is not a prerelease of the pinned stream',
-        ),
-      );
-    }
-    if (candidate.descriptorSha256 != _pinDigest) {
-      return const _PinAssessment.refused(
-        _PinRefusal(
-          FirmwarePackageRejection.pinnedCandidateMismatch,
-          'pilot_pin_descriptor: descriptor bytes are not the pinned digest',
+          'bengle_descriptor_stream: the release does not state one Bengle '
+          'family, channel and prerelease state',
         ),
       );
     }
     if (candidate.archiveByteLength != descriptor.archive.byteLength ||
         candidate.archiveSha256 != descriptor.archive.sha256) {
-      return const _PinAssessment.refused(
-        _PinRefusal(
+      return const _Assessment.refused(
+        _Refusal(
           FirmwarePackageRejection.pinnedCandidateMismatch,
-          'pilot_pin_archive: candidate archive is not the archive the pinned '
-          'descriptor names',
+          'bengle_descriptor_archive: the candidate archive is not the archive '
+          'its descriptor names',
         ),
       );
     }
 
     final artifact = descriptor.manifest.artifact;
-    if (artifact.imageFormat != benglePilotImageFormat ||
+    if (artifact.imageFormat != bengleFirmwareImageFormat ||
         artifact.imageVariant !=
             FirmwareReleaseImageVariant.normalApplication ||
-        artifact.machineFamily != _pin.family ||
-        artifact.channel != _pin.channel) {
-      return const _PinAssessment.refused(
-        _PinRefusal(
+        artifact.machineFamily != tag.family ||
+        artifact.channel != tag.channel) {
+      return const _Assessment.refused(
+        _Refusal(
           FirmwarePackageRejection.unsupportedImageFormat,
-          'pilot_image_variant: the release does not state one uncompressed '
+          'bengle_image_variant: the release does not state one uncompressed '
           'normal-application Bengle image in this format',
         ),
       );
@@ -629,24 +614,24 @@ final class BenglePilotRelease implements FirmwareManagedPackageAcquirer {
         artifact.compatibilityRestrictions,
       );
     } on FirmwareReleaseFormatException catch (error) {
-      return _PinAssessment.refused(
-        _PinRefusal(
+      return _Assessment.refused(
+        _Refusal(
           FirmwarePackageRejection.manifestRejected,
-          'pilot_manifest: ${error.reason.code}',
+          'bengle_manifest: ${error.reason.code}',
         ),
       );
     }
     if (artifact.byteLength != expectation.imageByteCount) {
-      return _PinAssessment.refused(
-        _PinRefusal(
+      return _Assessment.refused(
+        _Refusal(
           FirmwarePackageRejection.manifestRejected,
-          'pilot_manifest_agreement: image byteLength ${artifact.byteLength} is '
-          'not the ${expectation.imageByteCount} bytes its declared header '
+          'bengle_manifest_agreement: image byteLength ${artifact.byteLength} '
+          'is not the ${expectation.imageByteCount} bytes its declared header '
           'needs',
         ),
       );
     }
-    return _PinAssessment.accepted(expectation);
+    return _Assessment.accepted(expectation);
   }
 
   FirmwareReleaseCheck _refused(
@@ -662,33 +647,4 @@ final class BenglePilotRelease implements FirmwareManagedPackageAcquirer {
         ? detail
         : '${detail.substring(0, _maxDetailLength)}...',
   );
-}
-
-FirmwareReleaseTag _requirePinnedTag(String tag) {
-  final FirmwareReleaseTag parsed;
-  try {
-    parsed = FirmwareReleaseTag.parse(tag);
-  } on FirmwareReleaseFormatException catch (error) {
-    throw ArgumentError.value(tag, 'tag', error.message);
-  }
-  if (parsed.family != FirmwareReleaseFamily.bengle ||
-      parsed.channel != FirmwareReleaseChannel.nightly) {
-    throw ArgumentError.value(
-      tag,
-      'tag',
-      'this pilot pins one Bengle nightly release',
-    );
-  }
-  return parsed;
-}
-
-String _requireDescriptorDigest(String digest) {
-  if (!_sha256Pattern.hasMatch(digest)) {
-    throw ArgumentError.value(
-      digest,
-      'descriptorSha256',
-      'must be 64 lowercase hex characters',
-    );
-  }
-  return digest;
 }

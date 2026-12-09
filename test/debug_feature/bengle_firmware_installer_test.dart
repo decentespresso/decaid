@@ -5,7 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/controllers/de1_controller.dart';
 import 'package:reaprime/src/controllers/device_controller.dart';
-import 'package:reaprime/src/debug_feature/bengle_pilot_installer.dart';
+import 'package:reaprime/src/debug_feature/bengle_firmware_installer.dart';
 import 'package:reaprime/src/debug_feature/firmware_managed_install.dart';
 import 'package:reaprime/src/models/device/bengle_interface.dart';
 import 'package:reaprime/src/models/device/cup_warmer.dart';
@@ -37,11 +37,19 @@ const int _candidateBuild = 1358;
 
 final class _FakeBengle extends TestDe1
     implements BengleInterface, ManagedFirmwareUploadCapability {
-  _FakeBengle({super.serialNumber = '42', this.sessionId = 'session-a'});
+  _FakeBengle({
+    super.serialNumber = '42',
+    this.sessionId = 'session-a',
+    this.transport = TransportType.ble,
+  });
 
   String sessionId;
   int generation = 1;
   String model = benglePilotModel;
+  TransportType transport;
+
+  @override
+  TransportType get transportType => transport;
   int managedUploads = 0;
   int guardApprovals = 0;
   int legacyUploads = 0;
@@ -273,10 +281,11 @@ final class _Counter {
 }
 
 final class _Acquirer implements FirmwareManagedPackageAcquirer {
-  _Acquirer({required this.counter, required this.package});
+  _Acquirer({required this.counter, required this.packages});
 
   final _Counter counter;
-  final SyntheticPackage package;
+  final Map<FirmwareReleaseChannel, SyntheticPackage> packages;
+  final List<FirmwareReleaseCandidate> requested = [];
 
   @override
   Future<FirmwarePackageResult> acquire({
@@ -284,6 +293,11 @@ final class _Acquirer implements FirmwareManagedPackageAcquirer {
     Future<void>? cancellation,
   }) {
     counter.acquires++;
+    requested.add(candidate);
+    final package = packages[candidate.channel];
+    if (package == null) {
+      throw StateError('no synthetic package for channel ${candidate.channel}');
+    }
     return Future<FirmwarePackageResult>.value(
       syntheticAcquirer().verifyArchive(
         candidate: candidate,
@@ -300,7 +314,7 @@ final class _Harness {
     required this.reader,
     required this.store,
     required this.installer,
-    required this.package,
+    required this.packages,
     required this.counter,
     required this.checks,
   });
@@ -309,56 +323,81 @@ final class _Harness {
   final _Clock clock;
   final _FakeReader reader;
   final FirmwareActivationStore store;
-  final BenglePilotInstaller installer;
-  final SyntheticPackage package;
+  final BengleFirmwareInstaller installer;
+  final Map<FirmwareReleaseChannel, SyntheticPackage> packages;
   final _Counter counter;
   final List<FirmwareReleaseCheck> checks;
+
+  FirmwareReleaseCandidate candidateFor(FirmwareReleaseChannel channel) =>
+      packages[channel]!.candidate;
+
+  BengleFirmwareInstaller restarted() => BengleFirmwareInstaller(
+    controller: _controller,
+    store: store,
+    checkRelease: _releaseCheck(packages, clock, checks),
+    packageAcquirer: _Acquirer(counter: counter, packages: packages),
+    evidenceReader: reader,
+    clock: clock.call,
+  );
 
   void close() {
     if (root.existsSync()) root.deleteSync(recursive: true);
   }
 }
 
+FirmwareOnlineReleaseCheck _releaseCheck(
+  Map<FirmwareReleaseChannel, SyntheticPackage> packages,
+  _Clock clock,
+  List<FirmwareReleaseCheck> checks,
+) => ({required family, required channel}) async {
+  final package = packages[channel];
+  final result = FirmwareReleaseCheck(
+    family: family,
+    channel: channel,
+    status: package == null
+        ? FirmwareReleaseCheckStatus.nonePublished
+        : FirmwareReleaseCheckStatus.available,
+    candidate: package?.candidate,
+    checkedAt: clock(),
+    age: Duration.zero,
+  );
+  checks.add(result);
+  return result;
+};
+
 _Harness _harness({
   _Clock? clock,
   FirmwareActivationStore? store,
   _FakeReader? reader,
-  BenglePilotInstaller? installer,
+  BengleFirmwareInstaller? installer,
 }) {
-  final root = Directory.systemTemp.createTempSync('bengle-pilot-');
+  final root = Directory.systemTemp.createTempSync('bengle-firmware-');
   final tick = clock ?? _Clock();
-  final package = SyntheticPackage(family: 'bengle', channel: 'nightly');
+  final packages = {
+    for (final channel in FirmwareReleaseChannel.values)
+      channel: SyntheticPackage(family: 'bengle', channel: channel.wireName),
+  };
   final fakeReader = reader ?? _FakeReader();
   final counter = _Counter();
   final activationStore =
       store ?? FirmwareActivationStore(supportRoot: root.path, now: tick.call);
   final checks = <FirmwareReleaseCheck>[];
+  final acquirer = _Acquirer(counter: counter, packages: packages);
   return _Harness(
     root: root,
     clock: tick,
     reader: fakeReader,
     store: activationStore,
-    package: package,
+    packages: packages,
     counter: counter,
     checks: checks,
     installer:
         installer ??
-        BenglePilotInstaller(
+        BengleFirmwareInstaller(
           controller: _controller,
           store: activationStore,
-          checkRelease: ({required family, required channel}) async {
-            final result = FirmwareReleaseCheck(
-              family: family,
-              channel: channel,
-              status: FirmwareReleaseCheckStatus.available,
-              candidate: package.candidate,
-              checkedAt: tick(),
-              age: Duration.zero,
-            );
-            checks.add(result);
-            return result;
-          },
-          packageAcquirer: _Acquirer(counter: counter, package: package),
+          checkRelease: _releaseCheck(packages, tick, checks),
+          packageAcquirer: acquirer,
           evidenceReader: fakeReader,
           clock: tick.call,
         ),
@@ -375,11 +414,12 @@ Future<void> _connect(TestDe1 machine) async {
 }
 
 Future<FirmwareManagedInstallClient> _clientFor(
-  BenglePilotInstaller installer,
-  De1Interface machine,
-) async {
-  final binding = installer.bind(machine);
-  expect(binding, isNotNull, reason: 'the pilot entry is offered');
+  BengleFirmwareInstaller installer,
+  De1Interface machine, {
+  FirmwareReleaseChannel channel = FirmwareReleaseChannel.stable,
+}) async {
+  final binding = installer.bind(machine, channel);
+  expect(binding, isNotNull, reason: 'the installer entry is offered');
   expect(binding!.machine, same(machine));
   return binding.client;
 }
@@ -466,7 +506,7 @@ void main() {
       expect(harness.installer.bind(machine), isNull);
     });
 
-    test('is refused off the BLE path', () async {
+    test('is refused when its evidence cannot be read', () async {
       final reader = _FakeReader()..supported = false;
       final harness = _harness(reader: reader);
       addTearDown(harness.close);
@@ -477,7 +517,7 @@ void main() {
       expect(
         harness.installer.bind(machine),
         isNull,
-        reason: 'this tester only runs on the BLE path',
+        reason: 'the injected reader cannot read this machine',
       );
     });
 
@@ -571,6 +611,47 @@ void main() {
       );
     });
 
+    test('stages exactly one guarded transfer over USB serial', () async {
+      final harness = _harness();
+      addTearDown(harness.close);
+      final machine = _FakeBengle(
+        serialNumber: '42',
+        transport: TransportType.serial,
+      );
+      addTearDown(machine.dispose);
+      harness.reader.byMachine[machine] = _evidence(
+        transport: TransportType.serial,
+      );
+      await _connect(machine);
+
+      final client = await _clientFor(harness.installer, machine);
+      final checked = await client.check();
+      expect(checked.status, FirmwareReleaseCheckStatus.available);
+      expect(checked.detail, isNull);
+      final prepared = await client.prepare(
+        candidate: _identityOf(checked.candidate!),
+      );
+
+      expect(prepared.status, FirmwareOnlinePreviewStatus.prepared);
+      final progress = <double>[];
+      final outcome = await _confirmPrepared(
+        client,
+        prepared,
+        onProgress: progress.add,
+      );
+
+      expect(outcome.status, FirmwareOnlineConfirmStatus.staged);
+      expect(machine.managedUploads, 1);
+      expect(machine.guardApprovals, 1);
+      expect(machine.legacyUploads, 0);
+      expect(progress, [0.4, 1]);
+      final record = _recordFor(harness.store, '42');
+      expect(
+        (record as FirmwareActivationFound).record.state,
+        FirmwareActivationState.staged,
+      );
+    });
+
     test('refuses a confirmation without an explicit affirmation', () async {
       final harness = _harness();
       addTearDown(harness.close);
@@ -637,6 +718,222 @@ void main() {
     );
   });
 
+  group('transports', () {
+    test('is offered for a connected Bengle over USB serial', () async {
+      final harness = _harness();
+      addTearDown(harness.close);
+      final machine = _FakeBengle(transport: TransportType.serial);
+      addTearDown(machine.dispose);
+      harness.reader.byMachine[machine] = _evidence(
+        transport: TransportType.serial,
+      );
+      await _connect(machine);
+
+      final binding = harness.installer.bind(machine);
+
+      expect(binding, isNotNull);
+      expect(binding!.client.target?.serial, '42');
+    });
+
+    test('is refused for a transport it is not admitted on', () async {
+      final harness = _harness();
+      addTearDown(harness.close);
+      for (final transport in [TransportType.unknown, TransportType.wifi]) {
+        final machine = _FakeBengle(transport: transport);
+        addTearDown(machine.dispose);
+
+        expect(
+          harness.installer.bind(machine),
+          isNull,
+          reason: '$transport has no native install path',
+        );
+      }
+    });
+
+    test(
+      'refuses an attempt whose readback reports another transport',
+      () async {
+        final harness = _harness();
+        addTearDown(harness.close);
+        final machine = _FakeBengle();
+        addTearDown(machine.dispose);
+        harness.reader.byMachine[machine] = _evidence(
+          transport: TransportType.wifi,
+        );
+        await _connect(machine);
+        final client = await _clientFor(harness.installer, machine);
+
+        final prepared = await _prepareFirstCandidate(
+          client,
+          published: harness.candidateFor(FirmwareReleaseChannel.stable),
+        );
+
+        expect(prepared.status, FirmwareOnlinePreviewStatus.refused);
+        expect(prepared.reason, BenglePilotRefusal.transportUnsupported);
+        expect(harness.checks, isEmpty);
+        expect(machine.managedUploads, 0);
+      },
+    );
+  });
+
+  group('release channels', () {
+    test('binds stable and beta separately', () async {
+      final harness = _harness();
+      addTearDown(harness.close);
+      final machine = _FakeBengle();
+      addTearDown(machine.dispose);
+      harness.reader.byMachine[machine] = _evidence();
+      await _connect(machine);
+
+      final stable = harness.installer.bind(machine);
+      final beta = harness.installer.bind(
+        machine,
+        FirmwareReleaseChannel.nightly,
+      );
+
+      expect(stable, isNotNull);
+      expect(beta, isNotNull);
+      expect(
+        beta!.client,
+        isNot(same(stable!.client)),
+        reason: 'each channel has its own client',
+      );
+      expect(
+        harness.installer.bind(machine),
+        same(stable),
+        reason: 'stable keeps its own binding',
+      );
+      expect(
+        harness.installer.bind(machine, FirmwareReleaseChannel.nightly),
+        same(beta),
+        reason: 'beta keeps its own binding',
+      );
+
+      final stableCheck = await stable.client.check();
+      final betaCheck = await beta.client.check();
+      expect(stableCheck.channel, FirmwareReleaseChannel.stable);
+      expect(stableCheck.candidate?.channel, FirmwareReleaseChannel.stable);
+      expect(betaCheck.channel, FirmwareReleaseChannel.nightly);
+      expect(betaCheck.candidate?.channel, FirmwareReleaseChannel.nightly);
+    });
+
+    test('refuses a candidate from the other channel', () async {
+      final harness = _harness();
+      addTearDown(harness.close);
+      final machine = _FakeBengle();
+      addTearDown(machine.dispose);
+      harness.reader.byMachine[machine] = _evidence();
+      await _connect(machine);
+      final stable = await _clientFor(harness.installer, machine);
+      final beta = await _clientFor(
+        harness.installer,
+        machine,
+        channel: FirmwareReleaseChannel.nightly,
+      );
+      final prepared = await _prepareFirstCandidate(beta);
+      expect(prepared.status, FirmwareOnlinePreviewStatus.prepared);
+
+      final crossed = await stable.prepare(
+        candidate: _identityOf(
+          harness.candidateFor(FirmwareReleaseChannel.nightly),
+        ),
+      );
+
+      expect(crossed.status, FirmwareOnlinePreviewStatus.refused);
+      expect(crossed.reason, BenglePilotRefusal.streamUnsupported);
+      expect(harness.counter.acquires, 1, reason: 'only beta acquired');
+      expect(machine.managedUploads, 0);
+    });
+
+    test('does not carry a stable consent to beta', () async {
+      final harness = _harness();
+      addTearDown(harness.close);
+      final machine = _FakeBengle();
+      addTearDown(machine.dispose);
+      harness.reader.byMachine[machine] = _evidence();
+      await _connect(machine);
+      final stable = await _clientFor(harness.installer, machine);
+      final beta = await _clientFor(
+        harness.installer,
+        machine,
+        channel: FirmwareReleaseChannel.nightly,
+      );
+      final prepared = await _prepareFirstCandidate(stable);
+      expect(prepared.status, FirmwareOnlinePreviewStatus.prepared);
+
+      final crossed = await _confirmPrepared(beta, prepared);
+      expect(crossed.status, FirmwareOnlineConfirmStatus.refused);
+      expect(crossed.reason, BenglePilotRefusal.consentStale);
+      expect(machine.managedUploads, 0);
+
+      final own = await _confirmPrepared(stable, prepared);
+      expect(own.status, FirmwareOnlineConfirmStatus.staged);
+      expect(machine.managedUploads, 1);
+    });
+
+    test('refuses a selected candidate the source moved past', () async {
+      final harness = _harness();
+      addTearDown(harness.close);
+      final machine = _FakeBengle();
+      addTearDown(machine.dispose);
+      harness.reader.byMachine[machine] = _evidence();
+      await _connect(machine);
+      final beta = await _clientFor(
+        harness.installer,
+        machine,
+        channel: FirmwareReleaseChannel.nightly,
+      );
+      final selected = (await beta.check()).candidate!;
+      harness.packages[FirmwareReleaseChannel.nightly] = SyntheticPackage(
+        family: 'bengle',
+        channel: 'nightly',
+        releaseVersion: '9.9.9',
+      );
+
+      final prepared = await beta.prepare(candidate: _identityOf(selected));
+
+      expect(prepared.status, FirmwareOnlinePreviewStatus.refused);
+      expect(prepared.reason, FirmwareOnlinePreviewRefusal.candidateNotCurrent);
+      expect(harness.counter.acquires, 0);
+      expect(machine.managedUploads, 0);
+    });
+
+    test('a reconnect replaces both channel bindings', () async {
+      final harness = _harness();
+      addTearDown(harness.close);
+      final machine = _FakeBengle();
+      addTearDown(machine.dispose);
+      harness.reader.byMachine[machine] = _evidence();
+      await _connect(machine);
+      final stable = await _clientFor(harness.installer, machine);
+      final beta = await _clientFor(
+        harness.installer,
+        machine,
+        channel: FirmwareReleaseChannel.nightly,
+      );
+      final prepared = await _prepareFirstCandidate(stable);
+      expect(prepared.status, FirmwareOnlinePreviewStatus.prepared);
+
+      machine.sessionId = 'session-after-reconnect';
+      machine.generation = 2;
+
+      final stableAgain = await _clientFor(harness.installer, machine);
+      final betaAgain = await _clientFor(
+        harness.installer,
+        machine,
+        channel: FirmwareReleaseChannel.nightly,
+      );
+      expect(stableAgain, isNot(same(stable)));
+      expect(betaAgain, isNot(same(beta)));
+      expect(betaAgain.target?.serial, '42');
+
+      final stale = await _confirmPrepared(stable, prepared);
+      expect(stale.status, FirmwareOnlineConfirmStatus.refused);
+      expect(stale.reason, BenglePilotRefusal.targetChanged);
+      expect(machine.managedUploads, 0);
+    });
+  });
+
   group('guards', () {
     Future<void> expectRefused({
       required BenglePilotEvidence evidence,
@@ -654,7 +951,7 @@ void main() {
       if (afterCheck) await client.check();
       final prepared = await _prepareFirstCandidate(
         client,
-        published: harness.package.candidate,
+        published: harness.candidateFor(FirmwareReleaseChannel.stable),
       );
 
       expect(prepared.status, FirmwareOnlinePreviewStatus.refused);
@@ -716,7 +1013,7 @@ void main() {
       final client = await _clientFor(harness.installer, machine);
       final prepared = await _prepareFirstCandidate(
         client,
-        published: harness.package.candidate,
+        published: harness.candidateFor(FirmwareReleaseChannel.stable),
       );
 
       expect(prepared.status, FirmwareOnlinePreviewStatus.refused);
@@ -869,26 +1166,7 @@ void main() {
     Future<FirmwareManagedInstallClient> restartedClient(
       _Harness harness,
       _FakeBengle machine,
-    ) async {
-      final restarted = BenglePilotInstaller(
-        controller: _controller,
-        store: harness.store,
-        checkRelease: ({required family, required channel}) async =>
-            FirmwareReleaseCheck(
-              family: family,
-              channel: channel,
-              status: FirmwareReleaseCheckStatus.available,
-              candidate: harness.package.candidate,
-            ),
-        packageAcquirer: _Acquirer(
-          counter: harness.counter,
-          package: harness.package,
-        ),
-        evidenceReader: harness.reader,
-        clock: harness.clock.call,
-      );
-      return _clientFor(restarted, machine);
-    }
+    ) async => _clientFor(harness.restarted(), machine);
 
     test(
       'verifies the pinned build and clean source after a restart',

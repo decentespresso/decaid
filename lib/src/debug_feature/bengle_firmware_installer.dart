@@ -1,11 +1,11 @@
-/// Opt-in native firmware install flow for a directly connected Bengle.
+/// Native firmware install flow for a directly connected Bengle.
 ///
 /// Scope of this slice: one tester-visible "install published firmware" flow,
-/// reachable only from Machine Debug on a real Bengle connected over BLE, with
-/// no REST route, no skin, no schedule, no automatic attempt and no public
-/// installation. Every collaborator that can write, acquire or read published
-/// artifacts is injected, so this library invents no release source, no archive
-/// and no pin.
+/// reachable only from Machine Debug on a real Bengle connected over BLE or USB
+/// serial, with no REST route, no skin, no schedule, no automatic attempt and no
+/// public installation. Every collaborator that can write, acquire or read
+/// published artifacts is injected, so this library invents no release source, no
+/// archive and no pin.
 ///
 /// What this flow establishes:
 ///
@@ -16,7 +16,8 @@
 ///   is stored per reported serial by [FirmwareActivationStore].
 /// * One attempt is refused, before anything is acquired or written, when the
 ///   fresh readback is not the machine this screen was bound to, when the
-///   transport session or connection generation changed, when the machine did not
+///   transport is not one a native install is admitted on, when the transport
+///   session or connection generation changed, when the machine did not
 ///   report a serial, when its cached connect-time serial disagrees with the
 ///   fresh one, when it is not in a quiescent operating state, when the published
 ///   release is not strictly newer than the installed build, or when durable
@@ -76,13 +77,19 @@ import 'package:reaprime/src/services/firmware/firmware_package.dart';
 import 'package:reaprime/src/services/firmware/firmware_release_manifest.dart';
 import 'package:reaprime/src/services/firmware/firmware_release_source.dart';
 
-/// The one release stream this tester reads: the user-facing beta channel of the
-/// Bengle family. Every other stream is refused, and the exact release pin is
-/// the injected release check's and package acquirer's business.
+/// The release stream this installer reads: the Bengle family, on the channel a
+/// binding was opened for. Stable is the default; `nightly` is the stream this app
+/// offers as the user-facing beta. The exact release pin is the injected release
+/// check's and package acquirer's business.
 const FirmwareReleaseFamily benglePilotFamily = FirmwareReleaseFamily.bengle;
 
-const FirmwareReleaseChannel benglePilotChannel =
-    FirmwareReleaseChannel.nightly;
+/// The transports a native install is admitted on: the two ways a Bengle is
+/// connected to this app directly. Every other reported transport, including an
+/// unknown one, is refused rather than routed elsewhere.
+const Set<TransportType> benglePilotTransports = {
+  TransportType.ble,
+  TransportType.serial,
+};
 
 /// The model a Bengle reports.
 const String benglePilotModel = 'Bengle';
@@ -110,7 +117,8 @@ abstract final class BenglePilotRefusal {
   /// The cached connect-time serial and the fresh readback disagree.
   static const String serialMismatch = 'bengle_serial_mismatch';
 
-  /// This connection is not the BLE path this tester is run on.
+  /// This connection is not one of the transports a native install is admitted
+  /// on.
   static const String transportUnsupported = 'bengle_transport_unsupported';
 
   /// No active transport session to capture an erase boundary from.
@@ -195,7 +203,8 @@ class BenglePilotEvidenceUnavailable implements Exception {
 /// Injected fresh machine evidence. An implementation reads the machine itself
 /// and answers "absent" instead of falling back to a cached or advertised value.
 abstract interface class BenglePilotEvidenceReader {
-  /// Whether [machine] is connected over the one transport this tester runs on.
+  /// Whether [machine] is connected over a transport a native install is
+  /// admitted on.
   ///
   /// Synchronous and side-effect free, because it decides whether the flow is
   /// offered at all.
@@ -242,7 +251,8 @@ final class BengleMmrEvidenceReader implements BenglePilotEvidenceReader {
 
   @override
   bool supportsTransport(De1Interface machine) =>
-      machine is UnifiedDe1 && machine.transportType == TransportType.ble;
+      machine is UnifiedDe1 &&
+      benglePilotTransports.contains(machine.transportType);
 
   @override
   Future<BenglePilotEvidence> read(De1Interface machine) async {
@@ -278,12 +288,14 @@ final class BengleMmrEvidenceReader implements BenglePilotEvidenceReader {
 /// Composes the existing managed install services for one connected Bengle at a
 /// time and hands the debug view the client it opens.
 ///
-/// One installer serves the whole app run: [bind] returns a binding per machine
-/// and transport session, and each binding's client owns the single preview of
-/// its own attempt. Nothing here is compiled per device, and nothing is admitted
-/// without an explicit confirmation of the preview the user saw.
-final class BenglePilotInstaller {
-  BenglePilotInstaller({
+/// One installer serves the whole app run: [bind] returns a binding per machine,
+/// transport session and release channel, and each binding's client owns the
+/// single preview of its own attempt. Stable and beta are separate bindings, so
+/// neither a channel choice nor a consent carries to the other. Nothing here is
+/// compiled per device, and nothing is admitted without an explicit confirmation
+/// of the preview the user saw.
+final class BengleFirmwareInstaller {
+  BengleFirmwareInstaller({
     required De1Controller controller,
     required FirmwareActivationStore store,
     required FirmwareOnlineReleaseCheck checkRelease,
@@ -314,24 +326,33 @@ final class BenglePilotInstaller {
   /// persisted or compared across a restart.
   final Map<String, DateTime> _sessionFirstSeen = {};
 
-  _BenglePilotBinding? _binding;
+  /// The binding of each release channel, replaced when its machine or transport
+  /// session changed. Stable and beta are kept apart.
+  final Map<FirmwareReleaseChannel, _BenglePilotBinding> _bindings = {};
 
-  /// The binding for [machine], or null when this flow is not offered for it.
+  /// The binding for [machine] on [channel], or null when this flow is not
+  /// offered for it.
   ///
-  /// Null covers a machine that is not a Bengle, a simulated one, one without a
-  /// guarded managed upload, one that is not on the BLE path, and one that is not
+  /// [channel] is the release stream the debug view asked for: stable unless the
+  /// user explicitly chose beta, which is the `nightly` stream. Null covers a
+  /// machine that is not a Bengle, a simulated one, one without a guarded managed
+  /// upload, one that is not connected over BLE or USB serial, and one that is not
   /// the controller's current machine. A machine whose identity has not arrived
   /// yet still gets a binding whose client reports no target yet: the entry stays
   /// available and every attempt refuses until the machine identified itself.
-  FirmwareManagedInstallBinding? bind(De1Interface machine) {
+  FirmwareManagedInstallBinding? bind(
+    De1Interface machine, [
+    FirmwareReleaseChannel channel = FirmwareReleaseChannel.stable,
+  ]) {
     if (!_isEligibleMachine(machine)) return null;
+    if (!benglePilotTransports.contains(machine.transportType)) return null;
     if (!_evidenceReader.supportsTransport(machine)) return null;
     final connected = _controller.connectedDe1OrNull;
     if (connected != null && !identical(connected, machine)) return null;
     final boundary =
         (machine as ManagedFirmwareUploadCapability).managedFirmwareBoundary;
     final sessionId = boundary?.sessionId;
-    final cached = _binding;
+    final cached = _bindings[channel];
     if (cached != null &&
         identical(cached.machine, machine) &&
         cached.sessionId == sessionId) {
@@ -342,11 +363,12 @@ final class BenglePilotInstaller {
       client: _BenglePilotClient(
         installer: this,
         machine: machine,
+        channel: channel,
         boundSessionId: sessionId,
         boundTarget: _boundTargetAtBind(machine, boundary),
       ),
     );
-    _binding = _BenglePilotBinding(
+    _bindings[channel] = _BenglePilotBinding(
       machine: machine,
       sessionId: sessionId,
       binding: binding,
@@ -406,19 +428,22 @@ final class _BenglePilotClient
         FirmwareManagedInstallReadbackSource,
         FirmwareManagedInstallEarlyEntry {
   _BenglePilotClient({
-    required BenglePilotInstaller installer,
+    required BengleFirmwareInstaller installer,
     required De1Interface machine,
+    required FirmwareReleaseChannel channel,
     required String? boundSessionId,
     required FirmwareManagedInstallTarget? boundTarget,
   }) : _installer = installer,
        _machine = machine,
+       _channel = channel,
        _boundSessionId = boundSessionId,
        _boundModel = boundTarget?.model,
        _boundSerial = boundTarget?.serial,
        _target = boundTarget;
 
-  final BenglePilotInstaller _installer;
+  final BengleFirmwareInstaller _installer;
   final De1Interface _machine;
+  final FirmwareReleaseChannel _channel;
   final String? _boundSessionId;
   final String? _boundModel;
   final String? _boundSerial;
@@ -495,7 +520,7 @@ final class _BenglePilotClient
     if (refusal != null) {
       return FirmwareReleaseCheck(
         family: benglePilotFamily,
-        channel: benglePilotChannel,
+        channel: _channel,
         status: FirmwareReleaseCheckStatus.unavailable,
         issue: FirmwareReleaseCheckIssue.sourceUnavailable,
         detail: refusal,
@@ -504,10 +529,9 @@ final class _BenglePilotClient
     _verifyRunning();
     final checked = await _installer._checkRelease(
       family: benglePilotFamily,
-      channel: benglePilotChannel,
+      channel: _channel,
     );
-    if (checked.family == benglePilotFamily &&
-        checked.channel == benglePilotChannel) {
+    if (checked.family == benglePilotFamily && checked.channel == _channel) {
       _offered = checked.candidate;
     }
     return checked;
@@ -525,7 +549,7 @@ final class _BenglePilotClient
     final target = _target!;
     final boundary = _boundary!;
     if (candidate.family != benglePilotFamily ||
-        candidate.channel != benglePilotChannel) {
+        candidate.channel != _channel) {
       return const FirmwareOnlinePrepareResult.refused(
         BenglePilotRefusal.streamUnsupported,
       );
@@ -653,7 +677,8 @@ final class _BenglePilotClient
   Future<String?> _refresh() async {
     _verified = null;
     _evidence = null;
-    if (!_installer._evidenceReader.supportsTransport(_machine)) {
+    if (!benglePilotTransports.contains(_machine.transportType) ||
+        !_installer._evidenceReader.supportsTransport(_machine)) {
       return _refuse(BenglePilotRefusal.transportUnsupported);
     }
     final controller = _installer._controller;
@@ -698,7 +723,7 @@ final class _BenglePilotClient
         note: 'The connection changed during the machine identity check.',
       );
     }
-    if (evidence.transport != TransportType.ble) {
+    if (!benglePilotTransports.contains(evidence.transport)) {
       return _refuse(BenglePilotRefusal.transportUnsupported);
     }
     _evidence = evidence;
@@ -938,7 +963,7 @@ final class _BenglePilotClient
     required FirmwareReleaseFamily family,
     required FirmwareReleaseChannel channel,
   }) {
-    if (family != benglePilotFamily || channel != benglePilotChannel) {
+    if (family != benglePilotFamily || channel != _channel) {
       return Future<FirmwareReleaseCheck>.value(
         FirmwareReleaseCheck(
           family: family,
@@ -1055,7 +1080,7 @@ final class _BenglePilotIdentityReader
     if (model == null || serial == null) {
       throw const BenglePilotEvidenceUnavailable('machine_not_identified');
     }
-    if (evidence.transport != TransportType.ble ||
+    if (!benglePilotTransports.contains(evidence.transport) ||
         !benglePilotQuiescentStates.contains(evidence.operatingState)) {
       throw const BenglePilotEvidenceUnavailable('machine_not_ready');
     }

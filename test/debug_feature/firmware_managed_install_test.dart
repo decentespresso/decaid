@@ -276,6 +276,7 @@ Future<void> _pumpView(
   required TestDe1 machine,
   De1Controller? controller,
   FirmwareManagedInstallBinding? binding,
+  FirmwareManagedInstallBinding? betaBinding,
   bool tabletViewport = false,
 }) async {
   if (tabletViewport) {
@@ -295,6 +296,7 @@ Future<void> _pumpView(
           machine: machine,
           de1Controller: controller,
           managedInstall: binding,
+          managedBetaInstall: betaBinding,
         ),
       ),
     ),
@@ -330,6 +332,38 @@ Future<void> _acknowledge(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('checking an explicit beta does not check the stable stream', (
+    tester,
+  ) async {
+    final stable = _harness();
+    final beta = _harness();
+    addTearDown(stable.close);
+    addTearDown(beta.close);
+    final machine = TestDe1();
+    addTearDown(machine.dispose);
+    await _pumpView(
+      tester,
+      machine: machine,
+      binding: FirmwareManagedInstallBinding(
+        machine: machine,
+        client: stable.client,
+      ),
+      betaBinding: FirmwareManagedInstallBinding(
+        machine: machine,
+        client: beta.client,
+      ),
+    );
+    final betaEntry = find.text('Install published beta firmware');
+    await tester.ensureVisible(betaEntry);
+    await tester.tap(betaEntry);
+    await tester.pumpAndSettle();
+    await _check(tester);
+
+    expect(beta.discovery.calls, 1);
+    expect(stable.discovery.calls, 0);
+    expect(beta.uploader.transfers, 0);
+  });
+
   testWidgets('opening a managed debug view preserves the current session', (
     tester,
   ) async {
