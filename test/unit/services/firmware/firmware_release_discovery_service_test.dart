@@ -316,7 +316,7 @@ void main() {
         harness.github.pageStatus = 404;
 
         harness.service.triggerAutomaticCheck();
-        await _pump(() => harness.github.pageRequests == 1);
+        await harness.github.pageEntered.future;
 
         expect(harness.github.pageRequests, 1);
       });
@@ -694,14 +694,6 @@ File _ledgerFile(_Harness harness) => File(
   p.join(harness.stateDirectory.path, firmwareReleaseAdmissionLedgerFileName),
 );
 
-Future<void> _pump(bool Function() done) async {
-  for (var attempt = 0; attempt < 200; attempt++) {
-    if (done()) return;
-    await Future<void>.delayed(const Duration(milliseconds: 5));
-  }
-  fail('the expected state was not reached');
-}
-
 final class _FirmwareGitHub {
   _FirmwareGitHub({this.extraReleases = const []});
 
@@ -715,6 +707,7 @@ final class _FirmwareGitHub {
 
   Completer<void>? holdDescriptor;
   final Completer<void> descriptorEntered = Completer<void>();
+  final Completer<void> pageEntered = Completer<void>();
 
   late final _TrackingClient client = _TrackingClient(_handle);
 
@@ -745,6 +738,7 @@ final class _FirmwareGitHub {
     final url = request.url;
     if (url.host == 'api.github.com' && url.path.endsWith('/releases')) {
       pageRequests++;
+      if (!pageEntered.isCompleted) pageEntered.complete();
       final status = pageStatus;
       if (status != null) {
         return http.StreamedResponse(

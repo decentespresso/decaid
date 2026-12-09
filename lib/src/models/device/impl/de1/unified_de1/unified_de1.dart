@@ -1120,6 +1120,13 @@ class UnifiedDe1
     );
   }
 
+  /// Fresh read of one memory-mapped word the machine itself reports.
+  ///
+  /// This is the seam for identity and installed-readback evidence that must
+  /// not come from the identity cached at connect time. It reads the machine and
+  /// caches nothing.
+  Future<int> readReportedWord(MmrAddress addr) => readMmrInt(addr);
+
   @protected
   Future<int> readMmrInt(MmrAddress addr) async {
     _assertKind(addr, const {

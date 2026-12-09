@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:reaprime/src/debug_feature/firmware_upload_progress.dart';
 import 'package:reaprime/src/models/device/de1_interface.dart';
@@ -23,11 +25,16 @@ final class FirmwareManagedInstallTarget {
     required this.family,
     required this.model,
     required this.sessionId,
+    this.serial,
   });
 
   final FirmwareReleaseFamily family;
   final String model;
   final String sessionId;
+
+  /// Durable identity the machine itself reported for this connection, or null
+  /// when it reported none. Absent evidence, never a placeholder.
+  final String? serial;
 }
 
 final class FirmwareManagedInstallBinding {
@@ -57,15 +64,103 @@ abstract interface class FirmwareManagedInstallClient {
   FirmwareOnlineAbandonResult abandon({required String operationId});
 }
 
+/// Read-only evidence a client observed about the machine it is bound to.
+///
+/// Every value is an observation the client already made. Nothing here is
+/// evidence for an install, and nothing here authorizes a write.
+final class FirmwareManagedInstallReadback {
+  const FirmwareManagedInstallReadback({
+    this.serial,
+    this.installedBuild,
+    this.sourceCommit,
+    this.sourceDirty,
+    this.boundSerial,
+    this.note,
+    this.verified,
+  });
+
+  /// Durable identity the machine reports right now, or null when absent.
+  final String? serial;
+
+  /// Installed build the machine reports right now, or null when absent.
+  final int? installedBuild;
+
+  /// Source revision prefix the machine reports right now, or null.
+  final String? sourceCommit;
+
+  /// Whether that reported source was a clean tree, or null when unknown.
+  final bool? sourceDirty;
+
+  /// The durable identity this screen's attempt is bound to, when it is known
+  /// and differs from what the machine reports now.
+  final String? boundSerial;
+
+  /// One sentence about the last observation, or null when there is nothing to
+  /// say.
+  final String? note;
+
+  /// The verified running identity of one staged install, when a fresh
+  /// post-restart readback already matched it.
+  final FirmwareManagedInstallVerifiedRunning? verified;
+}
+
+/// Evidence that a fresh post-restart readback matched exactly one durable
+/// staged install on this machine. It is not a claim that the machine runs this
+/// firmware now; it records that such a readback was observed.
+final class FirmwareManagedInstallVerifiedRunning {
+  const FirmwareManagedInstallVerifiedRunning({
+    required this.releaseTag,
+    required this.build,
+    required this.sourceCommit,
+    required this.sourceClean,
+    required this.afterRestart,
+  });
+
+  final String releaseTag;
+  final int build;
+  final String sourceCommit;
+  final bool sourceClean;
+
+  /// Whether the readback was placed after a process restart rather than a
+  /// reconnect of the same process, or null when the verification was already on
+  /// record before this observation.
+  final bool? afterRestart;
+}
+
+/// A client that also reports what it observed about the bound machine.
+///
+/// [observe] reads the machine again and refreshes [readback]. It writes nothing,
+/// dispatches nothing and never prompts.
+abstract interface class FirmwareManagedInstallReadbackSource {
+  FirmwareManagedInstallReadback? get readback;
+
+  Future<void> observe();
+}
+
+/// A client that establishes its own target from the first fresh observation.
+///
+/// Such a client is offered before the machine has identified itself, so the
+/// entry stays available when the view is built before the identity arrives. Its
+/// target is refused, never guessed, until one observation produced it.
+abstract interface class FirmwareManagedInstallEarlyEntry {}
+
 FirmwareManagedInstallClient? managedInstallClientFor(
   FirmwareManagedInstallBinding? binding,
   De1Interface machine,
 ) {
   if (binding == null || !identical(binding.machine, machine)) return null;
   final target = binding.client.target;
-  if (target == null || target.family != FirmwareReleaseFamily.de1) return null;
-  return binding.client;
+  if (target == null) {
+    return binding.client is FirmwareManagedInstallEarlyEntry
+        ? binding.client
+        : null;
+  }
+  return _supportedManagedInstallFamily(target.family) ? binding.client : null;
 }
+
+bool _supportedManagedInstallFamily(FirmwareReleaseFamily family) =>
+    family == FirmwareReleaseFamily.de1 ||
+    family == FirmwareReleaseFamily.bengle;
 
 class FirmwareManagedInstallDialog extends StatefulWidget {
   const FirmwareManagedInstallDialog({super.key, required this.client});
@@ -94,24 +189,55 @@ class _FirmwareManagedInstallDialogState
   bool _confirmUnknown = false;
   FirmwareOnlineConfirmResult? _outcome;
   bool _targetChanged = false;
+  bool _targetUnknown = false;
   bool _closed = false;
+  FirmwareManagedInstallReadbackSource? _readbackSource;
   final FirmwareUploadProgress _uploadProgress = FirmwareUploadProgress();
 
   bool get _busy => _checking || _preparing || _confirming;
 
-  bool get _targetCurrent {
-    final bound = _boundTarget;
+  /// Adopts the target a fresh observation established and reports whether this
+  /// screen is still working on the machine it started on.
+  ///
+  /// A screen that had no target when it opened adopts the one the first
+  /// observation produced; from then on any change of family, model, session or
+  /// reported serial is a different machine.
+  bool _settleTarget() {
     final current = widget.client.target;
-    if (bound == null || current == null) return false;
+    final bound = _boundTarget;
+    if (bound == null) {
+      _boundTarget = current;
+      return current != null;
+    }
+    if (current == null) return false;
     return current.family == bound.family &&
         current.model == bound.model &&
-        current.sessionId == bound.sessionId;
+        current.sessionId == bound.sessionId &&
+        current.serial == bound.serial;
   }
 
   @override
   void initState() {
     super.initState();
     _boundTarget = widget.client.target;
+    final client = widget.client;
+    if (client is FirmwareManagedInstallReadbackSource) {
+      final source = client as FirmwareManagedInstallReadbackSource;
+      _readbackSource = source;
+      unawaited(_observeReadback(source));
+    }
+  }
+
+  Future<void> _observeReadback(
+    FirmwareManagedInstallReadbackSource source,
+  ) async {
+    try {
+      await source.observe();
+    } on Object {
+      return;
+    }
+    if (!mounted || _closed) return;
+    setState(() {});
   }
 
   @override
@@ -149,10 +275,12 @@ class _FirmwareManagedInstallDialogState
     if (!mounted || _closed) return;
     setState(() {
       _checking = false;
-      if (!_targetCurrent) {
-        _targetChanged = true;
+      if (!_settleTarget()) {
+        _targetUnknown = widget.client.target == null;
+        _targetChanged = !_targetUnknown;
         return;
       }
+      _targetUnknown = false;
       _checked = checked;
     });
   }
@@ -162,10 +290,11 @@ class _FirmwareManagedInstallDialogState
     if (candidate == null || _busy || _preview != null || _outcome != null) {
       return;
     }
-    if (!_targetCurrent) {
+    if (!_settleTarget()) {
       setState(() {
         _selected = null;
-        _targetChanged = true;
+        _targetUnknown = widget.client.target == null;
+        _targetChanged = !_targetUnknown;
       });
       return;
     }
@@ -202,7 +331,7 @@ class _FirmwareManagedInstallDialogState
       });
       return;
     }
-    final targetMoved = !_targetCurrent;
+    final targetMoved = !_settleTarget();
     if (targetMoved || !_preparedMatches(preview, requested)) {
       _dropPreview(preview, targetMoved: targetMoved);
       return;
@@ -266,7 +395,7 @@ class _FirmwareManagedInstallDialogState
     }
     if (preview.warningCodes.isNotEmpty && !_acknowledged) return;
     final requested = _requested;
-    final targetMoved = !_targetCurrent;
+    final targetMoved = !_settleTarget();
     if (targetMoved || requested == null) {
       _dropPreview(preview, targetMoved: targetMoved);
       return;
@@ -381,9 +510,6 @@ class _FirmwareManagedInstallDialogState
   }
 
   List<Widget> _content(ShadThemeData theme) {
-    if (_boundTarget == null) {
-      return [_line('This machine is not a supported managed install target.')];
-    }
     if (_targetChanged) {
       return [
         _line('The machine changed. Nothing was prepared or installed on it.'),
@@ -393,9 +519,19 @@ class _FirmwareManagedInstallDialogState
         ),
       ];
     }
+    if (_targetUnknown) {
+      return [
+        _line(
+          'This machine has not reported which machine it is yet. Nothing was '
+          'prepared or installed on it.',
+        ),
+        _caption(theme, 'Reconnect it, then open this again.'),
+      ];
+    }
     final preview = _preview;
     final outcome = _outcome;
     return [
+      ..._readbackDetails(theme),
       if (preview == null && outcome == null) ...[
         ShadButton.outline(
           key: managedFirmwareCheckKey,
@@ -427,6 +563,46 @@ class _FirmwareManagedInstallDialogState
             child: const Text('Discard this preview'),
           ),
         ),
+    ];
+  }
+
+  /// Read-only evidence the client observed about this machine, in its own
+  /// words: the reported serial and build, the serial this screen is bound to
+  /// when it disagrees, and a verified running identity once a post-restart
+  /// readback matched one staged install.
+  List<Widget> _readbackDetails(ShadThemeData theme) {
+    final readback = _readbackSource?.readback;
+    if (readback == null) return const [];
+    final serial = readback.serial;
+    final build = readback.installedBuild;
+    final bound = readback.boundSerial;
+    final verified = readback.verified;
+    final note = readback.note;
+    return [
+      if (serial != null || build != null)
+        _line(
+          [
+            if (serial != null) 'Serial $serial',
+            if (build != null) 'installed build $build',
+          ].join(' · '),
+        ),
+      if (serial != null && bound != null && serial != bound)
+        _line(
+          'This screen is bound to serial $bound, but the machine reports '
+          'serial $serial.',
+        ),
+      if (verified != null)
+        _line(
+          'Verified running: ${verified.releaseTag} · build '
+          '${verified.build} · source ${verified.sourceCommit} '
+          '(${verified.sourceClean ? 'clean' : 'dirty'}) '
+          '${switch (verified.afterRestart) {
+            true => 'after a restart.',
+            false => 'after a reconnect.',
+            null => 'in an earlier verification.',
+          }}',
+        ),
+      if (note != null) _caption(theme, note),
     ];
   }
 

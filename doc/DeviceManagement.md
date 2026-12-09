@@ -1665,6 +1665,16 @@ final stateManager = De1StateManager(
 
 ## Debugging Tips
 
+### Bengle firmware pilot
+
+An explicitly configured Android debug build can offer a pinned Bengle beta in
+Machine Debug for a compatible Bengle already connected over Bluetooth. The
+same build can update multiple machines, one at a time. Prepare verifies the
+published package without writing to the machine. Only explicit confirmation on
+the same connection can start an upload. Staging is not activation: restart the
+machine and reopen the dialog to check the running build and source revision.
+Normal builds do not enable this pilot, and REST and skins cannot use it.
+
 ### Enable Detailed Logging
 
 Set log level in settings UI or SharedPreferences:

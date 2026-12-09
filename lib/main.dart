@@ -39,6 +39,8 @@ import 'package:reaprime/src/controllers/scale_controller.dart';
 import 'package:reaprime/src/controllers/sensor_controller.dart';
 import 'package:reaprime/src/controllers/workflow_controller.dart';
 import 'package:reaprime/src/controllers/workflow_device_sync.dart';
+import 'package:reaprime/src/debug_feature/bengle_pilot_build.dart';
+import 'package:reaprime/src/debug_feature/bengle_pilot_installer.dart';
 import 'package:reaprime/src/models/data/workflow.dart';
 import 'package:reaprime/src/models/device/device.dart';
 import 'package:reaprime/src/models/device/simulated_device.dart';
@@ -99,6 +101,8 @@ import 'package:reaprime/src/services/listener_recovery_coordinator.dart';
 import 'package:reaprime/src/ui/webserver_port_conflict_app.dart';
 import 'package:reaprime/src/services/macos_updater.dart';
 import 'package:reaprime/src/services/update_check_service.dart';
+import 'package:reaprime/src/services/firmware/bengle_pilot_release.dart';
+import 'package:reaprime/src/services/firmware/firmware_activation_store.dart';
 import 'package:reaprime/src/services/firmware/firmware_release_discovery_service.dart';
 import 'package:reaprime/src/webui_support/webui_service.dart';
 import 'package:reaprime/src/cli/cli_args.dart';
@@ -991,6 +995,40 @@ Future<void> startDecaidNormalServices({
     );
   }
 
+  final benglePilotBuild = BenglePilotBuild.fromSettings(
+    allowed: kDebugMode && Platform.isAndroid && simulateEnv.isEmpty,
+    tag: const String.fromEnvironment('BENGLE_PILOT_TAG'),
+    descriptorSha256: const String.fromEnvironment(
+      'BENGLE_PILOT_DESCRIPTOR_SHA256',
+    ),
+  );
+  http.Client? benglePilotHttpClient;
+  BenglePilotInstaller? benglePilot;
+  if (benglePilotBuild != null) {
+    try {
+      final store = FirmwareActivationStore(
+        supportRoot: await AppDirectories.support,
+      );
+      final client = http.Client();
+      benglePilotHttpClient = client;
+      final release = BenglePilotRelease(
+        client: client,
+        tag: benglePilotBuild.tag,
+        descriptorSha256: benglePilotBuild.descriptorSha256,
+      );
+      benglePilot = BenglePilotInstaller(
+        controller: de1Controller,
+        store: store,
+        checkRelease: release.check,
+        packageAcquirer: release,
+      );
+    } catch (error, stackTrace) {
+      benglePilotHttpClient?.close();
+      benglePilotHttpClient = null;
+      log.warning('Bengle firmware pilot unavailable', error, stackTrace);
+    }
+  }
+
   final macosUpdater = Platform.isMacOS && !BuildInfo.appStore
       ? MacOSUpdater()
       : null;
@@ -1173,6 +1211,7 @@ Future<void> startDecaidNormalServices({
       warmupLogger: warmupLogger,
       updateCheckService: updateCheckService,
       firmwareReleaseDiscovery: firmwareReleaseDiscovery,
+      closeBenglePilotClient: benglePilotHttpClient?.close,
       settingsController: settingsController,
       listenerRecoveryCoordinator: listenerRecoveryCoordinator,
     ),
@@ -1213,6 +1252,7 @@ Future<void> startDecaidNormalServices({
         displayController: displayController,
         accountConsentStore: accountConsentStore,
         credentials: githubCredentials,
+        benglePilotBinding: benglePilot?.bind,
         firmwareReleaseCheck: firmwareReleaseDiscovery == null
             ? null
             : () => firmwareReleaseDiscovery!.check(
@@ -1234,6 +1274,7 @@ class AppLifecycleObserver with WidgetsBindingObserver {
   final WarmupLogger? warmupLogger;
   final UpdateCheckService? updateCheckService;
   final FirmwareReleaseDiscoveryService? firmwareReleaseDiscovery;
+  final void Function()? closeBenglePilotClient;
   final SettingsController? settingsController;
   final ListenerRecoveryCoordinator? listenerRecoveryCoordinator;
 
@@ -1248,6 +1289,7 @@ class AppLifecycleObserver with WidgetsBindingObserver {
     this.warmupLogger,
     this.updateCheckService,
     this.firmwareReleaseDiscovery,
+    this.closeBenglePilotClient,
     this.settingsController,
     this.listenerRecoveryCoordinator,
   }) {
@@ -1324,6 +1366,7 @@ class AppLifecycleObserver with WidgetsBindingObserver {
     } catch (error, stackTrace) {
       _log.warning('Firmware discovery disposal failed', error, stackTrace);
     }
+    closeBenglePilotClient?.call();
     try {
       await connectionManager?.shutdown();
     } catch (error, stackTrace) {
@@ -1372,6 +1415,7 @@ class AppRoot extends StatefulWidget {
   final AccountConsentStore? accountConsentStore;
   final GithubCredentialProvider credentials;
   final FirmwareReleaseCheckRequest? firmwareReleaseCheck;
+  final FirmwareManagedInstallBindingBuilder? benglePilotBinding;
   final ListenerRecoveryCoordinator? listenerRecoveryCoordinator;
 
   const AppRoot({
@@ -1404,6 +1448,7 @@ class AppRoot extends StatefulWidget {
     this.accountConsentStore,
     required this.credentials,
     this.firmwareReleaseCheck,
+    this.benglePilotBinding,
     this.listenerRecoveryCoordinator,
   });
 
@@ -1510,6 +1555,7 @@ class _AppRootState extends State<AppRoot> {
         accountConsentStore: widget.accountConsentStore,
         credentials: widget.credentials,
         firmwareReleaseCheck: widget.firmwareReleaseCheck,
+        benglePilotBinding: widget.benglePilotBinding,
         listenerRecoveryCoordinator: widget.listenerRecoveryCoordinator,
         startupCoordinator: _startupCoordinator,
       ),

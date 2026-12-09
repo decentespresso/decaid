@@ -49,7 +49,11 @@ class _De1DebugViewState extends State<De1DebugView> {
   @override
   void initState() {
     super.initState();
-    _connection = widget.machine.onConnect();
+    _connection =
+        identical(widget.managedInstall?.machine, widget.machine) &&
+            _machineController != null
+        ? Future<void>.value()
+        : widget.machine.onConnect();
   }
 
   @override
