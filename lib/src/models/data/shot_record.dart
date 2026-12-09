@@ -138,6 +138,9 @@ class ShotRecord {
       ..remove('createdAt')
       ..remove('updatedAt')
       ..remove('metadata');
+    // The same moment is the same content however it is written: a timestamp
+    // read back from JSON is local (+02:00) while a stored one may be UTC (Z).
+    json['timestamp'] = timestamp.toUtc().toIso8601String();
     final annotations = json['annotations'];
     if (annotations is Map<String, dynamic>) {
       final normalized = Map<String, dynamic>.from(annotations);
