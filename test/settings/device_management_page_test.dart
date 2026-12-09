@@ -162,6 +162,39 @@ void main() {
     replacement.dispose();
   });
 
+  testWidgets('shows the full device ID instead of a truncated suffix', (
+    tester,
+  ) async {
+    final discovery = MockDeviceDiscoveryService();
+    final devices = DeviceController([discovery]);
+    await devices.initialize();
+    final settings = SettingsController(MockSettingsService());
+    await settings.loadSettings();
+    const deviceId = 'usb-1a86-7522-unknown-1004';
+    final scale = TestScale(deviceId: deviceId);
+    discovery.addDevice(scale);
+
+    await tester.pumpWidget(
+      ShadApp(
+        home: ScaffoldMessenger(
+          child: DeviceManagementPage(
+            settingsController: settings,
+            deviceController: devices,
+            isPluginRuntimeActive: (_) => false,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('ID: $deviceId'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    settings.dispose();
+    devices.dispose();
+    discovery.dispose();
+    scale.dispose();
+  });
+
   testWidgets('launches the authority href with opaque IDs encoded once', (
     tester,
   ) async {

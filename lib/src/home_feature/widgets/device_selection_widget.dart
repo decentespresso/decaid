@@ -122,7 +122,7 @@ class _DeviceSelectionWidgetState extends State<DeviceSelectionWidget> {
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                     subtitle: Text(
-                      "ID: ${device.deviceId.length > 8 ? device.deviceId.substring(device.deviceId.length - 8) : device.deviceId}",
+                      "ID: ${device.deviceId}",
                       style: Theme.of(context).textTheme.labelSmall,
                     ),
                     leading: isPreferred

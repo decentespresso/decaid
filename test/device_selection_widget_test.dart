@@ -137,6 +137,27 @@ void main() {
       expect(find.text('MockDe1'), findsNothing);
     });
 
+    testWidgets('shows the full device ID instead of a truncated suffix', (
+      tester,
+    ) async {
+      const deviceId = 'usb-1a86-7522-unknown-1004';
+      mockService.addDevice(TestScale(deviceId: deviceId, name: 'Long Id'));
+      await tester.pump();
+
+      await tester.pumpWidget(
+        buildTestApp(
+          DeviceSelectionWidget(
+            deviceController: deviceController,
+            deviceType: dev.DeviceType.scale,
+            onDeviceTapped: (_) {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('ID: $deviceId'), findsOneWidget);
+    });
+
     testWidgets('tap callback fires with correct device', (tester) async {
       dev.Device? tappedDevice;
 
