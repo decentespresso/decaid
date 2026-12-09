@@ -126,6 +126,14 @@ class PluginLoaderService {
            PluginStorageOwnershipRegistry(
              namespaceIdentity: kvStore.namespaceIdentity,
            ) {
+    pluginManager.isForeignPluginStorage = (namespace, pluginId) {
+      // Unknown ownership counts as foreign; the store answers 503 then.
+      if (!this.ownershipRegistry.isReady) return true;
+      final owner = this.ownershipRegistry.ownerForCanonicalNamespace(
+        kvStore.namespaceIdentity(namespace),
+      );
+      return owner != null && owner != pluginId;
+    };
     _accountSubscription = decentAccountChanges?.listen((_) {
       if (_lifecycle == PluginLoaderLifecycle.active) {
         pluginManager.broadcastEvent('decentAccountChanged', const {});
