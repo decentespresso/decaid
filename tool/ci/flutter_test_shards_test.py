@@ -233,6 +233,44 @@ class FlutterTestShardsTest(unittest.TestCase):
         for name in ("contribution-policy", "static", "manifest", "shard-matrix"):
             self.assertIn(f'--status "{name}=', aggregate)
 
+    def test_manifest_artifact_layout_is_fail_closed_and_attempt_exact(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            root.mkdir(exist_ok=True)
+            flat = root / "flutter-manifest.json"
+            flat.write_text("{}", encoding="utf-8")
+            self.assertEqual(
+                flutter_test_shards._select_manifest_artifact(root, 42, 1), flat)
+            (root / "extra.txt").write_text("unexpected", encoding="utf-8")
+            with self.assertRaisesRegex(flutter_test_shards.ShardError, "mixed with named entries"):
+                flutter_test_shards._select_manifest_artifact(root, 42, 1)
+            flat.unlink()
+            (root / "extra.txt").unlink()
+            flat.symlink_to(root / "missing-target.json")
+            with self.assertRaisesRegex(flutter_test_shards.ShardError, "root manifest artifact is not a regular file"):
+                flutter_test_shards._select_manifest_artifact(root, 42, 1)
+            flat.unlink()
+            (root / "flutter-ci-manifest-42-1").mkdir()
+            (root / "flutter-ci-manifest-2-1").mkdir()
+            with self.assertRaisesRegex(flutter_test_shards.ShardError, "unexpected entry"):
+                flutter_test_shards._select_manifest_artifact(root, 42, 1)
+            (root / "flutter-ci-manifest-2-1").rmdir()
+            selected = root / "flutter-ci-manifest-42-2"
+            selected.mkdir()
+            (selected / "flutter-manifest.json").write_text("{}", encoding="utf-8")
+            self.assertEqual(
+                flutter_test_shards._select_manifest_artifact(root, 42, 2),
+                selected / "flutter-manifest.json")
+            selected_file = selected / "flutter-manifest.json"
+            selected_file.unlink()
+            selected_file.symlink_to(flat)
+            with self.assertRaisesRegex(flutter_test_shards.ShardError, "not a regular file"):
+                flutter_test_shards._select_manifest_artifact(root, 42, 2)
+            selected_file.unlink()
+            selected.rmdir()
+            with self.assertRaisesRegex(flutter_test_shards.ShardError, "no fallback"):
+                flutter_test_shards._select_manifest_artifact(root, 42, 2)
+
     def test_aggregate_cli_reuses_selected_successes_from_previous_attempt(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -256,9 +294,9 @@ class FlutterTestShardsTest(unittest.TestCase):
                 base, root, checkout, "repo/.github/workflows/pr-checks.yml@refs/pull/1/merge",
                 "c" * 40, 42, 1, "b" * 40)
             manifest_root = root / "manifests"
+            manifest_root.mkdir()
             artifact_manifest = manifest_root / "flutter-ci-manifest-42-1"
-            artifact_manifest.mkdir(parents=True)
-            (artifact_manifest / "flutter-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            (manifest_root / "flutter-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
             receipts_root = root / "receipts"
             for suffix, job in [("static", "static"), *[(str(i), f"shard-{i}") for i in range(6)]]:
                 artifact = receipts_root / f"flutter-ci-receipt-42-1-{suffix}"
@@ -289,6 +327,18 @@ class FlutterTestShardsTest(unittest.TestCase):
             ]
             result = subprocess.run(command, capture_output=True, text=True, env=env)
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            mismatched = flutter_ci_provenance.attach_manifest_provenance(
+                base, root, checkout, "repo/.github/workflows/pr-checks.yml@refs/pull/1/merge",
+                "c" * 40, 42, 2, "b" * 40)
+            (manifest_root / "flutter-manifest.json").write_text(json.dumps(mismatched), encoding="utf-8")
+            mismatch = subprocess.run(command, capture_output=True, text=True, env=env)
+            self.assertNotEqual(mismatch.returncode, 0)
+            self.assertIn("manifest provenance attempt does not match selected manifest job", mismatch.stderr)
+            (manifest_root / "flutter-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            artifact_manifest.mkdir(parents=True)
+            (artifact_manifest / "flutter-manifest.json").write_text(
+                (manifest_root / "flutter-manifest.json").read_text(encoding="utf-8"), encoding="utf-8")
+            (manifest_root / "flutter-manifest.json").unlink()
             for suffix, field, value, diagnostic in (
                 ("static", "manifest_run_id", 42.0, "receipt manifest_run_id must be a positive integer"),
                 ("0", "manifest_run_attempt", True, "receipt manifest_run_attempt must be a positive integer"),
@@ -342,12 +392,19 @@ class FlutterTestShardsTest(unittest.TestCase):
             (partial_artifact / "receipt.json").write_text(json.dumps(partial_receipt), encoding="utf-8")
             jobs[2]["run_attempt"] = 2
             jobs_path.write_text(json.dumps({"total_count": len(jobs), "jobs": jobs}), encoding="utf-8")
+            flat_manifest = json.loads((artifact_manifest / "flutter-manifest.json").read_text(encoding="utf-8"))
+            (artifact_manifest / "flutter-manifest.json").unlink()
+            artifact_manifest.rmdir()
+            (manifest_root / "flutter-manifest.json").write_text(json.dumps(flat_manifest), encoding="utf-8")
             partial = subprocess.run(command, capture_output=True, text=True, env=env)
             self.assertEqual(partial.returncode, 0, partial.stderr + partial.stdout)
 
             rerun_manifest = flutter_ci_provenance.attach_manifest_provenance(
                 base, root, checkout, "repo/.github/workflows/pr-checks.yml@refs/pull/1/merge",
                 "c" * 40, 42, 2, "b" * 40)
+            (manifest_root / "flutter-manifest.json").unlink()
+            prior_artifact = manifest_root / "flutter-ci-manifest-42-1"
+            prior_artifact.mkdir()
             rerun_artifact = manifest_root / "flutter-ci-manifest-42-2"
             rerun_artifact.mkdir()
             (rerun_artifact / "flutter-manifest.json").write_text(json.dumps(rerun_manifest), encoding="utf-8")
