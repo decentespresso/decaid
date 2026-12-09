@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:reaprime/src/debug_feature/firmware_upload_progress.dart';
 import 'package:reaprime/src/models/device/de1_interface.dart';
+import 'package:reaprime/src/services/firmware/bengle_firmware_release.dart';
 import 'package:reaprime/src/services/firmware/firmware_online_preview.dart';
 import 'package:reaprime/src/services/firmware/firmware_release_manifest.dart';
 import 'package:reaprime/src/services/firmware/firmware_release_source.dart';
@@ -700,7 +701,11 @@ class _FirmwareManagedInstallDialogState
     FirmwareOnlinePreview preview,
   ) {
     final installed = preview.installedBuild;
-    final warnings = preview.warningCodes;
+    final warnings = preview.warningCodes.map(
+      (code) => code == bengleMs24BootloaderUnverifiedWarning
+          ? 'This update requires an MS24 bootloader. Decaid cannot check it.'
+          : code,
+    );
     return [
       const Divider(height: 20),
       _line(

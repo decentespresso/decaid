@@ -42,11 +42,12 @@ const Set<String> bengleFirmwareHeaderKeys = {
   'expectedBleByteCount',
 };
 
-/// The board marker of an uncompressed normal-application image.
-///
-/// A compressed image sets a flag inside this word, so only the exact value is
-/// accepted; the flag is not masked off.
 const int bengleFirmwareBoardMarker = 0xBE100001;
+const int bengleFirmwareCompressedBoardMarker = 0xBE1C0001;
+const String bengleMs24BootloaderRestrictionCode = 'bengle_ms24_bootloader';
+const String bengleMs24BootloaderUnverifiedWarning =
+    'bengle_ms24_bootloader_unverified';
+const int bengleFirmwareMaxDecodedByteCount = 6 * 1024 * 1024;
 
 /// Hard wall on the declared body byte count.
 const int bengleFirmwareMaxBodyByteCount =
@@ -91,7 +92,8 @@ final class BengleFirmwareImageHeader {
   /// Checksum over the checksum table and the payload as stored.
   final int checkSum;
 
-  /// The board marker word, accepted only as [bengleFirmwareBoardMarker].
+  /// The board marker word, accepted only as [bengleFirmwareBoardMarker] or
+  /// [bengleFirmwareCompressedBoardMarker].
   final int boardMarker;
 
   /// The monotonic numeric version the producer stamped.
@@ -100,14 +102,16 @@ final class BengleFirmwareImageHeader {
   /// Declared payload bytes after the header and checksum region.
   final int bodyByteCount;
 
-  /// Declared CPU segment bytes, at the start of the payload.
+  /// Decoded CPU segment bytes, at the start of the decoded payload.
   final int cpuByteCount;
 
-  /// Declared BLE segment bytes, immediately after the CPU segment.
+  /// Decoded BLE segment bytes, immediately after the CPU segment.
   final int bleByteCount;
 
   /// Checksum over the header fields that precede it.
   final int headerSum;
+
+  bool get isCompressed => boardMarker == bengleFirmwareCompressedBoardMarker;
 
   /// Whether the stored bytes fill this header's declared block grid.
   int get imageByteCount => _imageByteCountForBody(bodyByteCount);
@@ -131,12 +135,14 @@ final class BengleFirmwareImageHeader {
     final bleByteCount = field(20);
     final headerSum = field(60);
 
-    if (boardMarker != bengleFirmwareBoardMarker) {
+    if (boardMarker != bengleFirmwareBoardMarker &&
+        boardMarker != bengleFirmwareCompressedBoardMarker) {
       throw FirmwareImageHeaderRejected(
         'board marker 0x${boardMarker.toRadixString(16).padLeft(8, '0')} is '
-        'not the raw application marker',
+        'neither the raw nor the compressed application marker',
       );
     }
+    final compressed = boardMarker == bengleFirmwareCompressedBoardMarker;
     if (bodyByteCount <= 0 || bodyByteCount > bengleFirmwareMaxBodyByteCount) {
       throw FirmwareImageHeaderRejected(
         'body byte count $bodyByteCount is outside 1..'
@@ -145,18 +151,30 @@ final class BengleFirmwareImageHeader {
     }
     if (cpuByteCount <= 0 ||
         cpuByteCount > bengleFirmwareMaxCpuByteCount ||
-        cpuByteCount % bengleFirmwareSegmentAlignment != 0 ||
-        cpuByteCount > bodyByteCount) {
+        cpuByteCount % bengleFirmwareSegmentAlignment != 0) {
       throw FirmwareImageHeaderRejected(
-        'cpu byte count $cpuByteCount is not an aligned segment inside the body',
+        'cpu byte count $cpuByteCount is not an aligned segment within '
+        '$bengleFirmwareMaxCpuByteCount bytes',
       );
     }
     if (bleByteCount <= 0 ||
-        bleByteCount % bengleFirmwareSegmentAlignment != 0 ||
+        bleByteCount % bengleFirmwareSegmentAlignment != 0) {
+      throw FirmwareImageHeaderRejected(
+        'ble byte count $bleByteCount is not an aligned non-empty segment',
+      );
+    }
+    if (compressed) {
+      if (cpuByteCount + bleByteCount > bengleFirmwareMaxDecodedByteCount) {
+        throw FirmwareImageHeaderRejected(
+          'decoded segments of $cpuByteCount and $bleByteCount bytes exceed the '
+          '$bengleFirmwareMaxDecodedByteCount byte inflated payload ceiling',
+        );
+      }
+    } else if (cpuByteCount > bodyByteCount ||
         cpuByteCount + bleByteCount > bodyByteCount) {
       throw FirmwareImageHeaderRejected(
-        'ble byte count $bleByteCount is not an aligned non-empty segment '
-        'inside the body',
+        'cpu and ble byte counts $cpuByteCount and $bleByteCount are not '
+        'segments inside the $bodyByteCount byte body',
       );
     }
     if (version <= 0) {
@@ -263,6 +281,8 @@ final class _HeaderExpectation {
   final int cpuByteCount;
   final int bleByteCount;
 
+  bool get isCompressed => boardMarker == bengleFirmwareCompressedBoardMarker;
+
   int get imageByteCount => _imageByteCountForBody(bodyByteCount);
 
   static _HeaderExpectation parse(Map<String, Object?> header) {
@@ -277,9 +297,12 @@ final class _HeaderExpectation {
       }
     }
     final boardMarker = header['expectedHeaderBoardMarker'];
-    if (boardMarker is! int || boardMarker != bengleFirmwareBoardMarker) {
+    if (boardMarker is! int ||
+        (boardMarker != bengleFirmwareBoardMarker &&
+            boardMarker != bengleFirmwareCompressedBoardMarker)) {
       _rejectHeader(
-        'expectedHeaderBoardMarker must be $bengleFirmwareBoardMarker',
+        'expectedHeaderBoardMarker must be $bengleFirmwareBoardMarker or '
+        '$bengleFirmwareCompressedBoardMarker',
       );
     }
     final bodyByteCount = header['expectedBodyByteCount'];
@@ -295,21 +318,32 @@ final class _HeaderExpectation {
     if (cpuByteCount is! int ||
         cpuByteCount <= 0 ||
         cpuByteCount > bengleFirmwareMaxCpuByteCount ||
-        cpuByteCount % bengleFirmwareSegmentAlignment != 0 ||
-        cpuByteCount > bodyByteCount) {
+        cpuByteCount % bengleFirmwareSegmentAlignment != 0) {
       _rejectHeader(
-        'expectedCpuByteCount must be an aligned segment no larger than the '
-        'expected body byte count',
+        'expectedCpuByteCount must be an aligned segment within '
+        '$bengleFirmwareMaxCpuByteCount bytes',
       );
     }
     final bleByteCount = header['expectedBleByteCount'];
     if (bleByteCount is! int ||
         bleByteCount <= 0 ||
-        bleByteCount % bengleFirmwareSegmentAlignment != 0 ||
+        bleByteCount % bengleFirmwareSegmentAlignment != 0) {
+      _rejectHeader(
+        'expectedBleByteCount must be an aligned non-empty segment',
+      );
+    }
+    if (boardMarker == bengleFirmwareCompressedBoardMarker) {
+      if (cpuByteCount + bleByteCount > bengleFirmwareMaxDecodedByteCount) {
+        _rejectHeader(
+          'the expected decoded CPU and BLE segments must fit inside the '
+          '$bengleFirmwareMaxDecodedByteCount byte inflated payload ceiling',
+        );
+      }
+    } else if (cpuByteCount > bodyByteCount ||
         cpuByteCount + bleByteCount > bodyByteCount) {
       _rejectHeader(
-        'expectedBleByteCount must be an aligned non-empty segment that fits '
-        'beside the expected CPU segment inside the expected body',
+        'the expected CPU and BLE segments must fit inside the expected body '
+        'byte count',
       );
     }
     return _HeaderExpectation(
@@ -359,9 +393,11 @@ Never _rejectReadback(String message) => throw FirmwareReleaseFormatException(
   message,
 );
 
-/// The metadata contract of one Bengle release: the published header vocabulary
-/// and a clean source readback, with no restriction code this build has no
-/// evidence for.
+bool bengleArtifactRequiresMs24(FirmwareReleaseArtifact artifact) =>
+    artifact.header['expectedHeaderBoardMarker'] ==
+    bengleFirmwareCompressedBoardMarker;
+
+/// The metadata contract of one Bengle release.
 final class BengleFirmwareImageFormatProfile
     implements FirmwareImageFormatProfile {
   const BengleFirmwareImageFormatProfile();
@@ -411,11 +447,16 @@ final class BengleFirmwareImageFormatProfile
     List<FirmwareCompatibilityRestriction>? restrictions,
   ) {
     if (restrictions == null || restrictions.isEmpty) return;
-    throw FirmwareReleaseFormatException(
-      FirmwareReleaseRejection.invalidCompatibilityRestrictions,
-      'a Bengle release states no compatibility restriction this build has '
-      'evidence for, got "${restrictions.first.code}"',
-    );
+    for (final restriction in restrictions) {
+      if (restriction.code != bengleMs24BootloaderRestrictionCode) {
+        throw FirmwareReleaseFormatException(
+          FirmwareReleaseRejection.invalidCompatibilityRestrictions,
+          'a Bengle release states no compatibility restriction this build has '
+          'evidence for beyond "$bengleMs24BootloaderRestrictionCode", got '
+          '"${restriction.code}"',
+        );
+      }
+    }
   }
 }
 
@@ -597,7 +638,7 @@ final class BengleFirmwareRelease implements FirmwareManagedPackageAcquirer {
       return const _Assessment.refused(
         _Refusal(
           FirmwarePackageRejection.unsupportedImageFormat,
-          'bengle_image_variant: the release does not state one uncompressed '
+          'bengle_image_variant: the release does not state one '
           'normal-application Bengle image in this format',
         ),
       );
@@ -618,6 +659,17 @@ final class BengleFirmwareRelease implements FirmwareManagedPackageAcquirer {
         _Refusal(
           FirmwarePackageRejection.manifestRejected,
           'bengle_manifest: ${error.reason.code}',
+        ),
+      );
+    }
+    if (artifact.compatibilityRestrictions?.isNotEmpty == true &&
+        !expectation.isCompressed) {
+      return _Assessment.refused(
+        _Refusal(
+          FirmwarePackageRejection.manifestRejected,
+          'bengle_manifest_restriction: the release declares '
+          '$bengleMs24BootloaderRestrictionCode for an image without the '
+          'compressed marker',
         ),
       );
     }
