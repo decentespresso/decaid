@@ -473,6 +473,45 @@ def _load_manifest(path, root):
     return manifest
 
 
+def _select_manifest_artifact(manifest_root, run_id, manifest_attempt):
+    manifest_root = Path(manifest_root)
+    try:
+        entries = sorted(manifest_root.iterdir(), key=lambda path: path.name)
+    except OSError as error:
+        raise ShardError(f"cannot inspect manifest artifact directory {manifest_root}: {error}") from error
+    if not entries:
+        raise ShardError(f"manifest artifact directory is empty: {manifest_root}")
+
+    root_manifest = manifest_root / "flutter-manifest.json"
+    if any(entry.name == root_manifest.name for entry in entries):
+        if len(entries) != 1:
+            raise ShardError("ambiguous manifest artifact layout: root file mixed with named entries")
+        if root_manifest.is_symlink() or not root_manifest.is_file():
+            raise ShardError(f"root manifest artifact is not a regular file: {root_manifest}")
+        return root_manifest
+
+    prefix = f"flutter-ci-manifest-{run_id}-"
+    selected_name = f"{prefix}{manifest_attempt}"
+    selected = None
+    for entry in entries:
+        if not re.fullmatch(re.escape(prefix) + r"[1-9][0-9]*", entry.name):
+            raise ShardError(f"ambiguous manifest artifact layout: unexpected entry {entry.name}")
+        if entry.is_symlink() or not entry.is_dir():
+            raise ShardError(f"named manifest artifact is not a directory: {entry}")
+        if entry.name == selected_name:
+            selected = entry
+
+    if selected is None:
+        raise ShardError(
+            f"selected manifest artifact is missing (no fallback): {manifest_root / selected_name}")
+    contents = sorted(selected.iterdir(), key=lambda path: path.name)
+    if len(contents) != 1 or contents[0].name != "flutter-manifest.json":
+        raise ShardError(f"named manifest artifact has unexpected contents: {selected}")
+    if contents[0].is_symlink() or not contents[0].is_file():
+        raise ShardError(f"named manifest artifact is not a regular file: {contents[0]}")
+    return contents[0]
+
+
 def select_receipt_artifacts(receipts_root, run_id, latest_jobs, shard_count):
     receipts = []
     selected = {}
@@ -567,7 +606,7 @@ def main(argv=None):
                     expected_run_attempt=run_attempt,
                 )
                 manifest_attempt = latest_jobs["Flutter test manifest"]["run_attempt"]
-                manifest_path = args.manifest / f"flutter-ci-manifest-{run_id}-{manifest_attempt}" / "flutter-manifest.json"
+                manifest_path = _select_manifest_artifact(args.manifest, run_id, manifest_attempt)
                 manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
                 if args.shards != SHARD_COUNT:
                     raise ShardError(f"aggregate requires exactly {SHARD_COUNT} shards")
