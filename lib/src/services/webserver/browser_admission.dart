@@ -45,6 +45,9 @@ const _corsExposedResponseHeaders = [
 Middleware browserAdmissionMiddleware(
   ExtensionManagementBrowserOrigins origins,
 ) {
+  final conditionalRoutes = ExtensionManagementRouteMatcher(
+    extensionManagementConditionalRoutes,
+  );
   return (Handler inner) {
     return (Request request) async {
       if (!_isBrowserRequest(request)) return inner(request);
@@ -80,6 +83,12 @@ Middleware browserAdmissionMiddleware(
         requestHost: host.host,
       );
       if (verdict != BrowserOriginVerdict.trusted) {
+        // A preflight reads and writes nothing. For the routes main keeps
+        // general it passes on unadmitted, so it gets no CORS grant and the
+        // actual request is still refused below.
+        if (await _isPreflightFor(conditionalRoutes, request)) {
+          return inner(request);
+        }
         log.warning('$action refused (403) for an untrusted browser origin');
         return _browserRefusal(
           crossOriginRequestError,
@@ -96,6 +105,20 @@ Middleware browserAdmissionMiddleware(
       );
     };
   };
+}
+
+final _httpMethodToken = RegExp(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$");
+
+Future<bool> _isPreflightFor(
+  ExtensionManagementRouteMatcher routes,
+  Request request,
+) async {
+  if (request.method != 'OPTIONS') return false;
+  final requested = request.headers['access-control-request-method'];
+  if (requested == null || !_httpMethodToken.hasMatch(requested)) return false;
+  return routes.matches(
+    Request(requested, request.requestedUri, handlerPath: request.handlerPath),
+  );
 }
 
 bool _isBrowserRequest(Request request) => request.headers.keys.any((name) {

@@ -1590,9 +1590,61 @@ void main() {
           );
           expect(response.statusCode, 200, reason: '$method $path');
           expect(reached, hasLength(1), reason: '$method $path');
+          expect(
+            reached.single.context[admittedBrowserRequestContextKey],
+            isNull,
+            reason: '$method $path',
+          );
+
+          reached.clear();
+          final actual = await request(
+            method,
+            path,
+            origin: untrustedOrigin,
+            through: guarded(protect: false),
+          );
+          expect(actual.statusCode, 403, reason: 'actual $method $path');
+          expect(await errorOf(actual), refusedError, reason: '$method $path');
+          expect(reached, isEmpty, reason: 'actual $method $path');
         }
       },
     );
+
+    test('a conditional-route preflight still gets no CORS grant and keeps the '
+        'Host rule', () async {
+      final withCors = const Pipeline()
+          .addMiddleware(browserAdmissionMiddleware(origins))
+          .addMiddleware(browserCorsMiddleware())
+          .addHandler((request) {
+            reached.add(request);
+            return Response.ok('inner');
+          });
+      reached.clear();
+      final preflight = await request(
+        'OPTIONS',
+        '/api/v1/store/ordinary/key',
+        origin: untrustedOrigin,
+        headers: {'access-control-request-method': 'POST'},
+        through: withCors,
+      );
+      expect(preflight.headers['access-control-allow-origin'], isNull);
+      expect(preflight.headers['access-control-allow-methods'], isNull);
+
+      reached.clear();
+      final foreignHost = await withCors(
+        Request(
+          'OPTIONS',
+          Uri.parse('http://evil.example/api/v1/store/ordinary/key'),
+          headers: const {
+            'host': 'evil.example',
+            'origin': untrustedOrigin,
+            'access-control-request-method': 'POST',
+          },
+        ),
+      );
+      expect(foreignHost.statusCode, 403);
+      expect(reached, isEmpty);
+    });
 
     test(
       'an untrusted preflight for a mutation on a shared path is refused',

@@ -399,6 +399,14 @@ including routes added later and plugin-defined routes:
   change settings, write calibration, upload firmware, open
   `/ws/v1/machine/raw` or read exports and logs. A bearer token does not lift
   this refusal.
+- **One preflight exception.** An `OPTIONS` preflight from a foreign origin
+  whose `Access-Control-Request-Method` targets one of the general data routes
+  (`GET /api/v1/data/export`, `GET /api/v1/store/:namespace`, and
+  `GET`/`POST`/`DELETE /api/v1/store/:namespace/:key`) is passed on instead of
+  refused, as before this policy. It still has to satisfy the browser host
+  rule below and gets no CORS grant, so the browser does not send the actual
+  request, and the actual request from that origin is refused like any other.
+  A preflight reads and writes nothing, so refusing it would protect nothing.
 - **CORS is an allowlist.** `Access-Control-Allow-Origin` (with
   `Access-Control-Allow-Credentials` and `Vary: Origin`) is only sent to the
   device's own origins, and only they get a preflight answer. Refusals carry no
@@ -762,7 +770,9 @@ key-value store, `host.localApi` nor the account proxy can write it. `GET
 - **CORS is limited to the device's own origins.** Responses carry
   `Access-Control-Allow-Origin` only for the device's own origins, and every
   request from a foreign origin, preflights and WebSocket upgrades included, is
-  refused before any handler runs (see [Browser origins](#browser-origins)). This is a
+  refused before any handler runs (see [Browser origins](#browser-origins)),
+  except a preflight for the general data routes, which is passed on without a
+  CORS grant. This is a
   browser boundary, not authentication: a non-browser LAN client can still call
   every route that protection does not cover.
 - **A preflight for a body-gated path is refused before its body exists.** A
