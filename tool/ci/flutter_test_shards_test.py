@@ -271,6 +271,44 @@ class FlutterTestShardsTest(unittest.TestCase):
             with self.assertRaisesRegex(flutter_test_shards.ShardError, "no fallback"):
                 flutter_test_shards._select_manifest_artifact(root, 42, 2)
 
+    def test_fresh_execution_after_unsuccessful_history_requires_current_artifacts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            names = ["Flutter static checks", "Flutter test shard 0"]
+            jobs = []
+            for index, name in enumerate(names, 1):
+                for attempt, conclusion in ((1, "cancelled"), (2, "skipped")):
+                    jobs.append({"id": index * 10 + attempt, "run_id": 42, "name": name,
+                                 "run_attempt": attempt, "head_sha": "b" * 40,
+                                 "status": "completed", "conclusion": conclusion})
+                jobs.append({"id": index * 10 + 3, "run_id": 42, "name": name,
+                             "run_attempt": 3, "head_sha": "b" * 40,
+                             "status": "completed", "conclusion": "success",
+                             "created_at": "2026-01-01T00:00:00Z",
+                             "started_at": "2026-01-01T00:00:01Z",
+                             "completed_at": "2026-01-01T00:00:02Z", "runner_id": index,
+                             "steps": [{"name": "run", "number": 1, "status": "completed",
+                                        "conclusion": "success", "started_at": "2026-01-01T00:00:01Z",
+                                        "completed_at": "2026-01-01T00:00:02Z"}]})
+            jobs.append({"id": 99, "run_id": 42, "name": "Analyze / test", "run_attempt": 3,
+                         "head_sha": "b" * 40, "status": "in_progress", "conclusion": None})
+            latest = flutter_ci_provenance.validate_job_snapshot(
+                jobs, {"Analyze / test", *names}, "b" * 40, "Analyze / test",
+                expected_run_id=42, expected_run_attempt=3)
+            for suffix, role in (("static", "static"), ("0", "shard-0")):
+                artifact = root / f"flutter-ci-receipt-42-1-{suffix}"
+                artifact.mkdir()
+                (artifact / "receipt.json").write_text(json.dumps({"job": role}), encoding="utf-8")
+            with self.assertRaisesRegex(flutter_test_shards.ShardError, "selected receipt"):
+                flutter_test_shards.select_receipt_artifacts(root, 42, latest, 1)
+            for suffix, role in (("static", "static"), ("0", "shard-0")):
+                artifact = root / f"flutter-ci-receipt-42-3-{suffix}"
+                artifact.mkdir()
+                (artifact / "receipt.json").write_text(json.dumps({"job": role}), encoding="utf-8")
+            _, selected = flutter_test_shards.select_receipt_artifacts(root, 42, latest, 1)
+            self.assertEqual(selected, {"static": {"run_id": 42, "run_attempt": 3},
+                                        "shard-0": {"run_id": 42, "run_attempt": 3}})
+
     def test_aggregate_cli_reuses_selected_successes_from_previous_attempt(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -309,8 +347,20 @@ class FlutterTestShardsTest(unittest.TestCase):
             stale.mkdir(parents=True)
             (stale / "receipt.json").write_text(json.dumps({"success": False}), encoding="utf-8")
             jobs = []
-            for job_id, name in [(1, "Flutter test manifest"), (2, "Flutter static checks"), *( (3 + i, f"Flutter test shard {i}") for i in range(6) ), (20, "Analyze / test")]:
-                jobs.append({"id": job_id, "run_id": 42, "name": name, "run_attempt": 1, "head_sha": "b" * 40, "status": "completed", "conclusion": "success"})
+            producer_names = ["Flutter test manifest", "Flutter static checks", *(f"Flutter test shard {i}" for i in range(6))]
+            for job_id, name in [(1, "Flutter test manifest"), (2, "Flutter static checks"), *((3 + i, f"Flutter test shard {i}") for i in range(6)), (20, "Analyze / test")]:
+                job = {"id": job_id, "run_id": 42, "name": name, "run_attempt": 1,
+                       "head_sha": "b" * 40, "status": "completed", "conclusion": "success"}
+                if name in producer_names:
+                    job.update({"created_at": "2026-01-01T00:00:00Z", "started_at": "2026-01-01T00:00:01Z",
+                                "completed_at": "2026-01-01T00:00:02Z", "runner_id": 1,
+                                "steps": [{"name": "run", "number": 1, "status": "completed", "conclusion": "success",
+                                           "started_at": "2026-01-01T00:00:01Z", "completed_at": "2026-01-01T00:00:02Z"}]})
+                    jobs.append(job)
+                    jobs.append({**job, "id": 100 + job_id, "run_attempt": 2,
+                                 "created_at": "2026-01-01T00:00:03Z"})
+                else:
+                    jobs.append(job)
             jobs.append({"id": 30, "run_id": 42, "name": "Analyze / test", "run_attempt": 2, "head_sha": "b" * 40, "status": "in_progress", "conclusion": None})
             jobs_path = root / "jobs.json"
             jobs_path.write_text(json.dumps({"total_count": len(jobs), "jobs": jobs}), encoding="utf-8")
@@ -327,6 +377,26 @@ class FlutterTestShardsTest(unittest.TestCase):
             ]
             result = subprocess.run(command, capture_output=True, text=True, env=env)
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+            static_copy = next(job for job in jobs if job["name"] == "Flutter static checks" and job["run_attempt"] == 2)
+            for conclusion in ("failure", "cancelled"):
+                static_copy["conclusion"] = conclusion
+                jobs_path.write_text(json.dumps({"total_count": len(jobs), "jobs": jobs}), encoding="utf-8")
+                rejected_state = subprocess.run(command, capture_output=True, text=True, env=env)
+                self.assertNotEqual(rejected_state.returncode, 0)
+                self.assertIn("latest execution", rejected_state.stderr)
+            static_copy["conclusion"] = "success"
+            jobs_path.write_text(json.dumps({"total_count": len(jobs), "jobs": jobs}), encoding="utf-8")
+
+            static_original = next(job for job in jobs if job["name"] == "Flutter static checks" and job["run_attempt"] == 1)
+            jobs.remove(static_original)
+            jobs_path.write_text(json.dumps({"total_count": len(jobs), "jobs": jobs}), encoding="utf-8")
+            missing_copy_history = subprocess.run(command, capture_output=True, text=True, env=env)
+            self.assertNotEqual(missing_copy_history.returncode, 0)
+            self.assertIn("preceding copy", missing_copy_history.stderr)
+            jobs.insert(2, static_original)
+            jobs_path.write_text(json.dumps({"total_count": len(jobs), "jobs": jobs}), encoding="utf-8")
+
             mismatched = flutter_ci_provenance.attach_manifest_provenance(
                 base, root, checkout, "repo/.github/workflows/pr-checks.yml@refs/pull/1/merge",
                 "c" * 40, 42, 2, "b" * 40)
@@ -383,21 +453,18 @@ class FlutterTestShardsTest(unittest.TestCase):
             self.assertNotEqual(rejected.returncode, 0)
             self.assertIn("test inventory", rejected.stderr)
             (artifact_manifest / "flutter-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-            partial_receipt = flutter_ci_provenance.build_receipt(
-                manifest, "shard-0", True, root=root, run_id=42, run_attempt=2,
-                shard=0, suite_count=1, visible_test_count=1,
-                successful_test_count=1, skipped_test_count=0)
-            partial_artifact = receipts_root / "flutter-ci-receipt-42-2-0"
-            partial_artifact.mkdir(parents=True, exist_ok=True)
-            (partial_artifact / "receipt.json").write_text(json.dumps(partial_receipt), encoding="utf-8")
-            jobs[2]["run_attempt"] = 2
+            shard_zero_copy = next(job for job in jobs if job["name"] == "Flutter test shard 0" and job["run_attempt"] == 2)
+            jobs.remove(shard_zero_copy)
+            shard_zero = next(job for job in jobs if job["name"] == "Flutter test shard 0" and job["run_attempt"] == 1)
+            shard_zero["run_attempt"] = 2
             jobs_path.write_text(json.dumps({"total_count": len(jobs), "jobs": jobs}), encoding="utf-8")
             flat_manifest = json.loads((artifact_manifest / "flutter-manifest.json").read_text(encoding="utf-8"))
             (artifact_manifest / "flutter-manifest.json").unlink()
             artifact_manifest.rmdir()
             (manifest_root / "flutter-manifest.json").write_text(json.dumps(flat_manifest), encoding="utf-8")
             partial = subprocess.run(command, capture_output=True, text=True, env=env)
-            self.assertEqual(partial.returncode, 0, partial.stderr + partial.stdout)
+            self.assertNotEqual(partial.returncode, 0)
+            self.assertIn("selected receipt", partial.stderr)
 
             rerun_manifest = flutter_ci_provenance.attach_manifest_provenance(
                 base, root, checkout, "repo/.github/workflows/pr-checks.yml@refs/pull/1/merge",
@@ -414,6 +481,7 @@ class FlutterTestShardsTest(unittest.TestCase):
                 new_artifact.mkdir(parents=True, exist_ok=True)
                 (new_artifact / "receipt.json").write_text(
                     (old_artifact / "receipt.json").read_text(encoding="utf-8"), encoding="utf-8")
+            jobs = [job for job in jobs if not (job["name"] != "Analyze / test" and job["run_attempt"] == 2 and job["id"] >= 100)]
             for job in jobs:
                 if job["name"] != "Analyze / test":
                     job["run_attempt"] = 2
