@@ -18,6 +18,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
 import com.github.dart_lang.jni.JniPlugin
 import com.github.dart_lang.jni_flutter.JniFlutterPlugin
+import io.flutter.embedding.android.FlutterFragment
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -28,8 +29,15 @@ class MainActivity: FlutterFragmentActivity() {
     private val CHANNEL = "com.reaprime.updater/apk_installer"
     private val NETWORK_CHANNEL = "com.reaprime/network"
     private val ADMISSION_CHANNEL = "com.reaprime/recovery_plugins"
+    private val ONBOARDING_SYSTEM_UI_CHANNEL = "com.reaprime/onboarding_system_ui"
     private val ADMIT_PLUGINS = "admitPlugins"
     private val TAG = "MainActivity"
+    private val onboardingSystemUi by lazy {
+        OnboardingSystemUiBridge(
+            window = window,
+            restoreFlutterPolicy = ::replayFlutterSystemUiOverlays,
+        )
+    }
     private val apkValidator by lazy { ApkValidator(packageManager, packageName) }
     private val apkValidationBridge by lazy {
         ApkValidationBridge(
@@ -196,6 +204,40 @@ class MainActivity: FlutterFragmentActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, ONBOARDING_SYSTEM_UI_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                val token = call.arguments<Int>()
+                when (call.method) {
+                    "begin" -> {
+                        token?.let(onboardingSystemUi::begin)
+                        result.success(null)
+                    }
+                    "end" -> {
+                        token?.let(onboardingSystemUi::end)
+                        result.success(null)
+                    }
+                    "reapply" -> {
+                        token?.let(onboardingSystemUi::reapply)
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) onboardingSystemUi.onWindowFocusGained()
+    }
+
+    // Pinned Flutter c197ca5199: [FlutterFragment.updateSystemUiOverlays] replays the
+    // live PlatformPlugin policy, so the restore never guesses an overlay state.
+    private fun replayFlutterSystemUiOverlays() {
+        supportFragmentManager.fragments
+            .filterIsInstance<FlutterFragment>()
+            .firstOrNull()
+            ?.updateSystemUiOverlays()
     }
 
     /**

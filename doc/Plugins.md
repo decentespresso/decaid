@@ -325,7 +325,25 @@ host.storage({
 });
 ```
 
-**Note:** namespace is not used by Decaid internally, the plugin storage is namespaced to the plugins' identifier.
+**Note:** namespace is not used by Decaid internally, the plugin storage is namespaced to the plugins' identifier. Ordinary plugin storage is included in backup and synchronization when ownership is known, but it may contain sensitive values and exported archives must be protected. Secure plugin settings and the separate credential store are excluded; they are never represented in `store.json`.
+
+Backup `store.json` keeps its existing `namespaces` map and may add additive
+`ownership` metadata for validated plugin ID/namespace claims. Installed,
+disabled, and explicitly recorded previously installed plugins can therefore
+be discovered without opening their namespace in the current session. Legacy
+archives without ownership metadata remain compatible, and unidentified
+legacy namespaces retain ordinary storage behavior. `skip` and `overwrite`
+retain their existing conflict semantics.
+
+In protected mode, an unauthorized export omits protected plugin storage and
+adds only the non-sensitive `omissions: ["protected_plugin_storage"]` flag.
+Import and synchronization do not modify omitted protected storage and report
+an incomplete result rather than completion. A selected import that includes
+owned storage remains pending while an affected plugin generation has a live
+host-admitted driver connection or session, including an idle session. The
+session is not disconnected, interrupted, or replayed; restoration begins
+only after it closes. The pending response is session-scoped and uses generic
+status text without revealing protected plugin identities.
 
 These legacy commands answer with `storageRead {key, value}` and
 `storageWrite <data>` events and carry no request ID. They are unchanged for
@@ -433,6 +451,22 @@ Bounds and ordering apply to legacy and version 2 commands alike:
   outstanding writes to the namespaces it restores and is refused while any
   write stays unresolved; a refused restore imports no section of the
   backup.
+- An automatically reloaded generation that was running before restoration is
+  marked restricted. Its `onLoad` code, timers, Promise continuations, fetches,
+  `host.decentProxy`, `host.localApi`, and unscoped `host.transport` actions
+  retain their normal permissions but cannot initiate a device or machine
+  action. Registration, logging, storage, notifications, timers, and passive
+  events remain available. A host-admitted device connect may use only the
+  existing invocation-bound transport or device session; that capability ends
+  with the invocation or session, and it never enables the whole generation.
+  Retired-generation cleanup keeps its existing stop, abort, disconnect, GATT
+  read, and transport-close behavior. During host maintenance, cleanup handlers
+  must pass the invocation capability supplied by the host as the trailing
+  argument to their transport or GATT operation. A saved connect context or
+  transport/GATT object alone confers no maintenance authority; missing or
+  mismatched capabilities are refused. Ordinary operation outside maintenance
+  is unchanged. Handlers that ignore the supplied capability continue to work
+  normally, but cannot perform maintenance-time cleanup through that context.
 
 ### `host.decentProxy(path, options)`
 Call the Decent account proxy without exposing stored credentials to plugin code. `GET` requires the read-only `proxy.decent_api` permission. `POST` requires the distinct write permission `proxy.decent_api.write` **and** is restricted to an explicit path allowlist (currently only `support/api/shot_upload`); other methods/paths are rejected and logged. The first request from each plugin id pauses for approval in Decaid's native UI. Explicit allow and deny decisions are remembered; denial or timeout rejects the call before any upstream request.

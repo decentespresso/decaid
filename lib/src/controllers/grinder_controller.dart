@@ -4,6 +4,7 @@ import 'package:logging/logging.dart';
 import 'package:reaprime/src/models/device/device.dart';
 import 'package:reaprime/src/models/device/grinder_device.dart';
 import 'package:reaprime/src/models/errors.dart';
+import 'package:reaprime/src/services/device_operation_admission.dart';
 import 'package:rxdart/rxdart.dart';
 
 class GrinderController {
@@ -16,11 +17,16 @@ class GrinderController {
   int _generation = 0;
   bool _disposed = false;
   final Logger _log = Logger('GrinderController');
+  final DeviceOperationAdmission? _admission;
   final BehaviorSubject<ConnectionState> _connectionState =
       BehaviorSubject.seeded(ConnectionState.discovered);
   final BehaviorSubject<GrinderSnapshot?> _snapshots = BehaviorSubject.seeded(
     null,
   );
+
+  GrinderController({this._admission});
+
+  DeviceOperationAdmission? get admission => _admission;
 
   GrinderSnapshot? get currentSnapshot => _snapshots.value;
   Stream<GrinderSnapshot> get snapshots => _snapshots.stream.whereNotNull();
@@ -177,8 +183,15 @@ class GrinderController {
     return grinder;
   }
 
-  Future<void> start() => connectedGrinder().start();
-  Future<void> stop() => connectedGrinder().stop();
+  Future<void> start() => _runCommand(
+    HostOperationKind.grinderCommand,
+    (grinder) => grinder.start(),
+  );
+  Future<void> stop() => _runCommand(
+    HostOperationKind.stop,
+    (grinder) => grinder.stop(),
+    cleanup: true,
+  );
   Future<void> setGrindSetting(String setting) {
     final grinder = connectedGrinder();
     _requireCapability(grinder, GrinderCapability.grindSetting);
@@ -190,7 +203,10 @@ class GrinderController {
         );
       }
     }
-    return grinder.setGrindSetting(setting);
+    return _runCommand(
+      HostOperationKind.grinderCommand,
+      (_) => grinder.setGrindSetting(setting),
+    );
   }
 
   Future<void> setRpm(int rpm) {
@@ -203,7 +219,31 @@ class GrinderController {
         code: 'invalid_argument',
       );
     }
-    return grinder.setRpm(rpm);
+    return _runCommand(
+      HostOperationKind.grinderCommand,
+      (_) => grinder.setRpm(rpm),
+    );
+  }
+
+  Future<void> _runCommand(
+    HostOperationKind kind,
+    Future<void> Function(GrinderDevice grinder) command, {
+    bool cleanup = false,
+  }) {
+    final grinder = connectedGrinder();
+    final admission = _admission;
+    if (admission == null) return command(grinder);
+    final result = cleanup
+        ? admission.tryAcquireCleanupOperation(kind)
+        : admission.tryAcquireHostOperation(kind);
+    final lease = result.value;
+    if (lease == null) {
+      throw const GrinderOperationException(
+        'Grinder operation refused',
+        code: 'maintenance',
+      );
+    }
+    return admission.trackBackend(lease, Future.sync(() => command(grinder)));
   }
 
   void _requireCapability(GrinderDevice grinder, GrinderCapability capability) {

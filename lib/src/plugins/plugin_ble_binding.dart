@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:reaprime/src/models/device/transport/ble_transport.dart';
 import 'package:reaprime/src/models/device/transport/data_transport.dart';
+import 'package:reaprime/src/services/device_operation_admission.dart';
 
 import 'plugin_ble_registry.dart';
 import 'plugin_ble_session.dart';
@@ -13,6 +14,7 @@ import 'plugin_scale.dart';
 
 class PluginBleBinding {
   final PluginBleRegistry registry;
+  final DeviceOperationAdmission admission;
   final PluginBleDriver driver;
   final String physicalId;
   final String handle;
@@ -31,6 +33,7 @@ class PluginBleBinding {
 
   PluginBleBinding({
     required this.registry,
+    required this.admission,
     required this.driver,
     required this.physicalId,
     required this.handle,
@@ -52,6 +55,7 @@ class PluginBleBinding {
         deviceId: publicId,
         name: name,
         invoke: invoke,
+        admission: admission,
         transportType: TransportType.ble,
         prepareConnection: prepareConnection,
         onReady: () => _session!.markReady(),
@@ -64,6 +68,7 @@ class PluginBleBinding {
         deviceId: publicId,
         name: name,
         invoke: invoke,
+        admission: admission,
         transportType: TransportType.ble,
         prepareConnection: prepareConnection,
         onReady: () => _session!.markReady(),
@@ -74,6 +79,7 @@ class PluginBleBinding {
         deviceId: publicId,
         name: name,
         invoke: invoke,
+        admission: admission,
         transportType: TransportType.ble,
         prepareConnection: prepareConnection,
         onReady: () => _session!.markReady(),
@@ -199,12 +205,18 @@ class PluginBleBinding {
     String authority,
     String operation,
     Map<String, dynamic> args,
+  ) => callWithSettlement(authority, operation, args).result;
+
+  ({Future<Object?> result, Future<void> settlement}) callWithSettlement(
+    String authority,
+    String operation,
+    Map<String, dynamic> args,
   ) {
     final session = _session;
     if (session == null) {
       throw const PluginBleException('stale_session', 'Unknown BLE session');
     }
-    return session.call(authority, operation, args);
+    return session.callWithSettlement(authority, operation, args);
   }
 
   void publish(

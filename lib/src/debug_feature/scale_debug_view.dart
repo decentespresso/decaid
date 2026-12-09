@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:reaprime/src/controllers/scale_controller.dart';
 import 'package:reaprime/src/models/device/scale.dart';
 import 'package:shadcn_ui/shadcn_ui.dart' hide Scale;
 
 class ScaleDebugView extends StatefulWidget {
   final Scale scale;
+  final ScaleController? scaleController;
 
-  const ScaleDebugView({super.key, required this.scale});
+  const ScaleDebugView({super.key, required this.scale, this.scaleController});
 
   @override
   State<ScaleDebugView> createState() => _ScaleDebugViewState();
@@ -21,10 +23,23 @@ class _ScaleDebugViewState extends State<ScaleDebugView> {
     _connect();
   }
 
+  Future<void> _runCommand(Future<void> Function() command) async {
+    try {
+      await command();
+    } catch (error) {
+      if (mounted) setState(() => _connectError = error);
+    }
+  }
+
   Future<void> _connect() async {
     if (mounted) setState(() => _connectError = null);
     try {
-      await widget.scale.onConnect();
+      final controller = widget.scaleController;
+      if (controller == null) {
+        await widget.scale.onConnect();
+      } else {
+        await controller.connectAddressedScale(widget.scale);
+      }
       if (widget.scale case final ScaleSnapshotHandoff handoff) {
         handoff.activateSnapshots();
       }
@@ -49,7 +64,12 @@ class _ScaleDebugViewState extends State<ScaleDebugView> {
             size: ShadButtonSize.sm,
             child: const Text('Disconnect'),
             onPressed: () async {
-              await widget.scale.disconnect();
+              final controller = widget.scaleController;
+              if (controller == null) {
+                await widget.scale.disconnect();
+              } else {
+                await controller.disconnectAddressedScale(widget.scale);
+              }
               if (!context.mounted) return;
               Navigator.of(context).pop();
             },
@@ -139,7 +159,16 @@ class _ScaleDebugViewState extends State<ScaleDebugView> {
         ShadButton(
           child: const Text('Tare'),
           onPressed: () async {
-            await widget.scale.tare();
+            try {
+              final controller = widget.scaleController;
+              if (controller == null) {
+                await widget.scale.tare();
+              } else {
+                await controller.tareAddressedScale(widget.scale);
+              }
+            } catch (error) {
+              if (mounted) setState(() => _connectError = error);
+            }
           },
         ),
         const SizedBox(height: 16),
@@ -149,18 +178,28 @@ class _ScaleDebugViewState extends State<ScaleDebugView> {
             Expanded(
               child: ShadButton.outline(
                 child: const Text('Wake'),
-                onPressed: () async {
-                  await widget.scale.wakeDisplay();
-                },
+                onPressed: () => _runCommand(() async {
+                  final controller = widget.scaleController;
+                  if (controller == null) {
+                    await widget.scale.wakeDisplay();
+                  } else {
+                    await controller.wakeDisplayOnScale(widget.scale);
+                  }
+                }),
               ),
             ),
             const SizedBox(width: 8),
             Expanded(
               child: ShadButton.outline(
                 child: const Text('Sleep'),
-                onPressed: () async {
-                  await widget.scale.sleepDisplay();
-                },
+                onPressed: () => _runCommand(() async {
+                  final controller = widget.scaleController;
+                  if (controller == null) {
+                    await widget.scale.sleepDisplay();
+                  } else {
+                    await controller.sleepDisplayOnScale(widget.scale);
+                  }
+                }),
               ),
             ),
           ],
@@ -175,9 +214,14 @@ class _ScaleDebugViewState extends State<ScaleDebugView> {
               child: ShadButton.outline(
                 size: ShadButtonSize.sm,
                 child: const Text('Start'),
-                onPressed: () async {
-                  await widget.scale.startTimer();
-                },
+                onPressed: () => _runCommand(() async {
+                  final controller = widget.scaleController;
+                  if (controller == null) {
+                    await widget.scale.startTimer();
+                  } else {
+                    await controller.startTimerOnScale(widget.scale);
+                  }
+                }),
               ),
             ),
             const SizedBox(width: 6),
@@ -185,9 +229,14 @@ class _ScaleDebugViewState extends State<ScaleDebugView> {
               child: ShadButton.outline(
                 size: ShadButtonSize.sm,
                 child: const Text('Stop'),
-                onPressed: () async {
-                  await widget.scale.stopTimer();
-                },
+                onPressed: () => _runCommand(() async {
+                  final controller = widget.scaleController;
+                  if (controller == null) {
+                    await widget.scale.stopTimer();
+                  } else {
+                    await controller.stopTimerOnScale(widget.scale);
+                  }
+                }),
               ),
             ),
             const SizedBox(width: 6),
@@ -195,9 +244,14 @@ class _ScaleDebugViewState extends State<ScaleDebugView> {
               child: ShadButton.outline(
                 size: ShadButtonSize.sm,
                 child: const Text('Reset'),
-                onPressed: () async {
-                  await widget.scale.resetTimer();
-                },
+                onPressed: () => _runCommand(() async {
+                  final controller = widget.scaleController;
+                  if (controller == null) {
+                    await widget.scale.resetTimer();
+                  } else {
+                    await controller.resetTimerOnScale(widget.scale);
+                  }
+                }),
               ),
             ),
           ],

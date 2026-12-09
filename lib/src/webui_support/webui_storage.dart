@@ -18,6 +18,7 @@ import 'package:reaprime/src/services/github_credentials.dart';
 import 'package:reaprime/src/services/github_rate_limit.dart';
 import 'package:reaprime/src/services/github_request.dart';
 import 'package:reaprime/src/services/release_request.dart';
+import 'package:reaprime/src/services/mirror_release_resolver.dart';
 import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:reaprime/src/services/storage/app_directories.dart';
 import 'package:reaprime/src/util/safe_path.dart';
@@ -104,6 +105,7 @@ class WebUIReaMetadata {
     String? installedVersion,
     DateTime? installedAt,
     DateTime? lastChecked,
+    bool clearReleaseAssetName = false,
   }) {
     return WebUIReaMetadata(
       skinId: skinId,
@@ -111,7 +113,9 @@ class WebUIReaMetadata {
       lastModified: lastModified ?? this.lastModified,
       etag: etag ?? this.etag,
       commitHash: commitHash ?? this.commitHash,
-      releaseAssetName: releaseAssetName ?? this.releaseAssetName,
+      releaseAssetName: clearReleaseAssetName
+          ? null
+          : releaseAssetName ?? this.releaseAssetName,
       includePrerelease: includePrerelease ?? this.includePrerelease,
       installedVersion: installedVersion ?? this.installedVersion,
       installedAt: installedAt ?? this.installedAt,
@@ -875,7 +879,7 @@ typedef _ConfiguredSkinSources = ({
 });
 
 class WebUIStorage {
-  final _log = Logger('WebUIStorage');
+  static final _log = Logger('WebUIStorage');
   static const _stagingDirName = '.webui-install-staging';
   static const _skinManifestNames = ['skin-manifest.json', 'manifest.json'];
   final SettingsController _settingsController;
@@ -901,6 +905,7 @@ class WebUIStorage {
 
   final GithubRateLimit _rateLimit;
   final GithubCredentialProvider? credentials;
+  final MirrorReleaseResolver _mirrorResolver;
 
   WebUIStorage(
     this._settingsController, {
@@ -909,10 +914,18 @@ class WebUIStorage {
     this.credentials,
     ManagedSkinFileAccess? skinFileAccess,
     AssetBundle? bundledSkinAssets,
+    MirrorReleaseResolver? mirrorResolver,
   }) : _webUIDirOverride = webUIDir,
        _rateLimit = rateLimit ?? GithubRateLimit(),
        _skinFileAccess = skinFileAccess ?? const SystemManagedSkinFileAccess(),
-       _bundledSkinAssets = bundledSkinAssets ?? rootBundle;
+       _bundledSkinAssets = bundledSkinAssets ?? rootBundle,
+       _mirrorResolver =
+           mirrorResolver ??
+           MirrorReleaseResolver(
+             logger: (message) {
+               _log.info(message);
+             },
+           );
 
   Future<http.Response> _getGitHubRelease(String apiUrl) =>
       githubGet(apiUrl, rateLimit: _rateLimit, credentials: credentials);
@@ -2112,6 +2125,90 @@ class WebUIStorage {
     }
   }
 
+  Future<RemoteUpdateStatus> _installResolvedMirrorRelease(
+    MirrorReleaseDescriptor descriptor, {
+    bool markAsRemoteBundled = true,
+    String? expectedSkinId,
+    bool manualInstall = false,
+  }) async {
+    final sourceIdentifier =
+        'github_release:${descriptor.repository}@${descriptor.tag}';
+    final distributionSource = _SkinDistributionSource.forRepository(
+      descriptor.repository,
+    );
+    final boundSkinId =
+        expectedSkinId ?? await _resolveDistributionSkinId(distributionSource);
+    final existingMetadata = boundSkinId == null
+        ? null
+        : _skinMetadata[boundSkinId];
+    final samePackage =
+        existingMetadata != null &&
+        existingMetadata.sourceUrl == sourceIdentifier &&
+        (!manualInstall ||
+            existingMetadata.releaseAssetName == descriptor.requestedAsset ||
+            (descriptor.requestedAsset == null &&
+                existingMetadata.releaseAssetName == descriptor.asset));
+    if (samePackage &&
+        await _confirmSameSourceCacheHit(
+          existingMetadata,
+          sourceIdentifier,
+          includePrerelease: manualInstall
+              ? descriptor.includePrerelease
+              : null,
+          clearReleaseAssetName:
+              manualInstall && descriptor.requestedAsset == null,
+        )) {
+      _log.info(
+        'Release ${descriptor.tag} already installed, skipping download',
+      );
+      return RemoteUpdateStatus.alreadyCurrent;
+    }
+
+    final transfer = await _mirrorResolver.downloadWithSource(descriptor);
+    final tempDir = await Directory(await AppDirectories.temp)
+        .createTemp('webui_install');
+    final tempFile = File('${tempDir.path}/skin.zip');
+    try {
+      await tempFile.writeAsBytes(transfer.bytes);
+      final installedSkinId = await _installFromZip(
+        tempFile.path,
+        expectedSkinId: boundSkinId,
+        trackedSource: sourceIdentifier,
+        manualInstall: manualInstall,
+        publishMetadata: (skinId) async {
+          if (markAsRemoteBundled) {
+            _remoteBundledSkinIds.add(skinId);
+            await _saveRemoteBundledSkinIds();
+          }
+          _skinMetadata[skinId] = WebUIReaMetadata(
+            skinId: skinId,
+            sourceUrl: sourceIdentifier,
+            releaseAssetName: descriptor.requestedAsset,
+            includePrerelease: descriptor.includePrerelease,
+            commitHash: descriptor.tag,
+            lastModified: descriptor.publishedAt.toIso8601String(),
+            installedVersion: await _installedPackageVersion(skinId),
+            installedAt: DateTime.now(),
+            lastChecked: DateTime.now(),
+          );
+          await _saveSkinMetadata();
+        },
+      );
+      await _reconcileRemoteBundledClassification(
+        installedSkinId,
+        sourceIdentifier,
+      );
+      await _scanInstalledSkins();
+      _log.info(
+        'Successfully installed skin from mirror release: $installedSkinId '
+        '(${descriptor.tag})',
+      );
+      return RemoteUpdateStatus.updated;
+    } finally {
+      await tempDir.delete(recursive: true);
+    }
+  }
+
   Future<void> installFromGitHub(String repo, {String branch = 'main'}) async {
     final parts = repo.split('/');
     if (parts.length < 2) {
@@ -2151,6 +2248,25 @@ class WebUIStorage {
     _log.info('Installing WebUI from GitHub release: $repo');
 
     try {
+      final mirror = await _mirrorResolver.resolve(
+        repository: repo,
+        sourceKind: 'github_release',
+        platform: '',
+        channel: includePrerelease ? 'beta' : 'stable',
+        asset: assetName,
+      );
+      if (mirror != null) {
+        await _serializeDistributionSource(
+          _SkinDistributionSource.forRepository(repo),
+          () => _installResolvedMirrorRelease(
+            mirror,
+            markAsRemoteBundled: false,
+            manualInstall: true,
+          ),
+        );
+        return;
+      }
+
       final apiUrl = includePrerelease
           ? 'https://api.github.com/repos/$repo/releases'
           : 'https://api.github.com/repos/$repo/releases/latest';
@@ -2488,6 +2604,30 @@ class WebUIStorage {
         distributionSource,
         expectedSkinId: expectedSkinId,
       );
+      if (expectedSkinId != null && boundSkinId == expectedSkinId) {
+        final currentMetadata = _skinMetadata[boundSkinId];
+        final currentSource = _SkinDistributionSource.parse(
+          currentMetadata?.sourceUrl,
+        );
+        if (currentSource?.key == distributionSource.key) {
+          assetName = currentMetadata?.releaseAssetName;
+          includePrerelease = currentMetadata?.includePrerelease ?? false;
+        }
+      }
+      final mirror = await _mirrorResolver.resolve(
+        repository: repo,
+        sourceKind: 'github_release',
+        platform: '',
+        channel: includePrerelease ? 'beta' : 'stable',
+        asset: assetName,
+      );
+      if (mirror != null) {
+        return await _installResolvedMirrorRelease(
+          mirror,
+          markAsRemoteBundled: markAsRemoteBundled,
+          expectedSkinId: boundSkinId,
+        );
+      }
 
       final apiUrl = includePrerelease
           ? 'https://api.github.com/repos/$repo/releases'
@@ -3031,8 +3171,10 @@ class WebUIStorage {
 
   Future<bool> _confirmSameSourceCacheHit(
     WebUIReaMetadata metadata,
-    String trackedSource,
-  ) => _serializeSkinDestination(metadata.skinId, () async {
+    String trackedSource, {
+    bool? includePrerelease,
+    bool clearReleaseAssetName = false,
+  }) => _serializeSkinDestination(metadata.skinId, () async {
     final current = _skinMetadata[metadata.skinId];
     if (current == null || current.sourceUrl != metadata.sourceUrl) {
       return false;
@@ -3044,7 +3186,9 @@ class WebUIStorage {
     );
     if (!await _installedPackageConfirmsSource(current)) return false;
     _skinMetadata[current.skinId] = current.copyWith(
+      includePrerelease: includePrerelease,
       lastChecked: DateTime.now(),
+      clearReleaseAssetName: clearReleaseAssetName,
     );
     await _saveSkinMetadata();
     return true;

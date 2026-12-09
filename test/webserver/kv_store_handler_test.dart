@@ -3,9 +3,13 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:hive_ce_flutter/hive_flutter.dart';
 import 'package:reaprime/src/services/storage/hive_store_service.dart';
+import 'package:reaprime/src/services/storage/plugin_storage_ownership.dart';
 import 'package:reaprime/src/services/storage/storage_operation_coordinator.dart';
+import 'package:reaprime/src/services/account/proxy_token_service.dart';
+import 'package:reaprime/src/services/webserver/extension_management_auth.dart';
 import 'package:reaprime/src/services/webserver_service.dart';
 import 'package:shelf_plus/shelf_plus.dart';
 
@@ -73,6 +77,301 @@ void main() {
     'error': code.wireName,
     'message': code.message,
   };
+
+  test('protected plugin namespaces require extensions:manage for every REST operation', () async {
+    SharedPreferences.setMockInitialValues({});
+    final ownership = PluginStorageOwnershipRegistry(
+      namespaceIdentity: (namespace) => namespace.toLowerCase(),
+      preferencesKey: 'kv.auth.ownership',
+    );
+    await ownership.initialize();
+    await ownership.registerExplicit(pluginId: 'skale', namespace: 'skale');
+    final tokens = ProxyTokenService()
+      ..registerToken(
+        'manager',
+        const ProxyCaller(
+          id: 'manager',
+          scopes: {ProxyTokenService.scopeExtensionsManage},
+        ),
+      );
+    final guardedApp = Router().plus;
+    KvStoreHandler(
+      coordinator: coordinator,
+      store: store,
+      ownership: ownership,
+    ).addRoutes(guardedApp);
+    final origins = ExtensionManagementBrowserOrigins(
+      apiListenerPort: () => 8080,
+      pagePorts: () => const {25707},
+      deviceAddresses: () async => const {'192.168.12.64'},
+    );
+    final guarded = const Pipeline()
+        .addMiddleware(extensionManagementBrowserOriginMiddleware(origins))
+        .addMiddleware(
+          extensionManagementAuthMiddleware(
+            tokens,
+            requireExtensionManagementAuthorization: () async => true,
+          ),
+        )
+        .addHandler(guardedApp.call);
+
+    Future<Response> sendGuarded(
+      String method,
+      String path, [
+      String? body,
+      String? token,
+      String? origin,
+    ]) async => await guarded(
+      Request(
+        method,
+        Uri.parse('http://localhost$path'),
+        body: body,
+        headers: {
+          if (token != null) 'authorization': 'Bearer $token',
+          'origin': ?origin,
+        },
+      ),
+    );
+
+    for (final (method, path, body) in [
+      ('GET', '/api/v1/store/skale', null),
+      ('GET', '/api/v1/store/skale/key', null),
+      ('GET', '/api/v1/store/skale?full=1', null),
+      ('POST', '/api/v1/store/skale/key', 'true'),
+      ('DELETE', '/api/v1/store/skale/key', null),
+    ]) {
+      final response = await sendGuarded(method, path, body);
+      expect(response.statusCode, 401, reason: '$method $path');
+      expect(store.log, isEmpty);
+    }
+
+    final authorized = await sendGuarded(
+      'POST',
+      '/api/v1/store/skale/key',
+      'true',
+      'manager',
+    );
+    expect(authorized.statusCode, 200);
+  });
+
+  test(
+    'queued REST write crossing ownership publication is refused at dispatch',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final ownership = PluginStorageOwnershipRegistry(
+        namespaceIdentity: (namespace) => namespace.toLowerCase(),
+        preferencesKey: 'kv.crossing.ownership',
+        serializePublication: coordinator.serializePublication,
+      );
+      await ownership.initialize();
+      final tokens = ProxyTokenService()
+        ..registerToken(
+          'manager',
+          const ProxyCaller(
+            id: 'manager',
+            scopes: {ProxyTokenService.scopeExtensionsManage},
+          ),
+        );
+      final guardedApp = Router().plus;
+      KvStoreHandler(
+        coordinator: coordinator,
+        store: store,
+        ownership: ownership,
+      ).addRoutes(guardedApp);
+      final guarded = const Pipeline()
+          .addMiddleware(
+            extensionManagementBrowserOriginMiddleware(
+              ExtensionManagementBrowserOrigins(
+                apiListenerPort: () => 8080,
+                pagePorts: () => const {25707},
+                deviceAddresses: () async => const {'192.168.12.64'},
+              ),
+            ),
+          )
+          .addMiddleware(
+            extensionManagementAuthMiddleware(
+              tokens,
+              requireExtensionManagementAuthorization: () async => true,
+            ),
+          )
+          .addHandler(guardedApp.call);
+
+      final gate = Completer<void>();
+      store.gate = gate;
+      final earlier = coordinator.write(
+        'crossing',
+        'key',
+        () => store.set(namespace: 'crossing', key: 'key', value: 'earlier'),
+      );
+      final queued = guarded(
+        Request(
+          'POST',
+          Uri.parse('http://localhost/api/v1/store/crossing/key'),
+          body: '"unauthorized"',
+        ),
+      );
+      await pumpEventQueue();
+
+      final publication = ownership.registerExplicit(
+        pluginId: 'crossing',
+        namespace: 'crossing',
+      );
+      gate.complete();
+      await earlier;
+      await publication;
+      expect(ownership.ownerForNamespace('crossing'), 'crossing');
+
+      final response = await queued;
+      expect(response.statusCode, 401);
+      expect(store.log, ['set earlier']);
+      expect(coordinator.isQuarantined('crossing', 'key'), isFalse);
+      expect(await store.get(namespace: 'crossing', key: 'key'), 'earlier');
+    },
+  );
+
+  test(
+    'queued REST delete crossing ownership publication is refused at dispatch',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final ownership = PluginStorageOwnershipRegistry(
+        namespaceIdentity: (namespace) => namespace.toLowerCase(),
+        preferencesKey: 'kv.crossing.ownership',
+        serializePublication: coordinator.serializePublication,
+      );
+      await ownership.initialize();
+      final tokens = ProxyTokenService()
+        ..registerToken(
+          'manager',
+          const ProxyCaller(
+            id: 'manager',
+            scopes: {ProxyTokenService.scopeExtensionsManage},
+          ),
+        );
+      final guardedApp = Router().plus;
+      KvStoreHandler(
+        coordinator: coordinator,
+        store: store,
+        ownership: ownership,
+      ).addRoutes(guardedApp);
+      final guarded = const Pipeline()
+          .addMiddleware(
+            extensionManagementBrowserOriginMiddleware(
+              ExtensionManagementBrowserOrigins(
+                apiListenerPort: () => 8080,
+                pagePorts: () => const {25707},
+                deviceAddresses: () async => const {'192.168.12.64'},
+              ),
+            ),
+          )
+          .addMiddleware(
+            extensionManagementAuthMiddleware(
+              tokens,
+              requireExtensionManagementAuthorization: () async => true,
+            ),
+          )
+          .addHandler(guardedApp.call);
+
+      final gate = Completer<void>();
+      store.gate = gate;
+      final earlier = coordinator.write(
+        'crossing',
+        'key',
+        () => store.set(namespace: 'crossing', key: 'key', value: 'earlier'),
+      );
+      final queued = guarded(
+        Request(
+          'DELETE',
+          Uri.parse('http://localhost/api/v1/store/crossing/key'),
+        ),
+      );
+      await pumpEventQueue();
+
+      final publication = ownership.registerExplicit(
+        pluginId: 'crossing',
+        namespace: 'crossing',
+      );
+      gate.complete();
+      await earlier;
+      await publication;
+      expect(ownership.ownerForNamespace('crossing'), 'crossing');
+
+      final response = await queued;
+      expect(
+        response.statusCode,
+        401,
+        reason: 'DELETE_CROSSED_OWNERSHIP_TRANSITION',
+      );
+      expect(store.log, ['set earlier']);
+      expect(coordinator.isQuarantined('crossing', 'key'), isFalse);
+      expect(await store.get(namespace: 'crossing', key: 'key'), 'earlier');
+    },
+  );
+
+  test('a foreign browser origin cannot use protected storage in compatibility mode', () async {
+    SharedPreferences.setMockInitialValues({});
+    final ownership = PluginStorageOwnershipRegistry(
+      namespaceIdentity: (namespace) => namespace.toLowerCase(),
+      preferencesKey: 'kv.auth.origin.ownership',
+    );
+    await ownership.initialize();
+    await ownership.registerExplicit(pluginId: 'skale', namespace: 'skale');
+    final tokens = ProxyTokenService()
+      ..registerToken(
+        'manager-origin',
+        const ProxyCaller(
+          id: 'manager-origin',
+          scopes: {ProxyTokenService.scopeExtensionsManage},
+        ),
+      );
+    final guardedApp = Router().plus;
+    KvStoreHandler(
+      coordinator: coordinator,
+      store: store,
+      ownership: ownership,
+    ).addRoutes(guardedApp);
+    final guarded = const Pipeline()
+        .addMiddleware(
+          extensionManagementBrowserOriginMiddleware(
+            ExtensionManagementBrowserOrigins(
+              apiListenerPort: () => 8080,
+              pagePorts: () => const {25707},
+              deviceAddresses: () async => const {'192.168.12.64'},
+            ),
+          ),
+        )
+        .addMiddleware(
+          extensionManagementAuthMiddleware(
+            tokens,
+            requireExtensionManagementAuthorization: () async => false,
+          ),
+        )
+        .addHandler(guardedApp.call);
+
+    final foreign = await guarded(
+      Request(
+        'POST',
+        Uri.parse('http://localhost/api/v1/store/skale/key'),
+        body: 'true',
+        headers: const {
+          'origin': 'https://evil.example',
+          'authorization': 'Bearer manager-origin',
+        },
+      ),
+    );
+    expect(foreign.statusCode, 403);
+    expect(await store.get(namespace: 'skale', key: 'key'), isNull);
+
+    final ordinary = await guarded(
+      Request(
+        'POST',
+        Uri.parse('http://localhost/api/v1/store/ordinary/key'),
+        body: 'true',
+        headers: const {'origin': 'https://evil.example'},
+      ),
+    );
+    expect(ordinary.statusCode, 200);
+    expect(await store.get(namespace: 'ordinary', key: 'key'), true);
+  });
 
   test('writes and deletes succeed outside maintenance', () async {
     expect((await send('POST', '/api/v1/store/ns/k', '"v"')).statusCode, 200);

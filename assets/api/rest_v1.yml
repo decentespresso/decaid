@@ -5905,6 +5905,13 @@ paths:
         onConflict parameter to control how duplicate records are handled.
 
         A 200 response means every processed section completed without errors.
+        A 202 response means the selected import was deferred as one pending
+        session-scoped operation because plugin storage could not yet be safely
+        restored. The response includes a temporary importId; no section is
+        applied before the deferred operation executes. Poll the status route
+        and use its cancel route when needed. The server revalidates current
+        authorization and safety before execution; it does not persist the
+        archive or credentials across an application restart.
         A 207 response means recognized sections were processed but at least
         one section returned or encountered an error, including when all
         recognized sections failed. Warnings and conflict skips do not cause
@@ -5987,6 +5994,23 @@ paths:
                     $ref: "#/components/schemas/SectionImportResult"
                   grinders:
                     $ref: "#/components/schemas/SectionImportResult"
+        "202":
+          description: Import accepted for one pending session-scoped deferred operation; poll the status route with the returned importId
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, importId]
+                properties:
+                  status:
+                    type: string
+                    enum: [pending]
+                  importId:
+                    type: string
+                    description: Temporary opaque identifier for this application session
+                  message:
+                    type: string
+                    description: Non-sensitive explanation of the pending state
         "207":
           description: Recognized sections were processed, but one or more sections contain errors
           content:
@@ -6021,6 +6045,92 @@ paths:
           description: Import request body stopped arriving for 30 seconds
         "500":
           description: Internal server error
+  /api/v1/data/import/{id}:
+    get:
+      summary: Get deferred import status
+      description: |
+        Returns the status of a temporary deferred import. Status is one of
+        `pending`, `completed`, `cancelled`, or `failed`. A pending operation
+        returns 202; terminal outcomes return 200 and never claim completion
+        for a cancelled or failed import. While a dispatched write is settling,
+        a pending response may include `cancellationRequested: true`; terminal
+        outcomes use the section result status and counts to report incomplete
+        progress. Status and cancellation require the current
+        extension-management authorization policy.
+      tags: [Data Management]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+          description: Temporary opaque import identifier
+      responses:
+        "200":
+          description: Terminal deferred import status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeferredImportStatus"
+        "202":
+          description: Deferred import is still pending
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeferredImportStatus"
+        "401":
+          description: Missing, invalid, or incorrectly scoped extension-management credential
+        "403":
+          description: Current extension-management authorization refused the status request
+        "404":
+          description: Import identifier is unknown in this application session
+    delete:
+      summary: Cancel deferred import
+      description: Cancels a pending import. Cancellation is session-scoped and is not reported as completion.
+      tags: [Data Management]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Current cancelled or terminal import status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeferredImportStatus"
+        "401":
+          description: Missing, invalid, or incorrectly scoped extension-management credential
+        "403":
+          description: Current extension-management authorization refused cancellation
+        "404":
+          description: Import identifier is unknown in this application session
+  /api/v1/data/import/{id}/cancel:
+    post:
+      summary: Cancel deferred import
+      description: Equivalent to DELETE /api/v1/data/import/{id}.
+      tags: [Data Management]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Current cancelled or terminal import status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeferredImportStatus"
+        "401":
+          description: Missing, invalid, or incorrectly scoped extension-management credential
+        "403":
+          description: Current extension-management authorization refused cancellation
+        "404":
+          description: Import identifier is unknown in this application session
   /api/v1/data/sync:
     post:
       summary: Sync data between Decaid instances
@@ -6038,7 +6148,10 @@ paths:
         unknown names return 400. Semantic status is derived from section
         results rather than HTTP 200 alone. Existing direct section maps stay
         under pull and push; phase metadata is additive under phases. Legacy
-        remote import result maps are supported.
+        remote import result maps, including a pending pull outcome, are
+        supported. A pending pull is never treated as a successful pull and
+        two_way never starts push for it, even when continueOnPullFailure is
+        true.
 
         Pull responses are streamed to a temporary ZIP before import; push
         requests stream a locally built temporary ZIP with a known content
@@ -6118,11 +6231,18 @@ paths:
                   default: false
                   description: |
                     Two_way only. When true, allows push after pull is partial
-                    or failed. It is false by default and is not inferred from
-                    overwrite conflict handling.
+                    or failed, but never after a pending pull. It is false by
+                    default and is not inferred from overwrite conflict
+                    handling.
       responses:
         "200":
           description: Sync completed successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SyncResult"
+        "202":
+          description: Pull or two-way synchronization is pending; no two-way push is started while pull remains pending
           content:
             application/json:
               schema:
@@ -9448,7 +9568,7 @@ components:
       properties:
         status:
           type: string
-          enum: [complete, partial, failed, skipped]
+          enum: [complete, partial, failed, pending, skipped]
         complete:
           type: boolean
         partial:
@@ -9462,16 +9582,21 @@ components:
         statusCode:
           type: integer
           format: int32
+        omissions:
+          type: array
+          items:
+            type: string
+          description: Generic non-sensitive markers for data omitted from the phase
 
     SyncLegacyPhaseResult:
       type: object
       required: [error, message]
-      description: Fatal phase details preserved at the legacy pull or push path
+      description: Fatal or pending phase details preserved at the legacy pull or push path
       properties:
         status:
           oneOf:
             - type: string
-              enum: [complete, partial, failed, skipped]
+              enum: [complete, partial, failed, pending, skipped]
             - type: integer
               format: int32
         complete:
@@ -9488,17 +9613,41 @@ components:
           type: integer
           format: int32
 
+    DeferredImportStatus:
+      type: object
+      required: [status, importId]
+      properties:
+        status:
+          type: string
+          enum: [pending, completed, cancelled, failed]
+        importId:
+          type: string
+          description: Temporary opaque identifier retained only for this application session
+        complete:
+          type: boolean
+          description: Present only when an underlying phase result supplies it; false or absent for cancelled and failed outcomes
+        message:
+          type: string
+        error:
+          type: string
+        reason:
+          type: string
+        cancellationRequested:
+          type: boolean
+          description: True only while cancellation has been requested for a pending operation whose dispatched write is still settling.
+
     SyncResult:
       type: object
       required: [status, complete, partial, mode, phases]
       description: |
         Semantic result of a data sync operation. Direct section results are
         preserved under pull and push for compatibility. Phase metadata is
-        additive under phases.
+        additive under phases. Pending means a pull or two_way operation has
+        not reached a terminal outcome.
       properties:
         status:
           type: string
-          enum: [complete, partial, failed]
+          enum: [complete, partial, failed, pending]
         complete:
           type: boolean
         partial:

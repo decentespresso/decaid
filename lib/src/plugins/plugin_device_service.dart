@@ -7,6 +7,7 @@ import 'package:reaprime/src/models/device/remembered_device.dart';
 import 'package:reaprime/src/models/device/scan_filter.dart';
 import 'package:reaprime/src/models/device/sensor.dart';
 import 'package:reaprime/src/models/device/transport/data_transport.dart';
+import 'package:reaprime/src/services/device_operation_admission.dart';
 import 'package:rxdart/rxdart.dart';
 
 import 'plugin_device_contract.dart';
@@ -35,9 +36,11 @@ class PluginDeviceRegistration {
 }
 
 class PluginDeviceService implements DeviceDiscoveryService {
+  DeviceOperationAdmission? admission;
   final Duration scaleInvocationTimeout;
 
   PluginDeviceService({
+    this.admission,
     this.scaleInvocationTimeout = const Duration(seconds: 5),
   });
 
@@ -52,6 +55,9 @@ class PluginDeviceService implements DeviceDiscoveryService {
   Stream<List<Device>> get devices => _devices.stream;
 
   bool get hasRegistrations => _registrations.isNotEmpty;
+
+  List<PluginGrinder> get registeredGrinders =>
+      List.unmodifiable(_registrations.values.whereType<PluginGrinder>());
 
   @override
   Future<void> initialize() async {}
@@ -148,6 +154,7 @@ class PluginDeviceService implements DeviceDiscoveryService {
         surfaces: driver!.surfaces,
         capabilities: driver.capabilities,
         invoke: invoke,
+        admission: admission,
         invocationTimeout: scaleInvocationTimeout,
       ),
       PluginDriverType.grinder => PluginGrinder(
@@ -159,6 +166,7 @@ class PluginDeviceService implements DeviceDiscoveryService {
         surfaces: driver.surfaces,
         pluginId: pluginId,
         invoke: invoke,
+        admission: admission,
         invocationTimeout: const Duration(seconds: 10),
       ),
       _ => _PluginSensor(

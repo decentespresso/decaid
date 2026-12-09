@@ -50,6 +50,19 @@ class StorageOperationException implements Exception {
   String toString() => 'StorageOperationException(${code.wireName})';
 }
 
+/// An operation was refused by the caller's dispatch-time authorization check.
+/// The response is intentionally opaque to this storage layer.
+class StorageOperationDispatchException implements Exception {
+  const StorageOperationDispatchException(this.response);
+
+  final Object response;
+}
+
+typedef StoragePublicationSerializer = Future<T> Function<T>(
+  Set<String> namespaces,
+  Future<T> Function() action,
+);
+
 class StorageOperationCoordinator {
   StorageOperationCoordinator({this.limits = const StorageOperationLimits()});
 
@@ -59,9 +72,11 @@ class StorageOperationCoordinator {
   final Map<String, int> _outstanding = {};
   final Map<String, Queue<Completer<void>>> _waiting = {};
   final Map<String, Set<Future<void>>> _pendingWrites = {};
+  final Map<String, Set<Future<void>>> _activeOperations = {};
   final Map<(String, String), Future<void>> _writeTails = {};
   final Set<(String, String)> _quarantined = {};
   final Set<String> _guarded = {};
+  final Map<String, Future<void>> _publicationReleases = {};
 
   /// Whether [key] fits Hive's one-byte UTF-8 key length. Hive only asserts
   /// the UTF-16 length, so a longer key writes a frame the box cannot reopen.
@@ -77,6 +92,7 @@ class StorageOperationCoordinator {
     String? key,
     Future<Object?> Function() backend, {
     bool waitForCapacity = false,
+    Future<void> Function()? beforeDispatch,
   }) {
     final rejection = _admissionError(namespace, key, waitForCapacity);
     if (rejection != null) {
@@ -84,10 +100,18 @@ class StorageOperationCoordinator {
     }
     final waiter = _acquire(namespace);
     var cancelled = false;
+    final active = Completer<void>();
     Future<Object?> run() async {
       if (waiter != null) await waiter.future;
       if (cancelled) return null;
-      return backend();
+      _beginActive(namespace, active.future);
+      try {
+        await _awaitPublication(namespace);
+        await beforeDispatch?.call();
+        return await backend();
+      } finally {
+        _endActive(namespace, active);
+      }
     }
 
     final operation = run();
@@ -107,6 +131,7 @@ class StorageOperationCoordinator {
     String key,
     Future<void> Function() backend, {
     bool waitForCapacity = false,
+    Future<void> Function()? beforeDispatch,
   }) {
     final slot = (namespace, key);
     final rejection =
@@ -122,12 +147,22 @@ class StorageOperationCoordinator {
     var abandoned = false;
     var cancelled = false;
     var quarantinedByThisWrite = false;
+    final active = Completer<void>();
     Future<void> run() async {
       if (waiter != null) await waiter.future;
       if (previous != null) await previous;
       if (abandoned) return;
-      started = true;
-      await backend();
+      _beginActive(namespace, active.future);
+      try {
+        await _awaitPublication(namespace);
+        if (abandoned) return;
+        await beforeDispatch?.call();
+        if (abandoned) return;
+        started = true;
+        await backend();
+      } finally {
+        _endActive(namespace, active);
+      }
     }
 
     final operation = run();
@@ -167,6 +202,46 @@ class StorageOperationCoordinator {
     });
   }
 
+  Future<T> serializePublication<T>(
+    Set<String> namespaces,
+    Future<T> Function() action,
+  ) async {
+    final guarded = namespaces.toSet();
+    if (guarded.every(_guarded.contains)) return action();
+    if (guarded.any(_guarded.contains)) {
+      throw const StorageOperationException(StorageErrorCode.maintenance);
+    }
+    final release = Completer<void>();
+    _guarded.addAll(guarded);
+    for (final namespace in guarded) {
+      _publicationReleases[namespace] = release.future;
+    }
+    try {
+      final active = [
+        for (final namespace in guarded) ...?_activeOperations[namespace],
+      ];
+      await Future.wait(active).timeout(
+        limits.operationTimeout,
+        onTimeout: () => throw const StorageOperationException(
+          StorageErrorCode.unresolvedWrites,
+        ),
+      );
+      return await action();
+    } finally {
+      _guarded.removeAll(guarded);
+      for (final namespace in guarded) {
+        if (identical(_publicationReleases[namespace], release.future)) {
+          _publicationReleases.remove(namespace);
+        }
+      }
+      if (!release.isCompleted) release.complete();
+    }
+  }
+
+  Future<void> _awaitPublication(String namespace) async {
+    await _publicationReleases[namespace];
+  }
+
   Future<T> runMaintenance<T>(
     Set<String> namespaces,
     Future<T> Function() action,
@@ -190,6 +265,19 @@ class StorageOperationCoordinator {
     } finally {
       _guarded.removeAll(guarded);
     }
+  }
+
+  void _beginActive(String namespace, Future<void> active) {
+    _activeOperations.putIfAbsent(namespace, () => {}).add(active);
+  }
+
+  void _endActive(String namespace, Completer<void> active) {
+    final operations = _activeOperations[namespace];
+    operations?.remove(active.future);
+    if (operations != null && operations.isEmpty) {
+      _activeOperations.remove(namespace);
+    }
+    if (!active.isCompleted) active.complete();
   }
 
   StorageErrorCode? _admissionError(
@@ -261,8 +349,12 @@ class StorageOperationCoordinator {
         timer.cancel();
         if (!result.isCompleted) result.complete(value);
       },
-      onError: (Object error) {
+      onError: (Object error, StackTrace stackTrace) {
         timer.cancel();
+        if (error is StorageOperationDispatchException) {
+          if (!result.isCompleted) result.completeError(error, stackTrace);
+          return;
+        }
         _log.warning('Storage backend failed: ${error.runtimeType}');
         if (!result.isCompleted) {
           result.completeError(

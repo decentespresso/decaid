@@ -59,8 +59,10 @@ import 'package:reaprime/src/services/database/mappers/grinder_mapper.dart';
 import 'package:reaprime/src/new_owner_recovery_view.dart';
 import 'package:reaprime/src/services/storage/app_directories.dart';
 import 'package:reaprime/src/services/storage/native_plugin_admission.dart';
+import 'package:reaprime/src/services/storage/plugin_storage_ownership.dart';
 import 'package:reaprime/src/services/storage/new_owner_recovery_owner.dart';
 import 'package:reaprime/src/services/storage/new_owner_recovery_startup.dart';
+import 'package:reaprime/src/services/device_operation_admission.dart';
 import 'package:reaprime/src/ui/startup_failure_shell.dart';
 import 'package:reaprime/src/services/storage/windows_preferences.dart';
 import 'package:reaprime/src/services/storage/drift_bean_storage.dart';
@@ -85,6 +87,7 @@ import 'package:http/io_client.dart';
 import 'package:reaprime/src/services/storage/hive_store_service.dart';
 import 'package:reaprime/src/database_failure_view.dart';
 import 'package:reaprime/src/services/export/support_package.dart';
+
 import 'package:reaprime/src/services/storage/database_recovery.dart';
 import 'package:reaprime/src/services/universal_ble_discovery_service.dart';
 import 'package:reaprime/src/services/simulated_device_service.dart';
@@ -127,6 +130,42 @@ import 'package:reaprime/src/services/telemetry/telemetry_forwarder_filter.dart'
 import 'package:reaprime/src/services/webview_log_service.dart';
 import 'package:reaprime/src/skin_feature/simulated_webview_device.dart';
 import 'package:device_info_plus/device_info_plus.dart';
+
+void assertProductionDeviceOperationWiring({
+  required DeviceOperationAdmission admission,
+  required De1Controller de1Controller,
+  required ScaleController scaleController,
+  required GrinderController grinderController,
+  required AuxiliaryScaleRegistry auxiliaryScaleRegistry,
+  required ConnectionManager connectionManager,
+  required PluginLoaderService pluginLoaderService,
+}) {
+  final mismatched = <String>[];
+  if (!identical(admission, de1Controller.admission)) {
+    mismatched.add('de1Controller');
+  }
+  if (!identical(admission, scaleController.admission)) {
+    mismatched.add('scaleController');
+  }
+  if (!identical(admission, grinderController.admission)) {
+    mismatched.add('grinderController');
+  }
+  if (!identical(admission, auxiliaryScaleRegistry.admission)) {
+    mismatched.add('auxiliaryScaleRegistry');
+  }
+  if (!identical(admission, connectionManager.admission)) {
+    mismatched.add('connectionManager');
+  }
+  if (!identical(admission, pluginLoaderService.admission)) {
+    mismatched.add('pluginLoaderService');
+  }
+  if (mismatched.isNotEmpty) {
+    throw StateError(
+      'Production device operation admission wiring mismatch: '
+      '${mismatched.join(', ')}',
+    );
+  }
+}
 
 Future<void> _setSystemInfoKeys(TelemetryService telemetryService) async {
   try {
@@ -539,6 +578,7 @@ Future<void> startDecaidNormalServices({
 
   final bleDiscoveryService = UniversalBleDiscoveryService(
     pluginBleService: () => pluginService.pluginManager.bleService,
+    appLifecycleState: () => WidgetsBinding.instance.lifecycleState,
   );
   if (!cliArgs.serial) {
     services.add(bleDiscoveryService);
@@ -613,13 +653,19 @@ Future<void> startDecaidNormalServices({
   );
   deviceController.telemetryService = telemetryService;
   final machineSettings = SharedPreferencesMachineSettingsStore();
+  final deviceOperationAdmission = DeviceOperationAdmission();
   final de1Controller = De1Controller(
     controller: deviceController,
     machineSettings: machineSettings,
+    admission: deviceOperationAdmission,
   )..defaultWorkflow = workflowController.currentWorkflow;
-  final scaleController = ScaleController();
-  final grinderController = GrinderController();
-  final auxiliaryScaleRegistry = AuxiliaryScaleRegistry();
+  final scaleController = ScaleController(admission: deviceOperationAdmission);
+  final grinderController = GrinderController(
+    admission: deviceOperationAdmission,
+  );
+  final auxiliaryScaleRegistry = AuxiliaryScaleRegistry(
+    admission: deviceOperationAdmission,
+  );
   final sensorController = SensorController(controller: deviceController);
 
   final rememberedDevicesController = RememberedDevicesController(
@@ -638,6 +684,7 @@ Future<void> startDecaidNormalServices({
     scaleController: scaleController,
     grinderController: grinderController,
     auxiliaryScaleRegistry: auxiliaryScaleRegistry,
+    admission: deviceOperationAdmission,
     settingsController: settingsController,
     rememberedDevices: rememberedDevicesController,
   );
@@ -848,17 +895,41 @@ Future<void> startDecaidNormalServices({
   };
   webUIService.skinProxyTokenRevoker = proxyTokenService.revokeSkinToken;
 
-  final notificationCenter = NotificationCenter(
-    preferences: await SharedPreferences.getInstance(),
+  final sharedPreferences = await SharedPreferences.getInstance();
+  final notificationCenter = NotificationCenter(preferences: sharedPreferences);
+  final pluginStorageStore = HiveStoreService(defaultNamespace: "plugins");
+  await pluginStorageStore.initialize();
+  late PluginLoaderService configuredPluginService;
+  Future<T> serializePublication<T>(
+    Set<String> namespaces,
+    Future<T> Function() action,
+  ) => configuredPluginService.pluginManager.storageCoordinator
+      .serializePublication(namespaces, action);
+  final ownershipRegistry = PluginStorageOwnershipRegistry(
+    namespaceIdentity: pluginStorageStore.namespaceIdentity,
+    preferences: sharedPreferences,
+    serializePublication: serializePublication,
   );
-  pluginService = PluginLoaderService(
+  pluginService = configuredPluginService = PluginLoaderService(
     notifications: notificationCenter,
-    kvStore: HiveStoreService(defaultNamespace: "plugins")..initialize(),
+    kvStore: pluginStorageStore,
+    ownershipRegistry: ownershipRegistry,
     decentProxyService: decentProxyService,
     credentialStore: credentialStore,
     deviceService: pluginDeviceService,
+    admission: deviceOperationAdmission,
     decentAccountChanges: decentAccountService?.identityAuthorityChanges,
   );
+  assertProductionDeviceOperationWiring(
+    admission: deviceOperationAdmission,
+    de1Controller: de1Controller,
+    scaleController: scaleController,
+    grinderController: grinderController,
+    auxiliaryScaleRegistry: auxiliaryScaleRegistry,
+    connectionManager: connectionManager,
+    pluginLoaderService: pluginService,
+  );
+  await pluginService.initializeOwnership();
   await pluginService.pluginManager.attachDe1Controller(de1Controller);
   pluginService.pluginManager.attachWorkflowController(workflowController);
   persistenceController.onShotStored = (shotId) =>

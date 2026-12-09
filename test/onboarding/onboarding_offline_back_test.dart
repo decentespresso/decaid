@@ -121,8 +121,19 @@ void main() {
 
     expect(
       flow.controller.currentStepId,
+      'login',
+      reason:
+          'back returns the account step shown in this run, not the '
+          'ineligible upload stage',
+    );
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    expect(
+      flow.controller.currentStepId,
       'welcome',
-      reason: 'back must not bounce off the ineligible upload stage',
+      reason: 'the next back reaches the first-run screen',
     );
     expect(find.text('welcome step'), findsOneWidget);
     expect(

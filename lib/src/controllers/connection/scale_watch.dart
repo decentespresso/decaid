@@ -158,7 +158,9 @@ class ScaleWatch {
     if (gen != _generation || !_requested) return null;
     _lowerWatchRequested = true;
     try {
-      final result = await _scanner.startScaleWatch(const DeviceWatchFilter());
+      final result = await _scanner.startScaleWatch(
+        DeviceWatchFilter(preferredDeviceId: _preferredScaleId()),
+      );
       if (result == DeviceWatchStartResult.failed) {
         _lowerWatchRequested = false;
       }
