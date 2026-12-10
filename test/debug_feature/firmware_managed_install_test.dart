@@ -8,6 +8,7 @@ import 'package:reaprime/src/controllers/device_controller.dart';
 import 'package:reaprime/src/debug_feature/debug_item_details_view.dart';
 import 'package:reaprime/src/debug_feature/firmware_managed_install.dart';
 import 'package:reaprime/src/debug_feature/firmware_upload_progress.dart';
+import 'package:reaprime/src/services/firmware/bengle_firmware_release.dart';
 import 'package:reaprime/src/services/firmware/firmware_activation_store.dart';
 import 'package:reaprime/src/services/firmware/firmware_managed_apply.dart';
 import 'package:reaprime/src/services/firmware/firmware_online_preview.dart';
@@ -94,13 +95,17 @@ final class _Session implements FirmwareManagedSessionReader {
 /// Reports one unknown compatibility fact, so a preview always has exactly one
 /// warning to acknowledge.
 final class _Evaluator implements FirmwareManagedCompatibilityEvaluator {
+  const _Evaluator(this.warningCode);
+
+  final String warningCode;
+
   @override
   FirmwareManagedCompatibilityAssessment evaluate({
     required FirmwareReleaseArtifact artifact,
     required FirmwareManagedMachineEvidence machine,
-  }) => const FirmwareManagedCompatibilityAssessment(
+  }) => FirmwareManagedCompatibilityAssessment(
     outcome: FirmwareManagedCompatibility.compatible,
-    unknownCodes: ['compatibility_history_unknown'],
+    unknownCodes: [warningCode],
   );
 }
 
@@ -237,7 +242,10 @@ final class _Harness {
   }
 }
 
-_Harness _harness({int installedBuild = 1300}) {
+_Harness _harness({
+  int installedBuild = 1300,
+  String warningCode = 'compatibility_history_unknown',
+}) {
   final supportRoot = Directory.systemTemp.createTempSync(
     'managed-install-ui-',
   );
@@ -251,7 +259,7 @@ _Harness _harness({int installedBuild = 1300}) {
     activationStore: FirmwareActivationStore(supportRoot: supportRoot.path),
     sessionReader: session,
     packageAcquirer: acquirer,
-    compatibilityEvaluator: _Evaluator(),
+    compatibilityEvaluator: _Evaluator(warningCode),
     uploader: uploader,
     operationIdFactory: () => 'op-${++minted}',
   );
@@ -524,8 +532,12 @@ void main() {
     expect(find.byKey(managedFirmwareConfirmKey), findsNothing);
   });
 
-  testWidgets('refuses to install an unacknowledged warning', (tester) async {
-    final harness = _harness();
+  testWidgets('shows the compatibility warning and requires acknowledgement', (
+    tester,
+  ) async {
+    final harness = _harness(
+      warningCode: bengleMs24BootloaderUnverifiedWarning,
+    );
     addTearDown(harness.close);
     final machine = TestDe1();
     addTearDown(machine.dispose);
@@ -543,6 +555,13 @@ void main() {
     await _selectPublished(tester);
     await _prepare(tester);
 
+    expect(
+      find.text(
+        'Warnings: Decaid could not verify all compatibility requirements for '
+        'this update. If you are unsure, contact Decent support before continuing.',
+      ),
+      findsOneWidget,
+    );
     expect(find.byKey(managedFirmwareAcknowledgeKey), findsOneWidget);
     final install = tester.widget<ShadButton>(
       find.byKey(managedFirmwareConfirmKey),
@@ -564,6 +583,9 @@ void main() {
     await tester.tap(find.byKey(managedFirmwareConfirmKey));
     await tester.pumpAndSettle();
     expect(harness.client.confirms, 1);
+    expect(harness.client.confirmations.single.warningCodes, [
+      bengleMs24BootloaderUnverifiedWarning,
+    ]);
   });
 
   testWidgets('abandons only this preview when the machine changes', (

@@ -800,7 +800,8 @@ class _FirmwareManagedInstallDialogState
 
 String _warningText(String code) => switch (code) {
   bengleMs24BootloaderUnverifiedWarning =>
-    'This update requires an MS24 bootloader. Decaid cannot check it.',
+    'Decaid could not verify all compatibility requirements for this update. '
+        'If you are unsure, contact Decent support before continuing.',
   FirmwareManagedWarningCode.reinstallSameBuild =>
     'This release is the build the machine already runs.',
   FirmwareManagedWarningCode.downswitchLowerBuild =>
