@@ -441,6 +441,10 @@ jobs:
         shell: bash
         run: echo "short_sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
+      - name: Ensure Windows ZIP extraction support
+        shell: bash
+        run: bash scripts/ci/ensure-windows-unzip.sh
+
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
