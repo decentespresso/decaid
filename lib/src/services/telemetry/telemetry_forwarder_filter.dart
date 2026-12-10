@@ -3,7 +3,11 @@ import 'dart:io';
 
 import 'package:logging/logging.dart';
 import 'package:reaprime/src/models/errors.dart';
+import 'package:reaprime/src/services/telemetry/anonymization.dart';
 import 'package:reaprime/src/services/telemetry/crashlytics_error_filter.dart';
+import 'package:reaprime/src/services/telemetry/error_report_throttle.dart';
+import 'package:reaprime/src/services/telemetry/log_buffer.dart';
+import 'package:reaprime/src/services/telemetry/telemetry_service.dart';
 import 'package:reaprime/src/util/remote_error.dart';
 import 'package:reaprime/src/util/user_facing_exception.dart';
 
@@ -15,6 +19,26 @@ const _benignNetworkErrorPrefixes = [
 ];
 
 const _httpFetcherLoggers = <String>{_webUiStorageLoggerName, 'AndroidUpdater'};
+
+void forwardLogRecordToTelemetry(
+  LogRecord record, {
+  required LogBuffer logBuffer,
+  required ErrorReportThrottle throttle,
+  required TelemetryService telemetry,
+}) {
+  if (record.level < Level.WARNING) return;
+  final scrubbed = Anonymization.scrubString(
+    '${record.level.name}: ${record.loggerName}: ${record.message}',
+  );
+  logBuffer.append(scrubbed);
+  if (!shouldForwardToTelemetry(record)) return;
+  if (!throttle.shouldReport(scrubbed)) return;
+  telemetry.recordError(
+    record.error ?? scrubbed,
+    record.stackTrace,
+    fatal: false,
+  );
+}
 
 bool shouldForwardToTelemetry(LogRecord record) {
   if (record.level < Level.SEVERE) return false;

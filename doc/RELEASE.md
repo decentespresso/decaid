@@ -228,6 +228,29 @@ Beta/alpha/rc tags publish feed items with `<sparkle:channel>beta</sparkle:chann
 publish un-channelled (default) items. A Beta user sees Beta and Stable items; a Stable user sees
 only default-channel items.
 
+### Native serial smoke on the released DMG
+
+The `Verify DMG contents, signature, and launch` step mounts the notarized DMG, re-runs
+`scripts/verify_macos_signature.sh`, `spctl` and `xcrun stapler validate` against the mounted app,
+copies `Decaid.app` **from the mount** into a fresh runner temp directory, and runs
+`scripts/verify_macos_app_smoke.py` on that copy (never the prepackaging build product). The helper:
+
+- requires `Contents/MacOS/Decaid` and one of the bundled frameworks the pinned resolver looks for
+  (`flutter-libserialport.framework/flutter-libserialport` or
+  `libserialport.framework/libserialport`), so a bundle that would fall back to a host standalone
+  library fails before launch;
+- unsets an inherited `LIBSERIALPORT_PATH` and runs
+  `Decaid --check-native-dependencies --print-storage-paths` with a 120-second bound;
+- requires exit 0, the `Native dependency check passed:` standard-output line, and the
+  storage-path lines.
+
+Zero serial ports passes; a missing library or symbol, a refused native plugin admission or a failed
+enumeration fails the job. The hosted `macos-latest` runner's arm64 host is the only architecture the
+gate runs (the log records `host architecture: arm64`); there is no Intel or Rosetta run of a released
+artifact. The gate and its deterministic failure paths are tested in
+`tool/ci/test_release_macos_smoke.py`, but no signed, notarized artifact has been observed yet: that
+run is **NOT VERIFIED** until the next release candidate, and stays a gate for stable 0.9.4.
+
 ### Version policy for macOS
 
 Sparkle compares `CFBundleVersion`, which `flutter_with_commit.sh` derives from the commit count of

@@ -10,6 +10,7 @@ class CliArgs {
   final bool noAccount;
   final bool dummyAccount;
   final bool printStoragePaths;
+  final bool checkNativeDependencies;
   final Set<String> trustedConsentKeys;
   final bool trustAllConsent;
   final String? extensionsToken;
@@ -25,6 +26,7 @@ class CliArgs {
     this.noAccount = false,
     this.dummyAccount = false,
     this.printStoragePaths = false,
+    this.checkNativeDependencies = false,
     this.trustedConsentKeys = const {},
     this.trustAllConsent = false,
     this.extensionsToken,
@@ -74,6 +76,13 @@ CliArgs parseCliArgs(
       help: 'Print resolved application storage paths and exit.',
       defaultsTo: false,
     )
+    ..addFlag(
+      'check-native-dependencies',
+      help:
+          'macOS only: admit the native plugins, enumerate serial ports and '
+          'exit nonzero when either fails.',
+      defaultsTo: false,
+    )
     ..addMultiOption(
       'trust-consent',
       help: 'Trust an account-consent key for this process.',
@@ -110,6 +119,7 @@ CliArgs parseCliArgs(
         (results['dummy-account'] as bool) ||
         const bool.fromEnvironment('dummyAccount'),
     printStoragePaths: results['print-storage-paths'] as bool,
+    checkNativeDependencies: results['check-native-dependencies'] as bool,
     trustedConsentKeys: (results['trust-consent'] as List<String>).toSet(),
     trustAllConsent: results['trust-all-consent'] as bool,
     extensionsToken: flagToken ?? environmentToken,

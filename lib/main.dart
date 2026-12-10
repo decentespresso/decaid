@@ -101,6 +101,7 @@ import 'package:reaprime/src/services/macos_updater.dart';
 import 'package:reaprime/src/services/update_check_service.dart';
 import 'package:reaprime/src/webui_support/webui_service.dart';
 import 'package:reaprime/src/cli/cli_args.dart';
+import 'package:reaprime/src/cli/native_dependency_smoke.dart';
 import 'package:reaprime/src/webui_support/webui_storage.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -115,6 +116,7 @@ import 'src/settings/machine_settings_store.dart';
 import 'src/settings/settings_controller.dart';
 import 'src/settings/settings_service.dart';
 import 'src/services/serial/serial_service.dart';
+import 'src/services/serial/serial_service_desktop.dart';
 
 import 'package:firebase_core/firebase_core.dart';
 
@@ -124,7 +126,6 @@ import 'package:reaprime/src/services/telemetry/telemetry_service.dart';
 import 'package:reaprime/src/services/warmup_logger.dart';
 import 'package:reaprime/src/services/telemetry/boot_timing.dart';
 import 'package:reaprime/src/services/telemetry/log_buffer.dart';
-import 'package:reaprime/src/services/telemetry/anonymization.dart';
 import 'package:reaprime/src/services/telemetry/error_report_throttle.dart';
 import 'package:reaprime/src/services/telemetry/telemetry_forwarder_filter.dart';
 import 'package:reaprime/src/services/webview_log_service.dart';
@@ -215,6 +216,9 @@ Set<SimulatedDevicesTypes> _parseSimulateFlag(String value) {
 
 bool isStartupRelevantDiscoveryService(DeviceDiscoveryService service) {
   if (service is NoOpSerialService) return false;
+  if (service is SerialServiceDesktop && !service.discoveryAvailable) {
+    return false;
+  }
   if (service is SimulatedDeviceService) {
     return service.enabledDevices.isNotEmpty;
   }
@@ -256,6 +260,34 @@ Future<void> _printStoragePaths() async {
   stdout.writeln('temp: ${await AppDirectories.temp}');
   await stdout.flush();
   exit(0);
+}
+
+Future<NewOwnerRecoveryStartup> _openNewOwnerRecoveryStartup() async =>
+    NewOwnerRecoveryStartup.open(
+      recoveryDirectory: await AppDirectories.newOwnerRecovery,
+    );
+
+Future<void> _runNativeDependencyCheckAndExit({
+  required CliArgs cliArgs,
+  required Map<String, String> environment,
+}) async {
+  if (!Platform.isMacOS) {
+    stdout.writeln(
+      '$nativeDependencyCheckFailedPrefix: --check-native-dependencies is '
+      'supported on macOS only',
+    );
+    await stdout.flush();
+    exit(nativeDependencyCheckFailureExitCode);
+  }
+  final exitCode = await runNativeDependencyCheck(
+    environment: environment,
+    openRecoveryStartup: _openNewOwnerRecoveryStartup,
+  );
+  if (exitCode == 0 && cliArgs.printStoragePaths) {
+    await _printStoragePaths();
+  }
+  await stdout.flush();
+  exit(exitCode);
 }
 
 ActiveSkinConsent? _activeSkinConsent(String path, WebUIStorage storage) {
@@ -413,7 +445,14 @@ class _NativePluginAdmissionFailureApp extends StatelessWidget {
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   if (Platform.isWindows) await initializeWindowsPreferences();
-  final cliArgs = parseCliArgs(args, environment: Platform.environment);
+  final environment = Platform.environment;
+  final cliArgs = parseCliArgs(args, environment: environment);
+  if (cliArgs.checkNativeDependencies) {
+    await _runNativeDependencyCheckAndExit(
+      cliArgs: cliArgs,
+      environment: environment,
+    );
+  }
   if (cliArgs.printStoragePaths) {
     await _printStoragePaths();
   }
@@ -432,9 +471,7 @@ void main(List<String> args) async {
   late WebViewLogService webViewLogService;
 
   await runNewOwnerRecoveryStartup(
-    open: () async => NewOwnerRecoveryStartup.open(
-      recoveryDirectory: await AppDirectories.newOwnerRecovery,
-    ),
+    open: _openNewOwnerRecoveryStartup,
     openNormalDiagnostics: () async {
       logDir = await AppDirectories.logs;
       await Directory(logDir).create(recursive: true);
@@ -556,19 +593,12 @@ Future<void> startDecaidNormalServices({
   await _setSystemInfoKeys(telemetryService);
 
   Logger.root.onRecord.listen((record) {
-    if (record.level >= Level.WARNING) {
-      final scrubbed = Anonymization.scrubString(
-        '${record.level.name}: ${record.loggerName}: ${record.message}',
-      );
-      logBuffer.append(scrubbed);
-
-      if (!shouldForwardToTelemetry(record)) return;
-
-      if (errorReportThrottle.shouldReport(scrubbed)) {
-        final error = record.error ?? scrubbed;
-        telemetryService.recordError(error, record.stackTrace);
-      }
-    }
+    forwardLogRecordToTelemetry(
+      record,
+      logBuffer: logBuffer,
+      throttle: errorReportThrottle,
+      telemetry: telemetryService,
+    );
   });
 
   final List<DeviceDiscoveryService> services = [];
