@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:logging/logging.dart';
 import 'package:reaprime/src/services/account/decent_account_service.dart'
     show CredentialStore;
+import 'package:reaprime/src/services/account/proxy_path.dart';
 
 typedef RequireAccountConsent = Future<bool> Function(String callerId);
 
@@ -274,43 +275,11 @@ class DecentProxyService {
   }
 
   String _canonicalProxyPath(String path) {
-    var p = path.trim();
-    while (p.startsWith('/')) {
-      p = p.substring(1);
+    final canonical = canonicalProxyPathOrNull(path);
+    if (canonical == null) {
+      throw DecentProxyForbiddenPathException(path.trim());
     }
-    final rawSegments = p.split('/');
-    final segments = <String>[];
-    for (final rawSegment in rawSegments) {
-      if (rawSegment.isEmpty) {
-        throw DecentProxyForbiddenPathException(p);
-      }
-      final String segment;
-      try {
-        segment = _decodePathSegment(rawSegment);
-      } catch (_) {
-        throw DecentProxyForbiddenPathException(p);
-      }
-      if (segment == '.' ||
-          segment == '..' ||
-          segment.contains('/') ||
-          segment.contains(r'\')) {
-        throw DecentProxyForbiddenPathException(p);
-      }
-      segments.add(segment);
-    }
-    return segments.join('/');
-  }
-
-  String _decodePathSegment(String rawSegment) {
-    var segment = rawSegment;
-    for (var i = 0; i < 3; i++) {
-      final decoded = Uri.decodeComponent(segment);
-      if (decoded == segment) {
-        return decoded;
-      }
-      segment = decoded;
-    }
-    return segment;
+    return canonical;
   }
 
   Uri _buildUri(

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:shelf/shelf.dart';
 
+import 'package:reaprime/src/services/account/proxy_path.dart';
 import 'package:reaprime/src/services/account/proxy_token_service.dart';
 
 const _proxyCallerContextKey = 'decentProxyCaller';
@@ -35,6 +36,18 @@ Middleware proxyAuthMiddleware(
       final requiredScope = scopeForMethod(request.method);
       if (!caller.scopes.contains(requiredScope)) {
         return _json(403, 'Token is not scoped for $requiredScope');
+      }
+      if (requiredScope == ProxyTokenService.scopeAccountProxyWrite &&
+          caller.writePaths.isNotEmpty) {
+        final path = canonicalProxyPathOrNull(
+          request.requestedUri.path.substring(pathPrefix.length),
+        );
+        if (path == null || !caller.writePaths.contains(path)) {
+          return _json(
+            403,
+            'Token is not allowed to write ${path ?? 'that path'}',
+          );
+        }
       }
 
       return inner(request.change(context: {_proxyCallerContextKey: caller}));

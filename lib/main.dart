@@ -925,7 +925,8 @@ Future<void> startDecaidNormalServices({
     return proxyTokenService.rotateSkinToken(
       ProxyCaller(
         id: skin.key,
-        scopes: const {ProxyTokenService.scopeAccountProxy},
+        scopes: ProxyTokenService.skinScopes,
+        writePaths: ProxyTokenService.skinWritePaths,
       ),
     );
   };
