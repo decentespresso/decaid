@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 import 'dart:isolate';
 import 'dart:typed_data';
 
@@ -33,6 +34,24 @@ import 'package:libserialport/libserialport.dart';
 
 enum _BengleRole { unknown, machine, tap, auxiliary }
 
+const _ffiLoadDiagnostic = 'Failed to load dynamic library';
+const _ffiLookupDiagnostic = 'Failed to lookup symbol';
+const _ffiResolveDiagnostic = "Couldn't resolve native function";
+final _libSerialPortSymbol = RegExp(r'\bsp_[a-z0-9_]+');
+
+bool _isPermanentNativeSerialFailure(Object error) {
+  if (error is! ArgumentError) return false;
+  final message = error.message;
+  if (message is! String) return false;
+  final namesSerialLibrary = message.toLowerCase().contains('serialport');
+  if (message.contains(_ffiLoadDiagnostic)) return namesSerialLibrary;
+  if (message.contains(_ffiLookupDiagnostic) ||
+      message.contains(_ffiResolveDiagnostic)) {
+    return namesSerialLibrary || _libSerialPortSymbol.hasMatch(message);
+  }
+  return false;
+}
+
 class SerialServiceDesktop implements DeviceDiscoveryService {
   final _log = Logger("Serial service");
 
@@ -61,6 +80,9 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
 
   bool _isScanning = false;
   Future<void>? _currentScan;
+  bool _discoveryUnavailable = false;
+
+  bool get discoveryAvailable => !_discoveryUnavailable;
 
   final Duration _reconcileInterval;
   Timer? _reconcileTimer;
@@ -68,13 +90,16 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
   final Future<List<String>> Function() _listPorts;
   final SerialPort Function(String) _createPort;
   final Future<bool> Function(int) _closePort;
+  final bool _guardNativeSerialFailures;
 
   SerialServiceDesktop({
     this._reconcileInterval = const Duration(seconds: 8),
     this._listPorts = _nativePorts,
     this._createPort = SerialPort.new,
     this._closePort = _DesktopSerialPort._closeNativePort,
-  });
+    bool? guardNativeSerialFailures,
+  }) : _guardNativeSerialFailures =
+           guardNativeSerialFailures ?? Platform.isMacOS;
 
   static Future<List<String>> _nativePorts() => SerialPort.availablePorts;
 
@@ -86,10 +111,60 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
 
   @override
   Future<void> initialize() async {
-    final list = await _listPorts();
+    if (_discoveryUnavailable) {
+      _log.info("Serial discovery unavailable; not initializing");
+      return;
+    }
+    final List<String> list;
+    try {
+      list = await _listPorts();
+    } catch (e, st) {
+      if (_disableOnNativeFailure(e, st, 'initialization')) return;
+      rethrow;
+    }
     _log.info("Initializing");
     _log.info("found ports: $list");
-    _reconcileTimer ??= Timer.periodic(_reconcileInterval, (_) => _runScan());
+    _startReconcileTimer();
+  }
+
+  void _startReconcileTimer() {
+    if (_discoveryUnavailable) return;
+    _reconcileTimer ??= Timer.periodic(_reconcileInterval, (_) {
+      if (!_guardNativeSerialFailures) {
+        unawaited(_runScan());
+        return;
+      }
+      unawaited(_periodicScan());
+    });
+  }
+
+  Future<void> _periodicScan() async {
+    try {
+      await _runScan();
+    } catch (e, st) {
+      if (_disableOnNativeFailure(e, st, 'periodic scan')) return;
+      _log.severe("Periodic serial scan failed", e, st);
+    }
+  }
+
+  bool _disableOnNativeFailure(
+    Object error,
+    StackTrace stackTrace,
+    String source,
+  ) {
+    if (!_guardNativeSerialFailures) return false;
+    if (!_isPermanentNativeSerialFailure(error)) return false;
+    if (_discoveryUnavailable) return true;
+    _discoveryUnavailable = true;
+    _reconcileTimer?.cancel();
+    _reconcileTimer = null;
+    _log.severe(
+      "Serial discovery unavailable for this process ($source): "
+      "native serial dependency failed to load or resolve",
+      error,
+      stackTrace,
+    );
+    return true;
   }
 
   Future<void> dispose() async {
@@ -122,6 +197,9 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
   SerialTransport? transportForPath(String path) => _portPathToTransport[path];
 
   @visibleForTesting
+  bool nonDecentPortForTesting(String path) => _nonDecentPorts.contains(path);
+
+  @visibleForTesting
   Future<void> reconcileForTesting() => _runScan(forceEmit: false);
 
   @override
@@ -132,16 +210,16 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
       return null;
     }
 
-    final ports = (await _listPorts()).toSet();
-    final metadata = <SerialPortMetadata>[];
-    for (final path in ports) {
-      final port = _createPort(path);
-      try {
-        metadata.add(_readPortMetadata(path, port));
-      } finally {
-        port.dispose();
-      }
+    if (_discoveryUnavailable) return null;
+    final Set<String> ports;
+    try {
+      ports = (await _listPorts()).toSet();
+    } catch (e, st) {
+      if (_disableOnNativeFailure(e, st, 'quick connect')) return null;
+      rethrow;
     }
+    final metadata = _readPortsMetadata(ports, 'quick connect');
+    if (metadata == null) return null;
     final candidates = dedupeSerialCandidates(metadata);
     for (final candidate in candidates) {
       if (serialCandidateShouldSkipKnownAuxiliary(candidate, metadata)) {
@@ -176,6 +254,7 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
       try {
         device = await _detectDevice(candidate);
       } catch (e, st) {
+        if (_disableOnNativeFailure(e, st, 'quick connect')) return null;
         _log.warning(
           'Quick-connect: _detectDevice failed for ${candidate.path}',
           e,
@@ -243,11 +322,14 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
         _log.info('Quick-connect succeeded for ${remembered.id}');
         return connectedDevice;
       } catch (e, st) {
-        _log.warning(
-          'Quick-connect: onConnect failed for ${candidate.path}',
-          e,
-          st,
-        );
+        final nativeFailure = _isGuardedPermanentNativeSerialFailure(e);
+        if (!nativeFailure) {
+          _log.warning(
+            'Quick-connect: onConnect failed for ${candidate.path}',
+            e,
+            st,
+          );
+        }
         try {
           await device.disconnect();
         } catch (_) {}
@@ -270,6 +352,10 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
               st,
             );
           }
+        }
+        if (nativeFailure) {
+          _disableOnNativeFailure(e, st, 'quick connect');
+          return null;
         }
       }
     }
@@ -297,11 +383,18 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
   }
 
   Future<void> _performScan() async {
+    if (_discoveryUnavailable) return;
     final explicitScan = _forceEmitOnNextScan;
     if (explicitScan) _selfDisconnectedPaths.clear();
 
     await _retryOrphanedDisposals();
-    final ports = (await _listPorts()).toSet();
+    final Set<String> ports;
+    try {
+      ports = (await _listPorts()).toSet();
+    } catch (e, st) {
+      if (_disableOnNativeFailure(e, st, 'scan')) return;
+      rethrow;
+    }
     _log.fine("Found ports: $ports");
 
     _nonDecentPorts.removeWhere((p) => !ports.contains(p));
@@ -342,15 +435,11 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
     _selfDisconnectedPaths.addAll(plan.suppressAdd);
     _hdsPaths.removeAll(plan.hdsForget);
 
-    final metadataByPath = <String, SerialPortMetadata>{};
-    for (final path in ports) {
-      final port = _createPort(path);
-      try {
-        metadataByPath[path] = _readPortMetadata(path, port);
-      } finally {
-        port.dispose();
-      }
-    }
+    final portMetadata = _readPortsMetadata(ports, 'scan');
+    if (portMetadata == null) return;
+    final metadataByPath = <String, SerialPortMetadata>{
+      for (final metadata in portMetadata) metadata.path: metadata,
+    };
 
     for (final path in <String>{..._portPathToTransport.keys}) {
       final candidate = metadataByPath[path];
@@ -444,9 +533,11 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
 
     final detectedDevices = await Future.wait(
       candidatesToDetect.map((candidate) async {
+        if (_discoveryUnavailable) return null;
         try {
           return await _detectDevice(candidate);
         } catch (e, st) {
+          if (_disableOnNativeFailure(e, st, 'scan')) return null;
           _log.warning("Error detecting device on ${candidate.path}", e, st);
           return null;
         }
@@ -707,44 +798,65 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
     return false;
   }
 
+  bool _isGuardedPermanentNativeSerialFailure(Object error) =>
+      _guardNativeSerialFailures && _isPermanentNativeSerialFailure(error);
+
+  T? _readPortField<T>(T? Function() read) {
+    try {
+      return read();
+    } catch (e, st) {
+      if (!_isGuardedPermanentNativeSerialFailure(e)) return null;
+      Error.throwWithStackTrace(e, st);
+    }
+  }
+
+  List<SerialPortMetadata>? _readPortsMetadata(
+    Set<String> ports,
+    String source,
+  ) {
+    final metadata = <SerialPortMetadata>[];
+    for (final path in ports) {
+      try {
+        metadata.add(_readPortMetadataFor(path));
+      } catch (e, st) {
+        if (_disableOnNativeFailure(e, st, source)) return null;
+        rethrow;
+      }
+    }
+    return metadata;
+  }
+
+  SerialPortMetadata _readPortMetadataFor(String path) {
+    final port = _createPort(path);
+    late final SerialPortMetadata metadata;
+    try {
+      metadata = _readPortMetadata(path, port);
+    } catch (e, st) {
+      final preserve = _isGuardedPermanentNativeSerialFailure(e);
+      try {
+        port.dispose();
+      } catch (_) {
+        if (!preserve) rethrow;
+      }
+      if (!preserve) rethrow;
+      Error.throwWithStackTrace(e, st);
+    }
+    port.dispose();
+    return metadata;
+  }
+
   SerialPortMetadata _readPortMetadata(String path, SerialPort port) {
-    String name = path;
-    String transport = 'Unknown';
-    String? productName;
-    int? vid;
-    int? pid;
-    String? serial;
-    int? interfaceNumber;
-    try {
-      name = port.name ?? path;
-    } catch (_) {}
-    try {
-      transport = port.transport.toTransport();
-    } catch (_) {}
-    try {
-      productName = port.productName;
-    } catch (_) {}
-    try {
-      vid = port.vendorId;
-    } catch (_) {}
-    try {
-      pid = port.productId;
-    } catch (_) {}
-    try {
-      serial = port.serialNumber;
-    } catch (_) {}
-    try {
-      interfaceNumber = port.interfaceNumber;
-    } catch (_) {}
     return SerialPortMetadata(
       path: path,
-      name: name,
-      transport: transport,
-      productName: productName,
-      vid: vid,
-      pid: pid,
-      serial: serial,
-      interfaceNumber: interfaceNumber,
+      name: _readPortField<String>(() => port.name) ?? path,
+      transport:
+          _readPortField<String>(() => port.transport.toTransport()) ??
+          'Unknown',
+      productName: _readPortField<String>(() => port.productName),
+      vid: _readPortField<int>(() => port.vendorId),
+      pid: _readPortField<int>(() => port.productId),
+      serial: _readPortField<String>(() => port.serialNumber),
+      interfaceNumber: _readPortField<int>(() => port.interfaceNumber),
     );
   }
 
@@ -761,6 +873,7 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
         canonicalId: candidate.canonicalId,
         dtrOn: dtrOn,
         decodeUtf8Text: decodeUtf8Text,
+        preserveFailureThroughCleanup: _isGuardedPermanentNativeSerialFailure,
       );
       _portPathToTransport[candidate.path] = transport;
       _portPathToMetadata[candidate.path] = candidate;
@@ -965,16 +1078,41 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
       _log.warning("Unknown device on port $id");
       _nonDecentPorts.add(candidate.path);
     } catch (e, st) {
+      if (_isGuardedPermanentNativeSerialFailure(e)) {
+        await _releaseDetectedTransport(
+          candidate.path,
+          transport,
+          preserveFailure: true,
+        );
+        Error.throwWithStackTrace(e, st);
+      }
       _log.warning("Port $id is probably not a device we want", e, st);
       _nonDecentPorts.add(candidate.path);
     }
-    await _disposeTransport(candidate.path, transport);
-    if (!_portPathToTransport.containsKey(candidate.path) &&
-        _portPathToMetadata[candidate.path]?.canonicalId == transport.id) {
-      _portPathToMetadata.remove(candidate.path);
-      _portPathToDeviceId.remove(candidate.path);
-    }
+    await _releaseDetectedTransport(candidate.path, transport);
     return null;
+  }
+
+  Future<void> _releaseDetectedTransport(
+    String path,
+    _DesktopSerialPort transport, {
+    bool preserveFailure = false,
+  }) async {
+    try {
+      await _disposeTransport(path, transport);
+    } catch (e, st) {
+      if (!preserveFailure) rethrow;
+      _log.warning(
+        'Releasing $path after a native serial failure failed',
+        e,
+        st,
+      );
+    }
+    if (!_portPathToTransport.containsKey(path) &&
+        _portPathToMetadata[path]?.canonicalId == transport.id) {
+      _portPathToMetadata.remove(path);
+      _portPathToDeviceId.remove(path);
+    }
   }
 }
 
@@ -993,6 +1131,7 @@ class _DesktopSerialPort implements SerialTransport {
   final Future<bool> Function(int) _closePort;
   final bool _dtrOn;
   final bool _decodeUtf8Text;
+  final bool Function(Object error)? _preserveFailureThroughCleanup;
   bool _machineAdmissionRevoked = false;
   late Logger _log;
   final BehaviorSubject<ConnectionState> _open = BehaviorSubject.seeded(
@@ -1011,9 +1150,21 @@ class _DesktopSerialPort implements SerialTransport {
     required String canonicalId,
     this._dtrOn = false,
     this._decodeUtf8Text = true,
+    this._preserveFailureThroughCleanup,
   }) : _id = canonicalId {
     _log = Logger("SerialPort:${_safePortName() ?? 'unknown'}");
     _cachedName;
+  }
+
+  bool _preservesFailure(Object error) =>
+      _preserveFailureThroughCleanup?.call(error) ?? false;
+
+  String _lastNativeError() {
+    try {
+      return '${SerialPort.lastError}';
+    } catch (_) {
+      return 'unknown native error';
+    }
   }
 
   String? _safePortName() {
@@ -1176,9 +1327,14 @@ class _DesktopSerialPort implements SerialTransport {
       }
       try {
         await _connect();
-      } catch (_) {
-        await _disconnect();
-        rethrow;
+      } catch (e, st) {
+        final preserve = _preservesFailure(e);
+        try {
+          await _disconnect();
+        } catch (_) {
+          if (!preserve) rethrow;
+        }
+        Error.throwWithStackTrace(e, st);
       }
     });
   }
@@ -1189,10 +1345,14 @@ class _DesktopSerialPort implements SerialTransport {
     String? manufacturer;
     try {
       description = _port.description;
-    } catch (_) {}
+    } catch (e, st) {
+      if (_preservesFailure(e)) Error.throwWithStackTrace(e, st);
+    }
     try {
       manufacturer = _port.manufacturer;
-    } catch (_) {}
+    } catch (e, st) {
+      if (_preservesFailure(e)) Error.throwWithStackTrace(e, st);
+    }
     _log.info(
       "connect() name=${_port.name} id=$id $instanceTag "
       "description=$description manufacturer=$manufacturer isOpen=${_port.isOpen}",
@@ -1204,7 +1364,7 @@ class _DesktopSerialPort implements SerialTransport {
       }
       if (await _port.open(mode: 3) == false) {
         _log.warning("could not open port");
-        throw "failed to open port: ${SerialPort.lastError}";
+        throw "failed to open port: ${_lastNativeError()}";
       }
       final SerialPortConfig cfg = SerialPortConfig();
       cfg.baudRate = 115200;

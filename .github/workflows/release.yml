@@ -347,7 +347,7 @@ jobs:
           xcrun stapler validate "$DMG"
           mkdir -p "$RUNNER_TEMP/Applications"
           cp -R "$MOUNT/Decaid.app" "$RUNNER_TEMP/Applications/"
-          "$RUNNER_TEMP/Applications/Decaid.app/Contents/MacOS/Decaid" --print-storage-paths
+          python3 scripts/verify_macos_app_smoke.py "$RUNNER_TEMP/Applications/Decaid.app"
 
       - uses: actions/upload-artifact@v7
         with:

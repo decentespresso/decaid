@@ -364,6 +364,45 @@ because recovery was waiting for its backoff timer; the existing backoff can
 reach 60 seconds. No improved hardware timing is claimed until the rebased path
 is measured on Android hardware.
 
+### macOS native serial failure containment
+
+On macOS only, `SerialServiceDesktop` separates three states for its own backend:
+
+- **Healthy:** port enumeration succeeds, the periodic reconcile timer runs and
+discovery behaves as on every other desktop platform.
+- **Transient:** an enumeration, device or port error (for example a busy or
+  removed port) leaves the backend enabled. `initialize()` keeps its existing
+  contract of rethrowing to `DeviceController`, which records a per-service
+  initialization failure and can retry. A periodic scan reports its handled
+  failure as nonfatal and keeps its timer.
+- **Unavailable for this process:** only a confirmed native serial dependency
+  load or symbol resolution failure counts as permanent, including a lazy lookup
+  during port creation or metadata discovery after successful enumeration. The
+  backend then stops enumerating, cancels its periodic timer and reports the
+  handled failure once. Later `initialize()`, scan and quick-connect calls return
+  without throwing or reporting the failure again.
+
+Anything that is not a confirmed native dependency diagnostic — including an
+`ArgumentError` about an unrelated library — stays transient, so the
+containment cannot hide ordinary serial failures. Other discovery backends,
+their retries and the fatal top-level framework report path are unchanged.
+Other desktop platforms retain their existing handling of native failures.
+
+The handled report travels through the ordinary root-logger record path
+(`forwardLogRecordToTelemetry`), which appends the scrubbed line to the log
+buffer, applies the existing forwarded/transient filters and per-message
+throttle, and records the error as nonfatal with its diagnostic context. No
+other handler's severity changes.
+
+Because a disabled backend returns from `initialize()` instead of failing,
+`DeviceController` cannot use initialization success as evidence that it is
+serving. `SerialServiceDesktop.discoveryAvailable` is read-only, and the
+production startup-relevance predicate used by `main()` treats an unavailable
+desktop serial backend as not relevant. A startup whose only other relevant
+backend failed therefore still blocks and surfaces its failure instead of
+reporting a ready device layer, while the same startup with a working second
+backend proceeds normally.
+
 ---
 
 ## Device Controller
