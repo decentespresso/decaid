@@ -9507,6 +9507,25 @@ components:
           nullable: true
           description: Timer elapsed time in milliseconds. Null if scale doesn't support timers or timer hasn't been started.
 
+    PluginBleNamePredicate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      maxProperties: 1
+      description: Exactly one case-insensitive operator.
+      properties:
+        exact:
+          type: string
+          minLength: 1
+          maxLength: 248
+        prefix:
+          type: string
+          minLength: 1
+          maxLength: 248
+        contains:
+          type: string
+          minLength: 1
+          maxLength: 248
     PluginManifest:
       type: object
       properties:
@@ -9598,24 +9617,18 @@ components:
                     minProperties: 1
                     properties:
                       name:
-                        type: object
-                        additionalProperties: false
-                        minProperties: 1
-                        maxProperties: 1
-                        description: Case-insensitive predicate; advertised names are not trimmed.
-                        properties:
-                          exact:
-                            type: string
-                            minLength: 1
-                            maxLength: 248
-                          prefix:
-                            type: string
-                            minLength: 1
-                            maxLength: 248
-                          contains:
-                            type: string
-                            minLength: 1
-                            maxLength: 248
+                        description: >
+                          One case-insensitive name predicate, or a list of 1-64 alternatives
+                          that match when any entry matches. Advertised names are not trimmed.
+                          The list form needs Decaid 0.9.5 or later; earlier versions reject
+                          the manifest.
+                        oneOf:
+                          - $ref: "#/components/schemas/PluginBleNamePredicate"
+                          - type: array
+                            minItems: 1
+                            maxItems: 64
+                            items:
+                              $ref: "#/components/schemas/PluginBleNamePredicate"
                       serviceUuids:
                         type: array
                         minItems: 1
