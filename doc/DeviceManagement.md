@@ -1668,8 +1668,8 @@ final stateManager = De1StateManager(
 ### Install published Bengle firmware
 
 Connect a compatible Bengle over USB or Bluetooth, then open Machine Debug.
-**Install published firmware** looks for a stable release on GitHub. Choose
-**Install published beta firmware** to look in the prerelease stream instead.
+**Check stable firmware** opens the stable release dialog. Use **Check beta firmware**
+for prereleases. **Update from file** opens the local file picker.
 New releases in a supported format do not require a new Decaid build.
 
 A compressed Bengle release requires an MS24-capable main CPU bootloader.

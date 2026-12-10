@@ -330,7 +330,7 @@ class _De1DebugViewState extends State<De1DebugView> {
           Text('Firmware: ${widget.machine.machineInfo.version}'),
           ShadButton.outline(
             size: ShadButtonSize.sm,
-            child: const Text('Firmware Update'),
+            child: const Text('Update from file'),
             onPressed: () => _startFirmwareUpdate(),
           ),
           if (managedInstall != null) ...[
@@ -338,7 +338,7 @@ class _De1DebugViewState extends State<De1DebugView> {
             ShadButton.outline(
               key: managedFirmwareEntryKey,
               size: ShadButtonSize.sm,
-              child: const Text('Install published firmware'),
+              child: const Text('Check stable firmware'),
               onPressed: () => _openManagedInstall(managedInstall),
             ),
           ],
@@ -346,7 +346,7 @@ class _De1DebugViewState extends State<De1DebugView> {
             const SizedBox(height: 8),
             ShadButton.outline(
               size: ShadButtonSize.sm,
-              child: const Text('Install published beta firmware'),
+              child: const Text('Check beta firmware'),
               onPressed: () => _openManagedInstall(betaInstall, isBeta: true),
             ),
           ],

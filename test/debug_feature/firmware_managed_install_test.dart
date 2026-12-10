@@ -353,7 +353,7 @@ void main() {
         client: beta.client,
       ),
     );
-    final betaEntry = find.text('Install published beta firmware');
+    final betaEntry = find.text('Check beta firmware');
     await tester.ensureVisible(betaEntry);
     await tester.tap(betaEntry);
     await tester.pumpAndSettle();
@@ -483,11 +483,10 @@ void main() {
     expect(harness.acquirer.calls, 1);
     expect(harness.client.confirms, 0, reason: 'confirmed by the prepare');
     expect(harness.uploader.transfers, 0, reason: 'installed by the prepare');
-    expect(find.text('Installed build: 1300'), findsOneWidget);
-    expect(find.text('Proposed build: 1358'), findsOneWidget);
-    expect(find.text('Target: DE1Pro (de1)'), findsOneWidget);
+    expect(find.text('Build 1300 → 1358'), findsOneWidget);
+    expect(find.text('DE1Pro'), findsOneWidget);
     expect(
-      find.text('Warnings: compatibility_history_unknown'),
+      find.text('Warnings: Decaid could not verify compatibility.'),
       findsOneWidget,
     );
     expect(find.textContaining('valid until'), findsOneWidget);
@@ -508,7 +507,12 @@ void main() {
       find.text('Firmware staged. Restart the machine to finish.'),
       findsOneWidget,
     );
-    expect(find.textContaining('not running yet'), findsOneWidget);
+    expect(
+      find.textContaining('reconnect to check the running build'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('valid until'), findsNothing);
+    expect(find.byKey(managedFirmwareAcknowledgeKey), findsNothing);
     expect(
       find.textContaining('Active'),
       findsNothing,
@@ -816,8 +820,7 @@ void main() {
     await _check(tester);
     await _selectPublished(tester);
     await _prepare(tester);
-    expect(find.text('Installed build: 1358'), findsOneWidget);
-    expect(find.text('Proposed build: 1358'), findsOneWidget);
+    expect(find.text('Build 1358 → 1358'), findsOneWidget);
     await _acknowledge(tester);
     await tester.tap(find.byKey(managedFirmwareConfirmKey));
     await tester.pumpAndSettle();
@@ -922,7 +925,7 @@ void main() {
 
     expect(harness.client.confirms, 1);
     expect(find.textContaining('outcome is unknown'), findsOneWidget);
-    expect(find.textContaining('not a cancellation'), findsOneWidget);
+    expect(find.textContaining('Do not retry'), findsOneWidget);
     expect(find.textContaining('could not run'), findsNothing);
     expect(find.textContaining('Active'), findsNothing);
   });
