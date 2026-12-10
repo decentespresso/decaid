@@ -373,7 +373,7 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
       return;
     }
     _isScanning = true;
-    _currentScan = _performScan();
+    _currentScan = _performScanWithNativeFailureContainment();
     try {
       await _currentScan;
     } finally {
@@ -382,20 +382,40 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
     }
   }
 
+  Future<void> _performScanWithNativeFailureContainment() async {
+    try {
+      await _performScan();
+    } catch (e, st) {
+      if (_disableOnNativeFailure(e, st, 'scan')) {
+        _publishUnavailableInventory();
+        return;
+      }
+      rethrow;
+    }
+  }
+
   Future<void> _performScan() async {
-    if (_discoveryUnavailable) return;
+    if (_discoveryUnavailable) {
+      if (_forceEmitOnNextScan) _publishUnavailableInventory();
+      return;
+    }
     final explicitScan = _forceEmitOnNextScan;
     if (explicitScan) _selfDisconnectedPaths.clear();
 
     await _retryOrphanedDisposals();
+    if (_abortUnavailableScan()) return;
     final Set<String> ports;
     try {
       ports = (await _listPorts()).toSet();
     } catch (e, st) {
-      if (_disableOnNativeFailure(e, st, 'scan')) return;
+      if (_disableOnNativeFailure(e, st, 'scan')) {
+        _publishUnavailableInventory();
+        return;
+      }
       rethrow;
     }
     _log.fine("Found ports: $ports");
+    if (_abortUnavailableScan()) return;
 
     _nonDecentPorts.removeWhere((p) => !ports.contains(p));
 
@@ -411,6 +431,7 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
         ),
       );
     }
+    if (_abortUnavailableScan()) return;
 
     final plan = planSerialReconcile(
       explicitScan: explicitScan,
@@ -422,6 +443,7 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
 
     for (final path in plan.release) {
       await _dropAndDispose(path, reap: false);
+      if (_abortUnavailableScan()) return;
     }
     for (final path in plan.reap) {
       _log.warning(
@@ -430,13 +452,17 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
         " — disposing",
       );
       await _dropAndDispose(path, reap: true);
+      if (_abortUnavailableScan()) return;
     }
     _selfDisconnectedPaths.removeAll(plan.suppressRemove);
     _selfDisconnectedPaths.addAll(plan.suppressAdd);
     _hdsPaths.removeAll(plan.hdsForget);
 
     final portMetadata = _readPortsMetadata(ports, 'scan');
-    if (portMetadata == null) return;
+    if (portMetadata == null) {
+      _publishUnavailableInventory();
+      return;
+    }
     final metadataByPath = <String, SerialPortMetadata>{
       for (final metadata in portMetadata) metadata.path: metadata,
     };
@@ -445,6 +471,7 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
       final candidate = metadataByPath[path];
       if (candidate == null) continue;
       await _reconcileTrackedRole(path, candidate, metadataByPath.values);
+      if (_abortUnavailableScan()) return;
     }
 
     final trackedStableIds = _portPathToDevice.values
@@ -522,6 +549,7 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
       if (await _replaceIdleTransport(ownerPath)) {
         candidatesToDetect.add(candidate);
       }
+      if (_abortUnavailableScan()) return;
     }
 
     if (candidates.isNotEmpty) {
@@ -562,6 +590,24 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
       );
     }
 
+    _publishInventory();
+  }
+
+  bool _abortUnavailableScan() {
+    if (!_discoveryUnavailable) return false;
+    _publishUnavailableInventory();
+    return true;
+  }
+
+  void _publishUnavailableInventory() {
+    if (_portPathToDevice.isEmpty && _lastEmittedIds.isEmpty) {
+      _forceEmitOnNextScan = false;
+      return;
+    }
+    _publishInventory();
+  }
+
+  void _publishInventory() {
     final previousDevices = Set<Device>.identity()..addAll(_devices);
     _devices = _inventoryDevices();
     final ids = _devices.map((d) => d.deviceId).toSet();
@@ -611,6 +657,7 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
     try {
       await _disposeTransport(path, transport);
     } catch (e, st) {
+      if (_disableOnNativeFailure(e, st, 'replacement disposal')) return false;
       _log.warning('Replacement disposal failed for $path', e, st);
       return false;
     }
@@ -645,6 +692,9 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
     try {
       await _disposeTransport(path, transport);
     } catch (e, st) {
+      if (_disableOnNativeFailure(e, st, 'reconciliation disposal')) {
+        return false;
+      }
       if (reap) {
         _log.warning("dispose failed for $path", e, st);
       } else {
@@ -666,6 +716,7 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
           _portPathToMetadata.remove(entry.key);
         }
       } catch (e, st) {
+        if (_disableOnNativeFailure(e, st, 'orphan disposal retry')) return;
         _log.warning('Disposal retry failed for ${entry.key}', e, st);
       }
     }
@@ -685,7 +736,10 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
 
   List<Device> _inventoryDevices() => [
     for (final entry in _portPathToDevice.entries)
-      if (!(_portPathToTransport[entry.key]?._machineAdmissionRevoked ?? false))
+      if (!(_portPathToTransport[entry.key]?._machineAdmissionRevoked ??
+              false) &&
+          !(_discoveryUnavailable &&
+              (_portPathToTransport[entry.key]?._disposed ?? false)))
         entry.value,
   ];
 
@@ -722,6 +776,7 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
     try {
       await _disposeTransport(path, transport);
     } catch (e, st) {
+      if (_disableOnNativeFailure(e, st, 'role reconciliation')) return;
       _log.warning('Role reconciliation disposal failed for $path', e, st);
       return;
     }
