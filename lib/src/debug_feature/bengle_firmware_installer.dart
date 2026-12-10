@@ -19,9 +19,14 @@
 ///   transport is not one a native install is admitted on, when the transport
 ///   session or connection generation changed, when the machine did not
 ///   report a serial, when its cached connect-time serial disagrees with the
-///   fresh one, when it is not in a quiescent operating state, when the published
-///   release is not strictly newer than the installed build, or when durable
-///   evidence for that serial is already pending.
+///   fresh one, when it is not in a quiescent operating state, when it did not
+///   report an installed build, or when durable evidence for that serial is
+///   already pending.
+/// * A published build the machine already runs, and a published build lower
+///   than the installed one, are both installable. The managed service names
+///   them as warnings and the consent has to restate those warnings, so an
+///   older or equal release is admitted only after that acknowledgement. The
+///   bootloader decides whether the machine accepts it.
 /// * One captured [FirmwareManagedSessionAdapter] is retained from preparation
 ///   through confirmation. Confirmation never re-captures and never rebinds: a
 ///   connection that was replaced refuses instead of continuing on its
@@ -131,11 +136,9 @@ abstract final class BenglePilotRefusal {
   /// The machine is running an operation, or its state is unknown.
   static const String machineNotQuiescent = 'bengle_machine_not_quiescent';
 
-  /// The machine reports no installed build, so "newer" cannot be established.
+  /// The machine reports no installed build, so the change this attempt makes
+  /// cannot be named.
   static const String installedBuildUnknown = 'bengle_installed_build_unknown';
-
-  /// The published build is not strictly newer than the installed one.
-  static const String releaseNotNewer = 'bengle_release_not_newer';
 
   /// The candidate is not a release of this tester's stream.
   static const String streamUnsupported = 'bengle_stream_unsupported';
@@ -454,7 +457,6 @@ final class _BenglePilotClient
   FirmwareManagedEraseBoundary? _boundary;
   String? _note;
   FirmwareManagedInstallVerifiedRunning? _verified;
-  FirmwareReleaseCandidate? _offered;
 
   String? _preparedOperationId;
   String? _preparedSessionId;
@@ -528,14 +530,10 @@ final class _BenglePilotClient
       );
     }
     _verifyRunning();
-    final checked = await _installer._checkRelease(
+    return _installer._checkRelease(
       family: benglePilotFamily,
       channel: _channel,
     );
-    if (checked.family == benglePilotFamily && checked.channel == _channel) {
-      _offered = checked.candidate;
-    }
-    return checked;
   }
 
   @override
@@ -555,11 +553,7 @@ final class _BenglePilotClient
         BenglePilotRefusal.streamUnsupported,
       );
     }
-    final offered = _offered;
-    final offeredBuild = offered != null && candidate.matches(offered)
-        ? offered.descriptor.manifest.artifact.build
-        : null;
-    final early = _installabilityRefusal(offeredBuild, evidence);
+    final early = _installabilityRefusal(evidence);
     if (early != null) return FirmwareOnlinePrepareResult.refused(early);
     final pending = _pendingRefusal(target);
     if (pending != null) return FirmwareOnlinePrepareResult.refused(pending);
@@ -584,14 +578,11 @@ final class _BenglePilotClient
       _session.release();
       return prepared;
     }
-    final post = _installabilityRefusal(preview.expectedBuild, evidence);
-    if (post != null ||
-        preview.family != benglePilotFamily ||
-        preview.model != target.model) {
+    if (preview.family != benglePilotFamily || preview.model != target.model) {
       _previews.abandon(operationId: preview.operationId);
       _session.release();
-      return FirmwareOnlinePrepareResult.refused(
-        post ?? BenglePilotRefusal.targetChanged,
+      return const FirmwareOnlinePrepareResult.refused(
+        BenglePilotRefusal.targetChanged,
       );
     }
     _preparedOperationId = preview.operationId;
@@ -776,25 +767,15 @@ final class _BenglePilotClient
     return null;
   }
 
-  String? _installabilityRefusal(
-    int? candidateBuild,
-    BenglePilotEvidence evidence,
-  ) {
+  String? _installabilityRefusal(BenglePilotEvidence evidence) {
     final installed = evidence.installedBuild;
     if (installed == null) {
       return _refuse(
         BenglePilotRefusal.installedBuildUnknown,
         note:
-            'The machine did not report which firmware build it runs, so a '
-            'newer one cannot be established. Nothing was written.',
-      );
-    }
-    if (candidateBuild != null && candidateBuild <= installed) {
-      return _refuse(
-        BenglePilotRefusal.releaseNotNewer,
-        note:
-            'The published build $candidateBuild is not newer than the '
-            'installed build $installed. Nothing was written to the machine.',
+            'The machine did not report which firmware build it runs, so the '
+            'change this attempt would make cannot be named. Nothing was '
+            'written.',
       );
     }
     final notQuiescent = _quiescenceRefusal(evidence);

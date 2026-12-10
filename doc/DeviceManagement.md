@@ -1684,6 +1684,11 @@ the dialog again to check the running build and source revision. If the upload
 or readback fails, do not retry blindly; the local-file recovery path remains
 available. This is a native flow, not a REST or skin install route.
 
+A published build the machine already runs, or one older than it, is offered
+too: the preview names that case and **Install now** stays disabled until the
+warning is acknowledged. Decaid does not decide whether the bootloader accepts
+an older build.
+
 ### Enable Detailed Logging
 
 Set log level in settings UI or SharedPreferences:
