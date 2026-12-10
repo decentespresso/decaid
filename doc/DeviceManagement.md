@@ -1704,6 +1704,25 @@ final stateManager = De1StateManager(
 
 ## Debugging Tips
 
+### Install published Bengle firmware
+
+Connect a compatible Bengle over USB or Bluetooth, then open Machine Debug.
+**Check stable firmware** opens the stable release dialog. Use **Check beta firmware**
+for prereleases. **Update from file** opens the local file picker.
+New releases in a supported format do not require a new Decaid build.
+
+1. Select the release and choose **Prepare install** to download and verify it.
+2. Check the machine serial and proposed build. Read and acknowledge any warnings
+   before choosing **Install now**. If you are unsure about compatibility, contact
+   Decent support before continuing. Reinstalling the current build or installing
+   an older build requires acknowledging the corresponding warning.
+3. Wait for **Firmware staged** before restarting the Bengle. After restarting,
+   reconnect and check the running build in Machine Debug.
+
+If the install outcome is unknown, firmware may have been erased or only
+partially written. Check the machine before retrying. If the update fails or you
+cannot confirm the running build, contact Decent support for recovery guidance.
+
 ### Enable Detailed Logging
 
 Set log level in settings UI or SharedPreferences:

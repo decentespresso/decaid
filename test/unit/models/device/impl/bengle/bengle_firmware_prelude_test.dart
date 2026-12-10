@@ -7,8 +7,71 @@ import 'package:reaprime/src/models/device/impl/de1/de1.models.dart';
 import 'package:reaprime/src/models/device/machine.dart';
 
 import '../../../../../helpers/fake_ble_transport.dart';
+import '../../../../../helpers/profile_upload_transport.dart';
+
+final class _FirmwareSerialTransport extends ProfileUploadSerialTransport {
+  static final mapWrite = '<${Endpoint.fwMapRequest.representation}>';
+  static final imageWrite = '<${Endpoint.writeToMMR.representation}>';
+
+  @override
+  Future<void> writeCommand(String command) async {
+    await super.writeCommand(command);
+    if (!command.startsWith(mapWrite)) return;
+    final isErase =
+        command.substring(mapWrite.length + 4, mapWrite.length + 6) == '01';
+    final result = isErase ? '00000001000000' : '00000001fffffd';
+    injectSerial('[${Endpoint.fwMapRequest.representation}]$result\n');
+  }
+}
 
 void main() {
+  test(
+    'a Bengle firmware upload checks its guard and stages over serial',
+    () async {
+      final transport = _FirmwareSerialTransport();
+      transport.mmrValues[MMRItem.v13Model.address] = 128;
+      transport.mmrValues[MMRItem.serialN.address] = 42;
+      transport.mmrValues[MMRItem.cpuFirmwareBuild.address] = 1300;
+      final machine = Bengle(transport: transport);
+      addTearDown(machine.dispose);
+      await machine.onConnect();
+      transport.writes.clear();
+      final image = Uint8List.fromList(List.generate(32, (index) => index));
+      final progress = <double>[];
+      var approvals = 0;
+
+      await machine.updateFirmwareManaged(
+        image,
+        onProgress: progress.add,
+        guard: (boundary) {
+          expect(boundary.durableMachineId, '42');
+          expect(
+            transport.writes.where(
+              (write) => write.startsWith(_FirmwareSerialTransport.mapWrite),
+            ),
+            isEmpty,
+          );
+          approvals++;
+        },
+      );
+
+      expect(approvals, 1);
+      expect(
+        transport.writes.where(
+          (write) => write.startsWith(_FirmwareSerialTransport.mapWrite),
+        ),
+        hasLength(2),
+      );
+      expect(
+        transport.writes.where(
+          (write) => write.startsWith(_FirmwareSerialTransport.imageWrite),
+        ),
+        hasLength(2),
+      );
+      expect(progress.last, 1);
+    },
+  );
+
   group('Bengle.beforeFirmwareUpload', () {
     test('requests MachineState.fwUpgrade', () async {
       final transport = FakeBleTransport();

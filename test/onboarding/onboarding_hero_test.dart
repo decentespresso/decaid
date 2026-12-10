@@ -89,6 +89,7 @@ void main() {
 
       final image = tester.widget<Image>(find.byKey(OnboardingHero.imageKey));
       expect((image.image as AssetImage).assetName, _welcomeArt.wideAsset);
+      await _expectLoadedHero(tester);
     });
 
     testWidgets('shell gives split layouts the portrait photo variant', (
@@ -100,6 +101,7 @@ void main() {
 
       final image = tester.widget<Image>(find.byKey(OnboardingHero.imageKey));
       expect((image.image as AssetImage).assetName, _welcomeArt.portraitAsset);
+      await _expectLoadedHero(tester);
     });
 
     testWidgets(
@@ -203,6 +205,21 @@ void main() {
       expect(onboardingStepStatusLabel('failed'), 'Needs attention');
     });
   });
+}
+
+Future<void> _expectLoadedHero(WidgetTester tester) async {
+  final finder = find.byKey(OnboardingHero.imageKey);
+  final image = tester.widget<Image>(finder);
+  await tester.runAsync(
+    () => precacheImage(image.image, tester.element(finder)),
+  );
+  await tester.pumpAndSettle();
+  final rawImage = tester.widget<RawImage>(
+    find.descendant(of: finder, matching: find.byType(RawImage)),
+  );
+  expect(rawImage.image, isNotNull);
+  expect(find.byKey(OnboardingHero.fallbackKey), findsNothing);
+  expect(tester.takeException(), isNull);
 }
 
 Widget _shellHost({double textScale = 1}) {

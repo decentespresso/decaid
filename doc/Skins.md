@@ -229,7 +229,8 @@ the API stays unauthenticated in both modes. The full list is in
 There is no loopback or update-check exception in either mode: with protection
 ON, `POST /api/v1/webui/skins/update` and `POST /api/v1/plugins/update` need the
 same credential as the other management routes, and the
-`automaticUpdateCheck` setting only governs the app's own scheduled checks.
+`automaticUpdateCheck` setting only governs the app's own scheduled checks
+(app, skin, plugin and firmware metadata checks) and never a manual call.
 
 A skin page's management calls are also checked against its browser `Origin`,
 in both modes and before any handler work. The trusted skin origin is the live
@@ -762,6 +763,44 @@ managed firmware updates. `updateAvailable: false` does not necessarily mean
 "up to date": `not_newer` means the installed build is current or newer,
 while `model_incompatible` and eligibility status `unknown` describe different
 states that should not be presented as current.
+
+#### Online Firmware Release Check
+```http
+POST /api/v1/machine/firmware/check
+Content-Type: application/json
+
+{"machineFamily": "de1", "channel": "stable"}
+```
+
+Ask the host to run one manual metadata check of the published firmware release
+stream. This is a separate, additive call: the bundled catalog above is
+unchanged, no machine connection is required, and nothing is downloaded,
+installed or scheduled. Send `machineFamily` (`de1` or `bengle`); `channel`
+(`stable` or `nightly`) defaults to `stable` only when omitted, so a nightly
+stream is only ever checked when it is asked for explicitly.
+
+Read `status`, not the HTTP code: `available` and `none_published` are complete
+answers about the stream, while `incomplete`, `unavailable` and `failed` are
+not and must never be shown as current. `reason` distinguishes a rate limit
+(with `retryAt`), an unavailable source, a rejected newest release
+(`selected_release_malformed`, with no older release substituted) and a source
+this host has not configured (`discovery_unconfigured`). `candidate` is the
+observed release's immutable identity. It carries no download URL and says
+nothing about install permission, the installed build, or the active firmware.
+`staleEvidence` is older evidence attached to a check that did not complete and
+is never current.
+
+The host may also check this source on its own: at startup and on app resume it
+checks the DE1 stable stream at most once per 24 hours, following the
+`automaticUpdateCheck` setting, and it never downloads or installs a firmware
+package and never writes to a machine (it only keeps its own metadata evidence
+locally). This does not pre-empt manual checks. Standard Decaid accepts only the
+supported DE1 metadata profile. A selected release outside that profile
+(including Bengle) returns `failed` with `selected_release_malformed`.
+
+Standard Decaid exposes this metadata check to skins, but does not support
+installing published firmware through REST. For Bengle, use the native
+[Machine Debug firmware controls](DeviceManagement.md#install-published-bengle-firmware).
 
 #### Get Machine State
 ```http

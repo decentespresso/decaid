@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:clock/clock.dart';
 import 'package:http/http.dart' as http;
 import 'package:reaprime/build_info.dart';
+import 'package:reaprime/src/util/remote_error.dart';
 
 const releaseRedirectLimit = 5;
 
@@ -333,4 +335,253 @@ Future<http.Response> _bufferedReleaseRequest(
   } finally {
     ownedClient?.close();
   }
+}
+
+/// Byte and time bounds for a caller that cannot buffer an arbitrary response.
+final class ReleaseResponseLimits {
+  const ReleaseResponseLimits({required this.maxBytes, required this.timeout})
+    : assert(maxBytes > 0),
+      assert(timeout > Duration.zero);
+
+  final int maxBytes;
+  final Duration timeout;
+}
+
+enum ReleaseResponseBound { bodyTooLarge, timedOut }
+
+/// Longest a cleanup step (cancelling a stalled stream) may wait after a
+/// request's own bound is used up, so a transport that ignores cancellation
+/// cannot hold a bounded caller past its documented return bound.
+const Duration releaseCleanupBound = Duration(milliseconds: 200);
+
+/// A bounded read stopped before the response was complete.
+final class ReleaseResponseBoundsException extends RemoteServiceException {
+  ReleaseResponseBoundsException(this.reason)
+    : super(
+        0,
+        reason == ReleaseResponseBound.timedOut
+            ? 'GitHub took too long to respond. Try again later.'
+            : 'GitHub returned more data than expected. Try again later.',
+      );
+
+  final ReleaseResponseBound reason;
+
+  @override
+  String toString() => 'ReleaseResponseBoundsException(${reason.name})';
+}
+
+/// Reads a streamed response without buffering past [limits], cancelling the
+/// read on the byte or time bound instead of finishing it.
+///
+/// [remaining] is the time left in the caller's request budget, so a body is
+/// not given a second full timeout after headers have been acquired; it
+/// defaults to [ReleaseResponseLimits.timeout]. Cleanup after the read waits at
+/// most [releaseCleanupBound].
+Future<http.Response> readBoundedResponse(
+  http.StreamedResponse response, {
+  required ReleaseResponseLimits limits,
+  required Completer<void> abort,
+  required http.BaseRequest request,
+  Duration? remaining,
+}) async {
+  final budget = remaining ?? limits.timeout;
+  final declaredLength = response.contentLength;
+  if (declaredLength != null && declaredLength > limits.maxBytes) {
+    await cancelBoundedStream(response.stream);
+    throw ReleaseResponseBoundsException(ReleaseResponseBound.bodyTooLarge);
+  }
+
+  final stopwatch = Stopwatch()..start();
+  final bytes = BytesBuilder(copy: false);
+  final iterator = StreamIterator<List<int>>(response.stream);
+  final stop = abort.future.then<(bool, bool)>((_) => (true, false));
+  try {
+    while (true) {
+      final left = budget - stopwatch.elapsed;
+      if (left <= Duration.zero || abort.isCompleted) {
+        throw ReleaseResponseBoundsException(ReleaseResponseBound.timedOut);
+      }
+      final (
+        stopped,
+        hasNext,
+      ) = await Future.any<(bool, bool)>([
+        iterator.moveNext().then<(bool, bool)>((value) => (false, value)),
+        stop,
+      ]).timeout(
+        left,
+        onTimeout: () =>
+            throw ReleaseResponseBoundsException(ReleaseResponseBound.timedOut),
+      );
+      if (stopped) {
+        throw ReleaseResponseBoundsException(ReleaseResponseBound.timedOut);
+      }
+      if (!hasNext) break;
+      final chunk = iterator.current;
+      if (bytes.length + chunk.length > limits.maxBytes) {
+        throw ReleaseResponseBoundsException(ReleaseResponseBound.bodyTooLarge);
+      }
+      bytes.add(chunk);
+    }
+  } on http.RequestAbortedException {
+    _abortNow(abort);
+    throw ReleaseResponseBoundsException(ReleaseResponseBound.timedOut);
+  } on TimeoutException {
+    _abortNow(abort);
+    throw ReleaseResponseBoundsException(ReleaseResponseBound.timedOut);
+  } on ReleaseResponseBoundsException {
+    _abortNow(abort);
+    rethrow;
+  } finally {
+    final left = budget - stopwatch.elapsed;
+    await _cancelIterator(
+      iterator,
+      left <= Duration.zero || left > releaseCleanupBound
+          ? releaseCleanupBound
+          : left,
+    );
+  }
+
+  return http.Response.bytes(
+    bytes.takeBytes(),
+    response.statusCode,
+    headers: response.headers,
+    request: request,
+  );
+}
+
+/// Fetches a public release asset anonymously, following only bounded HTTPS
+/// redirects to [allowedHosts] and reading at most [limits.maxBytes].
+///
+/// Credentials are stripped from every hop, matching [releaseStreamRequest].
+///
+/// [abortTrigger] is the opt-in caller cancellation: completing it aborts the
+/// request and the bounded read exactly as the timeout does, so a caller that
+/// passes one must tell its own cancellation apart from
+/// [ReleaseResponseBound.timedOut]. Callers that pass none keep the previous
+/// behaviour, where only the timeout aborts. Cancellation also ends a request
+/// whose headers have not arrived yet, even when the client ignores the abort
+/// carried by the [http.AbortableRequest], so a stalled response header cannot
+/// hold a cancelled caller.
+Future<http.Response> releaseBoundedGet(
+  http.Client client,
+  Uri url, {
+  Map<String, String> headers = const {},
+  required Set<String> allowedHosts,
+  required ReleaseResponseLimits limits,
+  int maxRedirects = releaseRedirectLimit,
+  Future<void>? abortTrigger,
+}) async {
+  final abort = Completer<void>();
+  final timer = Timer(limits.timeout, () {
+    if (!abort.isCompleted) abort.complete();
+  });
+  abortTrigger?.then<void>(
+    (_) => _abortNow(abort),
+    onError: (Object _) => _abortNow(abort),
+  );
+  final stopwatch = Stopwatch()..start();
+  try {
+    var target = url;
+    for (var hop = 0; ; hop++) {
+      _requireAllowedUrl(target, allowedHosts);
+      final left = limits.timeout - stopwatch.elapsed;
+      if (left <= Duration.zero) {
+        throw ReleaseResponseBoundsException(ReleaseResponseBound.timedOut);
+      }
+      final request =
+          http.AbortableRequest('GET', target, abortTrigger: abort.future)
+            ..followRedirects = false
+            ..headers.addAll(releaseRequestHeaders(headers: headers));
+      final http.StreamedResponse response;
+      try {
+        response =
+            await Future.any<http.StreamedResponse>([
+              client.send(request),
+              abort.future.then<http.StreamedResponse>(
+                (_) => throw ReleaseResponseBoundsException(
+                  ReleaseResponseBound.timedOut,
+                ),
+              ),
+            ]).timeout(
+              left,
+              onTimeout: () => throw ReleaseResponseBoundsException(
+                ReleaseResponseBound.timedOut,
+              ),
+            );
+      } on http.RequestAbortedException {
+        throw ReleaseResponseBoundsException(ReleaseResponseBound.timedOut);
+      }
+      final location = response.headers['location'];
+      if (hop >= maxRedirects ||
+          location == null ||
+          !_redirectStatuses.contains(response.statusCode)) {
+        return await readBoundedResponse(
+          response,
+          limits: limits,
+          abort: abort,
+          request: request,
+          remaining: limits.timeout - stopwatch.elapsed,
+        );
+      }
+      final Uri next;
+      try {
+        next = target.resolve(location);
+      } on FormatException {
+        await cancelBoundedStream(response.stream);
+        throw http.ClientException(
+          'Refusing to follow an unparsable asset redirect',
+          target,
+        );
+      }
+      await cancelBoundedStream(response.stream);
+      _requireAllowedUrl(next, allowedHosts);
+      target = next;
+    }
+  } finally {
+    timer.cancel();
+  }
+}
+
+void _requireAllowedUrl(Uri uri, Set<String> allowedHosts) {
+  final allowed =
+      uri.scheme == 'https' &&
+      uri.port == 443 &&
+      uri.userInfo.isEmpty &&
+      allowedHosts.contains(uri.host.toLowerCase());
+  if (!allowed) {
+    throw http.ClientException('Refusing to request $uri', uri);
+  }
+}
+
+/// Cancels [stream] without letting a transport that ignores cancellation hold
+/// the caller longer than [releaseCleanupBound].
+///
+/// Cancelling needs a subscription: a [StreamIterator] that never read would
+/// leave the transport running, so this subscribes once and cancels it at once.
+Future<void> cancelBoundedStream(http.ByteStream stream) async {
+  try {
+    await stream
+        .listen(null, onError: (Object _) {}, cancelOnError: false)
+        .cancel()
+        .timeout(releaseCleanupBound);
+  } catch (_) {
+    // A read that cannot be cancelled promptly must not fail the caller with a
+    // transport error it has no way to act on.
+  }
+}
+
+Future<void> _cancelIterator(
+  StreamIterator<List<int>> iterator,
+  Duration wait,
+) async {
+  try {
+    await iterator.cancel().timeout(wait);
+  } catch (_) {
+    // The read is already finished or aborted; cancelling it cannot fail the
+    // caller with a transport error it has no way to act on.
+  }
+}
+
+void _abortNow(Completer<void> abort) {
+  if (!abort.isCompleted) abort.complete();
 }

@@ -140,6 +140,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       python: ${{ steps.paths.outputs.python }}
+      windows_bootstrap: ${{ steps.windows-paths.outputs.windows_bootstrap }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -164,6 +165,89 @@ jobs:
             fi
             echo "python=true" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Detect Windows bootstrap changes
+        id: windows-paths
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if git diff --quiet "$BASE_SHA...$HEAD_SHA" -- \
+            scripts/ci/ensure-windows-unzip.sh scripts/ci/windows-unzip \
+            scripts/ci/test-windows-unzip.sh .github/workflows/pr-checks.yml \
+            .github/workflows/develop-builds.yml .github/workflows/release.yml; then
+            echo "windows_bootstrap=false" >> "$GITHUB_OUTPUT"
+          else
+            status=$?
+            if [ "$status" -ne 1 ]; then
+              exit "$status"
+            fi
+            echo "windows_bootstrap=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  windows-bootstrap:
+    name: Windows ZIP and cold Flutter setup
+    needs: changes
+    if: needs.changes.outputs.windows_bootstrap == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Force Windows ZIP fallback for cold-cache verification
+        shell: bash
+        run: bash scripts/ci/ensure-windows-unzip.sh --force
+
+      - name: Verify fallback takes precedence
+        shell: bash
+        run: |
+          expected="$(cygpath -u "$RUNNER_TEMP")/decaid-ci-bin/unzip"
+          actual="$(command -v unzip)"
+          if [[ "$(cygpath -aw "$actual")" != "$(cygpath -aw "$expected")" ]]; then
+            echo "Expected fallback at $expected, found $actual" >&2
+            exit 1
+          fi
+          cmp "$expected" scripts/ci/windows-unzip
+          echo "Forced fallback is active: $actual"
+
+      - name: Test ZIP extraction
+        shell: bash
+        run: bash scripts/ci/test-windows-unzip.sh
+
+      - name: Assert fresh SDK location
+        shell: pwsh
+        run: |
+          $sdk = Join-Path $env:RUNNER_TEMP "decaid-flutter-cold-${{ github.run_id }}-${{ github.run_attempt }}"
+          if (Test-Path $sdk) { throw "Cold SDK location already exists: $sdk" }
+
+      - name: Set up Flutter without caches
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.9'
+          cache: false
+          pub-cache: false
+          cache-path: ${{ runner.temp }}/decaid-flutter-cold-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Verify installed Flutter SDK
+        shell: pwsh
+        run: |
+          $expected = Join-Path $env:RUNNER_TEMP "decaid-flutter-cold-${{ github.run_id }}-${{ github.run_attempt }}/flutter"
+          if ((Resolve-Path $env:FLUTTER_ROOT).Path -ne (Resolve-Path $expected).Path) {
+            throw "Flutter was not installed at the cold SDK location"
+          }
+          $flutter = Join-Path $expected 'bin/flutter.bat'
+          & $flutter --version
+          if ($LASTEXITCODE -ne 0) { throw "Flutter initialization failed" }
+          $versionJson = & $flutter --version --machine
+          if ($LASTEXITCODE -ne 0) { throw "Flutter version check failed" }
+          $version = ($versionJson -join "`n") | ConvertFrom-Json
+          if ($version.frameworkVersion -ne '3.47.9') { throw "Unexpected Flutter SDK version" }
+          Write-Host "Cold SDK verified: Flutter $($version.frameworkVersion) at $expected"
 
   flutter:
     name: Flutter static checks

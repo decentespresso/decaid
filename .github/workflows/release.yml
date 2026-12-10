@@ -502,6 +502,10 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Ensure Windows ZIP extraction support
+        shell: bash
+        run: bash scripts/ci/ensure-windows-unzip.sh
+
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:

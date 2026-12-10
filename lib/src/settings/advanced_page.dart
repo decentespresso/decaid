@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:reaprime/build_info.dart';
 import 'package:reaprime/src/settings/common.dart';
 import 'package:reaprime/src/settings/feature_flags.dart';
+import 'package:reaprime/src/settings/firmware_release_check_section.dart';
 import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:reaprime/src/settings/settings_service.dart';
 import 'package:reaprime/src/debug_feature/debug_item_list_view.dart';
@@ -21,12 +22,18 @@ import 'package:reaprime/src/settings/gateway_mode_info_dialog.dart';
 import 'package:reaprime/src/skin_feature/simulated_webview_device.dart';
 
 class AdvancedPage extends StatelessWidget {
-  const AdvancedPage({super.key, required this.controller, this.credentials});
+  const AdvancedPage({
+    super.key,
+    required this.controller,
+    this.credentials,
+    this.firmwareReleaseCheck,
+  });
 
   static const routeName = '/advanced';
 
   final SettingsController controller;
   final GithubCredentialProvider? credentials;
+  final FirmwareReleaseCheckRequest? firmwareReleaseCheck;
 
   @override
   Widget build(BuildContext context) {
@@ -194,6 +201,20 @@ class AdvancedPage extends StatelessWidget {
                 const SettingsDivider(),
               },
 
+              if (firmwareReleaseCheck case final check?) ...[
+                const SettingsDivider(),
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 8,
+                  ),
+                  child: Text(
+                    'Firmware',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                ),
+                FirmwareReleaseCheckSection(check: check),
+              ],
               Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 16,

@@ -1016,6 +1016,191 @@ void main() {
     }
   });
 
+  group('bounded reads', () {
+    final bounds = ReleaseResponseLimits(
+      maxBytes: 4096,
+      timeout: Duration(milliseconds: 100),
+    );
+
+    test('refuses an asset redirect to a non-default HTTPS port', () async {
+      final requests = <http.BaseRequest>[];
+      final client = MockClient.streaming((request, _) async {
+        requests.add(request);
+        return http.StreamedResponse(
+          Stream.value(const []),
+          302,
+          headers: {
+            'location':
+                'https://github.com:8443/decentespresso/decaid/releases/'
+                'download/v1.0.0/app.apk',
+          },
+        );
+      });
+
+      await expectLater(
+        releaseBoundedGet(
+          client,
+          Uri.parse(githubReleaseUrl),
+          allowedHosts: const {'github.com'},
+          limits: bounds,
+        ),
+        throwsA(isA<http.ClientException>()),
+      );
+      expect(requests, hasLength(1));
+    });
+
+    test(
+      'normalizes an unparsable asset redirect into a transport error',
+      () async {
+        final requests = <http.BaseRequest>[];
+        var cancelled = false;
+        final client = MockClient.streaming((request, _) async {
+          requests.add(request);
+          final body = StreamController<List<int>>(
+            onCancel: () => cancelled = true,
+          );
+          return http.StreamedResponse(
+            body.stream,
+            302,
+            headers: {'location': 'https://['},
+          );
+        });
+
+        await expectLater(
+          releaseBoundedGet(
+            client,
+            Uri.parse(githubReleaseUrl),
+            allowedHosts: const {'github.com'},
+            limits: bounds,
+          ),
+          throwsA(
+            isA<http.ClientException>().having(
+              (error) => error.message,
+              'message',
+              isNot(contains('https://[')),
+            ),
+          ),
+        );
+        expect(requests, hasLength(1));
+        expect(cancelled, isTrue);
+        expectNoCredentialHeaders(requests);
+      },
+    );
+
+    test('aborts an in-flight body read when the caller cancels', () async {
+      final requests = <http.BaseRequest>[];
+      final body = StreamController<List<int>>();
+      addTearDown(body.close);
+      final client = MockClient.streaming((request, _) async {
+        requests.add(request);
+        return http.StreamedResponse(body.stream, 200, contentLength: 8);
+      });
+      final cancel = Completer<void>();
+      final stopwatch = Stopwatch()..start();
+
+      final pending = releaseBoundedGet(
+        client,
+        Uri.parse(githubReleaseUrl),
+        allowedHosts: const {'github.com'},
+        limits: ReleaseResponseLimits(
+          maxBytes: 4096,
+          timeout: const Duration(seconds: 20),
+        ),
+        abortTrigger: cancel.future,
+      );
+      final expectation = expectLater(
+        pending,
+        throwsA(
+          isA<ReleaseResponseBoundsException>().having(
+            (error) => error.reason,
+            'reason',
+            ReleaseResponseBound.timedOut,
+          ),
+        ),
+      );
+      for (var attempt = 0; attempt < 200 && requests.isEmpty; attempt++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(requests, hasLength(1));
+
+      cancel.complete();
+      await expectation;
+
+      expect(stopwatch.elapsed, lessThan(const Duration(seconds: 5)));
+      expectNoCredentialHeaders(requests);
+    });
+
+    test('aborts a stalled header read when the caller cancels', () async {
+      final requests = <http.BaseRequest>[];
+      final client = MockClient.streaming((request, _) {
+        requests.add(request);
+        return Completer<http.StreamedResponse>().future;
+      });
+      final cancel = Completer<void>();
+      final stopwatch = Stopwatch()..start();
+
+      final pending = releaseBoundedGet(
+        client,
+        Uri.parse(githubReleaseUrl),
+        allowedHosts: const {'github.com'},
+        limits: ReleaseResponseLimits(
+          maxBytes: 4096,
+          timeout: const Duration(seconds: 20),
+        ),
+        abortTrigger: cancel.future,
+      );
+      final expectation = expectLater(
+        pending,
+        throwsA(
+          isA<ReleaseResponseBoundsException>().having(
+            (error) => error.reason,
+            'reason',
+            ReleaseResponseBound.timedOut,
+          ),
+        ),
+      );
+      for (var attempt = 0; attempt < 200 && requests.isEmpty; attempt++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(requests, hasLength(1));
+
+      cancel.complete();
+      await expectation.timeout(const Duration(seconds: 2));
+
+      expect(stopwatch.elapsed, lessThan(const Duration(seconds: 2)));
+      expect(requests, hasLength(1));
+      expectNoCredentialHeaders(requests);
+    });
+
+    test('returns when headers never arrive', () async {
+      final requests = <http.BaseRequest>[];
+      final client = MockClient.streaming((request, _) {
+        requests.add(request);
+        return Completer<http.StreamedResponse>().future;
+      });
+      final stopwatch = Stopwatch()..start();
+
+      await expectLater(
+        releaseBoundedGet(
+          client,
+          Uri.parse(githubReleaseUrl),
+          allowedHosts: const {'github.com'},
+          limits: bounds,
+        ).timeout(const Duration(seconds: 2)),
+        throwsA(
+          isA<ReleaseResponseBoundsException>().having(
+            (error) => error.reason,
+            'reason',
+            ReleaseResponseBound.timedOut,
+          ),
+        ),
+      );
+      expect(stopwatch.elapsed, lessThan(const Duration(seconds: 2)));
+      expect(requests, hasLength(1));
+      expectNoCredentialHeaders(requests);
+    });
+  });
+
   group('real transport', () {
     test(
       'a mirror channel pointer HEAD carries the versioned user agent',

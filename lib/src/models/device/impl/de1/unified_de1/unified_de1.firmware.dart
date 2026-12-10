@@ -7,9 +7,15 @@ extension UnifiedDe1Firmware on UnifiedDe1 {
     Uint8List fwImage,
     void Function(double) onProgress,
     _FirmwareCancellationToken cancelToken,
+    FirmwareManagedPreEraseGuard? managedEraseGuard,
   ) async {
     try {
-      await _updateFirmwareBody(fwImage, onProgress, cancelToken);
+      await _updateFirmwareBody(
+        fwImage,
+        onProgress,
+        cancelToken,
+        managedEraseGuard,
+      );
       _log.info('firmware terminal outcome=success');
     } catch (error, stackTrace) {
       final outcome = error is FirmwareUpdateCancelledException
@@ -24,6 +30,7 @@ extension UnifiedDe1Firmware on UnifiedDe1 {
     Uint8List fwImage,
     void Function(double) onProgress,
     _FirmwareCancellationToken cancelToken,
+    FirmwareManagedPreEraseGuard? managedEraseGuard,
   ) async {
     _throwIfFirmwareCancelled(cancelToken);
     late final De1FirmwareImageClassification imageClassification;
@@ -71,7 +78,12 @@ extension UnifiedDe1Firmware on UnifiedDe1 {
         'elapsed=${gateStopwatch.elapsedMilliseconds}ms',
       );
       _throwIfFirmwareCancelled(cancelToken);
-      await _updateFirmwareExclusive(fwImage, onProgress, cancelToken);
+      await _updateFirmwareExclusive(
+        fwImage,
+        onProgress,
+        cancelToken,
+        managedEraseGuard,
+      );
     });
   }
 
@@ -112,6 +124,7 @@ extension UnifiedDe1Firmware on UnifiedDe1 {
     Uint8List fwImage,
     void Function(double) onProgress,
     _FirmwareCancellationToken cancelToken,
+    FirmwareManagedPreEraseGuard? managedEraseGuard,
   ) async {
     var firmwareMapSequence = 0;
     final coordinator = _FirmwareResponseCoordinator();
@@ -139,6 +152,7 @@ extension UnifiedDe1Firmware on UnifiedDe1 {
           firmwareToErase: 1,
           predicate: _isEraseComplete,
           onResponseArmed: (response) => eraseResponse = response,
+          eraseGuard: managedEraseGuard,
         );
         await _waitForFirmwareResponse(
           eraseResponse,
@@ -227,6 +241,7 @@ extension UnifiedDe1Firmware on UnifiedDe1 {
     required int firmwareToErase,
     required bool Function(FWMapRequestData response) predicate,
     required void Function(Future<FWMapRequestData> response) onResponseArmed,
+    FirmwareManagedPreEraseGuard? eraseGuard,
   }) {
     return _transport.writeWithResponse(
       Endpoint.fwMapRequest,
@@ -241,6 +256,16 @@ extension UnifiedDe1Firmware on UnifiedDe1 {
       retryOnTimeout: false,
       beforeDispatch: () {
         _throwIfFirmwareCancelled(cancelToken);
+        if (eraseGuard != null) {
+          final boundary = managedFirmwareBoundary;
+          if (boundary == null) {
+            throw const FirmwareManagedPreEraseRejected(
+              FirmwareManagedPreEraseRejection.sessionMismatch,
+              'the transport session ended before the erase was dispatched',
+            );
+          }
+          eraseGuard(boundary);
+        }
         onResponseArmed(
           coordinator.waitFor(
             minimumSequence: firmwareMapSequence() + 1,
