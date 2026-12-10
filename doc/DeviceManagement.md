@@ -1680,9 +1680,10 @@ supplies the original `.dat` unchanged inside the release ZIP.
 Select the release and choose **Prepare install** to download and verify it.
 Check the machine serial and proposed build before choosing **Install now**.
 Wait for **Firmware staged** before restarting the machine. Reconnect and open
-the dialog again to check the running build and source revision. If the upload
-or readback fails, do not retry blindly; the local-file recovery path remains
-available. This is a native flow, not a REST or skin install route.
+the dialog again to check the running build and source revision. If the install
+outcome is unknown, firmware may have been erased or only partially written.
+If the upload or readback fails, check the machine before retrying. The local-file
+recovery path remains available. This is a native flow, not a REST or skin install route.
 
 A published build the machine already runs, or one older than it, is offered
 too: the preview names that case and **Install now** stays disabled until the
