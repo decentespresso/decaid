@@ -831,6 +831,70 @@ void main() {
     expect(find.textContaining('Active'), findsNothing);
   });
 
+  testWidgets('names a same-build reinstall warning in words', (tester) async {
+    final harness = _harness(installedBuild: 1358);
+    addTearDown(harness.close);
+    final machine = TestDe1();
+    addTearDown(machine.dispose);
+    await _pumpView(
+      tester,
+      machine: machine,
+      binding: FirmwareManagedInstallBinding(
+        machine: machine,
+        client: harness.client,
+      ),
+    );
+
+    await _openDialog(tester);
+    await _check(tester);
+    await _selectPublished(tester);
+    await _prepare(tester);
+
+    expect(
+      harness.client.lastPreview!.warningCodes,
+      contains(FirmwareManagedWarningCode.reinstallSameBuild),
+    );
+    expect(
+      find.textContaining(
+        'This release is the build the machine already runs.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining('reinstall_same_build'), findsNothing);
+  });
+
+  testWidgets('names an older-build warning in words', (tester) async {
+    final harness = _harness(installedBuild: 1400);
+    addTearDown(harness.close);
+    final machine = TestDe1();
+    addTearDown(machine.dispose);
+    await _pumpView(
+      tester,
+      machine: machine,
+      binding: FirmwareManagedInstallBinding(
+        machine: machine,
+        client: harness.client,
+      ),
+    );
+
+    await _openDialog(tester);
+    await _check(tester);
+    await _selectPublished(tester);
+    await _prepare(tester);
+
+    expect(
+      harness.client.lastPreview!.warningCodes,
+      contains(FirmwareManagedWarningCode.downswitchLowerBuild),
+    );
+    expect(
+      find.textContaining(
+        'This release is older than the build the machine runs.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining('downswitch_lower_build'), findsNothing);
+  });
+
   testWidgets('reports a thrown install command as an unknown outcome', (
     tester,
   ) async {

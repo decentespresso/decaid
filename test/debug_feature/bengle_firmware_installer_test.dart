@@ -1031,19 +1031,91 @@ void main() {
       expect(_recordFor(harness.store, '42'), isA<FirmwareActivationMissing>());
     }
 
-    test('refuses a published build that is not newer', () async {
-      await expectRefused(
-        evidence: _evidence(build: _candidateBuild),
-        reason: BenglePilotRefusal.releaseNotNewer,
+    Future<void> expectWarnedInstallStaged({
+      required BenglePilotEvidence evidence,
+      required String warning,
+    }) async {
+      final harness = _harness();
+      addTearDown(harness.close);
+      final machine = _FakeBengle();
+      addTearDown(machine.dispose);
+      harness.reader.byMachine[machine] = evidence;
+      await _connect(machine);
+      final client = await _clientFor(harness.installer, machine);
+
+      final prepared = await _prepareFirstCandidate(client);
+      expect(
+        prepared.status,
+        FirmwareOnlinePreviewStatus.prepared,
+        reason: prepared.reason,
+      );
+      final preview = prepared.preview!;
+      expect(preview.warningCodes, contains(warning));
+      expect(
+        machine.managedUploads,
+        0,
+        reason: 'nothing written before consent',
+      );
+      expect(_recordFor(harness.store, '42'), isA<FirmwareActivationMissing>());
+
+      final unacknowledged = await client.confirm(
+        confirmation: FirmwareOnlineConfirmation(
+          operationId: preview.operationId,
+          candidate: _identityOf(preview.candidate),
+          warningCodes: const [],
+          userConfirmed: true,
+        ),
+      );
+      expect(unacknowledged.status, FirmwareOnlineConfirmStatus.refused);
+      expect(
+        unacknowledged.reason,
+        FirmwareOnlineConfirmRefusal.warningsMismatch,
+      );
+      expect(
+        machine.managedUploads,
+        0,
+        reason: 'nothing written without acknowledging the warning',
+      );
+      expect(_recordFor(harness.store, '42'), isA<FirmwareActivationMissing>());
+      client.abandon(operationId: preview.operationId);
+
+      final fresh = await _prepareFirstCandidate(client);
+      expect(
+        fresh.status,
+        FirmwareOnlinePreviewStatus.prepared,
+        reason: fresh.reason,
+      );
+      expect(fresh.preview!.warningCodes, contains(warning));
+
+      final outcome = await _confirmPrepared(client, fresh);
+      expect(outcome.status, FirmwareOnlineConfirmStatus.staged);
+      expect(machine.managedUploads, 1, reason: 'one guarded staging');
+      expect(machine.guardApprovals, 1);
+      expect(machine.legacyUploads, 0);
+      final record = _recordFor(harness.store, '42');
+      expect(record, isA<FirmwareActivationFound>());
+      expect(
+        (record as FirmwareActivationFound).record.state,
+        FirmwareActivationState.staged,
+      );
+    }
+
+    test('prepares a lower published build after its warning', () async {
+      await expectWarnedInstallStaged(
+        evidence: _evidence(build: _candidateBuild + 1),
+        warning: FirmwareManagedWarningCode.downswitchLowerBuild,
       );
     });
 
-    test('refuses a published build older than the installed one', () async {
-      await expectRefused(
-        evidence: _evidence(build: _candidateBuild + 1),
-        reason: BenglePilotRefusal.releaseNotNewer,
-      );
-    });
+    test(
+      'prepares the installed build as a reinstall after its warning',
+      () async {
+        await expectWarnedInstallStaged(
+          evidence: _evidence(build: _candidateBuild),
+          warning: FirmwareManagedWarningCode.reinstallSameBuild,
+        );
+      },
+    );
 
     test('refuses when the installed build is unknown', () async {
       await expectRefused(

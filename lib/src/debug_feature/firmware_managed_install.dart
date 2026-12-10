@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:reaprime/src/debug_feature/firmware_upload_progress.dart';
 import 'package:reaprime/src/models/device/de1_interface.dart';
 import 'package:reaprime/src/services/firmware/bengle_firmware_release.dart';
+import 'package:reaprime/src/services/firmware/firmware_managed_apply.dart';
 import 'package:reaprime/src/services/firmware/firmware_online_preview.dart';
 import 'package:reaprime/src/services/firmware/firmware_release_manifest.dart';
 import 'package:reaprime/src/services/firmware/firmware_release_source.dart';
@@ -701,11 +702,7 @@ class _FirmwareManagedInstallDialogState
     FirmwareOnlinePreview preview,
   ) {
     final installed = preview.installedBuild;
-    final warnings = preview.warningCodes.map(
-      (code) => code == bengleMs24BootloaderUnverifiedWarning
-          ? 'This update requires an MS24 bootloader. Decaid cannot check it.'
-          : code,
-    );
+    final warnings = preview.warningCodes.map(_warningText);
     return [
       const Divider(height: 20),
       _line(
@@ -831,6 +828,16 @@ class _FirmwareManagedInstallDialogState
     return '${two(local.hour)}:${two(local.minute)}:${two(local.second)}';
   }
 }
+
+String _warningText(String code) => switch (code) {
+  bengleMs24BootloaderUnverifiedWarning =>
+    'This update requires an MS24 bootloader. Decaid cannot check it.',
+  FirmwareManagedWarningCode.reinstallSameBuild =>
+    'This release is the build the machine already runs.',
+  FirmwareManagedWarningCode.downswitchLowerBuild =>
+    'This release is older than the build the machine runs.',
+  _ => code,
+};
 
 FirmwareOnlineCandidateIdentity _identityOf(
   FirmwareReleaseCandidate candidate,
