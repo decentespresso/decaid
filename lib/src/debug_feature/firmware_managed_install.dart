@@ -759,7 +759,8 @@ class _FirmwareManagedInstallDialogState
     _line('The install outcome is unknown.'),
     _caption(
       theme,
-      'The machine may already have been written to. Do not retry until you check it.',
+      'Firmware may have been erased or only partially written. '
+      'Do not retry until you check the machine.',
     ),
   ];
 

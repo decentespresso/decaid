@@ -126,6 +126,7 @@ final class _Acquirer implements FirmwareManagedPackageAcquirer {
 final class _Uploader implements FirmwareManagedUploader {
   int transfers = 0;
   int erases = 0;
+  bool indeterminate = false;
   Completer<void>? gate;
 
   @override
@@ -145,7 +146,9 @@ final class _Uploader implements FirmwareManagedUploader {
       ),
     );
     erases++;
-    return const FirmwareManagedTransferOutcome.succeeded();
+    return indeterminate
+        ? const FirmwareManagedTransferOutcome.indeterminate()
+        : const FirmwareManagedTransferOutcome.succeeded();
   }
 }
 
@@ -898,37 +901,51 @@ void main() {
     expect(find.textContaining('downswitch_lower_build'), findsNothing);
   });
 
-  testWidgets('reports a thrown install command as an unknown outcome', (
-    tester,
-  ) async {
-    final harness = _harness();
-    addTearDown(harness.close);
-    final machine = TestDe1();
-    addTearDown(machine.dispose);
-    await _pumpView(
-      tester,
-      machine: machine,
-      binding: FirmwareManagedInstallBinding(
-        machine: machine,
-        client: harness.client,
-      ),
+  for (final throwOnConfirm in [false, true]) {
+    testWidgets(
+      'warns about erased or partial firmware when ${throwOnConfirm ? 'confirm throws' : 'transfer is indeterminate'}',
+      (tester) async {
+        final harness = _harness();
+        addTearDown(harness.close);
+        final machine = TestDe1();
+        addTearDown(machine.dispose);
+        await _pumpView(
+          tester,
+          machine: machine,
+          binding: FirmwareManagedInstallBinding(
+            machine: machine,
+            client: harness.client,
+          ),
+        );
+
+        await _openDialog(tester);
+        await _check(tester);
+        await _selectPublished(tester);
+        await _prepare(tester);
+        await _acknowledge(tester);
+        harness.client.throwOnConfirm = throwOnConfirm;
+        harness.uploader.indeterminate = !throwOnConfirm;
+        await tester.tap(find.byKey(managedFirmwareConfirmKey));
+        await tester.pumpAndSettle();
+
+        expect(harness.client.confirms, 1);
+        expect(harness.uploader.erases, throwOnConfirm ? 0 : 1);
+        expect(find.textContaining('outcome is unknown'), findsOneWidget);
+        expect(
+          find.textContaining(
+            'Firmware may have been erased or only partially written.',
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('Do not retry until you check'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Nothing was written'), findsNothing);
+        expect(find.textContaining('Firmware staged'), findsNothing);
+      },
     );
-
-    await _openDialog(tester);
-    await _check(tester);
-    await _selectPublished(tester);
-    await _prepare(tester);
-    await _acknowledge(tester);
-    harness.client.throwOnConfirm = true;
-    await tester.tap(find.byKey(managedFirmwareConfirmKey));
-    await tester.pumpAndSettle();
-
-    expect(harness.client.confirms, 1);
-    expect(find.textContaining('outcome is unknown'), findsOneWidget);
-    expect(find.textContaining('Do not retry'), findsOneWidget);
-    expect(find.textContaining('could not run'), findsNothing);
-    expect(find.textContaining('Active'), findsNothing);
-  });
+  }
 
   testWidgets('does not abandon an admitted install when the dialog closes', (
     tester,
