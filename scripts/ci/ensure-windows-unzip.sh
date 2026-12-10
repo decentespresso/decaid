@@ -23,4 +23,15 @@ mkdir -p "$shim_dir"
 cp "$script_dir/windows-unzip" "$shim_dir/unzip"
 chmod +x "$shim_dir/unzip"
 cygpath -aw "$shim_dir" >> "$GITHUB_PATH"
+
+# Git Bash can prepend /usr/bin ahead of GITHUB_PATH on startup.
+# Reassert the fallback in each noninteractive Bash process.
+activation="$shim_dir/activate.sh"
+if [[ -n "${BASH_ENV:-}" && "$BASH_ENV" != "$activation" ]]; then
+  printf 'source %q\n' "$BASH_ENV" > "$activation"
+else
+  : > "$activation"
+fi
+printf 'export PATH=%q:"$PATH"\n' "$shim_dir" >> "$activation"
+printf 'BASH_ENV=%s\n' "$activation" >> "$GITHUB_ENV"
 echo "Installed unzip compatibility wrapper using native Windows tar.exe"
