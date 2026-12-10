@@ -9,7 +9,8 @@ class SteamDao extends DatabaseAccessor<AppDatabase> with _$SteamDaoMixin {
   SteamDao(super.db);
 
   // Chronological order over TEXT timestamps that may mix Z and +hh:mm forms:
-  // see ShotDao._chronological. Export and latest sort ids only, then fetch.
+  // see ShotDao._chronological. Export sorts ids only, then fetches them in
+  // the same transaction (_page); latest picks its id in a subquery.
   List<OrderingTerm> _chronological($SteamRecordsTable s, {required bool asc}) {
     final mode = asc ? OrderingMode.asc : OrderingMode.desc;
     return [
@@ -40,6 +41,17 @@ class SteamDao extends DatabaseAccessor<AppDatabase> with _$SteamDaoMixin {
         if (byId[id] != null) byId[id]!,
     ];
   }
+
+  /// One page: choose its ids, then read those rows, inside one transaction.
+  /// Drift runs no other statement until the transaction ends, so a delete
+  /// cannot land between the two reads. Otherwise a page could come back short
+  /// although later records exist, and export stops at a short page.
+  Future<List<SteamRecord>> _page(Selectable<TypedResult> idQuery) =>
+      transaction(
+        () async => _rowsInOrder(
+          (await idQuery.get()).map((r) => r.read(steamRecords.id)!).toList(),
+        ),
+      );
 
   Future<List<String>> getAllSteamIds() async {
     final query = selectOnly(steamRecords)..addColumns([steamRecords.id]);
@@ -76,17 +88,16 @@ class SteamDao extends DatabaseAccessor<AppDatabase> with _$SteamDaoMixin {
                 s.id.isBiggerThanValue(cursorId!)),
       );
     }
-    final ids = (await query.get()).map((r) => r.read(s.id)!).toList();
-    return _rowsInOrder(ids);
+    return _page(query);
   }
 
   Future<SteamRecord?> getLatestSteam() async {
+    // One statement: the newest id and its row are read together.
     final row = await customSelect(
-      _latestIdSql,
+      'SELECT * FROM steam_records WHERE id = ($_latestIdSql)',
       readsFrom: {steamRecords},
     ).getSingleOrNull();
-    if (row == null) return null;
-    return getSteamById(row.read<String>('id'));
+    return row == null ? null : steamRecords.map(row.data);
   }
 
   Future<SteamRecord?> getLatestSteamMeta() async {

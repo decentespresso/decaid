@@ -493,13 +493,37 @@ flutter test test/services/storage_service_test.dart
 ## Export Paging (issue #555)
 
 Backup export pages collections instead of calling `getAll...()`. Shots and
-steams page via keyset cursors ordered by `(timestamp, id)` ascending
-(`getShotsForExport` / `getSteamsForExport`); beans and grinders page by
-`(createdAt, id)` (`getBeansForExport` / `getGrindersForExport`). Cursor
-paging is stable under concurrent inserts/deletes — no duplicates or
-omissions — which offset paging cannot guarantee. The page functions are
-built in `main.dart` from the DAOs and carried by `BackupDataSources`; the
-storage service interfaces are unchanged.
+steams page via keyset cursors ordered by `(julianday(timestamp), id)`, shots
+newest first and steams oldest first (`getShotsForExport` /
+`getSteamsForExport`); beans and grinders page by `(createdAt, id)`
+(`getBeansForExport` / `getGrindersForExport`). Cursor paging is stable under
+concurrent inserts/deletes — no duplicates or omissions — which offset paging
+cannot guarantee. The page functions are built in `main.dart` from the DAOs
+and carried by `BackupDataSources`; the storage service interfaces are
+unchanged.
+
+Export stops at the first page shorter than the page size, so a page must
+never come back short while later records exist. Shot and steam pages choose
+their ids first and read those rows second (so the large
+`measurements_json` is never carried through a sort); `_page()` runs both
+reads in one Drift transaction, and Drift runs no other statement until it
+ends, so a concurrent delete cannot land between them. `getLatestShot` /
+`getLatestSteam` pick the newest id in a subquery of the same statement.
+`test/database/export_page_atomicity_test.dart` covers this.
+
+## Shot and Steam Timestamp Order
+
+Timestamps are stored as TEXT (`store_date_time_values_as_text`): UTC values
+end in `Z`, local ones carry their offset (`+02:00`), and one table can hold
+both. TEXT order is not time order, so every shot and steam ordering uses
+`julianday(timestamp)` and then `id`. Two consequences:
+
+- `julianday()` resolves to the millisecond. Moments in the same millisecond
+  are ordered by `id`.
+- `julianday(timestamp)` cannot use `idx_shot_records_timestamp` /
+  `idx_steam_records_timestamp`, so these sorts scan the table's ids. That is
+  cheap at current history sizes; measure on a large history before adding an
+  expression index or changing the schema.
 
 ## Plugin Settings Schema Reconciliation (issue #655 follow-up)
 

@@ -15,9 +15,11 @@ class ShotDao extends DatabaseAccessor<AppDatabase> with _$ShotDaoMixin {
   // ordering goes through julianday(), the same instant Drift already uses for
   // timestamp comparisons, with id as the tie-break so equal instants come back
   // in a fixed order. julianday() cannot use idx_shot_records_timestamp and
-  // SQLite carries whole rows through a sort, so the paged and latest queries
-  // sort ids only and then fetch those rows: the large measurements_json is
-  // never sorted.
+  // SQLite carries whole rows through a sort, so the paged and export queries
+  // sort ids only and then fetch those rows in the same transaction (_page),
+  // and latest picks its id in a subquery: the large measurements_json is
+  // never sorted. julianday() resolves to the millisecond, so two moments in
+  // the same millisecond are ordered by id.
   List<OrderingTerm> _chronological($ShotRecordsTable s, {required bool asc}) {
     final mode = asc ? OrderingMode.asc : OrderingMode.desc;
     return [
@@ -47,6 +49,17 @@ class ShotDao extends DatabaseAccessor<AppDatabase> with _$ShotDaoMixin {
         if (byId[id] != null) byId[id]!,
     ];
   }
+
+  /// One page: choose its ids, then read those rows, inside one transaction.
+  /// Drift runs no other statement until the transaction ends, so a delete
+  /// cannot land between the two reads. Otherwise a page could come back short
+  /// although later records exist, and export stops at a short page.
+  Future<List<ShotRecord>> _page(Selectable<TypedResult> idQuery) =>
+      transaction(
+        () async => _rowsInOrder(
+          (await idQuery.get()).map((r) => r.read(shotRecords.id)!).toList(),
+        ),
+      );
 
   Future<List<String>> getAllShotIds() async {
     final query = selectOnly(shotRecords)..addColumns([shotRecords.id]);
@@ -82,8 +95,7 @@ class ShotDao extends DatabaseAccessor<AppDatabase> with _$ShotDaoMixin {
                 s.id.isSmallerThanValue(cursorId!)),
       );
     }
-    final ids = (await query.get()).map((r) => r.read(s.id)!).toList();
-    return _rowsInOrder(ids);
+    return _page(query);
   }
 
   Expression<bool>? _shotFilter({
@@ -156,10 +168,7 @@ class ShotDao extends DatabaseAccessor<AppDatabase> with _$ShotDaoMixin {
       ..orderBy(_chronological(shotRecords, asc: ascending))
       ..limit(limit, offset: offset);
 
-    final ids = (await query.get())
-        .map((r) => r.read(shotRecords.id)!)
-        .toList();
-    return _rowsInOrder(ids);
+    return _page(query);
   }
 
   Future<int> countShots({
@@ -221,12 +230,12 @@ class ShotDao extends DatabaseAccessor<AppDatabase> with _$ShotDaoMixin {
   }
 
   Future<ShotRecord?> getLatestShot() async {
+    // One statement: the newest id and its row are read together.
     final row = await customSelect(
-      _latestIdSql,
+      'SELECT * FROM shot_records WHERE id = ($_latestIdSql)',
       readsFrom: {shotRecords},
     ).getSingleOrNull();
-    if (row == null) return null;
-    return getShotById(row.read<String>('id'));
+    return row == null ? null : shotRecords.map(row.data);
   }
 
   Future<ShotRecord?> getLatestShotMeta() async {
