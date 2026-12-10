@@ -253,7 +253,7 @@ class _DeviceManagementPageState extends State<DeviceManagementPage> {
   }
 
   String _deviceSubtitle(Device device) {
-    final lines = <String>[_truncatedId(device.deviceId)];
+    final lines = <String>['ID: ${device.deviceId}'];
     if (device case DeviceInformationCapable capable) {
       final firmwareVersion = capable.currentDeviceInformation?.firmwareVersion;
       if (firmwareVersion != null) {
@@ -367,13 +367,6 @@ class _DeviceManagementPageState extends State<DeviceManagementPage> {
       launched = false;
     }
     if (mounted && !launched) _showSettingsError();
-  }
-
-  String _truncatedId(String id) {
-    if (id.length > 8) {
-      return 'ID: ...${id.substring(id.length - 8)}';
-    }
-    return 'ID: $id';
   }
 
   void _showSettingsError() {
