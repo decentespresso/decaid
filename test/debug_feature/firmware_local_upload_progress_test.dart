@@ -73,7 +73,7 @@ bool get _localUploadShown =>
     find.byKey(firmwareUploadProgressKey).evaluate().isNotEmpty;
 
 Future<void> _openLocalUpload(WidgetTester tester) async {
-  await tester.tap(find.text('Firmware Update'));
+  await tester.tap(find.text('Update from file'));
   for (var turn = 0; turn < 500 && !_localUploadShown; turn++) {
     await tester.runAsync(() => pumpEventQueue(times: 1));
     await tester.pump();

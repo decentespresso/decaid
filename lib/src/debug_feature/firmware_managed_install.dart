@@ -339,8 +339,7 @@ class _FirmwareManagedInstallDialogState
       setState(() {
         _preparing = false;
         _selected = null;
-        _prepareRefusal =
-            'The install was not prepared (${prepared.reason ?? 'unknown'}).';
+        _prepareRefusal = 'Could not prepare this update. Nothing was written.';
       });
       return;
     }
@@ -471,15 +470,7 @@ class _FirmwareManagedInstallDialogState
         !_confirmSubmitted &&
         (!needsAcknowledgement || _acknowledged);
     return ShadDialog(
-      title: Text(
-        widget.isBeta
-            ? 'Install published beta firmware'
-            : 'Install published firmware',
-      ),
-      description: const Text(
-        'Installs a published release on this machine only. The file picker '
-        'stays a separate local recovery action.',
-      ),
+      title: Text(widget.isBeta ? 'Beta firmware' : 'Stable firmware'),
       actions: [
         ShadButton.outline(
           key: managedFirmwareCloseKey,
@@ -547,29 +538,25 @@ class _FirmwareManagedInstallDialogState
     }
     final preview = _preview;
     final outcome = _outcome;
+    if (outcome != null) return _outcomeDetails(theme, outcome, preview);
+    if (_confirmUnknown) return _unknownOutcome(theme);
     return [
-      ..._readbackDetails(theme),
-      if (preview == null && outcome == null) ...[
+      if (preview == null) ..._readbackDetails(theme),
+      if (preview == null) ...[
         ShadButton.outline(
           key: managedFirmwareCheckKey,
           size: ShadButtonSize.sm,
           onPressed: _busy ? null : _startCheck,
           child: const Text('Check for firmware'),
         ),
-        _caption(
-          theme,
-          'Reads published metadata only. This check downloads, prepares and '
-          'installs nothing.',
-        ),
+        _caption(theme, 'Checks for a release without downloading it.'),
       ],
       if (_checking) _busyRow('Checking for published firmware…'),
       if (_checkFailed) _line('The firmware check could not run.'),
       ..._checkOutcome(theme),
-      if (_preparing) _busyRow('Preparing the exact release…'),
+      if (_preparing) _busyRow('Downloading and checking the firmware…'),
       if (_prepareRefusal != null) _line(_prepareRefusal!),
       if (preview != null) ..._previewDetails(theme, preview),
-      if (outcome != null) ..._outcomeDetails(theme, outcome, preview),
-      if (_confirmUnknown) ..._unknownOutcome(theme, null),
       if (preview != null && !_confirmSubmitted)
         Padding(
           padding: const EdgeInsets.only(top: 8),
@@ -577,7 +564,7 @@ class _FirmwareManagedInstallDialogState
             key: managedFirmwareCancelPreviewKey,
             size: ShadButtonSize.sm,
             onPressed: _busy ? null : _cancelPreview,
-            child: const Text('Discard this preview'),
+            child: const Text('Cancel preparation'),
           ),
         ),
     ];
@@ -648,8 +635,7 @@ class _FirmwareManagedInstallDialogState
             ),
             _caption(
               theme,
-              'Prepare downloads and verifies exactly this release. It does '
-              'not install it.',
+              'Downloads and verifies the update. Installation comes next.',
             ),
           ],
         ];
@@ -705,13 +691,13 @@ class _FirmwareManagedInstallDialogState
     final warnings = preview.warningCodes.map(_warningText);
     return [
       const Divider(height: 20),
+      _line('Build ${installed ?? 'unknown'} → ${preview.expectedBuild}'),
       _line(
-        'Release ${preview.candidate.releaseVersion} · '
-        '${preview.candidate.releaseTag}',
+        [
+          preview.model,
+          if (_boundTarget?.serial case final serial?) 'Serial $serial',
+        ].join(' · '),
       ),
-      _line('Installed build: ${installed ?? 'not reported'}'),
-      _line('Proposed build: ${preview.expectedBuild}'),
-      _line('Target: ${preview.model} (${preview.family.wireName})'),
       _line(
         warnings.isEmpty
             ? 'Warnings: none reported'
@@ -733,11 +719,7 @@ class _FirmwareManagedInstallDialogState
             ),
           ),
         ),
-      _caption(
-        theme,
-        'Installing is one explicit action. The machine has to restart '
-        'afterwards, and this screen does not report the firmware that runs.',
-      ),
+      _caption(theme, 'Restart the machine after the transfer finishes.'),
     ];
   }
 
@@ -746,54 +728,40 @@ class _FirmwareManagedInstallDialogState
     FirmwareOnlineConfirmResult outcome,
     FirmwareOnlinePreview? preview,
   ) {
-    final reason = outcome.reason;
-    final suffix = reason == null ? '' : ' ($reason)';
     switch (outcome.status) {
       case FirmwareOnlineConfirmStatus.refused:
         return [
           const Divider(height: 20),
-          _line('The install was refused$suffix.'),
+          _line('Could not start the install.'),
           _caption(theme, 'Nothing was written to the machine.'),
         ];
       case FirmwareOnlineConfirmStatus.notStarted:
         return [
           const Divider(height: 20),
-          _line('The transfer did not start$suffix.'),
+          _line('The transfer did not start.'),
           _caption(theme, 'Nothing was written to the machine.'),
         ];
       case FirmwareOnlineConfirmStatus.indeterminate:
-        return _unknownOutcome(theme, reason);
+        return _unknownOutcome(theme);
       case FirmwareOnlineConfirmStatus.staged:
-        final sameBuild =
-            preview != null && preview.installedBuild == preview.expectedBuild;
         return [
-          const Divider(height: 20),
           _line('Firmware staged. Restart the machine to finish.'),
+          if (preview != null) _line('Staged build: ${preview.expectedBuild}'),
           _caption(
             theme,
-            sameBuild
-                ? 'This staged the build the machine already reported. Restart '
-                      'still applies, and this screen does not verify the '
-                      'firmware that runs.'
-                : 'The new firmware is not running yet, and this screen does '
-                      'not check whether it is.',
+            'After restarting, reconnect to check the running build.',
           ),
         ];
     }
   }
 
-  List<Widget> _unknownOutcome(ShadThemeData theme, String? reason) {
-    final suffix = reason == null ? '' : ' ($reason)';
-    return [
-      const Divider(height: 20),
-      _line('The install outcome is unknown$suffix.'),
-      _caption(
-        theme,
-        'This is not a cancellation and not a safe-to-retry answer. Nothing '
-        'was retried, and the machine may already have been erased.',
-      ),
-    ];
-  }
+  List<Widget> _unknownOutcome(ShadThemeData theme) => [
+    _line('The install outcome is unknown.'),
+    _caption(
+      theme,
+      'The machine may already have been written to. Do not retry until you check it.',
+    ),
+  ];
 
   Widget _line(String text) =>
       Padding(padding: const EdgeInsets.only(top: 8), child: Text(text));
@@ -836,7 +804,13 @@ String _warningText(String code) => switch (code) {
     'This release is the build the machine already runs.',
   FirmwareManagedWarningCode.downswitchLowerBuild =>
     'This release is older than the build the machine runs.',
-  _ => code,
+  FirmwareManagedWarningCode.installedBuildUnknown =>
+    'Decaid could not read the installed build.',
+  FirmwareManagedWarningCode.installedSourceReadbackUnknown =>
+    'Decaid could not read the installed source revision.',
+  FirmwareManagedWarningCode.durableIdentityUnknown =>
+    'Decaid could not read the machine serial.',
+  _ => 'Decaid could not verify compatibility.',
 };
 
 FirmwareOnlineCandidateIdentity _identityOf(
