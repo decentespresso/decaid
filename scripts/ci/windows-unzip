@@ -18,4 +18,5 @@ archive="$(cygpath -aw "$1")"
 destination="$(cygpath -aw "$3")"
 tar_exe="$(cygpath -u "$WINDIR")/System32/tar.exe"
 
+echo "Extracting ZIP using native Windows tar.exe" >&2
 MSYS2_ARG_CONV_EXCL='*' "$tar_exe" -xf "$archive" "${overwrite[@]}" -C "$destination"

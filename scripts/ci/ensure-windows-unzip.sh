@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if command -v unzip >/dev/null 2>&1; then
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--force" ) ]]; then
+  echo "Usage: $0 [--force]" >&2
+  exit 2
+fi
+
+if [[ $# -eq 0 ]] && command -v unzip >/dev/null 2>&1; then
   echo "Using existing unzip: $(command -v unzip)"
   exit 0
 fi
