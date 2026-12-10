@@ -1672,23 +1672,17 @@ Connect a compatible Bengle over USB or Bluetooth, then open Machine Debug.
 for prereleases. **Update from file** opens the local file picker.
 New releases in a supported format do not require a new Decaid build.
 
-A compressed Bengle release requires an MS24-capable main CPU bootloader.
-Decaid cannot read that capability. Use a Bengle known to support MS24 and
-acknowledge the compatibility warning in the install preview. The publisher
-supplies the original `.dat` unchanged inside the release ZIP.
+1. Select the release and choose **Prepare install** to download and verify it.
+2. Check the machine serial and proposed build. Read and acknowledge any warnings
+   before choosing **Install now**. If you are unsure about compatibility, contact
+   Decent support before continuing. Reinstalling the current build or installing
+   an older build requires acknowledging the corresponding warning.
+3. Wait for **Firmware staged** before restarting the Bengle. After restarting,
+   reconnect and check the running build in Machine Debug.
 
-Select the release and choose **Prepare install** to download and verify it.
-Check the machine serial and proposed build before choosing **Install now**.
-Wait for **Firmware staged** before restarting the machine. Reconnect and open
-the dialog again to check the running build and source revision. If the install
-outcome is unknown, firmware may have been erased or only partially written.
-If the upload or readback fails, check the machine before retrying. The local-file
-recovery path remains available. This is a native flow, not a REST or skin install route.
-
-A published build the machine already runs, or one older than it, is offered
-too: the preview names that case and **Install now** stays disabled until the
-warning is acknowledged. Decaid does not decide whether the bootloader accepts
-an older build.
+If the install outcome is unknown, firmware may have been erased or only
+partially written. Check the machine before retrying. If the update fails or you
+cannot confirm the running build, contact Decent support for recovery guidance.
 
 ### Enable Detailed Logging
 

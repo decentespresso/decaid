@@ -1413,28 +1413,20 @@ paths:
 
         `candidate` carries the immutable identity of the observed release
         (repository, release id and tag, release version, stream, asset ids,
-        byte lengths and SHA-256 digests) so a later operation can select the
-        exact release that was observed. It omits download URLs, controller or
-        session identifiers, machine serials and remote error detail.
+        byte lengths and SHA-256 digests). It omits download URLs, controller
+        or session identifiers, machine serials and remote error detail. This
+        metadata is not installation permission.
         `staleEvidence`, when present, is older evidence attached to a check
         that did not complete; it is reported separately from the current
         result and is never current.
 
-        The app installs one anonymous, metadata-only release source shared by
-        this route and by its own automatic checks, so both observe the same
-        repository, cache, rate-limit cooldown and durable evidence. That source
-        fetches release listings and the release descriptor and never an
-        archive, and it reads no machine. It registers exactly one format
-        profile, the published DE1 metadata profile: `header` must state the
-        bundled DE1 header vocabulary (`expectedHeaderBoardMarker`,
-        `expectedBodyByteCount`, `expectedCpuByteCount`) within canonical DE1
-        bounds, `source.readback` must be absent because the published 1358
-        image carries no SHA MMR this build can verify, and no compatibility
-        restriction is accepted. No Bengle format profile is registered, so a
-        Bengle release - or a DE1 release that publishes readback metadata - is
-        reported as `failed` with `selected_release_malformed` instead of being
-        parsed leniently. The published `de1-stable-v1358.0.0` release is the
-        producer evidence for that profile.
+        Standard Decaid shares one anonymous metadata source between this
+        route and its automatic checks. The source accepts only the supported
+        DE1 metadata profile, with no readback metadata or compatibility
+        restrictions. A selected release outside that profile (including
+        Bengle) returns `failed` with `selected_release_malformed`. Native
+        Bengle installation is separate and does not enable the experimental
+        REST online installation routes.
 
         Automatic checks are separate from this route and never change its
         behaviour. At startup and on app resume the app checks the DE1 stable
@@ -1473,6 +1465,9 @@ paths:
     post:
       summary: Prepare one install preview for a checked candidate
       description: |
+        Experimental: standard Decaid does not configure this capability. A
+        well-formed request returns `unavailable` with `preview_unconfigured`.
+
         Prepares one short-lived preview of one candidate that a complete,
         current firmware check observed. It is preparation only: it does not
         approve, stage, erase, write, apply, cancel, replay or activate
@@ -1544,6 +1539,9 @@ paths:
     delete:
       summary: Abandon one prepared install preview
       description: |
+        Experimental: standard Decaid does not configure this capability. A
+        well-formed request returns `unavailable` with `preview_unconfigured`.
+
         Abandons exactly the preview whose opaque `operationId` is named, and
         nothing else. The route boundary decodes the percent-encoded path
         component once, as the rest of this API does for opaque ids.
@@ -1585,6 +1583,9 @@ paths:
     post:
       summary: Confirm one prepared online install preview
       description: |
+        Experimental: standard Decaid does not configure this capability. A
+        well-formed request returns `unavailable` with `operation_unconfigured`.
+
         Submits one explicit confirmation of exactly the preview whose opaque
         `operationId` is named. The route boundary decodes the percent-encoded
         path component once, as the rest of this API does for opaque ids.
@@ -1665,6 +1666,9 @@ paths:
     post:
       summary: Request a stop for one admitted online install confirmation
       description: |
+        Experimental: standard Decaid does not configure this capability. A
+        well-formed request returns `unavailable` with `operation_unconfigured`.
+
         Requests a stop for the confirmation that this app admitted for exactly
         the named opaque `operationId`. The route boundary decodes the
         percent-encoded path component once. The request carries no field: an
@@ -1727,6 +1731,9 @@ paths:
     get:
       summary: Read the durable activation record of one online install operation
       description: |
+        Experimental: standard Decaid does not configure this capability. A
+        well-formed request returns `unavailable` with `operation_unconfigured`.
+
         Reports the durable activation evidence recorded for exactly the
         operation whose opaque `operationId` is named. The route boundary decodes
         the percent-encoded path component once, as the rest of this API does for
@@ -1782,6 +1789,9 @@ paths:
     post:
       summary: Run one manual readback and reconcile one staged operation
       description: |
+        Experimental: standard Decaid does not configure this capability. A
+        well-formed request returns `unavailable` with `operation_unconfigured`.
+
         Runs one readback and reconciliation for exactly the operation whose
         opaque `operationId` is named. The route boundary decodes the
         percent-encoded path component once. The request carries no field: an
