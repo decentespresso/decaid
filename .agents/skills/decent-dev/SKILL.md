@@ -69,6 +69,22 @@ the keystore rules; read it rather than working from memory. What it means in th
   that is already there.
 - Never commit the copies: no gitignored build inputs, no bundled plugin binaries, no keystores.
 
+## Evidence hygiene
+
+Captures live in the worktree and the worktree outlives the task. Copying build output into an
+evidence directory is how a checkout under 1 MB grows to 9 GB.
+
+- Never copy `build/`, `.dart_tool/`, `Pods/`, SPM checkouts, `node_modules/`, or `.gradle/` into
+  `.lane/`, `doc/`, or any evidence directory. They regenerate on the next build and each can be
+  gigabytes — the #1366 lane reached 9 GB from three captures of the same `example/build/macos`.
+- Keep the recipe, not the tree: the exact command, its exit status, the log or digest, and the SHA.
+  Reference the path inside the worktree instead of duplicating it.
+- When a build product *is* the evidence (a resolved framework path, a linked library version), keep
+  the smallest artifact that shows it — the `otool -L` transcript, the `xcodebuild -showBuildSettings`
+  excerpt — and the command that rebuilds it.
+- Before closing a task or lane, run `du -sh .lane build .dart_tool 2>/dev/null` in the worktree and
+  delete captures you have already reported. A lane that leaves gigabytes behind is not finished.
+
 ## Physical Android device
 
 The tablet is the primary target for onboarding, settings, and permission flows. `adb` works in
