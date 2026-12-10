@@ -223,7 +223,10 @@ jobs:
         run: scripts/test_release_aliases.sh
 
       - name: Test Decent app skill docs
-        run: scripts/test_decent_app_skill.sh
+        run: |
+          scripts/test_decent_app_skill.sh
+          python3 tool/ci/check_repo_map_test.py
+          python3 tool/ci/check_repo_map.py
 
       - name: Check Apple camera privacy declarations
         run: python3 tool/ci/check_apple_camera_privacy_test.py
