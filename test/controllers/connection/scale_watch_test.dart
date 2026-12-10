@@ -99,6 +99,11 @@ void main() {
     expect(scanner.lastWatchFilter?.namePrefix, isNull);
   });
 
+  test('arm tells the scanner which scale it is watching for', () async {
+    await watch.arm();
+    expect(scanner.lastWatchFilter?.preferredDeviceId, scaleId);
+  });
+
   test('arm is idempotent', () async {
     await watch.arm();
     await watch.arm();

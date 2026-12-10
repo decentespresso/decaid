@@ -578,6 +578,7 @@ Future<void> startDecaidNormalServices({
 
   final bleDiscoveryService = UniversalBleDiscoveryService(
     pluginBleService: () => pluginService.pluginManager.bleService,
+    appLifecycleState: () => WidgetsBinding.instance.lifecycleState,
   );
   if (!cliArgs.serial) {
     services.add(bleDiscoveryService);
