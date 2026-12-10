@@ -189,6 +189,7 @@ flutter:
 
   assets:
     - assets/images/
+    - assets/onboarding/
     - assets/web/
     - assets/ble-reconnect-diagnostics/
     - assets/api/

@@ -2,7 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 
 // Visual reference: Decaid-Guided-Onboarding-v31.html (2026-11-29, Basecamp
-// comment 10555098819). Photograph bytes stay outside the repository.
+// comment 10555098819). Approved photograph assets: assets/onboarding/.
 
 enum OnboardingHeroVariant { portrait, wide }
 

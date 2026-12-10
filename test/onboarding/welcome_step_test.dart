@@ -177,7 +177,21 @@ void main() {
       expect(find.text(_welcomeSupport), findsOneWidget);
       expect(find.text('Get Started'), findsOneWidget);
       expect(find.byKey(GuidedOnboardingShell.footerKey), findsOneWidget);
-      expect(find.byKey(OnboardingHero.fallbackKey), findsOneWidget);
+      final imageFinder = find.byKey(OnboardingHero.imageKey);
+      final image = tester.widget<Image>(imageFinder);
+      await tester.runAsync(
+        () => precacheImage(image.image, tester.element(imageFinder)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(OnboardingHero.fallbackKey), findsNothing);
+      expect(
+        tester
+            .widget<RawImage>(
+              find.descendant(of: imageFinder, matching: find.byType(RawImage)),
+            )
+            .image,
+        isNotNull,
+      );
       expect(find.byKey(OnboardingProgressHeader.progressKey), findsOneWidget);
       expect(find.text('Step 1 of 2'), findsOneWidget);
       expect(
@@ -339,7 +353,9 @@ void main() {
           );
           await tester.pumpAndSettle();
 
-          final hero = tester.getRect(find.byKey(OnboardingHero.fallbackKey));
+          final hero = tester.getRect(
+            find.byKey(GuidedOnboardingShell.heroSlotKey),
+          );
           final title = tester.getRect(find.text('Welcome to Decaid'));
           if (size.width > size.height) {
             expect(

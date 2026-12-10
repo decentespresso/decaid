@@ -5,20 +5,21 @@ onboarding shell shipped under `lib/src/onboarding_feature/widgets/`. It is a
 private team attachment (Basecamp comment 10555098819, 2026-11-29) and is **not**
 part of this repository.
 
-## Status and usage restriction
+## Approved usage and provenance
 
-- The reference HTML and the 28 paired WebP photographs it embeds are **private
-  reference material**. No photo bytes, base64 payloads or HTML are committed.
-- No licence review or public/approved-usage clearance has been recorded for
-  these photographs. They are **not** approved for release builds, store assets,
-  documentation screenshots or redistribution.
-- The committed presentation metadata names the future asset paths so the layout
-  and crop contract can be reviewed, but `pubspec.yaml` deliberately declares no
-  `assets/onboarding/` directory. A fresh checkout renders the hero fallback.
-- Local demonstration builds that register the real photographs stay under the
-  gitignored `.lane/` directory (see `.lane/runtime-instructions.md`). Those APKs
-  are internal review artefacts, not distributable builds.
-- This catalogue does not claim the photographs are original Decent artwork or
+- The maintainer explicitly approved the v31 visual assets for the public
+  repository and release builds, clarifying that the earlier restriction was
+  intended for screenshots in the PR body. This supersedes the private-only
+  photo decision recorded during #1327.
+- All 28 original WebP files (14 portrait/wide pairs) are included under
+  `assets/onboarding/` and registered in `pubspec.yaml`. Welcome now loads its
+  photographs from the normal app bundle, without local build overlays.
+- The reference HTML remains private and is not committed. Runtime captures,
+  PR screenshots and private review artefacts are not part of this asset import.
+- Source: Basecamp comment `10555098819`, attachment `921646527`,
+  `Decaid-Guided-Onboarding-v31.html` (14,004,600 bytes).
+  SHA-256: `10553330316f381eee6bbbfab4153a396a6c5e6f8d1013995a64e19d08455261`.
+- Approval does not assert that the photographs are original Decent artwork or
   that hardware in them matches a shipping configuration.
 
 ## The 14 `stepImages` entries
@@ -68,16 +69,22 @@ step migrations; only `welcome` is migrated in this slice.
 `lib/src/onboarding_feature/onboarding_presentation.dart` holds one
 `OnboardingStepPresentation` per step id: readable label, optional semantics
 label, title/body/support/action copy and the `OnboardingHeroArt` entry (asset
-paths, alt text and both focal points). Nothing in that file loads a photograph
-unless the caller supplies the asset; `OnboardingHero` renders a non-blocking
+paths, alt text and both focal points). `OnboardingHero` loads the bundled asset
+when a caller supplies artwork metadata. It retains a non-blocking
 `Photo unavailable` placeholder when art is absent or fails to load, and the step
-actions stay available.
+actions stay available. Bundling the catalogue does not migrate the remaining
+legacy steps or add new stages.
 
-## Local-only extraction (not in git)
+`test/onboarding/onboarding_assets_test.dart` checks that all 28 expected paths
+are in Flutter's asset manifest and decode successfully. Hero tests verify actual
+Welcome image rendering in both layouts and retain missing-image fallback tests.
+Welcome goldens wait for decoded images before capture.
 
-Extracted from the reference `photoAssets` WebP data URIs into the gitignored
-`.lane/local-assets/`: the welcome pair plus one representative preview pair
-(`devices`, chosen because its focal offsets differ most from centre).
+## Extraction integrity
+
+All 28 files were decoded from the reference `photoAssets` WebP data URIs, for a
+total of 7,654,950 bytes. The four hashes recorded during the original private
+preview match the bundled files:
 
 | file | bytes | pixels | sha256 |
 | --- | --- | --- | --- |
@@ -90,7 +97,5 @@ Original bytes are preserved; nothing was re-cropped or re-encoded. Cropping is
 applied at render time by `BoxFit.cover` plus the reference focal alignment, so
 the same file serves the portrait and wide compositions.
 
-`.lane/build-local-preview.py` copies these four files into a throwaway build
-copy under `.lane/local-build/`, registers `assets/onboarding/` in that copy's
-`pubspec.yaml` only, and builds the local review APKs. The tracked
-`pubspec.yaml`, `android/` project and photo bytes are untouched.
+No private HTML, base64 payloads, preview APKs or runtime screenshots are needed
+to build or test the bundled artwork.
