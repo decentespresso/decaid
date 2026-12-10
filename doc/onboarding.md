@@ -363,9 +363,10 @@ and a scrolled dense desktop case. Flutter rasterises goldens on the host that
 generated them, so the comparison runs on macOS and is skipped elsewhere; the
 files are generated with `flutter test test/onboarding/guided_onboarding_golden_test.dart --update-goldens`.
 
-Photographs stay out of the repository. See `doc/onboarding-visual-assets.md` for
-the 14-entry reference catalogue, focal points, provenance and the local-only
-build procedure that registers real artwork outside version control.
+The approved v31 photographs are bundled under `assets/onboarding/`: 14 pairs
+of portrait/wide WebP images, with Welcome using its existing crop metadata.
+See `doc/onboarding-visual-assets.md` for the catalogue, approval, provenance
+and integrity checks. The reference HTML and runtime captures remain private.
 
 ## Android system-UI ownership
 

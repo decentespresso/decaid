@@ -36,6 +36,14 @@ void _configure(
 }
 
 Future<void> _capture(WidgetTester tester, String file) async {
+  for (final element in tester.elementList(find.byType(Image))) {
+    final image = element.widget as Image;
+    await tester.runAsync(() => precacheImage(image.image, element));
+  }
+  await tester.pumpAndSettle();
+  for (final image in tester.widgetList<RawImage>(find.byType(RawImage))) {
+    expect(image.image, isNotNull);
+  }
   await expectLater(find.byKey(_goldenKey), matchesGoldenFile('goldens/$file'));
 }
 
