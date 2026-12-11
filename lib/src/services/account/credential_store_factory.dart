@@ -6,9 +6,10 @@ import 'package:device_info_plus/device_info_plus.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:reaprime/src/services/account/credential_store.dart';
-import 'package:reaprime/src/services/account/decent_account_service.dart';
 import 'package:reaprime/src/services/account/development_identity.dart';
 import 'package:reaprime/src/services/account/encrypted_credential_store.dart';
+import 'package:reaprime/src/services/account/mobile_oauth_browser_adapter.dart'
+    show DecentLegacySecureStore;
 
 typedef ProductionCredentialStoreFactory = Future<CredentialStore> Function();
 
@@ -22,9 +23,31 @@ Future<CredentialStore> createCredentialStore({
   return (productionStoreFactory ?? _createProductionCredentialStore)();
 }
 
+/// Selects the store of the account OAuth session.
+///
+/// It never uses the macOS encrypted legacy file fallback: an OAuth session is
+/// only ever written to the platform keychain or keystore.
+Future<CredentialStore> createOAuthCredentialStore({
+  bool developmentIdentity = false,
+  ProductionCredentialStoreFactory? productionStoreFactory,
+}) async {
+  if (developmentIdentity && developmentIdentityEnabled) {
+    return InMemoryCredentialStore();
+  }
+  return (productionStoreFactory ?? _createProductionOAuthCredentialStore)();
+}
+
+Future<CredentialStore> _createProductionOAuthCredentialStore() async =>
+    OAuthCredentialStore();
+
 Future<CredentialStore> _createProductionCredentialStore() async {
   if (Platform.isMacOS) {
     return _createMacOSStore();
+  }
+  if (Platform.isAndroid) {
+    return SecureCredentialStore(
+      durableMarker: const DecentLegacySecureStore(),
+    );
   }
   return SecureCredentialStore();
 }

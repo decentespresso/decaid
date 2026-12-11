@@ -5,6 +5,16 @@ info:
   description: |
     This API provides endpoints to retrieve a list of Bluetooth devices, trigger a scan for new devices, manage DE1 espresso machine state and settings, and interact with a connected scale.
 
+    Decaid's outbound Decent account authentication is not part of this API and
+    adds no route here. A Decent account session is held in platform secure
+    storage and sent only as `Authorization: Bearer` (or the legacy Basic
+    credential for an account not yet migrated) to the approved HTTPS Decent
+    origin, never to this listener, a skin, a plugin, a redirect target, a log
+    or a diagnostic. The local `extensions:manage` bearer described below is a
+    separate credential for this API. Session start, callback handling and
+    revocation are native-only: no endpoint reads a token, starts a browser
+    authorization or issues an auth redirect.
+
     External sensor IDs are opaque URI path components: clients percent-encode
     them once and the host decodes them once at the sensor route boundary.
     Host-assigned UUID resource IDs retain their existing route contracts.
@@ -7287,12 +7297,23 @@ paths:
       summary: Auth-enriching proxy to the Decent backend
       description: >
         Forwards a GET to `https://decentespresso.com/support/api/{endpoint}`
-        with the linked account's credentials attached server-side as Basic
-        auth, and relays the upstream status code and body verbatim. Clients
-        never see the credentials. The runtime route is a catch-all under
-        `/api/v1/account/proxy/`, but OpenAPI documents this single-segment
-        `support/api` form so generated clients do not encode slash-containing
-        path parameters incorrectly.
+        with the linked account's credential attached server-side, and relays
+        the upstream status code and body verbatim. Redirects are never
+        followed, so no request carrying that credential can reach an
+        unapproved origin. Clients never see the credential.
+
+
+        The attached credential is the session's `Authorization: Bearer` while
+        an OAuth session is active and the legacy Basic credential for an
+        account not yet migrated. The `Bearer` token the caller presents is
+        Decaid's own local `account:proxy` token: a different credential that
+        the proxy neither forwards nor returns. Production OAuth activation
+        remains off, so shipped builds attach the legacy credential.
+
+
+        The runtime route is a catch-all under `/api/v1/account/proxy/`, but
+        OpenAPI documents this single-segment `support/api` form so generated
+        clients do not encode slash-containing path parameters incorrectly.
 
 
         Requires `Authorization: Bearer <token>` scoped `account:proxy` — a skin
@@ -7337,9 +7358,17 @@ paths:
       summary: Auth-enriching write proxy to the Decent backend
       description: >
         Forwards a POST to `https://decentespresso.com/support/api/{endpoint}`
-        with the linked account's credentials attached server-side as Basic
-        auth, relaying the request body, upstream status code, and body
-        verbatim. Clients never see the credentials.
+        with the linked account's credential attached server-side, relaying the
+        request body, upstream status code, and body verbatim. Redirects are
+        never followed. Clients never see the credential.
+
+
+        The attached credential is the session's `Authorization: Bearer` while
+        an OAuth session is active and the legacy Basic credential for an
+        account not yet migrated; the caller's `Bearer` token is Decaid's own
+        local `account:proxy:write` token, which the proxy neither forwards nor
+        returns. Production OAuth activation remains off, so shipped builds
+        attach the legacy credential.
 
 
         Requires `Authorization: Bearer <token>` scoped

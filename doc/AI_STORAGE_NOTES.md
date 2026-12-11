@@ -321,6 +321,234 @@ state for secure fields; `PluginLoaderService` joins the two stores only for
 process-memory secure plugin values because headless Linux cannot access
 libsecret.
 
+## OAuth Account Session (issue #1360)
+
+A migrated account keeps a versioned JSON envelope (version `1`) in the same
+`CredentialStore`:
+
+| Key | Content |
+|---|---|
+| `oauth_session` | Envelope: access token, refresh token, server-derived expiry, verified identity (`accountId`, optional email), state. A token-free `neverInstalled` state records that no session was ever installed |
+| `oauth_registered_machines` | Registered-machine cache bound to the verified `accountId` |
+| `oauth_identity_mappings` | Transport-id to serial mappings bound to the verified `accountId` |
+| `oauth_legacy_retired` | Marker: this account was linked through OAuth, so the legacy credential is never used again. `v1:pending` while an install is being committed; any other non-null value means retired |
+| `oauth_session_quarantine_v1` | Token-free marker (`v1:quarantined`) in the legacy store: the stored `oauth_session` could neither be invalidated nor removed, so no start may apply it |
+
+`oauth_legacy_retired` is read through the same legacy `CredentialStore` on
+every start, with the OAuth gate on or off. It is enforced as a four-state
+observation: absent (no marker), pending (an install was being committed),
+retired (any other marker value was read) and unreadable (the read failed).
+Pending, retired and unreadable all close every legacy entry point, so a build
+without the browser flow can never fall back to Basic. A pending record is
+never offered as a return to the password form, and an unreadable marker does
+not delete anything; only a read marker retires state.
+
+The marker has three durable points, preceded by a fourth write in the session
+envelope. A token-free `neverInstalled` `oauth_session` envelope is written and
+read back inside the provider's write lock before the first pending guard of a
+legacy migration, and only while the provider has no earlier OAuth authority.
+It is affirmative evidence that no session was ever installed, and it is
+replaced by the first committed install or by any rejecting, interrupted or
+signed-out state, so it cannot outlive a commit. It is never written while a
+guard is already pending, which would manufacture proof for a commit the
+current process cannot observe.
+
+The first marker point is a versioned, token-free `v1:pending` record, written
+and read back after the callback and identity check and before the first
+authoritative session install; without that acknowledgement nothing is
+installed, the sign-in fails with a typed storage error and the legacy
+credential, caches and marker stay as they were. A pending record that this process only observed is never treated as
+armed: every attempt writes and acknowledges it again. Arming, the provider
+install and its rollback run under one account write lock, so a superseded
+attempt cannot remove the guard a newer attempt is about to commit against; the
+browser and the token exchange stay outside that lock. The session install is
+the commit point. Promotion then writes the retired marker before the per-key
+cleanup, so a marker write and a legacy deletion that both fail cannot let a
+later gate-off start use Basic. A marker value becomes the in-memory authority
+only after its own read-back, so an unacknowledged promotion or release is
+retried instead of being remembered as done.
+
+On start a pending record with a committed session is promoted and cleaned
+up; a pending record whose envelope still holds the `neverInstalled` record is
+deleted, read back and the previous legacy link becomes usable again without
+any other key being touched; a merely missing envelope proves nothing, because
+it can also be a committed session that a later unlink removed, so it keeps the
+guard and deletes nothing; unreadable or ambiguous storage keeps the guard and
+deletes nothing. A gate-off start refuses every legacy path, reads no OAuth
+storage and deletes nothing. A failed or cancelled install, including a
+sign-out during the install, releases the guard only when that affirmative
+record is durable.
+
+The provider withdraws its own copy of the affirmative record before the first
+store mutation of an install, including the staged-recovery write and the
+staged candidate, and publishes it again only when the previous envelope and
+the staged record are both confirmed by a fresh read inside the same session
+generation. The quarantine marker is observed under the same lock before the
+first mutation, so the install knows whether the stored envelope is authority
+at all. A staged delete that applied but was not acknowledged counts as
+confirmed when the fresh read shows no staged record. A rollback that cannot
+prove the previous envelope was restored abandons authority instead: the
+provider enters `reauthenticationRequired` with reason `unreadable`, and
+refuses a session for the unconfirmed candidate. It first writes a token-free
+envelope over the ambiguous candidate whenever the store accepts the write,
+including when this process never published an identity, in which case the
+record carries no identity and none is taken from the unconfirmed candidate;
+then removes the envelope and verifies the
+absence, and finally falls back to the legacy-store quarantine marker (below)
+when neither can be confirmed. The pending guard stays armed in every one of
+those branches, and the prepared record is kept until one of them is durable,
+because a later readable start can then finish the rollback itself; it is
+cleared only after the previous envelope or a safe invalidation is confirmed.
+A rollback whose previous envelope is proven but whose staged record could not
+be cleared keeps that previous session and still withdraws the record, because
+a staged entry alone is never authority.
+
+A marker that is present, unknown or unreadable makes the stored envelope
+non-authoritative, so an install that observed one never adopts it as its
+rollback target: it prepares a null previous envelope instead, which a failed
+or interrupted install resolves by removing the envelope and verifying the
+absence. The old rejected blob therefore cannot come back as a session when
+the marker itself is later cleared, and a stale prepared record cannot
+reintroduce it because the new record replaces it.
+
+The same order applies to the two invalidation operations. A sign-out tombstone
+or a reauthentication record that cannot be persisted is followed by a
+verified removal of the stored envelope, so the caller still learns that the
+invalidation was not durable while the process keeps no authority. When the
+removal cannot be confirmed either, the provider records the quarantine marker
+and still throws the typed storage failure: it never claims that the previous
+envelope was physically removed.
+
+### Quarantine of an unprovable invalidation
+
+`oauth_session_quarantine_v1` is a versioned, token-free marker written through
+the legacy `CredentialStore` that bootstrap already created, injected into the
+provider by `composeDecentOAuthSession` from that exact instance, so the macOS
+encrypted fallback is never instantiated a second time. It carries no token,
+code or secret. Its value is a diagnostic; any stored value quarantines. The
+marker is written only after both primary operations failed, so an ordinary
+start, install, refresh or logout writes nothing extra.
+
+`write` is followed by an exact read-back and `delete` by a verified absence,
+both inside the provider's write lock. An applied-but-unacknowledged marker
+that the read-back can still see counts as present. A stale generation never
+writes, clears or replaces the marker, so a cleanup cannot erase a marker a
+later invalidation wrote.
+
+A start that reads a marker with any value, or that cannot read the legacy
+store at all, publishes `reauthenticationRequired` with reason `unreadable`
+before reading `oauth_session`: no session authority, no `neverInstalled`
+record, no staged recovery, no legacy downgrade and no request dispatch.
+Because `unreadable` is not a committed install, a pending retirement guard
+stays armed and the surviving legacy credential is neither purged nor
+promoted; quarantine is never reported as a completed retirement. A start
+without a marker keeps the ordinary recovery above, and a gate-off start stays
+opaque to OAuth storage and honours the existing pending and retired guards.
+
+Only an explicit, verified replacement lifts the marker, and lifting it is part
+of the install's rollback scope: after the candidate is durable, current and
+still inside the install generation, the marker is deleted and its absence
+verified. The generation and the caller's still-current guard are rechecked
+after that awaited delete, and a release that cannot be proven is treated as an
+unconfirmed install. If it cannot be proven absent the guard stays, the
+candidate is not published and the sign-in fails with the typed storage
+failure. When the release failed, was cancelled or was superseded, the
+unconfirmed candidate is removed and its absence verified instead of any
+quarantined blob being restored; when that removal cannot be confirmed either,
+quarantine is kept or re-established through the same fallbacks (token-free
+replacement, verified removal, acknowledged marker). An install that observed
+no marker keeps the ordinary rollback of the envelope it replaced and reads no
+marker again after its commit.
+
+Remaining limit: when the session store and the legacy store fail at the same
+time, no durable write or delete is possible, so a later readable start can
+still read the previous envelope. That case fails closed only inside the
+running process and is not a durability guarantee. The marker's Android
+durability goes through the same fixed `commitLegacy` bridge as the retirement
+marker, and that bridge has only been exercised against mocked channels.
+
+Retirement writes the marker first, then deletes `email`, `password`,
+`registered_machines` and `identity_mappings` one at a time, reads each key back
+to confirm it is gone and retries whatever survived on every later start,
+including a gate-off start. `email` and `password` are never treated as a pair
+for cleanup, so a single surviving key is still retired. A cleanup that is not
+confirmed surfaces as `DecentSignInOutcome.signedInWithPendingLegacyCleanup`
+and `DecentAccountService.legacyCleanupPending`; only a confirmed cleanup lets
+a sign-in report a completed migration. Logout and unlink delete the legacy
+keys but keep the marker, including a pending one.
+
+Known durability limit: the pending guard's acknowledgement is the legacy
+`CredentialStore` `write` plus a read-back, with an Android `commitLegacy`
+native SharedPreferences commit in between; no other platform change is made
+here. That native commitment is the production path for the marker but has not
+been exercised on a device yet, so the mocked tests around it are not
+power-loss evidence. The `neverInstalled` record is a second `write` and
+read-back in the session envelope, so a store that cannot read or write it
+keeps the guard and refuses Basic instead of restoring the legacy link. A guard
+armed by a build without that record, or one whose record was lost, therefore
+needs a successful OAuth sign-in before the legacy link becomes usable again.
+That is a fail-closed availability limit rather than a path back to Basic.
+
+Second durability limit, as remediated: an install rollback that applied the
+staged delete but could not confirm the previous envelope used to leave the
+unconfirmed candidate in `oauth_session` with no cold-start defence. The
+provider now removes that envelope and verifies the absence, and when the
+removal cannot be confirmed either it records the independent legacy-store
+quarantine marker, so a later start refuses the envelope instead of loading it
+as a committed session. A related case is closed in the same scope: a marker
+release that was refused, failed, applied without acknowledgement, cancelled or
+superseded after the durable commit used to leave that candidate as the stored
+envelope with the marker possibly already gone, which a later start adopted as
+a session. The release now runs inside the install's rollback scope with an
+after-await generation and caller check, and an unconfirmed release removes the
+candidate instead. Only a start whose stores all fail at once can still read
+the old envelope; that fails closed in the running process and is not a
+cold-start guarantee.
+
+`accountId` is an opaque server-verified identifier and is the only value that
+may carry account-bound state forward; unverified token payloads and the email
+address are never sufficient. The legacy `registered_machines` and
+`identity_mappings` keys stay untouched until a migration succeeds, so a
+cancelled, failed or unreachable migration leaves the existing link usable.
+Caches are staged under the OAuth keys before the durable session install (the
+commit point) and are discarded if the attempt is cancelled, superseded or
+fails, so nothing staged becomes authoritative.
+
+Expiry comes from the token response, never from a hardcoded lifetime. Refresh
+is serialized through one shared future per process, replaces both tokens
+atomically and refuses an ambiguous outcome rather than replaying a possibly
+consumed refresh token; `invalid_grant` and an unusable session require
+interactive reauthentication, while transient network failure keeps a
+recoverable state. Persistence failures surface as a typed storage error rather
+than a silent signed-out state. Every terminal transition into
+`reauthenticationRequired` advances the provider's session generation, so a
+request that already dispatched under the retired session cannot return a
+response or mutate state: it fails as `superseded`. The caller that triggered
+the transition keeps its own outcome, including a non-replayed or final-retry
+`401` response and the original renewal error classification.
+`DecentAccountService` reconciles that outcome on both the answer and the
+exception of every account request it sends, so `hasLinkedCredentials`,
+`hasUsableAccountCache` and `usableRegisteredMachines` refuse a terminal
+snapshot without waiting for a lazy `hasLinkedAccount`, `isLoggedIn` or
+`getEmail` repair. One transition drops the machine and mapping caches, resets
+the background refresh, advances the service generation once and emits one
+`identityAuthorityChanges` event; the attempt is fenced by its own generation,
+so a superseded send neither withdraws a successor session nor repeats the
+notification, a renewal that is only unavailable reconciles nothing, and the
+reconciliation sends no request of its own.
+
+Android uses a dedicated secure-storage file excluded from backup and device
+transfer; iOS/iPadOS use a non-synchronizing this-device-only keychain item;
+macOS, Windows and Linux use the existing credential-store implementations.
+Tokens, codes and PKCE verifiers are never written to SharedPreferences, logs,
+backups or exports.
+
+Production activation is a separate gate: the source gate is off in shipped
+builds, and enabling it requires an authorized #1351 combined integration,
+live authorized-account verification on all five platforms, confirmed mobile
+and desktop redirect registrations with refresh enabled, secure-storage checks
+on each platform and independent review. Mocked tests are not live proof.
+
 ## Database Schema
 
 Persistence uses Drift (SQLite) via `AppDatabase`. DAOs in `lib/src/daos/`, mappers in `lib/src/mappers/`.

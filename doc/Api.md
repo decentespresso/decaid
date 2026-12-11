@@ -65,6 +65,50 @@ documented limits.
 
 ---
 
+## Decent account authentication
+
+The Decent account is linked through browser sign-in: Authorization Code with
+PKCE S256 in the system browser, `client_id` `decaid`, and an exact registered
+callback. Decaid never receives the account password. Mobile uses the
+reverse-domain scheme `com.decentespresso.decaid:/oauth2redirect`; interactive
+desktop uses a dedicated IPv4 loopback listener on
+`http://127.0.0.1:8721/callback`, which is closed on completion, cancellation,
+timeout or disposal and is not the LAN REST/WebSocket server. An occupied port
+fails with retry guidance instead of changing the registered port.
+
+Three credentials exist and must not be conflated:
+
+| Credential | Used for | Visible to clients |
+|---|---|---|
+| Local `extensions:manage` bearer | Decaid's own REST/WebSocket API on port 8080 | Yes, as documented per operation |
+| Decent session access/refresh token | Decaid's outbound HTTPS calls to `decentespresso.com` | Never |
+| Legacy Basic credential | Outbound calls for an account not yet migrated | Never |
+
+Outbound account calls use `Authorization: Bearer` with the stored access
+token, refreshed proactively and on a coordinated 401; an account not yet
+migrated keeps using its stored legacy credential until an explicit and
+successful migration. Credentials are restricted to the approved HTTPS origin
+and are not forwarded across redirects. Session tokens, codes and PKCE
+verifiers are never sent to skins, plugins, local REST routes, backups, logs,
+diagnostics or telemetry.
+
+Production activation of this session is held off by a source-level gate that
+no dart-define or environment variable can flip, and the mobile scheme and
+desktop loopback redirect registrations are still pending. While the gate is
+off, builds link and authenticate with the legacy credential as before, so the
+proxy and every other authenticated consumer keep working without a session.
+
+Session management is not exposed locally. There is no REST or WebSocket route
+to read a token, start or complete a browser authorization, or revoke a
+session, so no auth redirect reaches a client: callbacks are handled only by
+the OS authentication session or the dedicated loopback listener. Unlink and
+reauthentication are native UI actions; unlink clears local state even while
+offline and never depends on a server reply. Verified feedback and app-log
+sharing re-check the live account identity immediately before dispatch, so an
+unlinked, superseded or switched account cannot inherit the previous identity.
+
+---
+
 ## Extension management authorization
 
 Routes that install, update, configure, enable, disable or remove plugins and
@@ -1324,7 +1368,7 @@ archive is also bounded by the 2 GiB import request limit.
 
 Linking/unlinking a Decent account is **native-only** — there are no network login/logout routes. Apart from the account proxy and extension management, the webserver is unauthenticated, and it echoes `Access-Control-Allow-Origin` for whatever origin a request presents (extension management additionally refuses untrusted browser origins, see [Browser origins](#browser-origins)), so exposing credential operations would let any LAN client or browser origin store attacker credentials or unlink the account. The status response omits the linked email (PII).
 
-The **proxy** lets clients *use* the account without ever seeing the credentials: it attaches the linked account's Basic auth server-side, forwards to `decentespresso.com`, and relays the upstream status + body verbatim. It requires `Authorization: Bearer <token>`. The account proxy's scopes are independent of [extension management](#extension-management-authorization), which is the other surface with a scope of its own (and needs it only while extension management protection is ON): an `extensions:manage` token cannot use the proxy, and an account-proxy token cannot manage extensions. `GET` requires `account:proxy` (including the skin token injected into served skin pages); `POST`/`PUT` require the stronger `account:proxy:write` scope, so the read-only skin token cannot write. Forwarding is restricted to the `support/api/` prefix. The OpenAPI spec documents the generated-client-safe `/support/api/{endpoint}` form; use this raw catch-all route when a Decent backend path contains additional slashes. Each served skin generation gets a fresh token bound to that skin's immutable consent key; switching or stopping the skin server revokes the previous token. The skin's origin normally remains stable across restarts, with a temporary fallback if its assigned port is occupied; see [Skin Origins and Browser Storage](Skins.md#skin-origins-and-browser-storage). The stable port 3000 entry point redirects without caching to the active origin and is the address to bookmark. The first request from each skin, plugin, or named API client pauses for native approval on the Decaid device. Explicit allow and deny decisions are remembered; a 30-second timeout denies only that request. Responses: 401 (missing/invalid token or no linked account), 403 (token unscoped, path not allowed, or account access not granted). Write-scoped tokens are minted from the account page's API-token UI by enabling "Allow write access". Headless operators can grant session-only access with `--trust-consent=<caller-key>` or `--trust-all-consent`.
+The **proxy** lets clients *use* the account without ever seeing the credentials: it attaches the linked account's credential server-side, forwards to `decentespresso.com` without following redirects, and relays the upstream status + body verbatim. The attached credential is the session's `Authorization: Bearer` while an OAuth session is active and the legacy Basic credential for an account not yet migrated; the `Bearer <token>` the caller presents on this route is Decaid's own local account-proxy token, a different credential that the proxy never forwards and never returns. It requires `Authorization: Bearer <token>`. The account proxy's scopes are independent of [extension management](#extension-management-authorization), which is the other surface with a scope of its own (and needs it only while extension management protection is ON): an `extensions:manage` token cannot use the proxy, and an account-proxy token cannot manage extensions. `GET` requires `account:proxy` (including the skin token injected into served skin pages); `POST`/`PUT` require the stronger `account:proxy:write` scope, so the read-only skin token cannot write. Forwarding is restricted to the `support/api/` prefix. The OpenAPI spec documents the generated-client-safe `/support/api/{endpoint}` form; use this raw catch-all route when a Decent backend path contains additional slashes. Each served skin generation gets a fresh token bound to that skin's immutable consent key; switching or stopping the skin server revokes the previous token. The skin's origin normally remains stable across restarts, with a temporary fallback if its assigned port is occupied; see [Skin Origins and Browser Storage](Skins.md#skin-origins-and-browser-storage). The stable port 3000 entry point redirects without caching to the active origin and is the address to bookmark. The first request from each skin, plugin, or named API client pauses for native approval on the Decaid device. Explicit allow and deny decisions are remembered; a 30-second timeout denies only that request. Responses: 401 (missing/invalid token or no linked account), 403 (token unscoped, path not allowed, or account access not granted). Write-scoped tokens are minted from the account page's API-token UI by enabling "Allow write access". Headless operators can grant session-only access with `--trust-consent=<caller-key>` or `--trust-all-consent`.
 
 **Inactive skin ports redirect to the entry point.** The active skin is served on its own stable origin; a persisted port whose skin is inactive answers only with a `307` `Cache-Control: no-store` redirect back to the port 3000 entry point, preserving host, path and query. That listener serves no skin files and no token, and its origin is never added to the account-proxy allowlist, so an older per-skin bookmark lands on whichever skin is active instead of becoming a dead address. Temporary fallback origins are unstable and are never aliased; see [Skin Origins and Browser Storage](Skins.md#skin-origins-and-browser-storage).
 
