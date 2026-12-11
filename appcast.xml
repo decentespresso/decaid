@@ -7,6 +7,92 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         <title>Decaid</title>
         <item>
             <title>0.9.4</title>
+            <pubDate>Fri, 11 Dec 2026 07:17:52 +0000</pubDate>
+            <sparkle:version>3467</sparkle:version>
+            <sparkle:shortVersionString>0.9.4</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+            <description sparkle:format="markdown"><![CDATA[## What's Changed
+* fix(release): preserve full tags in artifact filenames by @tadelv in https://github.com/decentespresso/decaid/pull/1242
+* fix(update): send versioned Decaid User-Agent on release downloads by @tadelv in https://github.com/decentespresso/decaid/pull/1244
+* fix(api): reject shot timestamp updates atomically by @tadelv in https://github.com/decentespresso/decaid/pull/1247
+* fix(api): validate required bean creation fields by @tadelv in https://github.com/decentespresso/decaid/pull/1248
+* fix(onboarding): show discovered devices and clarify setup skip by @tadelv in https://github.com/decentespresso/decaid/pull/1249
+* fix(beans): delete batches atomically while preserving shot history by @tadelv in https://github.com/decentespresso/decaid/pull/1254
+* feat(app-log): log warm-up times and cap support log sharing at 7 days by @allofmeng in https://github.com/decentespresso/decaid/pull/1218
+* feat(simulate): add Mock DE1 GHC switch and steam simulation by @allofmeng in https://github.com/decentespresso/decaid/pull/1245
+* fix(ci): validate current PR acknowledgement after approval by @tadelv in https://github.com/decentespresso/decaid/pull/1256
+* fix(calibration): read machine flow multiplier without automatic replay by @tadelv in https://github.com/decentespresso/decaid/pull/1250
+* fix(android): accept the owner user on headless system user devices by @lgladdy in https://github.com/decentespresso/decaid/pull/1246
+* feat(onboarding): add non-destructive setup replay by @tadelv in https://github.com/decentespresso/decaid/pull/1261
+* fix(shot): confirm the espresso tare before stop-at-weight trusts the scale by @lgladdy in https://github.com/decentespresso/decaid/pull/1251
+* feat(storage): add journal foundation for new-owner reset by @tadelv in https://github.com/decentespresso/decaid/pull/1262
+* feat(storage): guard new-owner recovery startup by @tadelv in https://github.com/decentespresso/decaid/pull/1265
+* fix(ble): preserve plugin scale watch connection authority by @tadelv in https://github.com/decentespresso/decaid/pull/1266
+* fix(lifecycle): recover API and skin listeners on resume by @tadelv in https://github.com/decentespresso/decaid/pull/1269
+* feat: add read-only new-owner retention preflight (#1259) by @tadelv in https://github.com/decentespresso/decaid/pull/1272
+* fix(firmware): separate DE1 erase and verification requests by @tadelv in https://github.com/decentespresso/decaid/pull/1276
+* feat(webui): add read-only clean bundled skin source qualification by @tadelv in https://github.com/decentespresso/decaid/pull/1277
+* ci: reject newly introduced explicit waits in Dart tests by @tadelv in https://github.com/decentespresso/decaid/pull/1285
+* feat(storage): preserve retained reconnect data in recovery journal by @tadelv in https://github.com/decentespresso/decaid/pull/1283
+* feat(api): add versioned app lifecycle WebSocket events by @tadelv in https://github.com/decentespresso/decaid/pull/1284
+* feat(skins): reacquire exact bundled skin archives by @tadelv in https://github.com/decentespresso/decaid/pull/1287
+* fix: deliver desktop serial data without buffering delays by @rheasman in https://github.com/decentespresso/decaid/pull/1273
+* feat(storage): preserve selected skin package snapshots by @tadelv in https://github.com/decentespresso/decaid/pull/1290
+* fix(settings): keep settings and plugins lists clear of the system nav bar by @tadelv in https://github.com/decentespresso/decaid/pull/1293
+* fix: move desktop serial writes and shutdown off the UI isolate by @rheasman in https://github.com/decentespresso/decaid/pull/1275
+* Add a bounded reset for a closed SQLite database by @tadelv in https://github.com/decentespresso/decaid/pull/1295
+* Bind retained skin snapshots to the recovery journal by @tadelv in https://github.com/decentespresso/decaid/pull/1296
+* Clear account consent and reject late prompt decisions by @tadelv in https://github.com/decentespresso/decaid/pull/1297
+* Default unlimited pressure steps to 8 mL/s on DE1 and Bengle uploads by @tadelv in https://github.com/decentespresso/decaid/pull/1305
+* fix(firmware): flush progress events as they happen by @allofmeng in https://github.com/decentespresso/decaid/pull/1302
+* docs: remove completed sleep-timeout validation plan by @tadelv in https://github.com/decentespresso/decaid/pull/1294
+* Move firmware progress buffering rationale to API notes by @tadelv in https://github.com/decentespresso/decaid/pull/1306
+* Honor scale power mode when the DE1 sleeps from needsWater by @tadelv in https://github.com/decentespresso/decaid/pull/1308
+* Enforce one skin per GitHub distribution source and explain update conflicts by @tadelv in https://github.com/decentespresso/decaid/pull/1311
+* Prevent same-ID skins from different sources overwriting each other by @tadelv in https://github.com/decentespresso/decaid/pull/1315
+* Fix Android 9 and 10 rejecting valid APK updates by @tadelv in https://github.com/decentespresso/decaid/pull/1319
+* chore: remove the stale DYE2 package, refresh Gemfile.lock and add Dependabot (#1301) by @MaxRink in https://github.com/decentespresso/decaid/pull/1313
+* fix(ble): keep the scale watch scanning past Android's scan timeout by @giladger in https://github.com/decentespresso/decaid/pull/1317
+* Fix Bengle desktop USB discovery to exclude auxiliary interfaces by @tadelv in https://github.com/decentespresso/decaid/pull/1318
+* feat(onboarding): persist setup progress and support safe backtracking by @tadelv in https://github.com/decentespresso/decaid/pull/1326
+* docs(security): add café and commercial device provisioning guide by @loganfuller in https://github.com/decentespresso/decaid/pull/1279
+* build(deps): bump the github-actions group with 5 updates by @dependabot[bot] in https://github.com/decentespresso/decaid/pull/1325
+* feat(plugins): bound and correlate plugin key-value storage operations (#994) by @MaxRink in https://github.com/decentespresso/decaid/pull/1278
+* feat(api): expose current workflow profile content hash by @tadelv in https://github.com/decentespresso/decaid/pull/1330
+* test: make KV timing and browser page controls deterministic by @tadelv in https://github.com/decentespresso/decaid/pull/1344
+* fix(serial): frame shared sensor records across reads by @tadelv in https://github.com/decentespresso/decaid/pull/1329
+* fix: preserve serial UTF-8 across read boundaries by @tadelv in https://github.com/decentespresso/decaid/pull/1332
+* feat(onboarding): add responsive shell and scoped Android system UI by @tadelv in https://github.com/decentespresso/decaid/pull/1346
+* fix(android): save full backups through SAF instead of the share sheet by @Sofronio in https://github.com/decentespresso/decaid/pull/1341
+* feat(skins): mirror-first Streamline release updates by @tadelv in https://github.com/decentespresso/decaid/pull/1345
+* feat(storage): include plugin storage in backup, restore and sync by @tadelv in https://github.com/decentespresso/decaid/pull/1347
+* feat(ble): log why the preferred scale watch does not reconnect by @zshenker in https://github.com/decentespresso/decaid/pull/1339
+* fix(decent-temp): publish connected only after GATT setup and recover cleanly by @Sofronio in https://github.com/decentespresso/decaid/pull/1342
+* fix(shots): serialize shot and steam timestamps with their UTC offset by @johnbuckman in https://github.com/decentespresso/decaid/pull/1359
+* ci: shard Flutter tests across six timing-balanced runners by @tadelv in https://github.com/decentespresso/decaid/pull/1363
+* fix(scale): name a BLE Half Decent Scale as one by @allofmeng in https://github.com/decentespresso/decaid/pull/1349
+* fix(macos): pin the bundled libserialport resolver by @tadelv in https://github.com/decentespresso/decaid/pull/1378
+* fix(docs): check repo-map paths in PR CI by @tadelv in https://github.com/decentespresso/decaid/pull/1377
+* docs(skills): add evidence hygiene rule to decent-dev by @tadelv in https://github.com/decentespresso/decaid/pull/1379
+* Add published online firmware updates for Bengle by @tadelv in https://github.com/decentespresso/decaid/pull/1364
+* fix(ci): ensure ZIP extraction support on Windows runners by @tadelv in https://github.com/decentespresso/decaid/pull/1380
+* fix(onboarding): bundle approved v31 visual assets by @tadelv in https://github.com/decentespresso/decaid/pull/1383
+* fix(macos): guard serial discovery and verify release startup by @tadelv in https://github.com/decentespresso/decaid/pull/1382
+
+## New Contributors
+* @lgladdy made their first contribution in https://github.com/decentespresso/decaid/pull/1246
+* @rheasman made their first contribution in https://github.com/decentespresso/decaid/pull/1273
+* @dependabot[bot] made their first contribution in https://github.com/decentespresso/decaid/pull/1325
+* @Sofronio made their first contribution in https://github.com/decentespresso/decaid/pull/1341
+* @zshenker made their first contribution in https://github.com/decentespresso/decaid/pull/1339
+
+**Full Changelog**: https://github.com/decentespresso/decaid/compare/v0.9.3...v0.9.4
+
+]]></description>
+            <enclosure url="https://github.com/decentespresso/decaid/releases/download/v0.9.4/decaid-macos-v0.9.4.zip" length="75578717" type="application/octet-stream" sparkle:edSignature="MJUFrb5/A0ZFBrsY0Se2gXDsyfzhjG3WCtP3iRzNgHXPaOzfGMonRPgVUlqCXU3ifgHnU8Fplos/+yOczGBzAg=="/>
+        </item>
+        <item>
+            <title>0.9.4</title>
             <pubDate>Tue, 08 Dec 2026 16:43:12 +0000</pubDate>
             <sparkle:channel>beta</sparkle:channel>
             <sparkle:version>3425</sparkle:version>
@@ -1000,6 +1086,6 @@ See `doc/RELEASE.md` for install and verification instructions.
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: VIiQa251Bp/dfRFn3p9Mrx3ch8eCl8eKYlE9gFl2DcB5y94Y07HVpoQcz5Bgv3Scnn5rL//brTe33szeEcBdBA==
-length: 91374
+edSignature: hbeUIjGCH473sqSiSiqc5v7HzaMCoVBiKNVo4edScJaFJzwvLVmgYjfva96xrepToIs8XRkgeEh/EesdMGGvBA==
+length: 101149
 -->
