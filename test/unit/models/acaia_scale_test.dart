@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:logging/logging.dart';
+import 'package:reaprime/src/controllers/scale_controller.dart';
 import 'package:reaprime/src/models/device/device.dart';
 import 'package:reaprime/src/models/device/impl/acaia/acaia_scale.dart';
 import 'package:reaprime/src/models/device/scale.dart';
@@ -1163,6 +1164,36 @@ void main() {
         transport.dispose();
       });
     });
+
+    test(
+      'the scale controller receives no weight before the unit is known',
+      () async {
+        final transport = _ips(settingsReply: null);
+        final scale = AcaiaScale(transport: transport, timings: _zeroTimings);
+        final controller = ScaleController();
+        final weights = <double>[];
+        final subscription = controller.weightSnapshot.listen(
+          (snapshot) => weights.add(snapshot.weight),
+        );
+
+        await controller.connectToScale(scale);
+        for (var frame = 0; frame < 3; frame++) {
+          transport.emit(_eventFrame(5, ouncesWeightBody));
+        }
+        await pumpEventQueue();
+        expect(weights, isEmpty);
+
+        transport.emit(statusFrame(5));
+        transport.emit(_eventFrame(5, ouncesWeightBody));
+        await pumpEventQueue();
+        expect(weights, [closeTo(36.0, 0.01)]);
+
+        await subscription.cancel();
+        controller.dispose();
+        await scale.disconnect();
+        await transport.dispose();
+      },
+    );
 
     test('negative ounce and kilogram weights keep their sign', () async {
       for (final (unit, body) in [

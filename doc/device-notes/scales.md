@@ -55,14 +55,21 @@ No weight is published until a status message with a recognised unit arrives
 in the connection, whatever unit the scale shows. Readiness still needs only a
 valid weight frame, so the scale connects, stays connected and accepts tare
 while weight is withheld. Battery level is published with weight, so it is
-withheld too. If no recognised unit has arrived by the
-end of initialization, the driver requests one with message `0x06` and 16
-zero bytes, and repeats the request on every heartbeat (3 s) until one
-arrives; a failed write is retried on the next heartbeat. If none has arrived
-10 s into the connection, `Acaia weight withheld: unit unknown` is logged once
-at WARNING with the cause: no reply, or the unrecognised code. An unknown unit
-code never replaces a recognised one. Every connection starts with the unit
-unknown.
+withheld too. If no recognised unit has arrived by the end of
+initialization, the driver requests one with message `0x06` and 16 zero bytes,
+and repeats the request on every heartbeat (3 s) until one arrives; a failed
+write is retried on the next heartbeat. If none has arrived 10 s into the
+connection, `Acaia weight withheld: unit unknown` is logged once at WARNING
+with the cause: no reply, or the unrecognised code. An unknown unit code never
+replaces a recognised one. Every connection starts with the unit unknown.
+
+Changing the unit on the scale during a shot is not supported. Weight frames
+carry no unit, so frames in the new unit are converted with the old factor
+until a status message reports the change, and the corrected weight then
+reaches the flow estimator as a step. Once a unit is known the driver stops
+requesting status, so how long that takes depends on when the scale next
+sends one unprompted, which has not been measured. Set the unit before
+starting a shot.
 
 ## AtomHeart Eclair
 
