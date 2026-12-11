@@ -51,9 +51,9 @@ class _TrackingOnboardingController extends OnboardingController {
       );
 
   @override
-  void advance() {
+  Future<OnboardingTransition> advance({StepVisit? visit}) {
     advanceCallCount++;
-    super.advance();
+    return super.advance(visit: visit);
   }
 }
 
@@ -142,6 +142,43 @@ void main() {
     ready.complete();
     await tester.pump();
     expect(onboarding.advanceCallCount, 0);
+    onboarding.dispose();
+    coordinator.dispose();
+  });
+
+  testWidgets('a late startup completion cannot advance a revisited step', (
+    tester,
+  ) async {
+    final ready = Completer<void>();
+    final coordinator = AppStartupCoordinator(
+      initializeDevices: () => ready.future,
+      initializeWebUI: () async {},
+      isAndroid: false,
+    );
+    final onboarding = _TrackingOnboardingController();
+    await onboarding.initialize();
+    final step = createInitializationStep(startupCoordinator: coordinator);
+    await tester.pumpWidget(
+      ShadApp(home: Scaffold(body: step.builder(onboarding))),
+    );
+    await tester.pump();
+
+    onboarding.advance();
+    await onboarding.whenIdle;
+    expect(onboarding.currentStep.id, 'next');
+    onboarding.back();
+    await onboarding.whenIdle;
+    expect(onboarding.currentStep.id, 'initialization');
+    final before = onboarding.advanceCallCount;
+
+    ready.complete();
+    await tester.pump();
+
+    expect(onboarding.advanceCallCount, before);
+    expect(onboarding.currentStep.id, 'initialization');
+    expect(onboarding.isCompleted, isFalse);
+
+    await tester.pumpWidget(const SizedBox());
     onboarding.dispose();
     coordinator.dispose();
   });

@@ -4,6 +4,50 @@ Read this when writing tests, choosing test tiers, debugging widget tests, or ad
 
 ## Test Commands
 
+The six-shard workflow creates one attempt-qualified manifest from the checked-out revision. The manifest job resolves the latest DYE2 release once, fetches all three official bundles, and records their installed versions and canonical content digests. Static analysis and each shard fetch the exact manifest-selected DYE2 tag independently, verify all three dependency fingerprints before work, and remeasure them in success receipts. Manifest, receipts, and machine streams use immutable run/attempt-qualified artifact names. The aggregate downloads all same-run attempts and resolves the complete public jobs snapshot before reading artifacts: GitHub may expose a successful prior execution as a newer copied job row, so a row created after its unchanged execution range is accepted only with a contiguous, matching predecessor chain to the original row. Every producer must have a current attempt view; missing or ambiguous history fails closed, and artifacts never identify the selected execution. A successful real rerun selects its own attempt and requires its exact artifacts. A full rerun creates a new manifest generation. A failed-only rerun may reuse a selected successful producer only when its job, receipt, checkout, PR head, workflow ref/SHA, generation, and dependency context all match; an older successful receipt cannot mask a newer failed, cancelled, skipped, missing, or mismatched execution.
+
+Flutter CI runs the checked-out `test/**/*_test.dart` inventory as six deterministic
+largest-first shards. `tool/ci/flutter_test_timings.json` is scheduling data only: it
+was measured from Actions run 48239527576 (API head
+`fa00a76703a5edc3f0e12bcb7094628e39b92f76`, checkout merge ref
+`6692075c807e768860522697eab550cb65958fe3`) and must never decide test membership.
+New files use the median positive loading-plus-active weight; removed historical files
+are ignored. To refresh, download the `flutter-ci-events-<run>-<attempt>-*` artifacts for one run and attempt from a successful
+pinned-SDK run with `gh run download`. Read them as text with `parse_events` from
+`tool/ci/summarize_flutter_tests.py` (never execute artifact content). Require successful
+`done`, all expected files, and no duplicate paths across shards. For each file in
+`report["files"]`, keep only `path`, `loading_ms`, and `active_ms`; sort by `path`.
+Set `source_run`, `source_head_sha` (Actions API), and `source_checkout_sha` (checkout
+step) in the version-1 JSON. Compare unsharded and six-shard runs at the same revision
+before reporting wall time, queue/setup time, and runner-minutes.
+
+Each shard retains raw machine stdout, validates one complete `start`/`allSuites`/`done`
+stream and matches its observed suite paths to its checked-out assignment. Compare
+full visible test identities/results and skip reasons offline using the raw events.
+A success receipt is emitted only after stream validation and the 20-second active-suite gate. The stable `Analyze / test` aggregate
+requires successful policy, static, manifest, and matrix jobs plus exactly one receipt
+for each of the six shard indices; missing, duplicate, malformed, or cross-run receipts
+fail closed. Paths containing `?` are rejected because Flutter treats it as a test
+name/line/column selector even when passed as a separate argv item.
+
+Local helper and workflow checks:
+
+```bash
+python3 tool/ci/flutter_test_shards_test.py
+python3 tool/ci/summarize_flutter_tests_test.py
+actionlint .github/workflows/pr-checks.yml
+python3 tool/ci/flutter_test_shards.py manifest \
+  --timings tool/ci/flutter_test_timings.json --source-sha "$(git rev-parse HEAD)" \
+  --output build/test-results/flutter-manifest.json
+python3 tool/ci/flutter_test_shards.py run \
+  --manifest build/test-results/flutter-manifest.json \
+  --events build/test-results/flutter-events-0.json --shard 0 -- \
+  flutter test --no-pub --machine --concurrency=4
+python3 tool/ci/flutter_test_shards.py verify \
+  --manifest build/test-results/flutter-manifest.json \
+  --events build/test-results/flutter-events-0.json --shard 0
+```
+
 ```bash
 flutter test                              # All tests
 flutter test test/path/to_test.dart       # Specific file
@@ -62,6 +106,49 @@ Standard stream subscription `cancel()` futures also never complete under `fakeA
 
 ### fakeAsync + wall clock
 `fakeAsync` virtualizes timers but code that reads `DateTime.now()` still sees real time. When watchdog/throttle logic combines timers and wall-clock comparisons, make both controllable: inject `DateTime Function() now` at the device boundary, defaulting to `clock.now` (`package:clock` is fake_async-aware, and identical to `DateTime.now` outside a fake zone). Then `fakeAsync` tests get deterministic liveness/watchdog coverage with production durations, no manual clock bookkeeping.
+
+### New explicit waits: diff-aware CI check
+
+`Analyze / test` rejects added/edited `Future.delayed` (including generic and
+multiline calls) and `sleep` expressions in Dart files under `test/`. Explicit
+`Duration.zero` yields are allowed. Unchanged legacy waits stay out of scope,
+including across detected renames; a newly copied test file is new code.
+Generic arguments are scanned with balanced delimiters, including nested,
+record and function types. Comparison uses comment-free Dart tokens:
+comment/whitespace edits preserve legacy calls only when Dart tokens stay
+unchanged. Operator boundaries matter: `a++ + b` and `a + ++b` differ.
+Duration, callback, type-argument or call-structure edits are checked. String
+literals are retained in comparisons, and diagnostics use original source lines.
+
+Run locally against the PR target (includes tracked edits and untracked tests):
+
+```bash
+python3 tool/ci/check_test_time.py origin/main
+```
+
+CI supplies both base and exact head SHAs; it reads committed head content and
+compares from their merge base. Git/input errors fail rather than reporting an
+empty comparison. The guard's regression tests run with Python tools tests.
+
+Prefer `fakeAsync`/`time.elapse`, widget pumping, or an explicit completion event.
+An unavoidable real boundary needs a human-reviewed exception on the call's
+starting line or the immediately preceding line:
+
+```dart
+// real-time-test: real socket timeout runs outside the fake-time isolate
+await Future<void>.delayed(socketDeadline);
+```
+
+The reason marker is not approval; reviewers must confirm the boundary cannot
+be verified with synthetic time and that the wait is bounded. No file-wide
+opt-out exists. This is a spelling-based check, not Dart zone/alias analysis:
+intentional delayed futures inside `fakeAsync` also need a reason marker.
+
+**Reviewer check:** adding an enum/list/table value can create new tests through
+an unchanged body. Inspect all newly instantiated cases for inherited waits,
+wall-clock reads, aliases and helper calls; a green syntax check does not prove
+synthetic timing. `Timer`, `Stopwatch`, and `DateTime.now` are not banned by this
+check. Keep production durations under virtual time when timing is the subject.
 
 ### Hardware settle delays
 See [`device-notes/simulators.md`](device-notes/simulators.md#test-behavior).

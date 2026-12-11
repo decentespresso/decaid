@@ -66,10 +66,13 @@ import 'package:reaprime/src/account/account_page.dart';
 import 'package:reaprime/src/settings/data_management_page.dart';
 import 'package:reaprime/src/settings/device_management_page.dart';
 import 'package:reaprime/src/settings/advanced_page.dart';
+import 'package:reaprime/src/settings/firmware_release_check_section.dart';
 import 'package:reaprime/src/settings/plugins_settings_view.dart';
 import 'package:reaprime/src/skin_selector/skin_selector_page.dart';
 
 import 'debug_feature/debug_item_details_view.dart';
+import 'debug_feature/firmware_managed_install.dart';
+import 'services/firmware/firmware_release_manifest.dart';
 
 import 'debug_feature/debug_item_list_view.dart';
 import 'settings/feature_flags.dart';
@@ -80,6 +83,7 @@ import 'settings/settings_view.dart';
 import 'package:reaprime/src/services/account/decent_account_service.dart';
 import 'package:reaprime/src/services/app_log_upload_service.dart';
 import 'package:reaprime/src/services/app_startup_coordinator.dart';
+import 'package:reaprime/src/services/listener_recovery_coordinator.dart';
 
 Future<void> openStartupSkin({
   required WebUIService service,
@@ -122,6 +126,136 @@ class NavigationService {
   static String? get currentRoute => ModalRoute.of(context!)?.settings.name;
 }
 
+List<OnboardingStep> buildOnboardingSteps({
+  required SettingsController settingsController,
+  required AppStartupCoordinator startupCoordinator,
+  ConnectionManager? connectionManager,
+  DeviceController? deviceController,
+  ScanStateGuardian? scanStateGuardian,
+  ProfileStorageService? profileStorageService,
+  BeanStorageService? beanStorageService,
+  GrinderStorageService? grinderStorageService,
+  PersistenceController? persistenceController,
+  WorkflowController? workflowController,
+  DecentAccountService? decentAccountService,
+  AccountConsentStore? accountConsentStore,
+  AppLogUploadService? appLogUploadService,
+  bool directConnect = false,
+  VoidCallback? onSkipDeviceSetup,
+}) {
+  OnboardingStep presentation(
+    OnboardingStep step,
+    int stage, {
+    OnboardingStepCompletion completion = OnboardingStepCompletion.once,
+  }) => step.copyWith(
+    stage: stage,
+    navigation: OnboardingStepNavigation.revisitSafe,
+    completion: completion,
+    isRequired: true,
+  );
+
+  OnboardingStep sideEffect(
+    OnboardingStep step,
+    int stage, {
+    required OnboardingStepCompletion completion,
+    bool isRequired = true,
+  }) => step.copyWith(
+    stage: stage,
+    navigation: OnboardingStepNavigation.sideEffectOnly,
+    completion: completion,
+    isRequired: isRequired,
+  );
+
+  return [
+    presentation(
+      createAndroidWarningStep(settingsController: settingsController),
+      0,
+    ),
+    presentation(
+      OnboardingStep(
+        id: 'welcome',
+        shouldShow: () async => !settingsController.onboardingCompleted,
+        builder: createWelcomeStep().builder,
+      ),
+      1,
+    ),
+    if (decentAccountService != null)
+      presentation(
+        createLoginStep(
+          accountService: decentAccountService,
+          settingsController: settingsController,
+          appLogUploadService: appLogUploadService,
+        ),
+        2,
+        completion: OnboardingStepCompletion.always,
+      ),
+    if (decentAccountService != null && accountConsentStore != null)
+      presentation(
+        createShotUploadStep(
+          accountService: decentAccountService,
+          settingsController: settingsController,
+        ),
+        3,
+      ),
+    sideEffect(
+      createPermissionsStep(),
+      4,
+      completion: OnboardingStepCompletion.always,
+    ),
+    sideEffect(
+      createInitializationStep(startupCoordinator: startupCoordinator).copyWith(
+        grants: const {OnboardingReadiness.appStartup},
+        prerequisites: const {'permissions'},
+      ),
+      5,
+      completion: OnboardingStepCompletion.always,
+    ),
+    if (profileStorageService != null &&
+        beanStorageService != null &&
+        grinderStorageService != null &&
+        persistenceController != null)
+      sideEffect(
+        OnboardingStep(
+          id: 'import',
+          shouldShow: () async => !settingsController.onboardingCompleted,
+          builder: createImportStep(
+            profileStorageService: profileStorageService,
+            beanStorageService: beanStorageService,
+            grinderStorageService: grinderStorageService,
+            settingsController: settingsController,
+            persistenceController: persistenceController,
+            workflowController: workflowController,
+          ).builder,
+        ).copyWith(
+          readiness: const {OnboardingReadiness.appStartup},
+          prerequisites: const {'initialization'},
+        ),
+        6,
+        completion: OnboardingStepCompletion.once,
+        isRequired: false,
+      ),
+    if (connectionManager != null &&
+        deviceController != null &&
+        scanStateGuardian != null)
+      sideEffect(
+        createScanStep(
+          connectionManager: connectionManager,
+          deviceController: deviceController,
+          settingsController: settingsController,
+          scanStateGuardian: scanStateGuardian,
+          directConnect: directConnect,
+          onSkipToDashboard: onSkipDeviceSetup,
+        ).copyWith(
+          readiness: const {OnboardingReadiness.appStartup},
+          prerequisites: const {'initialization'},
+        ),
+        7,
+        completion: OnboardingStepCompletion.always,
+        isRequired: false,
+      ),
+  ];
+}
+
 class MyApp extends StatefulWidget {
   const MyApp({
     super.key,
@@ -142,6 +276,8 @@ class MyApp extends StatefulWidget {
     required this.connectionManager,
     required this.scanStateGuardian,
     this.updateCheckService,
+    this.firmwareReleaseCheck,
+    this.firmwareInstallBinding,
     this.macosUpdater,
     this.beanStorage,
     this.grinderStorage,
@@ -152,6 +288,7 @@ class MyApp extends StatefulWidget {
     this.batteryController,
     this.accountConsentStore,
     required this.credentials,
+    this.listenerRecoveryCoordinator,
     required this.startupCoordinator,
   });
 
@@ -172,6 +309,8 @@ class MyApp extends StatefulWidget {
   final ConnectionManager connectionManager;
   final ScanStateGuardian scanStateGuardian;
   final UpdateCheckService? updateCheckService;
+  final FirmwareReleaseCheckRequest? firmwareReleaseCheck;
+  final FirmwareManagedInstallBindingBuilder? firmwareInstallBinding;
   final MacOSUpdater? macosUpdater;
   final BeanStorageService? beanStorage;
   final GrinderStorageService? grinderStorage;
@@ -182,6 +321,7 @@ class MyApp extends StatefulWidget {
   final BatteryController? batteryController;
   final AccountConsentStore? accountConsentStore;
   final GithubCredentialProvider credentials;
+  final ListenerRecoveryCoordinator? listenerRecoveryCoordinator;
   final AppStartupCoordinator startupCoordinator;
 
   @override
@@ -197,6 +337,8 @@ class _MyAppState extends State<MyApp> {
   UpdateNotifications? _updateNotifications;
 
   bool _degradedAndroid = false;
+
+  bool _deviceSetupSkipped = false;
 
   final _startupNavigationGuard = StartupNavigationGuard();
 
@@ -225,59 +367,34 @@ class _MyAppState extends State<MyApp> {
     _initializeDe1StateManager();
     _onboardingController = createStartupOnboardingController(
       startupCoordinator: widget.startupCoordinator,
-      steps: [
-        createAndroidWarningStep(settingsController: widget.settingsController),
-        OnboardingStep(
-          id: 'welcome',
-          shouldShow: () async =>
-              !widget.settingsController.onboardingCompleted,
-          builder: createWelcomeStep().builder,
-        ),
-        if (widget.decentAccountService != null)
-          createLoginStep(
-            accountService: widget.decentAccountService!,
-            settingsController: widget.settingsController,
-            appLogUploadService: widget.appLogUploadService,
-          ),
-        if (widget.decentAccountService != null &&
-            widget.accountConsentStore != null)
-          createShotUploadStep(
-            accountService: widget.decentAccountService!,
-            settingsController: widget.settingsController,
-          ),
-        createPermissionsStep(),
-        createInitializationStep(startupCoordinator: widget.startupCoordinator),
-        if (widget.profileStorageService != null &&
-            widget.beanStorage != null &&
-            widget.grinderStorage != null)
-          OnboardingStep(
-            id: 'import',
-            shouldShow: () async =>
-                !widget.settingsController.onboardingCompleted,
-            builder: createImportStep(
-              profileStorageService: widget.profileStorageService!,
-              beanStorageService: widget.beanStorage!,
-              grinderStorageService: widget.grinderStorage!,
-              settingsController: widget.settingsController,
-              persistenceController: widget.persistenceController,
-              workflowController: widget.workflowController,
-            ).builder,
-          ),
-        createScanStep(
-          connectionManager: widget.connectionManager,
-          deviceController: widget.deviceController,
-          settingsController: widget.settingsController,
-          scanStateGuardian: widget.scanStateGuardian,
-          directConnect: widget.directConnect,
-          onSkipToDashboard: () {
-            NavigationService.navigatorKey.currentState
-                ?.pushNamedAndRemoveUntil(LauncherView.routeName, (_) => false);
-          },
-        ),
-      ],
+      progressStore: widget.settingsController.onboardingProgressStore,
+      onComplete: _persistOnboardingCompletion,
+      steps: buildOnboardingSteps(
+        settingsController: widget.settingsController,
+        startupCoordinator: widget.startupCoordinator,
+        connectionManager: widget.connectionManager,
+        deviceController: widget.deviceController,
+        scanStateGuardian: widget.scanStateGuardian,
+        profileStorageService: widget.profileStorageService,
+        beanStorageService: widget.beanStorage,
+        grinderStorageService: widget.grinderStorage,
+        persistenceController: widget.persistenceController,
+        workflowController: widget.workflowController,
+        decentAccountService: widget.decentAccountService,
+        accountConsentStore: widget.accountConsentStore,
+        appLogUploadService: widget.appLogUploadService,
+        directConnect: widget.directConnect,
+        onSkipDeviceSetup: () {
+          _deviceSetupSkipped = true;
+        },
+      ),
     );
     _onboardingController.initialize();
     _resolveDegradedAndroid();
+  }
+
+  Future<void> _persistOnboardingCompletion() async {
+    await widget.settingsController.setOnboardingCompleted(true);
   }
 
   Future<void> _resolveDegradedAndroid() async {
@@ -343,10 +460,10 @@ class _MyAppState extends State<MyApp> {
         Platform.isAndroid ||
         Platform.isMacOS ||
         Platform.isWindows;
-    if (!supportedPlatforms || _degradedAndroid) {
+    if (!supportedPlatforms || _degradedAndroid || _deviceSetupSkipped) {
       _log.info(
-        'Skin not auto-opened (unsupported platform or degraded '
-        'Android) — launcher shows the browser hero card.',
+        'Skin not auto-opened (unsupported platform, degraded Android or '
+        'skipped device setup) — launcher shows the browser hero card.',
       );
       return;
     }
@@ -440,10 +557,19 @@ class _MyAppState extends State<MyApp> {
                         return De1DebugView(
                           machine: device,
                           de1Controller: widget.de1Controller,
+                          managedInstall: widget.firmwareInstallBinding?.call(
+                            device,
+                            FirmwareReleaseChannel.stable,
+                          ),
+                          managedBetaInstall: widget.firmwareInstallBinding
+                              ?.call(device, FirmwareReleaseChannel.nightly),
                         );
                       }
                       if (device is Scale) {
-                        return ScaleDebugView(scale: device);
+                        return ScaleDebugView(
+                          scale: device,
+                          scaleController: widget.scaleController,
+                        );
                       }
                       return Scaffold(
                         body: ShadButton.link(
@@ -459,6 +585,7 @@ class _MyAppState extends State<MyApp> {
                       return DebugItemListView(
                         controller: widget.deviceController,
                         de1Controller: widget.de1Controller,
+                        managedInstall: widget.firmwareInstallBinding,
                       );
                     case RealtimeShotFeature.routeName:
                       final args = routeSettings.arguments;
@@ -592,6 +719,7 @@ class _MyAppState extends State<MyApp> {
                       return AdvancedPage(
                         controller: widget.settingsController,
                         credentials: widget.credentials,
+                        firmwareReleaseCheck: widget.firmwareReleaseCheck,
                       );
                     case AccountPage.routeName:
                       if (widget.decentAccountService == null) {
@@ -630,6 +758,10 @@ class _MyAppState extends State<MyApp> {
                           deviceIp: widget.webUIService.deviceIp(),
                           displayController: widget.displayController,
                           port: port,
+                          onResumeListeners:
+                              widget.listenerRecoveryCoordinator?.onResumed,
+                          onRetryListeners:
+                              widget.listenerRecoveryCoordinator?.retry,
                           onSwitchSkin: _skinSwitchCoordinator.switchTo,
                           cameraTarget: () {
                             final service = widget.webUIService;

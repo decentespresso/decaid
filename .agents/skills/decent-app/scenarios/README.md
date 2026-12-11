@@ -30,6 +30,7 @@ Pick the scenario that matches the task and run it before calling related work d
 | Onboarding connection phases | `scenarios/onboarding-connection-phases.md` |
 | Preferred-device fast path | `scenarios/onboarding-preferred-device.md` |
 | Extension management in both modes (open by default, `extensions:manage` when the Security switch is ON) | `scenarios/extension-management-auth.md` |
+| Café provisioning end to end (the guide's commissioning test, both modes, tokens, management plugin, restart) | `scenarios/cafe-provisioning.md` |
 | Plugin Decent account proxy bridge | `scenarios/plugin-decent-proxy.md` |
 | Discover and restore default profiles | `scenarios/profiles-defaults.md` |
 | Shot-state WebSocket and persisted stop reason | `scenarios/shot-state-ws.md` |

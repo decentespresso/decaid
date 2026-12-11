@@ -89,6 +89,7 @@ class _Harness {
 
 Future<_Harness> _build({required bool seen}) async {
   final service = _RecordingSettingsService();
+  await service.setOnboardingCompleted(false);
   await service.setShotUploadStepSeen(seen);
   final events = service.events;
   events.clear();

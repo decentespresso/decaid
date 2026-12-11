@@ -1,4 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
+
+import 'package:fake_async/fake_async.dart';
+
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -136,6 +140,445 @@ void main() {
         );
       },
     );
+  });
+
+  group('bounded lifecycle', () {
+    test(
+      'raw redirect rejection precedes parsing and cancels response',
+      () async {
+        var sends = 0;
+        var cancelled = false;
+        const location = 'https://[malformed/../asset';
+        final body = StreamController<List<int>>(
+          onCancel: () {
+            cancelled = true;
+          },
+        );
+        final client = MockClient.streaming((_, _) async {
+          sends++;
+          return http.StreamedResponse(
+            body.stream,
+            302,
+            headers: {'location': location},
+          );
+        });
+        await expectLater(
+          releaseStreamRequest(
+            client,
+            Uri.parse(mirrorReleaseUrl),
+            cancelResponseBodyOnRejection: true,
+            rawRedirectValidator: (raw) {
+              expect(raw, location);
+              return false;
+            },
+          ),
+          throwsA(isA<ReleaseRedirectRejectedException>()),
+        );
+        expect(sends, 1);
+        expect(cancelled, isTrue);
+      },
+    );
+
+    for (final validateRaw in [false, true]) {
+      test(
+        'raw redirect validation opt-in $validateRaw preserves direct resolution',
+        () async {
+          final requests = <Uri>[];
+          final rawLocations = <String>[];
+          const location = 'v1.0.0/../app.apk?signature=valid%2Fvalue';
+          final client = MockClient.streaming((request, _) async {
+            requests.add(request.url);
+            if (requests.length == 1) {
+              return http.StreamedResponse(
+                const Stream.empty(),
+                302,
+                headers: {'location': location},
+              );
+            }
+            return http.StreamedResponse(Stream.value([1]), 200);
+          });
+          final response = await releaseStreamRequest(
+            client,
+            Uri.parse(mirrorReleaseUrl),
+            rawRedirectValidator: validateRaw
+                ? (raw) {
+                    rawLocations.add(raw);
+                    return true;
+                  }
+                : null,
+          );
+          expect(await response.stream.toBytes(), [1]);
+          expect(requests, [
+            Uri.parse(mirrorReleaseUrl),
+            Uri.parse(mirrorReleaseUrl).resolve(location),
+          ]);
+          expect(rawLocations, validateRaw ? [location] : isEmpty);
+        },
+      );
+    }
+
+    test('late headers after request timeout cancel body without redirect', () {
+      fakeAsync((time) {
+        final pending = Completer<http.StreamedResponse>();
+        var cancelled = false;
+        var sends = 0;
+        Object? failure;
+        final body = StreamController<List<int>>(
+          onCancel: () {
+            cancelled = true;
+          },
+        );
+        final client = MockClient.streaming((request, _) {
+          sends++;
+          return pending.future;
+        });
+        releaseStreamRequest(
+          client,
+          Uri.parse(mirrorReleaseUrl),
+          requestTimeout: const Duration(seconds: 5),
+          totalTimeout: const Duration(seconds: 10),
+          cancelResponseBodyOnRejection: true,
+        ).then<void>(
+          (_) => fail('headers must time out'),
+          onError: (Object e) {
+            failure = e;
+          },
+        );
+        time.flushMicrotasks();
+        time.elapse(const Duration(seconds: 5));
+        expect(failure, isA<TimeoutException>());
+        pending.complete(
+          http.StreamedResponse(
+            body.stream,
+            302,
+            headers: {'location': githubReleaseUrl},
+          ),
+        );
+        time.flushMicrotasks();
+        expect(cancelled, isTrue, reason: 'late response must be cancelled');
+        expect(sends, 1);
+        time.elapse(const Duration(minutes: 1));
+        expect(sends, 1);
+      });
+    });
+
+    test('strict mirror exact GitHub CDN chain strips synthetic account headers on every hop', () async {
+      final requests = <http.BaseRequest>[];
+      final client = MockClient.streaming((request, _) async {
+        requests.add(request);
+        if (request.url.toString() == mirrorReleaseUrl) {
+          return http.StreamedResponse(
+            const Stream.empty(),
+            302,
+            headers: {'location': githubReleaseUrl},
+          );
+        }
+        if (request.url.toString() == githubReleaseUrl) {
+          return http.StreamedResponse(
+            const Stream.empty(),
+            302,
+            headers: {'location': assetReleaseUrl},
+          );
+        }
+        return http.StreamedResponse(Stream.value([1, 2, 3]), 200);
+      });
+      final response = await releaseStreamRequest(
+        client,
+        Uri.parse(mirrorReleaseUrl),
+        headers: syntheticAccountHeaders,
+        totalTimeout: const Duration(seconds: 60),
+        maxResponseBodyBytes: 3,
+        cancelResponseBodyOnRejection: true,
+        redirectValidator: (current, next) =>
+            (current.toString() == mirrorReleaseUrl &&
+                next.toString() == githubReleaseUrl) ||
+            (current.toString() == githubReleaseUrl &&
+                next.toString() == assetReleaseUrl),
+      );
+      expect(await response.stream.toBytes(), [1, 2, 3]);
+      expect(requests, hasLength(3));
+      expectNoCredentialHeaders(requests);
+      expectVersionedUserAgent(requests);
+    });
+
+    test('strict header size rejection cancels never ending body within cleanup bound', () {
+      fakeAsync((time) {
+        var cancelled = false;
+        Object? failure;
+        final body = StreamController<List<int>>(
+          onCancel: () {
+            cancelled = true;
+            return Completer<void>().future;
+          },
+        );
+        releaseStreamRequest(
+          MockClient.streaming(
+            (_, _) async => http.StreamedResponse(
+              body.stream,
+              200,
+              headers: {'oversized': 'header-value'},
+            ),
+          ),
+          Uri.parse(mirrorReleaseUrl),
+          maxResponseHeaderBytes: 1,
+          totalTimeout: const Duration(seconds: 10),
+          cancelResponseBodyOnRejection: true,
+        ).then<void>(
+          (_) => fail('headers must be rejected'),
+          onError: (Object error) {
+            failure = error;
+          },
+        );
+        time.flushMicrotasks();
+        time.elapse(const Duration(milliseconds: 100));
+        expect(cancelled, isTrue);
+        expect(failure, isA<http.ClientException>());
+      });
+    });
+
+    test(
+      'strict unknown-length body rejects streamed bytes exceeding size',
+      () {
+        fakeAsync((time) {
+          var cancelled = false;
+          Object? failure;
+          final body = StreamController<List<int>>(
+            onCancel: () {
+              cancelled = true;
+            },
+          );
+          releaseStreamRequest(
+                MockClient.streaming(
+                  (_, _) async => http.StreamedResponse(body.stream, 200),
+                ),
+                Uri.parse(mirrorReleaseUrl),
+                maxResponseBodyBytes: 3,
+              )
+              .then((response) => response.stream.toBytes())
+              .then<void>(
+                (_) => fail('oversized bytes must be rejected'),
+                onError: (Object error) {
+                  failure = error;
+                },
+              );
+          time.flushMicrotasks();
+          body.add([1, 2, 3, 4]);
+          time.flushMicrotasks();
+          expect(failure, isA<ReleaseResponseSizeException>());
+          expect(cancelled, isTrue);
+        });
+      },
+    );
+
+    test(
+      'advertised size cap applies to a terminal redirect and cancels its body',
+      () async {
+        var cancelled = false;
+        final body = StreamController<List<int>>(
+          onCancel: () {
+            cancelled = true;
+          },
+        );
+        final requests = <Uri>[];
+        final client = MockClient.streaming((request, _) async {
+          requests.add(request.url);
+          return http.StreamedResponse(
+            body.stream,
+            302,
+            headers: {'location': '/next'},
+            contentLength: 4,
+          );
+        });
+
+        await expectLater(
+          releaseStreamRequest(
+            client,
+            Uri.parse(mirrorReleaseUrl),
+            maxRedirects: 0,
+            maxResponseBodyBytes: 3,
+            cancelResponseBodyOnRejection: true,
+          ),
+          throwsA(isA<ReleaseResponseSizeException>()),
+        );
+        expect(cancelled, isTrue);
+        expect(requests, [Uri.parse(mirrorReleaseUrl)]);
+      },
+    );
+
+    test(
+      'advertised size cap applies when redirect rejection is not cancellable',
+      () async {
+        final requests = <Uri>[];
+        final client = MockClient.streaming((request, _) async {
+          requests.add(request.url);
+          return http.StreamedResponse(
+            Stream.value([1, 2, 3, 4]),
+            302,
+            headers: {'location': '/next'},
+            contentLength: 4,
+          );
+        });
+
+        await expectLater(
+          releaseStreamRequest(
+            client,
+            Uri.parse(mirrorReleaseUrl),
+            maxResponseBodyBytes: 3,
+            cancelResponseBodyOnRejection: false,
+          ),
+          throwsA(isA<ReleaseResponseSizeException>()),
+        );
+        expect(requests, [Uri.parse(mirrorReleaseUrl)]);
+      },
+    );
+
+    test('late send error after header timeout remains handled', () {
+      fakeAsync((time) {
+        final pending = Completer<http.StreamedResponse>();
+        Object? failure;
+        releaseStreamRequest(
+          MockClient.streaming((_, _) => pending.future),
+          Uri.parse(mirrorReleaseUrl),
+          requestTimeout: const Duration(seconds: 5),
+        ).then<void>(
+          (_) => fail('headers must time out'),
+          onError: (Object error) {
+            failure = error;
+          },
+        );
+        time.flushMicrotasks();
+        time.elapse(const Duration(seconds: 5));
+        expect(failure, isA<TimeoutException>());
+        pending.completeError(StateError('late network failure'));
+        time.flushMicrotasks();
+      });
+    });
+
+    test('total deadline spans redirect headers under fake time', () {
+      fakeAsync((time) {
+        var sends = 0;
+        var cancelled = 0;
+        Object? failure;
+        final pending = <Completer<http.StreamedResponse>>[];
+        final client = MockClient.streaming((request, _) {
+          sends++;
+          final response = Completer<http.StreamedResponse>();
+          pending.add(response);
+          return response.future;
+        });
+        releaseStreamRequest(
+          client,
+          Uri.parse(mirrorReleaseUrl),
+          requestTimeout: const Duration(seconds: 9),
+          totalTimeout: const Duration(seconds: 10),
+          cancelResponseBodyOnRejection: true,
+        ).then<void>(
+          (_) => fail('redirect chain must time out'),
+          onError: (Object e) {
+            failure = e;
+          },
+        );
+        time.flushMicrotasks();
+        time.elapse(const Duration(seconds: 6));
+        pending.first.complete(
+          http.StreamedResponse(
+            const Stream.empty(),
+            302,
+            headers: {'location': githubReleaseUrl},
+          ),
+        );
+        time.flushMicrotasks();
+        expect(sends, 2);
+        time.elapse(const Duration(seconds: 4));
+        expect(
+          failure,
+          isA<TimeoutException>(),
+          reason: 'total deadline is not per hop',
+        );
+        final body = StreamController<List<int>>(
+          onCancel: () {
+            cancelled++;
+          },
+        );
+        pending.last.complete(
+          http.StreamedResponse(
+            body.stream,
+            302,
+            headers: {'location': assetReleaseUrl},
+          ),
+        );
+        time.flushMicrotasks();
+        expect(cancelled, 1);
+        expect(sends, 2);
+      });
+    });
+
+    test('total deadline includes slow drip body after delayed headers', () {
+      fakeAsync((time) {
+        final pending = Completer<http.StreamedResponse>();
+        var cancelled = false;
+        Object? failure;
+        final body = StreamController<List<int>>(
+          onCancel: () {
+            cancelled = true;
+          },
+        );
+        releaseStreamRequest(
+              MockClient.streaming((_, _) => pending.future),
+              Uri.parse(mirrorReleaseUrl),
+              totalTimeout: const Duration(seconds: 10),
+            )
+            .then((response) => response.stream.toBytes())
+            .then<void>(
+              (_) => fail('slow body must time out'),
+              onError: (Object e) {
+                failure = e;
+              },
+            );
+        time.flushMicrotasks();
+        time.elapse(const Duration(seconds: 6));
+        pending.complete(http.StreamedResponse(body.stream, 200));
+        time.flushMicrotasks();
+        for (var i = 0; i < 4; i++) {
+          body.add([1]);
+          time.flushMicrotasks();
+          time.elapse(const Duration(seconds: 1));
+        }
+        expect(failure, isA<TimeoutException>());
+        expect(cancelled, isTrue);
+      });
+    });
+
+    test('redirect cancellation cannot extend operation deadline', () {
+      fakeAsync((time) {
+        var sends = 0;
+        Object? failure;
+        final never = Completer<void>();
+        final body = StreamController<List<int>>(onCancel: () => never.future);
+        releaseStreamRequest(
+          MockClient.streaming((_, _) async {
+            sends++;
+            return http.StreamedResponse(
+              body.stream,
+              302,
+              headers: {'location': githubReleaseUrl},
+            );
+          }),
+          Uri.parse(mirrorReleaseUrl),
+          totalTimeout: const Duration(milliseconds: 50),
+          cancelResponseBodyOnRejection: true,
+        ).then<void>(
+          (_) => fail('must time out'),
+          onError: (Object e) {
+            failure = e;
+          },
+        );
+        time.flushMicrotasks();
+        time.elapse(const Duration(milliseconds: 50));
+        expect(failure, isA<TimeoutException>());
+        expect(sends, 1);
+      });
+    });
   });
 
   group('request shaping', () {
@@ -571,6 +1014,191 @@ void main() {
         }
       });
     }
+  });
+
+  group('bounded reads', () {
+    final bounds = ReleaseResponseLimits(
+      maxBytes: 4096,
+      timeout: Duration(milliseconds: 100),
+    );
+
+    test('refuses an asset redirect to a non-default HTTPS port', () async {
+      final requests = <http.BaseRequest>[];
+      final client = MockClient.streaming((request, _) async {
+        requests.add(request);
+        return http.StreamedResponse(
+          Stream.value(const []),
+          302,
+          headers: {
+            'location':
+                'https://github.com:8443/decentespresso/decaid/releases/'
+                'download/v1.0.0/app.apk',
+          },
+        );
+      });
+
+      await expectLater(
+        releaseBoundedGet(
+          client,
+          Uri.parse(githubReleaseUrl),
+          allowedHosts: const {'github.com'},
+          limits: bounds,
+        ),
+        throwsA(isA<http.ClientException>()),
+      );
+      expect(requests, hasLength(1));
+    });
+
+    test(
+      'normalizes an unparsable asset redirect into a transport error',
+      () async {
+        final requests = <http.BaseRequest>[];
+        var cancelled = false;
+        final client = MockClient.streaming((request, _) async {
+          requests.add(request);
+          final body = StreamController<List<int>>(
+            onCancel: () => cancelled = true,
+          );
+          return http.StreamedResponse(
+            body.stream,
+            302,
+            headers: {'location': 'https://['},
+          );
+        });
+
+        await expectLater(
+          releaseBoundedGet(
+            client,
+            Uri.parse(githubReleaseUrl),
+            allowedHosts: const {'github.com'},
+            limits: bounds,
+          ),
+          throwsA(
+            isA<http.ClientException>().having(
+              (error) => error.message,
+              'message',
+              isNot(contains('https://[')),
+            ),
+          ),
+        );
+        expect(requests, hasLength(1));
+        expect(cancelled, isTrue);
+        expectNoCredentialHeaders(requests);
+      },
+    );
+
+    test('aborts an in-flight body read when the caller cancels', () async {
+      final requests = <http.BaseRequest>[];
+      final body = StreamController<List<int>>();
+      addTearDown(body.close);
+      final client = MockClient.streaming((request, _) async {
+        requests.add(request);
+        return http.StreamedResponse(body.stream, 200, contentLength: 8);
+      });
+      final cancel = Completer<void>();
+      final stopwatch = Stopwatch()..start();
+
+      final pending = releaseBoundedGet(
+        client,
+        Uri.parse(githubReleaseUrl),
+        allowedHosts: const {'github.com'},
+        limits: ReleaseResponseLimits(
+          maxBytes: 4096,
+          timeout: const Duration(seconds: 20),
+        ),
+        abortTrigger: cancel.future,
+      );
+      final expectation = expectLater(
+        pending,
+        throwsA(
+          isA<ReleaseResponseBoundsException>().having(
+            (error) => error.reason,
+            'reason',
+            ReleaseResponseBound.timedOut,
+          ),
+        ),
+      );
+      for (var attempt = 0; attempt < 200 && requests.isEmpty; attempt++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(requests, hasLength(1));
+
+      cancel.complete();
+      await expectation;
+
+      expect(stopwatch.elapsed, lessThan(const Duration(seconds: 5)));
+      expectNoCredentialHeaders(requests);
+    });
+
+    test('aborts a stalled header read when the caller cancels', () async {
+      final requests = <http.BaseRequest>[];
+      final client = MockClient.streaming((request, _) {
+        requests.add(request);
+        return Completer<http.StreamedResponse>().future;
+      });
+      final cancel = Completer<void>();
+      final stopwatch = Stopwatch()..start();
+
+      final pending = releaseBoundedGet(
+        client,
+        Uri.parse(githubReleaseUrl),
+        allowedHosts: const {'github.com'},
+        limits: ReleaseResponseLimits(
+          maxBytes: 4096,
+          timeout: const Duration(seconds: 20),
+        ),
+        abortTrigger: cancel.future,
+      );
+      final expectation = expectLater(
+        pending,
+        throwsA(
+          isA<ReleaseResponseBoundsException>().having(
+            (error) => error.reason,
+            'reason',
+            ReleaseResponseBound.timedOut,
+          ),
+        ),
+      );
+      for (var attempt = 0; attempt < 200 && requests.isEmpty; attempt++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(requests, hasLength(1));
+
+      cancel.complete();
+      await expectation.timeout(const Duration(seconds: 2));
+
+      expect(stopwatch.elapsed, lessThan(const Duration(seconds: 2)));
+      expect(requests, hasLength(1));
+      expectNoCredentialHeaders(requests);
+    });
+
+    test('returns when headers never arrive', () async {
+      final requests = <http.BaseRequest>[];
+      final client = MockClient.streaming((request, _) {
+        requests.add(request);
+        return Completer<http.StreamedResponse>().future;
+      });
+      final stopwatch = Stopwatch()..start();
+
+      await expectLater(
+        releaseBoundedGet(
+          client,
+          Uri.parse(githubReleaseUrl),
+          allowedHosts: const {'github.com'},
+          limits: bounds,
+        ).timeout(const Duration(seconds: 2)),
+        throwsA(
+          isA<ReleaseResponseBoundsException>().having(
+            (error) => error.reason,
+            'reason',
+            ReleaseResponseBound.timedOut,
+          ),
+        ),
+      );
+      expect(stopwatch.elapsed, lessThan(const Duration(seconds: 2)));
+      expect(requests, hasLength(1));
+      expectNoCredentialHeaders(requests);
+    });
   });
 
   group('real transport', () {

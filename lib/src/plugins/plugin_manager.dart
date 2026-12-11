@@ -22,6 +22,7 @@ import 'plugin_runtime.dart';
 import 'plugin_transport_service.dart';
 import 'plugin_types.dart';
 import '../services/storage/kv_store_service.dart';
+import '../services/storage/storage_operation_coordinator.dart';
 import '../controllers/de1_controller.dart';
 import '../controllers/workflow_controller.dart';
 import '../models/device/de1_interface.dart';
@@ -29,6 +30,11 @@ import '../models/device/machine.dart';
 import '../services/account/decent_proxy_service.dart';
 import '../services/ble/ble_exception_mapper.dart';
 import '../services/webserver/extension_management_auth.dart';
+import '../services/device_operation_admission.dart';
+
+const _c11FaultCallerSettlesBackend = bool.fromEnvironment(
+  'C11_FAULT_CALLER_SETTLES_BACKEND',
+);
 
 enum _PendingOpKind { fetch, pluginHttp, decentProxy, localApi }
 
@@ -56,20 +62,50 @@ class _PendingOp {
 
 class _PendingDeviceInvocation {
   _PendingDeviceInvocation({
+    required this.invocationId,
     required this.pluginId,
     required this.generation,
     required this.registrationHandle,
     required this.operation,
     required this.completer,
     required this.timer,
+    required this.cleanupWindow,
+    this.admissionLease,
   });
 
   final String pluginId;
   final int generation;
   final String registrationHandle;
   final PluginDeviceOperation operation;
+  final String invocationId;
   final Completer<Map<String, dynamic>> completer;
   final Timer? timer;
+  final bool cleanupWindow;
+  final HostOperationLease? admissionLease;
+}
+
+class _TimedOutDeviceInvocation {
+  _TimedOutDeviceInvocation({
+    required this.pluginId,
+    required this.generation,
+    required this.registrationHandle,
+    required this.operation,
+    required this.admissionLease,
+    this.nativeBackend = false,
+  });
+
+  final String pluginId;
+  final int generation;
+  final String registrationHandle;
+  final PluginDeviceOperation operation;
+  final HostOperationLease? admissionLease;
+  final bool nativeBackend;
+}
+
+String _newDeviceInvocationNonce() {
+  final random = Random.secure();
+  final bytes = List<int>.generate(16, (_) => random.nextInt(256));
+  return bytes.map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
 }
 
 final class _PluginExtensionGrant implements ExtensionManagementGrant {
@@ -101,6 +137,8 @@ class PluginManager {
   final Map<String, PluginRuntime> _plugins = {};
   final JavascriptRuntime js;
   final KeyValueStoreService kvStore;
+  final StorageOperationCoordinator storageCoordinator;
+  final DeviceOperationAdmission admission;
   final DecentProxyService? decentProxyService;
   final NotificationCenter notifications;
   late final PluginDecentProxyBridge _decentProxyBridge;
@@ -140,9 +178,15 @@ class PluginManager {
   PluginManagerLifecycle _lifecycle = PluginManagerLifecycle.active;
   Future<void>? _disposeFuture;
   final Map<String, int> _retiringPluginGenerations = {};
+  final Set<(String, int)> _restrictedGenerations = {};
   final Map<(String, int), Set<Future<void>>> _pluginStorageOperations = {};
+  final Map<(String, int), int> _storageRequestHighWater = {};
+  final Set<(String, int)> _loggedStorageRequestDrops = {};
   late final PluginTransportService _transportService;
   final Map<String, _PendingDeviceInvocation> _pendingDeviceInvocations = {};
+  final Map<String, _TimedOutDeviceInvocation> _timedOutDeviceInvocations = {};
+  final Map<(String, int, String), Set<String>> _cleanupWindows = {};
+  int _reconciledTimedOutDeviceInvocations = 0;
   final Map<
     String,
     ({String pluginId, int generation, String registrationHandle})
@@ -150,6 +194,7 @@ class PluginManager {
   _deviceConnectAttempts = {};
   final Map<(String, int, String), Set<String>> _timedOutDeviceConnects = {};
   int _deviceInvocationSequence = 0;
+  final String _deviceInvocationNonce = _newDeviceInvocationNonce();
 
   final Set<(String, int)> _deviceDisconnectCleanup = {};
   final Map<String, Set<Future<void>>> _bleRegistrations = {};
@@ -164,9 +209,31 @@ class PluginManager {
   int get activeSubscriptionCount =>
       (_de1Subscription == null ? 0 : 1) +
       (_snapshotSubscription == null ? 0 : 1);
+  int get activePendingDeviceInvocationCount =>
+      _pendingDeviceInvocations.length;
+  Set<String> get pendingDeviceInvocationIds =>
+      Set.unmodifiable(_pendingDeviceInvocations.keys);
+  int get activePendingOperationCount => _pendingOps.length;
+  int get activePluginStorageOperationCount => _pluginStorageOperations.values
+      .fold(0, (count, operations) => count + operations.length);
+  bool get hasRegisteredPluginDevices => deviceService.hasRegistrations;
   int get trackedPluginGenerationCount => _pluginGenerations.length;
-  int get bridgeTokenCount => _pluginBridgeTokens.length;
+  int get bridgeTokenCount => _pluginIdsByBridgeToken.length;
+  int get reconciledTimedOutDeviceInvocationCount =>
+      _reconciledTimedOutDeviceInvocations;
+  int get unresolvedTimedOutDeviceInvocationCount =>
+      _timedOutDeviceInvocations.length;
   int? pluginGeneration(String pluginId) => _pluginGenerations[pluginId];
+
+  bool hasLiveRestorationSession(Set<String> pluginIds) =>
+      {
+        ..._transportService.liveDeviceConnectSessions,
+        ...bleService.liveBleSessions,
+      }.any(
+        (session) =>
+            pluginIds.contains(session.$1) &&
+            _pluginGenerations[session.$1] == session.$2,
+      );
 
   PluginManager({
     required this.kvStore,
@@ -185,9 +252,14 @@ class PluginManager {
     this.deviceInvocationTimeout = const Duration(seconds: 10),
     PluginDeviceService? deviceService,
     PluginBleRegistry? bleRegistry,
+    StorageOperationCoordinator? storageCoordinator,
+    DeviceOperationAdmission? admission,
   }) : notifications = notifications ?? NotificationCenter(),
+       storageCoordinator = storageCoordinator ?? StorageOperationCoordinator(),
+       admission = admission ?? DeviceOperationAdmission(),
        js = js ?? getJavascriptRuntime(xhr: false),
        deviceService = deviceService ?? PluginDeviceService() {
+    this.deviceService.admission = this.admission;
     _decentProxyBridge = PluginDecentProxyBridge(
       decentProxyService: decentProxyService,
       log: _log,
@@ -203,6 +275,7 @@ class PluginManager {
       closeTimeout: transportCloseTimeout,
     );
     bleService = PluginBleService(
+      admission: this.admission,
       registry: bleRegistry ?? PluginBleRegistry(),
       invocationTimeout: deviceInvocationTimeout,
       invoke: (driver, handle, operation, payload) => _invokeDeviceHandler(
@@ -316,12 +389,19 @@ class PluginManager {
       _plugins.clear();
       _pluginGenerations.clear();
       _retiringPluginGenerations.clear();
+      _restrictedGenerations.clear();
       _deviceDisconnectCleanup.clear();
       _deviceConnectAttempts.clear();
       _timedOutDeviceConnects.clear();
+      _cleanupWindows.clear();
+      _reconcileRetiredDeviceInvocations();
       _pluginStorageOperations.clear();
-      _pluginBridgeTokens.clear();
-      _pluginIdsByBridgeToken.clear();
+      _storageRequestHighWater.clear();
+      _loggedStorageRequestDrops.clear();
+      if (_timedOutDeviceInvocations.isEmpty) {
+        _pluginBridgeTokens.clear();
+        _pluginIdsByBridgeToken.clear();
+      }
       _extensionGrants.clear();
       _localApiBridge.handler = null;
       for (final pending in _pendingDeviceInvocations.values) {
@@ -342,6 +422,12 @@ class PluginManager {
       _lifecycle = PluginManagerLifecycle.disposed;
     }
 
+    _log.info(
+      'Plugin manager disposal reconciled '
+      '$_reconciledTimedOutDeviceInvocations timed-out invocation(s); '
+      '${_timedOutDeviceInvocations.length} timed-out invocation(s) remain '
+      'reconcilable; ${admission.unresolvedBackendCount} backend(s) remain unresolved',
+    );
     if (firstError != null) {
       Error.throwWithStackTrace(firstError!, firstStackTrace!);
     }
@@ -380,8 +466,15 @@ class PluginManager {
         );
   }
 
-  Object? _withoutBridgeToken(Object? message) =>
-      message is Map ? ({...message}..remove('bridgeToken')) : message;
+  Object? _withoutBridgeToken(Object? message) {
+    if (message is! Map) return message;
+    final copy = {...message}..remove('bridgeToken');
+    final payload = copy['payload'];
+    if (copy['type'] == 'pluginStorage' && payload is Map) {
+      copy['payload'] = {...payload}..remove('data');
+    }
+    return copy;
+  }
 
   String _permissionError(String pluginId, PluginPermissions permission) =>
       'PluginPermissionError: Plugin $pluginId requires manifest permission ${permission.wireName}';
@@ -405,9 +498,26 @@ class PluginManager {
     return pluginId;
   }
 
+  bool _hasTimedOutDeviceInvocationsForPlugin(String pluginId) =>
+      _timedOutDeviceInvocations.values.any(
+        (invocation) => invocation.pluginId == pluginId,
+      );
+
   void _removePluginBridgeToken(String pluginId) {
+    if (admission.unresolvedBackendCount != 0) return;
     final token = _pluginBridgeTokens.remove(pluginId);
-    if (token != null) _pluginIdsByBridgeToken.remove(token);
+    if (token != null && !_hasTimedOutDeviceInvocationsForPlugin(pluginId)) {
+      _pluginIdsByBridgeToken.remove(token);
+    }
+  }
+
+  void _removeRetiredBridgeTokensIfSettled(String pluginId) {
+    if (_hasTimedOutDeviceInvocationsForPlugin(pluginId)) return;
+    final currentToken = _pluginBridgeTokens[pluginId];
+    _pluginIdsByBridgeToken.removeWhere(
+      (token, mappedPluginId) =>
+          mappedPluginId == pluginId && token != currentToken,
+    );
   }
 
   void _bootstrapJs() {
@@ -872,15 +982,19 @@ class PluginManager {
         function __sendDeviceMessage(message, replacer) {
           __nativeSendMessage("devices", __nativeJsonStringify(message, replacer));
         }
-        __frozenTransportGlobal("__deviceRequest", function (bridgeToken, generation, requestId, type, payload) {
+        __frozenTransportGlobal("__deviceRequest", function (bridgeToken, generation, requestId, type, payload, deviceInvocationId) {
           try {
-            __sendDeviceMessage({
+            const message = {
               bridgeToken: bridgeToken,
               generation: generation,
               requestId: requestId,
               type: type,
               payload: payload
-            }, __deviceJsonValue);
+            };
+            if (typeof deviceInvocationId === "string") {
+              message.deviceInvocationId = deviceInvocationId;
+            }
+            __sendDeviceMessage(message, __deviceJsonValue);
           } catch (error) {
             __mapDelete(__devicePending, requestId);
             throw error;
@@ -928,30 +1042,34 @@ class PluginManager {
           }
           try {
             const handlerResult = operation === "connect"
-              ? handler(entry.connectTransport(invocationId, payload))
+              ? handler(entry.connectTransport(invocationId, payload), invocationId)
               : operation === "setGrindSetting"
-              ? handler(payload.setting)
+              ? handler(payload.setting, invocationId)
               : operation === "setRpm"
-              ? handler(payload.rpm)
-              : handler(payload);
+              ? handler(payload.rpm, invocationId)
+              : handler(payload, invocationId);
             const promise = __nativeReflectApply(
               __nativePromiseResolve,
               __NativePromise,
               [handlerResult]
             );
             __nativeReflectApply(__nativePromiseThen, promise, [
-              (result) => __sendDeviceMessage({
-                bridgeToken: entry.bridgeToken,
-                generation: generation,
-                type: "invocationResult",
-                payload: { invocationId: invocationId, result: result }
-              }),
-              (error) => __sendDeviceMessage({
-                bridgeToken: entry.bridgeToken,
-                generation: generation,
-                type: "invocationResult",
-                payload: { invocationId: invocationId, error: String(error) }
-              })
+              (result) => {
+                __sendDeviceMessage({
+                  bridgeToken: entry.bridgeToken,
+                  generation: generation,
+                  type: "invocationResult",
+                  payload: { invocationId: invocationId, result: result }
+                });
+              },
+              (error) => {
+                __sendDeviceMessage({
+                  bridgeToken: entry.bridgeToken,
+                  generation: generation,
+                  type: "invocationResult",
+                  payload: { invocationId: invocationId, error: String(error) }
+                });
+              }
             ]);
           } catch (error) {
             __sendDeviceMessage({
@@ -1326,18 +1444,67 @@ class PluginManager {
     final pending = invocationId is String
         ? _pendingDeviceInvocations[invocationId]
         : null;
+    final registrationHandle = data['registrationHandle'];
+    final actualBleRegistrationHandle =
+        type == 'gatt' && registrationHandle is String
+        ? bleService.registrationHandleFor(
+            pluginId,
+            generation,
+            registrationHandle,
+          )
+        : null;
+    final capability = data['capability'];
+    final cleanupGatt =
+        type == 'gatt' &&
+        actualBleRegistrationHandle != null &&
+        _hasCleanupWindow(
+          pluginId,
+          generation,
+          actualBleRegistrationHandle,
+          capability is String ? capability : null,
+        );
+    final timedOut = invocationId is String
+        ? _timedOutDeviceInvocations[invocationId]
+        : null;
+    final settledTimedOutInvocation =
+        timedOut != null &&
+        timedOut.pluginId == pluginId &&
+        timedOut.generation == generation;
     final cleanupInvocation =
         type == 'invocationResult' &&
-        pending != null &&
-        (pending.operation == PluginDeviceOperation.connect ||
-            pending.operation == PluginDeviceOperation.disconnect ||
-            pending.operation == PluginDeviceOperation.bleEvent) &&
+        (pending != null || settledTimedOutInvocation) &&
+        ((pending?.operation ?? timedOut?.operation) ==
+                PluginDeviceOperation.connect ||
+            (pending?.operation ?? timedOut?.operation) ==
+                PluginDeviceOperation.disconnect ||
+            (pending?.operation ?? timedOut?.operation) ==
+                PluginDeviceOperation.bleEvent) &&
         _isDeviceDisconnectCleanup(pluginId, generation);
-    final cleanupGatt =
-        type == 'gatt' && _isDeviceDisconnectCleanup(pluginId, generation);
     if (_lifecycle != PluginManagerLifecycle.active &&
         !cleanupInvocation &&
-        !cleanupGatt) {
+        !cleanupGatt &&
+        !settledTimedOutInvocation) {
+      if (type != 'invocationResult' && type != 'gatt') {
+        final requestId = msg['requestId'];
+        if (requestId is String) {
+          _replyDevice(
+            requestId,
+            bridgeToken,
+            error: 'Plugin device session retired',
+            code: 'stale_session',
+          );
+        }
+      } else if (type == 'gatt') {
+        final requestId = msg['requestId'];
+        if (requestId is String) {
+          _replyDevice(
+            requestId,
+            bridgeToken,
+            error: 'GATT operation refused during host maintenance',
+            code: 'maintenance',
+          );
+        }
+      }
       return;
     }
     if (type == 'invocationResult') {
@@ -1360,7 +1527,8 @@ class PluginManager {
       }
       if ((generation != _pluginGenerations[pluginId] ||
               _plugins[pluginId]?.isAlive != true) &&
-          !cleanupInvocation) {
+          !cleanupInvocation &&
+          !settledTimedOutInvocation) {
         return;
       }
       _completeDeviceInvocation(pluginId, generation, data);
@@ -1405,6 +1573,12 @@ class PluginManager {
           );
           _replyDevice(requestId, bridgeToken, result: const {});
         case 'gatt':
+          if (actualBleRegistrationHandle == null) {
+            throw const PluginBleException(
+              'stale_session',
+              'Unknown BLE binding',
+            );
+          }
           final authority = data['authority'];
           final operation = data['operation'];
           final args = data['args'];
@@ -1414,14 +1588,40 @@ class PluginManager {
               'Invalid GATT request',
             );
           }
-          final value = await bleService.call(
-            pluginId,
-            generation,
-            registrationHandle,
-            authority,
-            operation,
-            Map<String, dynamic>.from(args),
-          );
+          final admissionResult = cleanupGatt
+              ? admission.tryAcquireCleanupOperation(
+                  HostOperationKind.bleCleanup,
+                )
+              : admission.tryAcquireHostOperation(HostOperationKind.gatt);
+          if (admissionResult.isRefused) {
+            throw const PluginBleException(
+              'maintenance',
+              'GATT operation refused during host maintenance',
+            );
+          }
+          final lease = admissionResult.value!;
+          late final ({Future<Object?> result, Future<void> settlement}) call;
+          try {
+            call = bleService.callWithSettlement(
+              pluginId,
+              generation,
+              actualBleRegistrationHandle,
+              authority,
+              operation,
+              Map<String, dynamic>.from(args),
+            );
+          } catch (_) {
+            admission.release(lease);
+            rethrow;
+          }
+          final backendSettlement = _c11FaultCallerSettlesBackend
+              ? call.result.then<void>(
+                  (_) {},
+                  onError: (Object _, StackTrace _) {},
+                )
+              : call.settlement;
+          unawaited(admission.trackBackend(lease, backendSettlement));
+          final value = await call.result;
           _replyDevice(requestId, bridgeToken, result: {'value': value});
         case 'blePublish':
           final snapshot = data['snapshot'];
@@ -1659,6 +1859,54 @@ class PluginManager {
     }
   }
 
+  bool _isCleanupWindowOperation(
+    String pluginId,
+    int generation,
+    String registrationHandle,
+    PluginDeviceOperation operation,
+  ) =>
+      operation == PluginDeviceOperation.stop ||
+      operation == PluginDeviceOperation.disconnect ||
+      (operation == PluginDeviceOperation.bleEvent &&
+          _isDeviceDisconnectCleanup(pluginId, generation));
+
+  void _beginCleanupWindow(
+    String pluginId,
+    int generation,
+    String registrationHandle,
+    String invocationId,
+  ) {
+    final key = (pluginId, generation, registrationHandle);
+    _cleanupWindows.putIfAbsent(key, () => <String>{}).add(invocationId);
+  }
+
+  void _endCleanupWindow(_PendingDeviceInvocation pending) {
+    if (!pending.cleanupWindow) return;
+    final key = (
+      pending.pluginId,
+      pending.generation,
+      pending.registrationHandle,
+    );
+    final invocations = _cleanupWindows[key];
+    if (invocations == null ||
+        !invocations.remove(pending.invocationId) ||
+        invocations.isEmpty) {
+      _cleanupWindows.remove(key);
+    }
+  }
+
+  bool _hasCleanupWindow(
+    String pluginId,
+    int generation,
+    String registrationHandle,
+    String? invocationId,
+  ) =>
+      invocationId != null &&
+      _cleanupWindows[(pluginId, generation, registrationHandle)]?.contains(
+            invocationId,
+          ) ==
+          true;
+
   Future<Map<String, dynamic>> _invokeDeviceHandler(
     String pluginId,
     int generation,
@@ -1680,6 +1928,26 @@ class PluginManager {
         const PluginDeviceException('Plugin generation changed'),
       );
     }
+    final cleanupKind = operation == PluginDeviceOperation.stop
+        ? HostOperationKind.stop
+        : operation == PluginDeviceOperation.disconnect
+        ? HostOperationKind.disconnect
+        : cleanupDisconnect
+        ? HostOperationKind.bleCleanup
+        : null;
+    HostOperationLease? admissionLease;
+    final result = cleanupKind == null
+        ? admission.tryAcquireHostOperation(HostOperationKind.pluginDevice)
+        : admission.tryAcquireCleanupOperation(cleanupKind);
+    if (result.isRefused) {
+      return Future.error(
+        PluginDeviceException(
+          'Plugin device operation refused during host maintenance',
+          code: 'maintenance',
+        ),
+      );
+    }
+    admissionLease = result.value;
     final retiredConnectInvocations = <String>[];
     if (operation == PluginDeviceOperation.disconnect) {
       final key = (pluginId, generation, registrationHandle);
@@ -1699,6 +1967,9 @@ class PluginManager {
       });
       for (final connectInvocationId in retiredConnectInvocations) {
         _deviceConnectAttempts.remove(connectInvocationId);
+        final nativeBackend = _transportService
+            .deviceConnectInvocations(pluginId, generation, registrationHandle)
+            .contains(connectInvocationId);
         _transportService.retireDeviceConnect(
           pluginId,
           generation,
@@ -1707,16 +1978,42 @@ class PluginManager {
         );
         final pending = _pendingDeviceInvocations.remove(connectInvocationId);
         pending?.timer?.cancel();
-        pending?.completer.completeError(
-          const PluginDeviceException(
-            'Plugin device connect retired',
-            code: 'stale_session',
-          ),
-        );
+        if (pending != null) _endCleanupWindow(pending);
+        if (pending != null) {
+          _timedOutDeviceInvocations[connectInvocationId] =
+              _TimedOutDeviceInvocation(
+                pluginId: pending.pluginId,
+                generation: pending.generation,
+                registrationHandle: pending.registrationHandle,
+                operation: pending.operation,
+                admissionLease: pending.admissionLease,
+                nativeBackend: nativeBackend,
+              );
+          pending.completer.completeError(
+            const PluginDeviceException(
+              'Plugin device connect retired',
+              code: 'stale_session',
+            ),
+          );
+        }
       }
     }
     final invocationId =
-        '${pluginId}_${generation}_device_${++_deviceInvocationSequence}';
+        '${_deviceInvocationNonce}_${pluginId}_${generation}_device_${++_deviceInvocationSequence}';
+    final cleanupWindow = _isCleanupWindowOperation(
+      pluginId,
+      generation,
+      registrationHandle,
+      operation,
+    );
+    if (cleanupWindow) {
+      _beginCleanupWindow(
+        pluginId,
+        generation,
+        registrationHandle,
+        invocationId,
+      );
+    }
     final completer = Completer<Map<String, dynamic>>();
     final protocolOwnsStartup =
         protocolBoundsConnectStartup &&
@@ -1725,6 +2022,16 @@ class PluginManager {
         ? null
         : Timer(deviceInvocationTimeout, () {
             final pending = _pendingDeviceInvocations.remove(invocationId);
+            final nativeBackend =
+                pending?.operation == PluginDeviceOperation.connect &&
+                _transportService
+                    .deviceConnectInvocations(
+                      pending!.pluginId,
+                      pending.generation,
+                      pending.registrationHandle,
+                    )
+                    .contains(invocationId);
+            if (pending != null) _endCleanupWindow(pending);
             if (pending?.operation == PluginDeviceOperation.connect) {
               final key = (
                 pending!.pluginId,
@@ -1741,17 +2048,31 @@ class PluginManager {
                 invocationId,
               );
             }
+            if (pending != null) {
+              _timedOutDeviceInvocations[invocationId] =
+                  _TimedOutDeviceInvocation(
+                    pluginId: pending.pluginId,
+                    generation: pending.generation,
+                    registrationHandle: pending.registrationHandle,
+                    operation: pending.operation,
+                    admissionLease: pending.admissionLease,
+                    nativeBackend: nativeBackend,
+                  );
+            }
             pending?.completer.completeError(
               const PluginDeviceException('Plugin device invocation timed out'),
             );
           });
     _pendingDeviceInvocations[invocationId] = _PendingDeviceInvocation(
+      invocationId: invocationId,
       pluginId: pluginId,
       generation: generation,
       registrationHandle: registrationHandle,
       operation: operation,
       completer: completer,
       timer: timer,
+      cleanupWindow: cleanupWindow,
+      admissionLease: admissionLease,
     );
     if (operation == PluginDeviceOperation.connect) {
       _deviceConnectAttempts[invocationId] = (
@@ -1771,8 +2092,12 @@ class PluginManager {
     } catch (error) {
       final pending = _pendingDeviceInvocations.remove(invocationId);
       pending?.timer?.cancel();
+      if (pending != null) _endCleanupWindow(pending);
       if (operation == PluginDeviceOperation.connect) {
         _deviceConnectAttempts.remove(invocationId);
+      }
+      if (pending?.admissionLease != null) {
+        admission.release(pending!.admissionLease!);
       }
       pending?.completer.completeError(error);
     }
@@ -1836,10 +2161,35 @@ class PluginManager {
     if (pending == null ||
         pending.pluginId != pluginId ||
         pending.generation != generation) {
+      final timedOut = _timedOutDeviceInvocations[invocationId];
+      if (timedOut == null ||
+          timedOut.pluginId != pluginId ||
+          timedOut.generation != generation) {
+        return;
+      }
+      _timedOutDeviceInvocations.remove(invocationId);
+      _reconciledTimedOutDeviceInvocations++;
+      if (timedOut.operation == PluginDeviceOperation.connect) {
+        _transportService.finishDeviceConnect(
+          timedOut.pluginId,
+          timedOut.generation,
+          timedOut.registrationHandle,
+          invocationId,
+        );
+      }
+      if (timedOut.admissionLease != null) {
+        admission.release(timedOut.admissionLease!);
+      }
+      _removeRetiredBridgeTokensIfSettled(pluginId);
+      _clearDisposedBridgeStateIfSettled();
       return;
     }
     _pendingDeviceInvocations.remove(invocationId);
     pending.timer?.cancel();
+    _endCleanupWindow(pending);
+    if (pending.admissionLease != null) {
+      admission.release(pending.admissionLease!);
+    }
     final error = payload['error'];
     if (error != null) {
       pending.completer.completeError(PluginDeviceException(error.toString()));
@@ -1860,6 +2210,66 @@ class PluginManager {
         ),
       );
     }
+  }
+
+  void _clearDisposedBridgeStateIfSettled() {
+    if (_lifecycle != PluginManagerLifecycle.disposed ||
+        _timedOutDeviceInvocations.isNotEmpty) {
+      return;
+    }
+    _pluginBridgeTokens.clear();
+    _pluginIdsByBridgeToken.clear();
+  }
+
+  void _reconcileRetiredDeviceInvocations({String? pluginId, int? generation}) {
+    final timedOutIds = _timedOutDeviceInvocations.entries
+        .where(
+          (entry) =>
+              (pluginId == null || entry.value.pluginId == pluginId) &&
+              (generation == null || entry.value.generation == generation),
+        )
+        .map((entry) => entry.key)
+        .toList();
+    for (final invocationId in timedOutIds) {
+      final timedOut = _timedOutDeviceInvocations[invocationId]!;
+      if (timedOut.nativeBackend) continue;
+      _timedOutDeviceInvocations.remove(invocationId);
+      if (timedOut.admissionLease != null) {
+        admission.release(timedOut.admissionLease!);
+      }
+      _reconciledTimedOutDeviceInvocations++;
+    }
+    final pendingIds = _pendingDeviceInvocations.entries
+        .where(
+          (entry) =>
+              (pluginId == null || entry.value.pluginId == pluginId) &&
+              (generation == null || entry.value.generation == generation),
+        )
+        .map((entry) => entry.key)
+        .toList();
+    for (final invocationId in pendingIds) {
+      final pending = _pendingDeviceInvocations.remove(invocationId)!;
+      pending.timer?.cancel();
+      _endCleanupWindow(pending);
+      if (pending.operation == PluginDeviceOperation.connect) {
+        _deviceConnectAttempts.remove(invocationId);
+        _transportService.finishDeviceConnect(
+          pending.pluginId,
+          pending.generation,
+          pending.registrationHandle,
+          invocationId,
+        );
+      }
+      if (pending.admissionLease != null) {
+        admission.release(pending.admissionLease!);
+      }
+      if (!pending.completer.isCompleted) {
+        pending.completer.completeError(
+          const PluginDeviceException('Plugin device invocation retired'),
+        );
+      }
+    }
+    _clearDisposedBridgeStateIfSettled();
   }
 
   void _rejectDeviceInvocations(
@@ -1884,6 +2294,10 @@ class PluginManager {
     for (final id in ids) {
       final pending = _pendingDeviceInvocations.remove(id)!;
       pending.timer?.cancel();
+      _endCleanupWindow(pending);
+      if (pending.admissionLease != null) {
+        admission.release(pending.admissionLease!);
+      }
       if (!pending.completer.isCompleted) {
         pending.completer.completeError(PluginDeviceException(reason));
       }
@@ -1923,11 +2337,41 @@ class PluginManager {
     final current =
         generation == _pluginGenerations[pluginId] &&
         _plugins[pluginId]?.isAlive == true;
-    final cleanupTransportClose =
+    final restricted = _isRestrictedGeneration(pluginId, generation);
+    final rawPayload = msg['payload'];
+    final targetHandle = rawPayload is Map ? rawPayload['handle'] : null;
+    final capability = rawPayload is Map ? rawPayload['capability'] : null;
+    final targetTransportClaim = type == 'send' || type == 'close'
+        ? targetHandle is String
+              ? _transportService.deviceConnectClaim(
+                  pluginId,
+                  generation,
+                  targetHandle,
+                  includeRetired: type == 'close',
+                )
+              : null
+        : null;
+    final hasScopedTransportClaim =
+        (type == 'send' || type == 'close') &&
+        targetTransportClaim != null &&
+        deviceRegistrationHandle == targetTransportClaim.registrationHandle &&
+        deviceInvocationId == targetTransportClaim.invocationId;
+    final cleanupTransportInvocation =
+        hasScopedTransportClaim &&
+        _hasCleanupWindow(
+          pluginId,
+          generation,
+          targetTransportClaim.registrationHandle,
+          capability is String ? capability : null,
+        );
+    final retiringTransportClose =
         type == 'close' &&
+        targetTransportClaim != null &&
         _isDeviceDisconnectCleanup(pluginId, generation) &&
         _plugins[pluginId]?.state == PluginRuntimeState.stopping;
-    if (!current && !cleanupTransportClose) {
+    final cleanupTransportClose =
+        retiringTransportClose && cleanupTransportInvocation;
+    if (!current && !retiringTransportClose && !cleanupTransportInvocation) {
       _replyTransport(
         requestId,
         bridgeToken,
@@ -1943,7 +2387,7 @@ class PluginManager {
       );
       return;
     }
-    final payload = msg['payload'];
+    final payload = rawPayload;
     if (payload is! Map) {
       _replyTransport(
         requestId,
@@ -1978,15 +2422,55 @@ class PluginManager {
             );
             return;
           }
-          final result = await _transportService.open(
-            pluginId: pluginId,
-            generation: generation,
-            options: Map<String, dynamic>.from(payload),
-            deviceRegistrationHandle: ownsDeviceConnect
-                ? deviceRegistrationHandle
-                : null,
-            deviceInvocationId: ownsDeviceConnect ? deviceInvocationId : null,
-          );
+          if (restricted && !ownsDeviceConnect && !cleanupTransportClose) {
+            throw const PluginTransportException(
+              'Restore-triggered action is restricted',
+              code: 'restoration_restricted',
+            );
+          }
+          HostOperationLease? lease;
+          if (!cleanupTransportClose) {
+            final admissionResult = admission.tryAcquireHostOperation(
+              HostOperationKind.transport,
+            );
+            if (admissionResult.isRefused) {
+              throw const PluginTransportException(
+                'Transport operation refused during host maintenance',
+                code: 'maintenance',
+              );
+            }
+            lease = admissionResult.value;
+          }
+          final result = lease == null
+              ? await Future.sync(
+                  () => _transportService.open(
+                    pluginId: pluginId,
+                    generation: generation,
+                    options: Map<String, dynamic>.from(payload),
+                    deviceRegistrationHandle: ownsDeviceConnect
+                        ? deviceRegistrationHandle
+                        : null,
+                    deviceInvocationId: ownsDeviceConnect
+                        ? deviceInvocationId
+                        : null,
+                  ),
+                )
+              : await admission.trackBackend(
+                  lease,
+                  Future.sync(
+                    () => _transportService.open(
+                      pluginId: pluginId,
+                      generation: generation,
+                      options: Map<String, dynamic>.from(payload),
+                      deviceRegistrationHandle: ownsDeviceConnect
+                          ? deviceRegistrationHandle
+                          : null,
+                      deviceInvocationId: ownsDeviceConnect
+                          ? deviceInvocationId
+                          : null,
+                    ),
+                  ),
+                );
           if (!_isCurrentPluginMessage(pluginId, {'generation': generation})) {
             unawaited(
               _transportService
@@ -2014,11 +2498,49 @@ class PluginManager {
             );
             return;
           }
-          await _transportService.send(
-            pluginId,
-            generation,
-            handle,
-            Map<String, dynamic>.from(sendPayload),
+          if (restricted &&
+              !cleanupTransportInvocation &&
+              !hasScopedTransportClaim) {
+            throw const PluginTransportException(
+              'Restore-triggered action is restricted',
+              code: 'restoration_restricted',
+            );
+          }
+          final admissionResult = cleanupTransportInvocation
+              ? admission.tryAcquireCleanupOperation(HostOperationKind.stop)
+              : admission.tryAcquireHostOperation(HostOperationKind.transport);
+          if (admissionResult.isRefused) {
+            throw const PluginTransportException(
+              'Transport operation refused during host maintenance',
+              code: 'maintenance',
+            );
+          }
+          try {
+            await Future.sync(
+              () => _transportService.send(
+                pluginId,
+                generation,
+                handle,
+                Map<String, dynamic>.from(sendPayload),
+              ),
+            );
+          } catch (_) {
+            admission.release(admissionResult.value!);
+            rethrow;
+          }
+          unawaited(
+            admission
+                .trackBackend(
+                  admissionResult.value!,
+                  Future.sync(
+                    () => _transportService.waitForSendSettlement(
+                      pluginId,
+                      generation,
+                      handle,
+                    ),
+                  ),
+                )
+                .catchError((Object _) {}),
           );
           _replyTransport(requestId, bridgeToken, result: const {});
         case 'close':
@@ -2031,7 +2553,53 @@ class PluginManager {
             );
             return;
           }
-          await _transportService.close(pluginId, generation, handle);
+          if (restricted &&
+              !cleanupTransportInvocation &&
+              !hasScopedTransportClaim) {
+            throw const PluginTransportException(
+              'Restore-triggered action is restricted',
+              code: 'restoration_restricted',
+            );
+          }
+          if (retiringTransportClose && !cleanupTransportInvocation) {
+            throw const PluginTransportException(
+              'Transport close refused during host maintenance',
+              code: 'maintenance',
+            );
+          }
+          if (cleanupTransportInvocation) {
+            final admissionResult = admission.tryAcquireCleanupOperation(
+              HostOperationKind.transportClose,
+            );
+            if (admissionResult.isRefused) {
+              throw const PluginTransportException(
+                'Transport close refused during host maintenance',
+                code: 'maintenance',
+              );
+            }
+            await admission.trackBackend(
+              admissionResult.value!,
+              Future.sync(
+                () => _transportService.close(pluginId, generation, handle),
+              ),
+            );
+          } else {
+            final admissionResult = admission.tryAcquireHostOperation(
+              HostOperationKind.transportClose,
+            );
+            if (admissionResult.isRefused) {
+              throw const PluginTransportException(
+                'Transport close refused during host maintenance',
+                code: 'maintenance',
+              );
+            }
+            await admission.trackBackend(
+              admissionResult.value!,
+              Future.sync(
+                () => _transportService.close(pluginId, generation, handle),
+              ),
+            );
+          }
           _replyTransport(requestId, bridgeToken, result: const {});
         case 'onEvent':
           final handle = payload['handle'];
@@ -2109,6 +2677,9 @@ class PluginManager {
           _lifecycle == PluginManagerLifecycle.disposing) &&
       _deviceDisconnectCleanup.contains((pluginId, generation));
 
+  bool _isRestrictedGeneration(String pluginId, int generation) =>
+      _restrictedGenerations.contains((pluginId, generation));
+
   int? _messageGeneration(String pluginId, Map<String, dynamic> msg) {
     final generation = msg['generation'];
     if (generation is num) return generation.toInt();
@@ -2171,12 +2742,24 @@ class PluginManager {
     required PluginManifest manifest,
     required String jsCode,
     required Map<String, dynamic> settings,
+    RestorationLease? restorationLease,
+    bool restrictedRestoreGeneration = false,
   }) async {
     _ensureActive();
+    if (admission.isRestoring &&
+        (restorationLease == null ||
+            !admission.ownsRestorationLease(restorationLease))) {
+      throw DeviceOperationAdmissionException(
+        AdmissionRefusalCode.restorationInProgress,
+      );
+    }
     await _unloadPlugin(id);
     _ensureActive();
     final generation = (_pluginGenerations[id] ?? 0) + 1;
     _pluginGenerations[id] = generation;
+    if (restrictedRestoreGeneration) {
+      _restrictedGenerations.add((id, generation));
+    }
     js.evaluate('globalThis.__lockPluginHostBridge();');
 
     final runtime = PluginRuntime(pluginId: id, manifest: manifest);
@@ -2234,7 +2817,7 @@ class PluginManager {
             );
           });
         };
-        const __transportOpen = (options, deviceConnect) => {
+        const __transportOpen = (options, deviceConnect, capability) => {
           const kind = options && options.kind;
           if (kind === "websocket" && !${manifest.permissions.contains(PluginPermissions.networkWebsocket)}) {
             return rejectPermission("network.websocket");
@@ -2248,7 +2831,10 @@ class PluginManager {
           if (kind !== "websocket" && kind !== "tcp" && kind !== "tls") {
             return Promise.reject(new Error("transport.open: unknown transport kind"));
           }
-          return __transportCall("open", options || {}, deviceConnect);
+          const requestPayload = capability === undefined
+            ? (options || {})
+            : {...(options || {}), capability: capability};
+          return __transportCall("open", requestPayload, deviceConnect);
         };
         const __transportOnEvent = (handle, callback) => {
           if (typeof callback !== "function") {
@@ -2259,10 +2845,14 @@ class PluginManager {
             pluginBridgeToken, pluginGeneration, "onEvent_" + (++__transportSeq), "onEvent", { handle: handle }
           );
         };
-        const __transportSend = (handle, payload) =>
-          __transportCall("send", { handle: handle, payload: payload });
-        const __transportClose = (handle) =>
-          __transportCall("close", { handle: handle });
+        const __transportSend = (handle, payload, capability) =>
+          __transportCall("send", capability === undefined
+            ? { handle: handle, payload: payload }
+            : { handle: handle, payload: payload, capability: capability });
+        const __transportClose = (handle, capability) =>
+          __transportCall("close", capability === undefined
+            ? { handle: handle }
+            : { handle: handle, capability: capability });
         const transport = {
           open(options) { return __transportOpen(options, null); },
           onEvent: __transportOnEvent,
@@ -2270,24 +2860,45 @@ class PluginManager {
           close: __transportClose
         };
         const __connectTransport = (registrationHandle, invocationId) => Object.freeze({
-          open(options) {
+          open(options, capability) {
+            const currentInvocationId = typeof invocationId === "function" ? invocationId() : invocationId;
             return __transportOpen(options, {
               registrationHandle: registrationHandle,
-              invocationId: invocationId
-            });
+              invocationId: currentInvocationId
+            }, capability);
           },
           onEvent: __transportOnEvent,
-          send: __transportSend,
-          close: __transportClose
+          send(handle, payload, capability) {
+            const currentInvocationId = typeof invocationId === "function" ? invocationId() : invocationId;
+            return __transportCall("send", capability === undefined
+              ? { handle: handle, payload: payload }
+              : { handle: handle, payload: payload, capability: capability }, {
+              registrationHandle: registrationHandle,
+              invocationId: currentInvocationId
+            });
+          },
+          close(handle, capability) {
+            const currentInvocationId = typeof invocationId === "function" ? invocationId() : invocationId;
+            return __transportCall("close", capability === undefined
+              ? { handle: handle }
+              : { handle: handle, capability: capability }, {
+              registrationHandle: registrationHandle,
+              invocationId: currentInvocationId
+            });
+          }
         });
 
         let __deviceSeq = 0;
         const __deviceNonce = Math.random().toString(36).slice(2);
-        const __deviceCall = (type, payload) => {
+
+        const __deviceCall = (type, payload, deviceInvocationId, capability) => {
           return new Promise((resolve, reject) => {
             const requestId = pluginId + "_device_" + pluginGeneration + "_" + __deviceNonce + "_" + (++__deviceSeq);
             __deviceRegisterPending(requestId, { bridgeToken: pluginBridgeToken, resolve: resolve, reject: reject });
-            pluginHostBridge.deviceRequest(pluginBridgeToken, pluginGeneration, requestId, type, payload);
+            const requestPayload = capability === undefined
+              ? payload
+              : {...payload, capability: capability};
+            pluginHostBridge.deviceRequest(pluginBridgeToken, pluginGeneration, requestId, type, requestPayload, deviceInvocationId);
           });
         };
         const declaredDrivers = ${jsonEncode(manifest.drivers.map((driver) => driver.toJson()).toList())};
@@ -2315,6 +2926,7 @@ class PluginManager {
               pluginId: pluginId,
               generation: pluginGeneration,
               bridgeToken: pluginBridgeToken,
+              registrationHandle: registrationHandle,
               handlers: handlers,
               dispose: () => { retired = true; },
               connectTransport: (invocationId, payload) => {
@@ -2402,6 +3014,7 @@ class PluginManager {
           storage: ${manifest.permissions.contains(PluginPermissions.pluginStorage)}
             ? (cmd) => pluginHostBridge.storage(pluginBridgeToken, pluginGeneration, cmd)
             : () => requirePermission("pluginStorage"),
+          storageVersion: ${PluginStorageCommand.version},
           decentProxy: (path, options = {}) => {
             const method = String(options.method || "GET").toUpperCase();
             if (method === "GET" && !${manifest.permissions.contains(PluginPermissions.proxyDecentApi)}) {
@@ -2527,8 +3140,16 @@ class PluginManager {
   Future<void> unloadPlugin(
     String id, {
     bool preserveNotifications = false,
+    RestorationLease? restorationLease,
   }) async {
     _ensureActive();
+    if (admission.isRestoring &&
+        (restorationLease == null ||
+            !admission.ownsRestorationLease(restorationLease))) {
+      throw DeviceOperationAdmissionException(
+        AdmissionRefusalCode.restorationInProgress,
+      );
+    }
     await _unloadPlugin(id);
     if (!preserveNotifications) {
       await notifications.removeSource(NotificationNamespace.plugin, id);
@@ -2581,6 +3202,9 @@ class PluginManager {
       }
     } finally {
       _retiringPluginGenerations.remove(id);
+      _restrictedGenerations.remove((id, retiringGeneration));
+      _storageRequestHighWater.remove((id, retiringGeneration));
+      _loggedStorageRequestDrops.remove((id, retiringGeneration));
       runtime.markDisposed();
       _plugins.remove(id);
       _closingPluginPermissions.remove(id);
@@ -2681,6 +3305,10 @@ class PluginManager {
       firstError ??= error;
       firstStackTrace ??= stackTrace;
     }
+    _reconcileRetiredDeviceInvocations(
+      pluginId: pluginId,
+      generation: retiringGeneration,
+    );
 
     if (firstError != null) {
       Error.throwWithStackTrace(firstError!, firstStackTrace!);
@@ -2818,10 +3446,17 @@ class PluginManager {
         break;
 
       case 'pluginStorage':
-        final cmd = PluginStorageCommand.fromPlugin(payload);
         final generation = _messageGeneration(pluginId, msg);
         if (generation == null) return;
-        await _handlePluginStorage(pluginId, generation, cmd);
+        if (PluginStorageCommand.isVersioned(payload)) {
+          await _handleVersionedPluginStorage(pluginId, generation, payload);
+        } else {
+          await _handlePluginStorage(
+            pluginId,
+            generation,
+            PluginStorageCommand.fromPlugin(payload),
+          );
+        }
         break;
 
       case 'permissionDenied':
@@ -3100,6 +3735,17 @@ class PluginManager {
       _completeOp(op, error: 'Plugin generation changed');
       return;
     }
+    if (_isRestrictedGeneration(pluginId, generation)) {
+      final op = _PendingOp(
+        kind: _PendingOpKind.decentProxy,
+        pluginId: pluginId,
+        generation: generation,
+        requestId: requestId,
+      );
+      _pendingOps[op.key] = op;
+      _completeOp(op, error: 'restore-triggered action is restricted');
+      return;
+    }
 
     final op = _PendingOp(
       kind: _PendingOpKind.decentProxy,
@@ -3181,6 +3827,10 @@ class PluginManager {
       _completeOp(op, error: 'Plugin generation changed');
       return;
     }
+    if (_isRestrictedGeneration(pluginId, generation)) {
+      _completeOp(op, error: 'restore-triggered action is restricted');
+      return;
+    }
     final grant = _extensionGrants[pluginId];
     if (!_hasPermission(pluginId, PluginPermissions.manageExtensions) ||
         grant == null ||
@@ -3249,32 +3899,118 @@ class PluginManager {
     return out.isEmpty ? null : out;
   }
 
+  Future<Object?> _runPluginStorage(
+    String pluginId,
+    PluginStorageCommand cmd, {
+    bool waitForCapacity = false,
+  }) {
+    final namespace = pluginId;
+    final identity = kvStore.namespaceIdentity(namespace);
+    return switch (cmd.type) {
+      PluginStorageCommandType.read => storageCoordinator.read(
+        identity,
+        cmd.key,
+        () => kvStore.get(key: cmd.key, namespace: namespace),
+        waitForCapacity: waitForCapacity,
+      ),
+      PluginStorageCommandType.write => storageCoordinator.write(
+        identity,
+        cmd.key,
+        () => kvStore.set(
+          key: cmd.key,
+          namespace: namespace,
+          value: cmd.data as Object,
+        ),
+        waitForCapacity: waitForCapacity,
+      ),
+    };
+  }
+
+  static Object? _requireJsonEncodable(Object? value) {
+    try {
+      jsonEncode(value);
+    } on JsonUnsupportedObjectError {
+      throw const StorageOperationException(StorageErrorCode.storageError);
+    }
+    return value;
+  }
+
   Future<void> _handlePluginStorage(
     String pluginId,
     int generation,
     PluginStorageCommand cmd,
   ) async {
-    final namespace = pluginId;
-
+    final Object? value;
+    try {
+      value = _requireJsonEncodable(
+        await _runPluginStorage(pluginId, cmd, waitForCapacity: true),
+      );
+    } on StorageOperationException catch (e) {
+      _log.warning(
+        'Plugin storage ${cmd.type.name} failed for $pluginId: '
+        '${e.code.wireName}',
+      );
+      return;
+    }
+    if (!_isCurrentPluginMessage(pluginId, {'generation': generation})) {
+      return;
+    }
     switch (cmd.type) {
       case PluginStorageCommandType.read:
-        final value = await kvStore.get(key: cmd.key, namespace: namespace);
-        if (!_isCurrentPluginMessage(pluginId, {'generation': generation})) {
-          return;
-        }
         dispatchEvent(pluginId, "storageRead", {
           "key": cmd.key,
           "value": value,
         });
-        break;
-
       case PluginStorageCommandType.write:
-        await kvStore.set(key: cmd.key, namespace: namespace, value: cmd.data);
-        if (!_isCurrentPluginMessage(pluginId, {'generation': generation})) {
-          return;
-        }
         dispatchEvent(pluginId, "storageWrite", cmd.data);
-        break;
+    }
+  }
+
+  Future<void> _handleVersionedPluginStorage(
+    String pluginId,
+    int generation,
+    Map<String, dynamic> payload,
+  ) async {
+    final requestId = PluginStorageCommand.requestIdFrom(payload['requestId']);
+    final admission = (pluginId, generation);
+    if (requestId == null ||
+        requestId <= (_storageRequestHighWater[admission] ?? -1)) {
+      if (_loggedStorageRequestDrops.add(admission)) {
+        _log.warning(
+          'Dropped plugin storage request from $pluginId: '
+          'invalid or reused request ID; further drops for this generation '
+          'are not logged',
+        );
+      }
+      return;
+    }
+    _storageRequestHighWater[admission] = requestId;
+
+    final type = payload['type'];
+    final result = <String, dynamic>{
+      'requestId': requestId,
+      'operation': type == 'read' || type == 'write' ? type : null,
+      'generation': generation,
+    };
+    try {
+      final value = _requireJsonEncodable(
+        await _runPluginStorage(
+          pluginId,
+          PluginStorageCommand.fromPlugin(payload),
+        ),
+      );
+      result['ok'] = true;
+      if (type == 'read') result['value'] = value;
+    } on FormatException {
+      result['ok'] = false;
+      result['error'] = StorageErrorCode.invalidCommand.toJson();
+    } on StorageOperationException catch (e) {
+      result['ok'] = false;
+      result['error'] = e.code.toJson();
+    }
+    if (_lifecycle == PluginManagerLifecycle.active &&
+        _isCurrentPluginMessage(pluginId, {'generation': generation})) {
+      dispatchEvent(pluginId, 'storageResult', result);
     }
   }
 
@@ -3501,6 +4237,14 @@ class PluginManager {
       js.evaluate(
         'globalThis.__handleFetchResponse('
         '${jsonEncode({'id': id, 'error': 'plugin generation changed'})});',
+      );
+      while (js.executePendingJob() > 0) {}
+      return;
+    }
+    if (_isRestrictedGeneration(pluginId, generation)) {
+      js.evaluate(
+        'globalThis.__handleFetchResponse('
+        '${jsonEncode({'id': id, 'error': 'restore-triggered action is restricted'})});',
       );
       while (js.executePendingJob() > 0) {}
       return;

@@ -53,6 +53,72 @@ Gotchas:
 
 Keep these stores independent. A settings reset must not clear account credentials unless explicitly requested.
 
+## Plugin Storage Coordination (issue #994)
+
+`StorageOperationCoordinator` (`lib/src/services/storage/storage_operation_coordinator.dart`)
+admits every `host.storage` operation and every `/api/v1/store` request, and provides the
+maintenance boundary that backup restore uses. `PluginManager` owns the single instance;
+`startWebServer` passes it to `KvStoreHandler` and `KvStoreExportSection`. The behaviour is
+specified in `doc/Plugins.md` ("Correlated storage results") and `doc/Api.md` (store routes,
+data import); this section only records why it is built this way.
+
+- **Keyed by Hive box, not by generation or store instance.** The plugin store and the REST
+  store are different `HiveStoreService` instances, but `Hive.openBox` lowercases the name and
+  returns the already-open box. Each store's `default` alias is different (`kvStore` for REST,
+  `plugins` for the plugin store, reachable by a plugin whose id is `default`), so the
+  coordinator cannot canonicalise names on its own: callers pass
+  `KeyValueStoreService.namespaceIdentity`, the same function `HiveStoreService` uses to open
+  the box. Keys are not folded because Hive keys are case-sensitive.
+- **Maintenance drains writes, not reads.** A read cannot change what a restore writes, and a
+  read stuck in the backend must not block restoration; admission refuses new reads while the
+  namespace is held. No snapshot semantics are offered to reads admitted earlier.
+- **A timeout cannot cancel a Hive write.** `KeyValueStoreService` has no cancellation, so a
+  write that started and missed its deadline is indeterminate and its key stays quarantined
+  until the backend future settles. The coordinator is in-memory, so process restart is the
+  only recovery boundary.
+- **One deadline bounds everything.** Each operation's timer starts when it is admitted,
+  including time spent waiting for capacity or behind earlier writes to the same key. Unload
+  drains therefore need no deadline of their own, and maintenance waits one operation deadline:
+  by then every write admitted before the guard has settled or is quarantined.
+- **Legacy commands wait for capacity, version 2 commands do not.** The legacy events carry no
+  error, so refusing a legacy command at the budget silently dropped writes (newest value lost)
+  and events. Legacy commands queue FIFO for a slot instead; a freed slot is handed straight to
+  the next waiter, so other callers cannot overtake it. The waiting queue is bounded per
+  namespace (`maxWaitingPerNamespace`), and overflow is logged as a warning.
+- **Key validation.** `hive_ce` only `assert`s the UTF-16 length of a string key but writes its
+  UTF-8 length into one byte, so a key over 255 UTF-8 bytes (multibyte keys even in debug
+  builds) is written without error and the box then fails to reopen. The coordinator refuses
+  such keys with `invalid_key`, and backup restore skips them with a per-entry error.
+- **Restore ordering.** `DataExportHandler` imports `store.json` before every other section so
+  that a refused maintenance boundary aborts the import before any section is applied. Holding
+  the boundary across the whole import was rejected because it would block plugin storage for
+  the full duration of shot and profile imports.
+
+## Plugin storage backup contract (issue #1235)
+
+`store.json` retains its `namespaces` map and may add additive `ownership`
+metadata containing validated plugin ID/namespace claims. Installed, disabled,
+and explicitly recorded previously installed or restored plugins can be
+exported without opening their namespace in the current session. Ownership is
+explicit and validated: it is not inferred from namespace naming or arbitrary
+Hive files. Legacy archives without ownership metadata remain compatible, and
+unidentified legacy namespaces remain ordinary storage.
+
+Ordinary plugin storage may contain sensitive values and exported archives must
+be handled accordingly. The separate secure credential store, including secure
+plugin settings, is excluded from backup and synchronization. In protected
+mode, unauthorized exports omit protected plugin storage and expose only the
+non-sensitive generic `omissions: ["protected_plugin_storage"]` flag.
+
+An unsafe plugin-storage restore is returned as one session-scoped `202`
+pending import with a temporary opaque ID. Only one pending archive is retained;
+status and bearer credentials are not persisted across restart. The status and
+cancel routes require current authorization. Before execution, authorization,
+ownership, eligibility, and safety are revalidated. Outcomes are explicitly
+`pending`, `completed`, `cancelled`, or `failed`; omitted or refused plugin
+storage and pending, cancelled, or failed synchronization are never reported as
+successful completion.
+
 ## Legacy Skin Port Assignments
 
 `webUISkinPorts` stores serving-path-to-port assignments. Skin discovery prefers
@@ -147,6 +213,101 @@ selected URL (see `AI_BUILD_NOTES.md` Footgun #6).
 `DatabaseReset.run()` also reclaims `<target>.reset-*` quarantine left by an
 earlier attempt before it touches the live targets, so a retry cannot report
 `isClean` while quarantined data from the previous attempt is still on disk.
+
+## Retained Package Absence Observation
+
+`NewOwnerResetJournalFileStore` publishes and reads `retained-skin-package.zip`
+and its `.staging` sibling inside the trusted new-owner recovery root. All four
+retained-package and prepared-envelope entrypoints select the terminal directory
+boundary from the raw platform spelling before root lookup or child derivation.
+They reject raw `..` components, peel only trailing separators and terminal `.`
+components while preserving filesystem/volume roots, then inspect the terminal
+entity without following links. A linked, missing/unresolved or non-directory
+root is refused. Enumeration and subsequent I/O use the validated spelling;
+prepared journal binding runs afterward and also refuses raw `..` in the store
+path rather than normalizing it into authorization. Ordinary relative roots,
+including `.`, remain supported. Ancestors are trusted and callers serialized;
+this is not protection against concurrent replacement. See the
+[corrective boundary design](plans/archive/1259-new-owner-reset/g4-p2-1296-root-boundary.md).
+
+Its `FileSystemEntity.typeSync(..., followLinks: false)` result is never authority
+for absence: the pinned SDK returns `notFound` for a lookup that failed and for
+a present entry whose type it cannot represent (a block or character device).
+An unsearchable recovery root reproduces the first case with ordinary regular
+files only - every child reports `notFound` while the root itself still reports
+`directory`.
+
+Every required absence is therefore corroborated by one successful
+nonrecursive, non-following listing of the trusted root. The fixed target names
+are ASCII, so a listing corroborates an absence only when its direct entry names
+hold no name equal to the target name after ASCII case folding and no name
+outside ASCII at all. An ASCII case-only difference counts as present because a
+case-insensitive filesystem resolves it. Any non-ASCII direct entry name leaves
+the required absence unresolved, whether or not it looks like the target: a
+portable Unicode name equivalence is not established here, and simple
+lowercasing misses real filesystem equivalence - macOS resolves
+`retained-ſkin-package.zip` to `retained-skin-package.zip` while
+`toLowerCase()` still leaves the long s distinct. A failed
+enumeration never becomes an empty listing, `slotAbsent` or a success: it raises
+`directoryEnumerationFailed`, injected operations that cannot list raise
+`directoryObservationUnavailable`, and a target name that is a direct entry
+whose type is unresolved raises `slotPresenceUnresolved` for the slot and
+`stagingOccupied` for staging. None of those paths reads, renames, deletes or
+overwrites the observed entry, and post-publication success still requires a
+corroborated staging absence in addition to the exact readback.
+
+Availability tradeoff: because the staging check runs first, an unrelated
+non-ASCII entry in the recovery root makes publication and readback reject as
+`stagingOccupied` and post-publication verification reject as
+`publicationUnverified` until that name is gone. Over-rejecting is deliberate:
+the alternative claims an equivalence this code cannot establish. Nothing is
+deleted to restore availability;
+removing such an entry stays an explicit future recovery decision. Because the
+fixed names are ASCII, ASCII-only recovery roots keep the supported genuine
+absence, case-variant and identical-retry paths.
+
+Limit: absence stays an agreement of two sources, so a positive type lookup
+still refuses on its own. The name rule is conservative, not a proof of what a
+filesystem considers equal: it covers ASCII case equivalence and refuses every
+name it cannot reason about. The listing side is source inspection, not native
+execution on each platform, and the recovery root is assumed to have no
+concurrent writer between the type lookup, the listing and the write. The pinned
+listing sources (Dart 3.13.7, revision `416e33b0`; `runtime/bin/directory{.cc,
+_macos.cc,_linux.cc,_win.cc}` and `file_{macos,linux,win}.cc`, byte-identical at
+tag and revision) neither omit nor truncate those names: POSIX
+`DirectoryListingEntry::Next` reports block, character, fifo, socket and regular
+entries as files; `DT_UNKNOWN` uses non-following `lstat`/`fstatat`, emitting a
+file entry for a successful non-directory/non-link observation and failing the
+whole listing on lookup failure. An unexpected `d_type` is fatal, not skipped.
+Windows classifies the actual `FindFirstFile` entry name and does not follow
+reparse points here; the
+sync listing propagates an error instead of returning its partial names.
+
+## Opt-in Prepared Retention Envelope
+
+`NewOwnerResetJournalFileStore.prepareRetainedRecovery` and
+`readPreparedRetainedRecovery` use a distinct strict v3 `retentionPrepared`
+envelope in the fixed journal slot under the supplied owned recovery root.
+The ordinary v1/v2 parser and transitions remain unchanged and reject this
+format, making existing admission uncertain; no production caller is added.
+The envelope carries the unchanged complete v2 selection plus matching package
+skin ID/asset key and writer-acquisition-derived length/SHA-256. Envelope reads
+are capped at 64 KiB before decoding; package reads use the recorded length,
+capped at 32 MiB. No expected digest is guessed from later slot bytes.
+
+Both journal names use the same conservative absence rule described above;
+the older ordinary journal writer's absence checks are not substituted for it.
+Package publication and exact readback precede envelope publication. Final
+success verifies both contents and absence of both staging names. Exact
+retries are read-only; stale, conflicting or unreadable evidence is preserved,
+not cleaned up, upgraded or repaired. Slot-only interruption leaves no marker
+and therefore no startup guard. Only an explicit identical validated acquisition
+can complete that preparation. No automatic fallback/reacquisition occurs.
+
+This is synthetic root-only reconstruction and byte-consistency evidence, not
+authenticity, execution authority, directory sync, power-loss survival,
+cross-version trust or live-reset readiness. See
+[Slice 8 design](plans/archive/1259-new-owner-reset/slice-8-journal-bound-snapshot.md).
 
 ## Account Auth State (gh#696)
 
@@ -252,6 +413,19 @@ This DE1-specific conversion constraint is documented in
 
 ## SharedPreferences Keys
 
+**Onboarding presentation progress (#1179).** The first-run wizard keeps a small
+versioned JSON record under the `onboardingProgress` key, written by
+`SharedPreferencesOnboardingProgressStore`
+(`lib/src/onboarding_feature/onboarding_progress.dart`). It holds only
+`version`, `currentStepId`, `completed`, `skipped`, `viewed` and `flowCompleted`
+step-id lists: no credentials, tokens, consent answers, device identities or OS
+grants. It is wizard presentation state, not user configuration. `main()`
+attaches the store to `SettingsController` so `resetOnboardingPresentationProgress()`
+can clear it for a cold-launch replay, and `SettingsController` never imports the
+record into the API, export or plugin surfaces. A record written by another
+`version`, or one that fails to parse, is ignored rather than reinterpreted. See
+`doc/onboarding.md` for the state model.
+
 Settings persist via `SharedPreferencesSettingsService`. Key prefixes are flat strings. Feature flags use the `FeatureFlag` enum + `SettingsService.featureFlag/setFeatureFlag` + `SettingsController.isFeatureFlagEnabled/setFeatureFlag`.
 
 **Extension management protection (decaid#1191).** The native `Settings >
@@ -319,13 +493,37 @@ flutter test test/services/storage_service_test.dart
 ## Export Paging (issue #555)
 
 Backup export pages collections instead of calling `getAll...()`. Shots and
-steams page via keyset cursors ordered by `(timestamp, id)` ascending
-(`getShotsForExport` / `getSteamsForExport`); beans and grinders page by
-`(createdAt, id)` (`getBeansForExport` / `getGrindersForExport`). Cursor
-paging is stable under concurrent inserts/deletes — no duplicates or
-omissions — which offset paging cannot guarantee. The page functions are
-built in `main.dart` from the DAOs and carried by `BackupDataSources`; the
-storage service interfaces are unchanged.
+steams page via keyset cursors ordered by `(julianday(timestamp), id)`, shots
+newest first and steams oldest first (`getShotsForExport` /
+`getSteamsForExport`); beans and grinders page by `(createdAt, id)`
+(`getBeansForExport` / `getGrindersForExport`). Cursor paging is stable under
+concurrent inserts/deletes — no duplicates or omissions — which offset paging
+cannot guarantee. The page functions are built in `main.dart` from the DAOs
+and carried by `BackupDataSources`; the storage service interfaces are
+unchanged.
+
+Export stops at the first page shorter than the page size, so a page must
+never come back short while later records exist. Shot and steam pages choose
+their ids first and read those rows second (so the large
+`measurements_json` is never carried through a sort); `_page()` runs both
+reads in one Drift transaction, and Drift runs no other statement until it
+ends, so a concurrent delete cannot land between them. `getLatestShot` /
+`getLatestSteam` pick the newest id in a subquery of the same statement.
+`test/database/export_page_atomicity_test.dart` covers this.
+
+## Shot and Steam Timestamp Order
+
+Timestamps are stored as TEXT (`store_date_time_values_as_text`): UTC values
+end in `Z`, local ones carry their offset (`+02:00`), and one table can hold
+both. TEXT order is not time order, so every shot and steam ordering uses
+`julianday(timestamp)` and then `id`. Two consequences:
+
+- `julianday()` resolves to the millisecond. Moments in the same millisecond
+  are ordered by `id`.
+- `julianday(timestamp)` cannot use `idx_shot_records_timestamp` /
+  `idx_steam_records_timestamp`, so these sorts scan the table's ids. That is
+  cheap at current history sizes; measure on a large history before adding an
+  expression index or changing the schema.
 
 ## Plugin Settings Schema Reconciliation (issue #655 follow-up)
 

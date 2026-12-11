@@ -182,6 +182,42 @@ void main() {
       },
     );
 
+    testWidgets(
+      'default system Back cancels before exit and ignores late work',
+      (tester) async {
+        var exits = 0;
+        var connections = 0;
+        await tester.pumpWidget(
+          buildView(
+            onConnected: () => connections++,
+            onExit: () {
+              expect(mockCm.cancelActiveScanCallCount, 1);
+              expect(deviceController.stopScanCalls, 1);
+              exits++;
+            },
+          ),
+        );
+        await tester.pump();
+
+        await tester.binding.handlePopRoute();
+        await tester.pump();
+
+        expect(exits, 1);
+        expect(mockCm.cancelActiveScanCallCount, 1);
+        expect(deviceController.stopScanCalls, 1);
+
+        mockCm.emitStatus(const ConnectionStatus(phase: ConnectionPhase.ready));
+        scanStateGuardian.onAppResumed();
+        await tester.pump();
+        expect(connections, 0);
+        expect(mockCm.scanAndConnectCallCount, 0);
+
+        await tester.pumpWidget(const SizedBox());
+        expect(mockCm.cancelActiveScanCallCount, 1);
+        expect(deviceController.stopScanCalls, 1);
+      },
+    );
+
     testWidgets('picker exit ignores late ready while still mounted', (
       tester,
     ) async {

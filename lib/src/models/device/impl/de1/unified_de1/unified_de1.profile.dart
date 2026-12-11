@@ -1,9 +1,15 @@
 part of 'unified_de1.dart';
 
+const double _kDefaultPressureFlowLimit = 8.0;
+const double _kDefaultPressureFlowRange = 1.0;
+
 extension UnifiedDe1Profile on UnifiedDe1 {
-  Future<void> _sendProfile(Profile profile) async {
+  Future<void> _sendProfile(
+    Profile profile,
+    _ProfileUploadPolicy policy,
+  ) async {
     await _writeHeader(profile);
-    await _writeSteps(profile);
+    await _writeSteps(profile, policy);
     await _writeTail(profile);
     await _writeMMRInt(MMRItem.tankTemp, profile.tankTemperature.round());
   }
@@ -28,7 +34,7 @@ extension UnifiedDe1Profile on UnifiedDe1 {
     await _transport.writeWithResponse(Endpoint.headerWrite, data);
   }
 
-  Future<void> _writeSteps(Profile profile) async {
+  Future<void> _writeSteps(Profile profile, _ProfileUploadPolicy policy) async {
     final isBengle = implementation == DeviceImplementation.bengle;
     final scale = isBengle ? 10.0 : 16.0;
 
@@ -59,19 +65,16 @@ extension UnifiedDe1Profile on UnifiedDe1 {
 
     for (var i = 0; i < profile.steps.length; i++) {
       var step = profile.steps[i];
+      final limiter = _uploadStepLimiter(step, policy, scale);
+      if (limiter == null || limiter.value == 0) {
+        continue;
+      }
       int stepIndex = 32 + i;
       Uint8List data = Uint8List(8);
 
       data[0] = stepIndex;
-
-      if (step.limiter == null || step.limiter?.value == 0) {
-        continue;
-      }
-      double limiterValue = step.limiter!.value;
-      double limiterRange = step.limiter!.range;
-
-      data[1] = (0.5 + limiterValue * scale).toInt();
-      data[2] = (0.5 + limiterRange * scale).toInt();
+      data[1] = (0.5 + limiter.value * scale).toInt();
+      data[2] = (0.5 + limiter.range * scale).toInt();
 
       data[3] = 0;
       data[4] = 0;
@@ -81,6 +84,39 @@ extension UnifiedDe1Profile on UnifiedDe1 {
 
       await _transport.writeWithResponse(Endpoint.frameWrite, data);
     }
+  }
+
+  StepLimiter? _uploadStepLimiter(
+    ProfileStep step,
+    _ProfileUploadPolicy policy,
+    double scale,
+  ) {
+    final limiter = step.limiter;
+    final unlimited = limiter == null || limiter.value == 0;
+    if (!unlimited ||
+        policy == _ProfileUploadPolicy.maintenance ||
+        step is! ProfileStepPressure) {
+      return limiter;
+    }
+    return StepLimiter(
+      value: _kDefaultPressureFlowLimit,
+      range: _representableLimiterRange(limiter?.range, scale),
+    );
+  }
+
+  double _representableLimiterRange(double? range, double scale) {
+    if (range == null || !range.isFinite || range <= 0) {
+      return _kDefaultPressureFlowRange;
+    }
+    final scaled = range * scale;
+    if (!scaled.isFinite) {
+      return _kDefaultPressureFlowRange;
+    }
+    final encoded = (0.5 + scaled).toInt();
+    if (encoded < 1 || encoded > 255) {
+      return _kDefaultPressureFlowRange;
+    }
+    return range;
   }
 
   Future<void> _writeTail(Profile profile) async {

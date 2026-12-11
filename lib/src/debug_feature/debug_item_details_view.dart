@@ -4,6 +4,8 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:reaprime/src/controllers/de1_controller.dart';
 import 'package:reaprime/src/debug_feature/calibration_debug_card.dart';
+import 'package:reaprime/src/debug_feature/firmware_managed_install.dart';
+import 'package:reaprime/src/debug_feature/firmware_upload_progress.dart';
 import 'package:reaprime/src/models/device/bengle_interface.dart';
 import 'package:reaprime/src/models/device/de1_interface.dart';
 import 'package:reaprime/src/models/device/de1_rawmessage.dart';
@@ -19,12 +21,16 @@ class De1DebugView extends StatefulWidget {
     super.key,
     required this.machine,
     required this.de1Controller,
+    this.managedInstall,
+    this.managedBetaInstall,
   });
 
   static const routeName = '/debug_details';
 
   final De1Interface machine;
   final De1Controller? de1Controller;
+  final FirmwareManagedInstallBinding? managedInstall;
+  final FirmwareManagedInstallBinding? managedBetaInstall;
 
   @override
   State<De1DebugView> createState() => _De1DebugViewState();
@@ -42,7 +48,12 @@ class _De1DebugViewState extends State<De1DebugView> {
   @override
   void initState() {
     super.initState();
-    _connection = widget.machine.onConnect();
+    _connection =
+        _machineController != null &&
+            (identical(widget.managedInstall?.machine, widget.machine) ||
+                identical(widget.managedBetaInstall?.machine, widget.machine))
+        ? Future<void>.value()
+        : widget.machine.onConnect();
   }
 
   @override
@@ -82,10 +93,12 @@ class _De1DebugViewState extends State<De1DebugView> {
         if (state != null) {
           final controller = _machineController;
           if (controller == null) {
-            widget.machine.requestState(state);
-          } else {
-            controller.requestMachineState(state);
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Machine controller unavailable')),
+            );
+            return;
           }
+          controller.requestMachineState(state);
         }
       },
       options: MachineState.values
@@ -300,6 +313,14 @@ class _De1DebugViewState extends State<De1DebugView> {
   }
 
   Widget _buildMachineInfoCard(ShadThemeData theme) {
+    final managedInstall = managedInstallClientFor(
+      widget.managedInstall,
+      widget.machine,
+    );
+    final betaInstall = managedInstallClientFor(
+      widget.managedBetaInstall,
+      widget.machine,
+    );
     return ShadCard(
       title: const Text('Machine Info'),
       child: Column(
@@ -309,13 +330,42 @@ class _De1DebugViewState extends State<De1DebugView> {
           Text('Firmware: ${widget.machine.machineInfo.version}'),
           ShadButton.outline(
             size: ShadButtonSize.sm,
-            child: const Text('Firmware Update'),
+            child: const Text('Update from file'),
             onPressed: () => _startFirmwareUpdate(),
           ),
+          if (managedInstall != null) ...[
+            const SizedBox(height: 8),
+            ShadButton.outline(
+              key: managedFirmwareEntryKey,
+              size: ShadButtonSize.sm,
+              child: const Text('Check stable firmware'),
+              onPressed: () => _openManagedInstall(managedInstall),
+            ),
+          ],
+          if (betaInstall != null) ...[
+            const SizedBox(height: 8),
+            ShadButton.outline(
+              size: ShadButtonSize.sm,
+              child: const Text('Check beta firmware'),
+              onPressed: () => _openManagedInstall(betaInstall, isBeta: true),
+            ),
+          ],
           const SizedBox(height: 16),
           _serialComms(),
         ],
       ),
+    );
+  }
+
+  Future<void> _openManagedInstall(
+    FirmwareManagedInstallClient client, {
+    bool isBeta = false,
+  }) {
+    return showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) =>
+          FirmwareManagedInstallDialog(client: client, isBeta: isBeta),
     );
   }
 
@@ -327,8 +377,7 @@ class _De1DebugViewState extends State<De1DebugView> {
     final data = await file.readAsBytes();
     if (!mounted) return;
 
-    final progressNotifier = ValueNotifier<double>(0.0);
-    final stopwatch = Stopwatch()..start();
+    final progress = FirmwareUploadProgress();
     var cancelled = false;
 
     if (!mounted) return;
@@ -349,37 +398,12 @@ class _De1DebugViewState extends State<De1DebugView> {
               }
             }
           },
-          child: ValueListenableBuilder<double>(
-            valueListenable: progressNotifier,
-            builder: (context, value, _) {
-              String timeRemaining = '';
-              if (value > 0.01) {
-                final elapsed = stopwatch.elapsedMilliseconds;
-                final estimated = elapsed / value * (1.0 - value);
-                final remaining = Duration(milliseconds: estimated.round());
-                timeRemaining = remaining.inSeconds < 60
-                    ? '${remaining.inSeconds}s remaining'
-                    : '${remaining.inMinutes}m ${remaining.inSeconds % 60}s remaining';
-              }
-
-              return ShadDialog(
-                title: const Text('Updating firmware…'),
-                description: timeRemaining.isNotEmpty
-                    ? Text(timeRemaining)
-                    : const Text('Estimating…'),
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      ShadProgress(value: value),
-                      const SizedBox(height: 12),
-                      Text('${(value * 100).toStringAsFixed(0)}%'),
-                    ],
-                  ),
-                ),
-              );
-            },
+          child: ShadDialog(
+            title: const Text('Updating firmware…'),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: FirmwareUploadProgressView(progress: progress),
+            ),
           ),
         );
       },
@@ -388,15 +412,9 @@ class _De1DebugViewState extends State<De1DebugView> {
     try {
       final controller = _machineController;
       if (controller == null) {
-        await widget.machine.updateFirmware(
-          data,
-          onProgress: (p) => progressNotifier.value = p,
-        );
+        await widget.machine.updateFirmware(data, onProgress: progress.report);
       } else {
-        await controller.updateFirmware(
-          data,
-          onProgress: (p) => progressNotifier.value = p,
-        );
+        await controller.updateFirmware(data, onProgress: progress.report);
       }
     } on FirmwareUpdateInProgressException {
       if (mounted) {
@@ -408,7 +426,6 @@ class _De1DebugViewState extends State<De1DebugView> {
       }
       return;
     } catch (e) {
-      stopwatch.stop();
       if (cancelled) return;
       if (mounted) {
         Navigator.of(context).pop();
@@ -429,7 +446,6 @@ class _De1DebugViewState extends State<De1DebugView> {
       return;
     }
 
-    stopwatch.stop();
     if (mounted) {
       Navigator.of(context).pop();
     }
@@ -469,14 +485,20 @@ class _De1DebugViewState extends State<De1DebugView> {
           size: ShadButtonSize.sm,
           child: const Text('Send'),
           onPressed: () {
-            widget.machine.sendRawMessage(
-              De1RawMessage(
-                type: De1RawMessageType.request,
-                operation: De1RawOperationType.write,
-                characteristicUUID: _serialCharacteristicController.text,
-                payload: _serialPayloadController.text,
-              ),
+            final message = De1RawMessage(
+              type: De1RawMessageType.request,
+              operation: De1RawOperationType.write,
+              characteristicUUID: _serialCharacteristicController.text,
+              payload: _serialPayloadController.text,
             );
+            final controller = _machineController;
+            if (controller == null) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Machine controller unavailable')),
+              );
+              return;
+            }
+            controller.sendRawMessage(message);
           },
         ),
       ],

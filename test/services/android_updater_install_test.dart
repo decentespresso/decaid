@@ -95,6 +95,65 @@ void main() {
     );
   }
 
+  test('invalid native initial responses have no permission or installer side effects', () async {
+    const channel = MethodChannel('com.reaprime.updater/apk_installer');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final directory = await Directory.systemTemp.createTemp(
+      'update-malformed-',
+    );
+    addTearDown(() => directory.delete(recursive: true));
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final file = File('${directory.path}/update.apk')
+      ..writeAsBytesSync(const [1]);
+    final responses = <Object?>[
+      null,
+      <String, Object?>{'valid': true},
+      <String, Object?>{
+        'valid': false,
+        'code': 'unknown',
+        'reason': 'raw native payload',
+      },
+      <String, Object?>{'valid': true, 'code': 'valid', 'reason': 'unexpected'},
+      true,
+    ];
+    for (final response in responses) {
+      var permissionCalls = 0;
+      var installCalls = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'isValidApk':
+            return response;
+          case 'canInstallPackages':
+            permissionCalls++;
+            return true;
+          case 'requestInstallPermission':
+            permissionCalls++;
+            return null;
+          case 'installApk':
+            installCalls++;
+            return true;
+          default:
+            throw StateError('Unexpected method: ${call.method}');
+        }
+      });
+      final candidate = AndroidUpdater(
+        owner: 'test',
+        repo: 'test',
+        apkInstaller: ApkInstaller(platformIsAndroid: true),
+        platformIsAndroid: true,
+      );
+      addTearDown(candidate.dispose);
+
+      await expectLater(
+        candidate.installUpdate(file.path),
+        throwsA(isA<InvalidApkException>()),
+      );
+      expect(permissionCalls, 0);
+      expect(installCalls, 0);
+    }
+  });
+
   test('valid APK is checked before authorized installer launch', () async {
     installer.valid = true;
     expect(
@@ -165,7 +224,11 @@ void main() {
       messenger.setMockMethodCallHandler(channel, (call) async {
         switch (call.method) {
           case 'isValidApk':
-            return true;
+            return <String, Object?>{
+              'valid': true,
+              'code': 'valid',
+              'reason': null,
+            };
           case 'canInstallPackages':
             return allowed;
           case 'requestInstallPermission':

@@ -31,6 +31,7 @@ class PluginScale extends PluginProtocolDevice
     required super.deviceId,
     required super.name,
     required super.invoke,
+    super.admission,
     required Set<PluginScaleCapability> capabilities,
     super.transportType,
     super.prepareConnection,

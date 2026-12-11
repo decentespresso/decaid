@@ -165,6 +165,7 @@ void main() {
       persistenceController: PersistenceController(storageService: _Storage()),
     );
     final onboarding = OnboardingController(steps: [step]);
+    await onboarding.initialize();
     await IOOverrides.runZoned(() async {
       await HttpOverrides.runZoned(() async {
         await tester.pumpWidget(
@@ -209,6 +210,7 @@ void main() {
           ),
         );
         final onboarding = OnboardingController(steps: [step]);
+        await onboarding.initialize();
         await IOOverrides.runZoned(() async {
           await HttpOverrides.runZoned(() async {
             await tester.pumpWidget(

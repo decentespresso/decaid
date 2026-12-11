@@ -533,7 +533,16 @@ paths:
   /api/v1/machine/profile:
     post:
       summary: Set Machine Profile
-      description: Uploads a new brewing profile to the machine.
+      description: >-
+        Uploads a new brewing profile to the machine. A pressure-controlled step
+        whose limiter is missing, null, or has a value of 0 is sent with a
+        requested wire flow limiter of 8.0 mL/s and a limiter range of
+        1.0 mL/s, or the authored positive range when one is set, on both DE1
+        and Bengle. Flow-controlled steps are sent unchanged. Send an explicit
+        nonzero limiter to request a different flow limit (for example
+        20.0 mL/s on Bengle). The stored profile, its content hash and the
+        returned representation are not modified, so an unset limiter still
+        reads back as unset.
       tags: [Machine]
       requestBody:
         required: true
@@ -1371,6 +1380,520 @@ paths:
         "503":
           description: No machine connected or machine write queue full
 
+  /api/v1/machine/firmware/check:
+    post:
+      summary: Check the published firmware release for one stream (metadata only)
+      description: |
+        Runs one manual, bounded metadata check of the public firmware release
+        source for one stream (`machineFamily` x `channel`) and reports what the
+        check observed. It does not read the machine, does not require a
+        machine connection, does not download a package, and does not install,
+        apply, cancel or preview anything. It starts no background, periodic or
+        lifecycle check, and it reuses no app update-channel preference.
+
+        The JSON body is limited to 64 KiB and must arrive within 10 seconds.
+        It is strict: only `machineFamily` and `channel` are accepted, and any
+        other field is rejected. `channel` defaults to `stable` only when it is
+        absent; an explicit `null`, a non-string value or an unknown value is
+        rejected. There is no channel fallback: a `stable` check is never
+        satisfied by a `nightly` release and vice versa.
+
+        HTTP 200 returns the outcome of the request, even when no discovery
+        source is configured. It never means
+        the machine is current, that the candidate is installable or verified
+        active, or that anything was written. Inspect `status`: `available` and
+        `none_published` are complete answers about the stream, while
+        `incomplete`, `unavailable` and `failed` are not and must never be
+        presented as current. `failed` with `selected_release_malformed` means
+        the newest release on the stream was rejected; no older release is
+        substituted. `unavailable` with `rate_limited` carries the source's
+        `retryAt`. `unavailable` with `discovery_unconfigured` means this app has
+        no installed discovery source, and `discovery_failed` means the source
+        failed; neither exposes source detail.
+
+        `candidate` carries the immutable identity of the observed release
+        (repository, release id and tag, release version, stream, asset ids,
+        byte lengths and SHA-256 digests). It omits download URLs, controller
+        or session identifiers, machine serials and remote error detail. This
+        metadata is not installation permission.
+        `staleEvidence`, when present, is older evidence attached to a check
+        that did not complete; it is reported separately from the current
+        result and is never current.
+
+        Standard Decaid shares one anonymous metadata source between this
+        route and its automatic checks. The source accepts only the supported
+        DE1 metadata profile, with no readback metadata or compatibility
+        restrictions. A selected release outside that profile (including
+        Bengle) returns `failed` with `selected_release_malformed`. Native
+        Bengle installation is separate and does not enable the experimental
+        REST online installation routes.
+
+        Automatic checks are separate from this route and never change its
+        behaviour. At startup and on app resume the app checks the DE1 stable
+        stream only, at most once per 24 hours across the whole repository,
+        honouring the existing `automaticUpdateCheck` preference and the
+        source's rate-limit cooldown. An automatic check downloads no firmware
+        package, installs nothing, reads no machine, writes nothing to a
+        machine, and starts no timer or recheck loop; it does persist its own
+        discovery metadata locally (the last known evidence and the 24-hour
+        admission bound). A manual check never consumes that window and answers
+        with no machine and with automatic checks off.
+      tags: [Machine]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FirmwareReleaseCheckRequest"
+      responses:
+        "200":
+          description: Metadata-only check result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FirmwareReleaseCheck"
+        "400":
+          description: >
+            Missing or malformed `machineFamily`/`channel`, an unknown field, or
+            a body that is not a JSON object
+        "408":
+          description: Request body was not received within 10 seconds
+        "413":
+          description: Request body exceeds 64 KiB
+
+  /api/v1/machine/firmware/online/prepare:
+    post:
+      summary: Prepare one install preview for a checked candidate
+      description: |
+        Experimental: standard Decaid does not configure this capability. A
+        well-formed request returns `unavailable` with `preview_unconfigured`.
+
+        Prepares one short-lived preview of one candidate that a complete,
+        current firmware check observed. It is preparation only: it does not
+        approve, stage, erase, write, apply, cancel, replay or activate
+        anything, and it reports no permission to do so.
+
+        The JSON body is limited to 64 KiB and must arrive within 10 seconds. It
+        is strict: the only accepted field is `candidate`, and that object must
+        be exactly the immutable candidate identity a check published, with
+        every published type, both digests at 64 lowercase hex characters and
+        both byte lengths positive. An unknown field, a missing field or a
+        mistyped field is rejected with 400 before any source or machine is
+        touched. No URL, redirect, path, token or machine field can be supplied.
+
+        The request is re-checked against the same in-process release source the
+        metadata check uses: a host installs one source and shares it, so both
+        observe the same repository, cache and rate-limit policy. The preview is
+        prepared only when that fresh observation is complete and `available`
+        and agrees on every immutable identity field. Older evidence is never
+        substituted: an `incomplete`, `unavailable` or `failed` recheck, and a
+        completed stream that published nothing, are refusals with their own
+        codes. The candidate the preview is built from is the one the source
+        returned; nothing is reconstructed from the request, and no signature,
+        provenance or trust anchor beyond what the source itself reported is
+        added.
+
+        Machine eligibility, package acquisition and verification, warning
+        facts and the compatibility outcome are the existing managed
+        preparation's, evaluated against a fresh machine read. A disconnected
+        machine, an unidentified machine, a known incompatibility, an
+        unsupported target, a package that cannot be verified, or a machine that
+        still holds unresolved managed evidence is a refusal. Proving a package
+        invalid requires fetching it, so a refusal may follow an acquisition and
+        must not be read as evidence of what was or was not downloaded; nothing
+        is ever written or dispatched.
+
+        At most one preview exists at a time, including while a preparation is
+        still in flight, so a second or concurrent request is refused rather
+        than causing a duplicate acquisition. Only a preparation that fails
+        releases its own reservation; a refusal of a second or concurrent
+        request leaves the current reservation untouched. HTTP 200 returns the
+        outcome of the request, even when no preview capability is installed
+        (`unavailable` with `preview_unconfigured`).
+      tags: [Machine]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FirmwareOnlinePrepareRequest"
+      responses:
+        "200":
+          description: Preview outcome
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FirmwareOnlinePrepareResult"
+        "400":
+          description: >
+            Malformed JSON, an unknown request field, or a candidate that is not
+            a complete, well-formed published identity. A well-formed candidate
+            the fresh check no longer reports is not a 400: it returns 200 with
+            `status` `refused` and `reason` `candidate_not_current`.
+        "408":
+          description: Request body was not received within 10 seconds
+        "413":
+          description: Request body exceeds 64 KiB
+
+  /api/v1/machine/firmware/online/proposals/{operationId}:
+    delete:
+      summary: Abandon one prepared install preview
+      description: |
+        Experimental: standard Decaid does not configure this capability. A
+        well-formed request returns `unavailable` with `preview_unconfigured`.
+
+        Abandons exactly the preview whose opaque `operationId` is named, and
+        nothing else. The route boundary decodes the percent-encoded path
+        component once, as the rest of this API does for opaque ids.
+
+        A repeated, stale, expired or unrelated id is refused instead of being
+        applied to a replacement: an already abandoned or replaced id reports
+        `unknown_operation`, and an id whose preview lifetime elapsed first
+        reports `expired`. While a confirmed apply of the current preview is in
+        flight its proposal cannot be released, so the request is refused with
+        `release_in_progress` and the preview stays current. Abandonment writes
+        nothing, dispatches nothing and releases nothing but that one proposal.
+
+        A preview expires after a short, fixed lifetime that the app measures on
+        its own clock. Expiry is applied lazily before the next preparation or
+        abandonment; reading a preview never extends it. Nothing survives an app
+        restart, and no preview is durable authorization.
+
+        HTTP 200 returns the outcome of the request, even when no preview
+        capability is installed (`unavailable` with `preview_unconfigured`).
+      tags: [Machine]
+      parameters:
+        - name: operationId
+          in: path
+          required: true
+          description: Opaque operation id from a prepared preview, encoded once.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Abandonment outcome
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FirmwareOnlineAbandonResult"
+        "400":
+          description: The operation id is not a valid path component
+
+  /api/v1/machine/firmware/online/proposals/{operationId}/confirm:
+    post:
+      summary: Confirm one prepared online install preview
+      description: |
+        Experimental: standard Decaid does not configure this capability. A
+        well-formed request returns `unavailable` with `operation_unconfigured`.
+
+        Submits one explicit confirmation of exactly the preview whose opaque
+        `operationId` is named. The route boundary decodes the percent-encoded
+        path component once, as the rest of this API does for opaque ids.
+
+        The JSON body is limited to 64 KiB and must arrive within 10 seconds. It
+        is strict and closed: `candidate` must be the exact candidate identity
+        the preview returned, `userConfirmed` must be an explicit boolean and
+        `warningCodes` must be an array of at most 16 bounded snake_case codes.
+        An unknown field (including `force`, a URL, a path, a token or a machine
+        field), a missing or mistyped field, a malformed code and an oversized
+        array are rejected with 400 before the machine, the package or the
+        durable store is touched.
+
+        This route is disabled by default and is not an authorization surface.
+        A host must inject a dedicated request admission decision that answers
+        for exactly this request: the action, the operation id and the
+        resubmitted candidate, affirmation and warning codes. That decision is
+        also given the server-side request as this app received it, so it can
+        verify the caller's own headers instead of trusting a body field, and two
+        callers submitting identical bodies stay distinguishable. Without one, or
+        when it denies or throws, the answer is `unavailable` with
+        `operation_unconfigured` or `refused` with `not_authorized`, and nothing
+        is minted, applied, dispatched or erased. The preview id, the candidate
+        echo, the warning acknowledgement, the loopback origin and the existing
+        firmware routes are not caller authorization, and no existing scope,
+        account credential or app preference is reused.
+
+        When admitted, the request uses the existing single-use confirmation of
+        the current preview: `userConfirmed` false is `confirmation_required`, a
+        changed candidate is `candidate_mismatch`, warning codes that are not
+        exactly the previewed ones are `warnings_mismatch` (a repeated code is
+        `warnings_duplicate`), a superseded or ended operation is
+        `unknown_operation` or `expired`, a confirmation already in flight is
+        `confirm_in_progress`, and a preview that already submitted its one
+        acknowledgement cannot be confirmed again. Every refusal leaves the
+        machine untouched and the operation's durable evidence exactly as it
+        was.
+
+        This request may await the operation while it runs, because this slice is
+        exercised with injected fakes only. A lost response is not a retry and
+        never becomes success: nothing is re-prepared, re-acquired or
+        re-dispatched, and repeating the request cannot mint a second
+        confirmation. HTTP 200 returns the outcome of the request; it never
+        means that a firmware version is running.
+      tags: [Machine]
+      parameters:
+        - name: operationId
+          in: path
+          required: true
+          description: Opaque operation id from a prepared preview, encoded once.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FirmwareOnlineConfirmRequest"
+      responses:
+        "200":
+          description: Confirmation outcome
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FirmwareOnlineConfirmResult"
+        "400":
+          description: >
+            Malformed JSON, a non-object body, an unknown request field, a
+            missing or mistyped `candidate`/`userConfirmed`/`warningCodes`, a
+            malformed warning code, more than 16 warning codes, or an operation
+            id that is not a valid path component
+        "408":
+          description: Request body was not received within 10 seconds
+        "413":
+          description: Request body exceeds 64 KiB
+
+  /api/v1/machine/firmware/online/proposals/{operationId}/cancel:
+    post:
+      summary: Request a stop for one admitted online install confirmation
+      description: |
+        Experimental: standard Decaid does not configure this capability. A
+        well-formed request returns `unavailable` with `operation_unconfigured`.
+
+        Requests a stop for the confirmation that this app admitted for exactly
+        the named opaque `operationId`. The route boundary decodes the
+        percent-encoded path component once. The request carries no field: an
+        absent body and `{}` are both accepted, while an explicit `null`, a
+        scalar, an array or any field is rejected with 400, so a cancellation
+        takes no stop mode and no force flag.
+
+        This route is disabled by default and is not an authorization surface.
+        It needs its own admission decision for the cancellation request, and a
+        decision made for a confirmation is never reused for it. That decision is
+        given the validated request facts and the server-side request as this app
+        received it, so it can answer for the caller rather than for the
+        submitted JSON alone. Without an injected decision, or when it denies or
+        throws, the answer is `unavailable` with `operation_unconfigured` or
+        `refused` with `not_authorized`.
+
+        `requested` means a stop was requested for exactly the admitted
+        confirmation of that operation. It is not a completed stop, it never
+        proves that nothing was erased, that the transfer ended without a write,
+        that the machine is unchanged or that a fresh readback happened, and it
+        does not release, retry or replay anything. Only the confirmation's own
+        reported evidence classifies the terminal state, and a stop requested
+        after the pre-erase guard approved stays indeterminate. A repeated
+        request for the same in-flight operation is acknowledged as a request
+        again.
+
+        An id the admission did not admit is never `cancel_not_in_flight`: a
+        denial or a throwing decision is `refused` with `not_authorized` before
+        any binding is consulted, while an unknown, stale, expired, ended or
+        unrelated id that admission did admit is `refused` with
+        `cancel_not_in_flight` and never replaces, re-targets or fires the stop
+        signal of another operation. It cannot reach a later confirmation, a raw
+        or bundled upload, or the legacy firmware cancel route.
+      tags: [Machine]
+      parameters:
+        - name: operationId
+          in: path
+          required: true
+          description: Opaque operation id from a prepared preview, encoded once.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Cancellation request outcome
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FirmwareOnlineCancelResult"
+        "400":
+          description: >
+            A body that is neither absent nor an empty JSON object, a body that
+            carries any field, or an operation id that is not a valid path
+            component
+        "408":
+          description: Request body was not received within 10 seconds
+        "413":
+          description: Request body exceeds 64 KiB
+
+  /api/v1/machine/firmware/online/proposals/{operationId}/activation:
+    get:
+      summary: Read the durable activation record of one online install operation
+      description: |
+        Experimental: standard Decaid does not configure this capability. A
+        well-formed request returns `unavailable` with `operation_unconfigured`.
+
+        Reports the durable activation evidence recorded for exactly the
+        operation whose opaque `operationId` is named. The route boundary decodes
+        the percent-encoded path component once, as the rest of this API does for
+        opaque ids, and the id is bounded by the durable record's own identifier
+        contract: an id no record could carry is answered as `unknown_operation`
+        rather than read.
+
+        This route reads one durable record and nothing else. It reads no machine
+        and no release source, performs no metadata check, no upload, no install
+        and no fresh readback, and writes nothing, so it reports the record on
+        disk after an app restart instead of in-process memory. The record is the
+        one this app's reconciliation reads and writes, so a status and a
+        reconciliation can never observe different evidence.
+
+        This route is disabled by default and is not an authorization surface.
+        It needs its own admission decision for the status action of exactly this
+        operation, given the server-side request as this app received it, so a
+        decision made for a confirmation, a cancellation, a preview, a check or a
+        reconciliation is never reused for it. Without an injected decision it
+        answers `unavailable` with `operation_unconfigured`; a denial or a
+        throwing decision answers `unavailable` with `not_authorized`. Neither
+        the operation id, the machine, the loopback origin nor an existing
+        firmware route is caller authorization.
+
+        `unknown_operation` means no record is held for the id, `unreadable`
+        means the record exists and cannot be interpreted and carries one of this
+        app's own problem codes as `reason`, `transfer_indeterminate` means the
+        transfer intent is recorded and its outcome is unknown, `staged` means
+        the transfer is recorded as complete and still awaits a fresh readback,
+        and `verified_previously` means a matching fresh readback was observed
+        once and recorded. `verified_previously` is never a claim about the
+        firmware the machine is running now: only a reconciliation made after the
+        transfer can report `verified_active`. No field carries a machine serial,
+        durable machine identity, model, session, connection generation, pinned
+        candidate, digest, store path or raw diagnostic text.
+      tags: [Machine]
+      parameters:
+        - name: operationId
+          in: path
+          required: true
+          description: Opaque operation id from a prepared preview, encoded once.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Durable activation status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FirmwareActivationStatusResult"
+        "400":
+          description: The operation id is not a valid path component
+    post:
+      summary: Run one manual readback and reconcile one staged operation
+      description: |
+        Experimental: standard Decaid does not configure this capability. A
+        well-formed request returns `unavailable` with `operation_unconfigured`.
+
+        Runs one readback and reconciliation for exactly the operation whose
+        opaque `operationId` is named. The route boundary decodes the
+        percent-encoded path component once. The request carries no field: an
+        absent body and `{}` are both accepted, while an explicit `null`, a
+        scalar, an array, a malformed body or any field is rejected with 400, so
+        no client-supplied evidence, candidate, build, revision, timestamp or
+        session can enter the decision.
+
+        This route is disabled by default and is not an authorization surface. It
+        needs its own admission decision for the reconcile action of exactly this
+        operation, given the server-side request as this app received it, and a
+        decision made for a status read, a confirmation, a cancellation or a
+        preview is never reused for it. Without an injected decision it answers
+        `unavailable` with `operation_unconfigured`; a denial or a throwing
+        decision answers `refused` with `not_authorized` before any record is
+        read and before any machine evidence is captured.
+
+        Only a staged record of exactly that operation is reconciled. A recorded
+        transfer intent has an unknown outcome, so its evidence is never read and
+        it is reported as `transfer_indeterminate`; a record that already holds
+        terminal evidence is reported as `verified_previously` without reading
+        the machine again, so a verification cannot be repeated, replayed or
+        re-observed on demand.
+
+        The expectation and the readback are supplied by this app's own profile
+        and machine evidence source, bound to the pinned candidate the record
+        carries, and the reviewed reconciler over the same durable store decides
+        the outcome. No profile evidence or no readback is `inconclusive` with
+        `expectation_unavailable` or `readback_unavailable` and nothing is
+        claimed. A readback that cannot be placed after the recorded transfer is
+        `inconclusive` with `stale_readback`, and missing identity, build, source
+        or dirty evidence is `inconclusive` with its own code. A positive
+        disagreement with the pinned candidate is `mismatch` with its own code.
+        Neither changes the durable record.
+
+        The staged record this request admitted is read again once the readback
+        is captured and before anything is written, so a record whose state,
+        reported transfer time, target or pinned candidate changed since that
+        admission is `inconclusive` with `store_changed` and is never promoted.
+        The readback is also bound to the session and connection generation it
+        was taken from by the injected evidence source, that binding is rechecked
+        after the capture and again directly before the terminal write, and a
+        connection that was lost is `inconclusive` with `capture_lost` and leaves
+        the durable record unchanged.
+
+        `verified_active` is the only outcome that describes a verification made
+        by this request, and it is reported only when the terminal write of that
+        verification completed: `not_persisted` with `write_failed` means the
+        previous evidence is intact, and `not_persisted` with `write_indeterminate`
+        means the durable outcome is unknown and must be re-read rather than
+        assumed. `inconclusive` with `store_changed` also covers a record that
+        changed again after that terminal write, so no verification is claimed
+        for a record this request did not admit. A competing reconciliation of
+        the same coordinator is `refused` with `reconcile_in_progress` before any
+        evidence is read.
+
+        `freshness` is reported only for `verified_active`, where it states how
+        that readback was placed after the transfer: `after_restart` for a
+        readback taken by a process that started after the recorded transfer, or
+        `after_reconnect` for one taken from a session that connected after it.
+        It is an ordering claim about this app's own timestamps: this route does
+        not measure a power cycle, does not prompt a hardware step, and does not
+        establish that the installed image matches the release's expected build
+        beyond the recorded pin.
+      tags: [Machine]
+      parameters:
+        - name: operationId
+          in: path
+          required: true
+          description: Opaque operation id from a prepared preview, encoded once.
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              description: >
+                No request field is accepted. An absent body and an empty JSON
+                object are the only admissible bodies, so there is no way to
+                submit evidence, a candidate, a build, a revision, a timestamp
+                or a session.
+              additionalProperties: false
+              maxProperties: 0
+      responses:
+        "200":
+          description: Reconciliation outcome
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FirmwareActivationReconcileResult"
+        "400":
+          description: >
+            A body that is neither absent nor an empty JSON object, a body that
+            carries any field, a malformed body, or an operation id that is not
+            a valid path component
+        "408":
+          description: Request body was not received within 10 seconds
+        "413":
+          description: Request body exceeds 64 KiB
+
   # Scale API
   /api/v1/scale/info:
     get:
@@ -1809,6 +2332,12 @@ paths:
         coffee information, and all machine settings (steam, hot water, rinse).
         
         This is the recommended way to get all brewing parameters in a single call.
+
+        The response also carries a top-level `profileHash`: the host-computed content
+        hash of the embedded `profile` in this same response, in the existing
+        `profile:<20 lowercase hex>` identity format. The same field appears in the
+        shared workflow serialization published by the app-events WebSocket and by the
+        plugin `workflowUpdated` event, so all three observations agree.
       tags: [Workflow]
       responses:
         "200":
@@ -1844,6 +2373,10 @@ paths:
 
         Bodies are limited to 1 MiB. At most eight workflow requests may be active or queued,
         and a request that waits more than 30 seconds for its turn is skipped.
+
+        A `profileHash` supplied in the request body is ignored: the response hash is
+        always derived from the `profile` this request leaves in the workflow, never
+        from the supplied value or from a stored profile record.
 
         You can update the complete workflow or just specific fields:
         - **context**: Set dose, grinder, coffee, and people metadata (recommended)
@@ -3353,6 +3886,29 @@ paths:
                     additionalProperties: true
         "304":
           description: Returned for a `?full=1` request whose `If-None-Match` matches the current namespace ETag.
+        "500":
+          description: >-
+            The storage backend failed, or a stored value cannot be encoded as
+            JSON (`error` is `storage_error`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoreError"
+        "503":
+          description: >-
+            The namespace is held by a backup restore (`maintenance`) or already
+            has 32 outstanding storage operations (`capacity`); retry later.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoreError"
+        "504":
+          description: >-
+            The read did not finish within 5 seconds (`timeout`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoreError"
 
   /api/v1/store/{namespace}/{key}:
     get:
@@ -3378,6 +3934,36 @@ paths:
               schema: {}
         "404":
           description: Key not found
+        "400":
+          description: >-
+            The key is longer than 255 bytes of UTF-8 (`invalid_key`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoreError"
+        "500":
+          description: >-
+            The storage backend failed, or a stored value cannot be encoded as
+            JSON (`error` is `storage_error`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoreError"
+        "503":
+          description: >-
+            The namespace is held by a backup restore (`maintenance`) or already
+            has 32 outstanding storage operations (`capacity`); retry later.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoreError"
+        "504":
+          description: >-
+            The read did not finish within 5 seconds (`timeout`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoreError"
 
     post:
       summary: Set value for a key
@@ -3400,8 +3986,46 @@ paths:
           application/json:
             schema: {}
       responses:
-        "204":
-          description: Successfully stored
+        "200":
+          description: Successfully stored; the body is an empty JSON object.
+          content:
+            application/json:
+              schema:
+                type: object
+                maxProperties: 0
+        "400":
+          description: >-
+            The key is longer than 255 bytes of UTF-8 (`invalid_key`). Nothing was
+            written.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoreError"
+        "500":
+          description: The storage backend failed (`error` is `storage_error`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoreError"
+        "503":
+          description: >-
+            The namespace is held by a backup restore (`maintenance`), the key has
+            an earlier write that has not settled (`quarantined`), or the namespace
+            already has 32 outstanding storage operations (`capacity`). Nothing was
+            written; retry later.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoreError"
+        "504":
+          description: >-
+            The write did not settle within 5 seconds. `timeout` means it never
+            started and was not applied; `write_indeterminate` means it may still be
+            applied and the key is quarantined until it settles.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoreError"
 
     delete:
       summary: Delete key
@@ -3420,16 +4044,47 @@ paths:
             type: string
       responses:
         "200":
-          description: Key deleted
+          description: >-
+            The key is absent after the call, whether or not it existed; the body
+            is an empty JSON object.
           content:
             application/json:
               schema:
                 type: object
-                properties:
-                  deleted:
-                    type: boolean
-        "404":
-          description: Key not found
+                maxProperties: 0
+        "400":
+          description: >-
+            The key is longer than 255 bytes of UTF-8 (`invalid_key`). Nothing was
+            written.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoreError"
+        "500":
+          description: The storage backend failed (`error` is `storage_error`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoreError"
+        "503":
+          description: >-
+            The namespace is held by a backup restore (`maintenance`), the key has
+            an earlier write that has not settled (`quarantined`), or the namespace
+            already has 32 outstanding storage operations (`capacity`). Nothing was
+            written; retry later.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoreError"
+        "504":
+          description: >-
+            The write did not settle within 5 seconds. `timeout` means it never
+            started and was not applied; `write_indeterminate` means it may still be
+            applied and the key is quarantined until it settles.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StoreError"
 
   /api/v1/plugins:
     get:
@@ -5764,6 +6419,13 @@ paths:
         onConflict parameter to control how duplicate records are handled.
 
         A 200 response means every processed section completed without errors.
+        A 202 response means the selected import was deferred as one pending
+        session-scoped operation because plugin storage could not yet be safely
+        restored. The response includes a temporary importId; no section is
+        applied before the deferred operation executes. Poll the status route
+        and use its cancel route when needed. The server revalidates current
+        authorization and safety before execution; it does not persist the
+        archive or credentials across an application restart.
         A 207 response means recognized sections were processed but at least
         one section returned or encountered an error, including when all
         recognized sections failed. Warnings and conflict skips do not cause
@@ -5846,6 +6508,23 @@ paths:
                     $ref: "#/components/schemas/SectionImportResult"
                   grinders:
                     $ref: "#/components/schemas/SectionImportResult"
+        "202":
+          description: Import accepted for one pending session-scoped deferred operation; poll the status route with the returned importId
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, importId]
+                properties:
+                  status:
+                    type: string
+                    enum: [pending]
+                  importId:
+                    type: string
+                    description: Temporary opaque identifier for this application session
+                  message:
+                    type: string
+                    description: Non-sensitive explanation of the pending state
         "207":
           description: Recognized sections were processed, but one or more sections contain errors
           content:
@@ -5880,6 +6559,92 @@ paths:
           description: Import request body stopped arriving for 30 seconds
         "500":
           description: Internal server error
+  /api/v1/data/import/{id}:
+    get:
+      summary: Get deferred import status
+      description: |
+        Returns the status of a temporary deferred import. Status is one of
+        `pending`, `completed`, `cancelled`, or `failed`. A pending operation
+        returns 202; terminal outcomes return 200 and never claim completion
+        for a cancelled or failed import. While a dispatched write is settling,
+        a pending response may include `cancellationRequested: true`; terminal
+        outcomes use the section result status and counts to report incomplete
+        progress. Status and cancellation require the current
+        extension-management authorization policy.
+      tags: [Data Management]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+          description: Temporary opaque import identifier
+      responses:
+        "200":
+          description: Terminal deferred import status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeferredImportStatus"
+        "202":
+          description: Deferred import is still pending
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeferredImportStatus"
+        "401":
+          description: Missing, invalid, or incorrectly scoped extension-management credential
+        "403":
+          description: Current extension-management authorization refused the status request
+        "404":
+          description: Import identifier is unknown in this application session
+    delete:
+      summary: Cancel deferred import
+      description: Cancels a pending import. Cancellation is session-scoped and is not reported as completion.
+      tags: [Data Management]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Current cancelled or terminal import status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeferredImportStatus"
+        "401":
+          description: Missing, invalid, or incorrectly scoped extension-management credential
+        "403":
+          description: Current extension-management authorization refused cancellation
+        "404":
+          description: Import identifier is unknown in this application session
+  /api/v1/data/import/{id}/cancel:
+    post:
+      summary: Cancel deferred import
+      description: Equivalent to DELETE /api/v1/data/import/{id}.
+      tags: [Data Management]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Current cancelled or terminal import status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeferredImportStatus"
+        "401":
+          description: Missing, invalid, or incorrectly scoped extension-management credential
+        "403":
+          description: Current extension-management authorization refused cancellation
+        "404":
+          description: Import identifier is unknown in this application session
   /api/v1/data/sync:
     post:
       summary: Sync data between Decaid instances
@@ -5897,7 +6662,10 @@ paths:
         unknown names return 400. Semantic status is derived from section
         results rather than HTTP 200 alone. Existing direct section maps stay
         under pull and push; phase metadata is additive under phases. Legacy
-        remote import result maps are supported.
+        remote import result maps, including a pending pull outcome, are
+        supported. A pending pull is never treated as a successful pull and
+        two_way never starts push for it, even when continueOnPullFailure is
+        true.
 
         Pull responses are streamed to a temporary ZIP before import; push
         requests stream a locally built temporary ZIP with a known content
@@ -5977,11 +6745,18 @@ paths:
                   default: false
                   description: |
                     Two_way only. When true, allows push after pull is partial
-                    or failed. It is false by default and is not inferred from
-                    overwrite conflict handling.
+                    or failed, but never after a pending pull. It is false by
+                    default and is not inferred from overwrite conflict
+                    handling.
       responses:
         "200":
           description: Sync completed successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SyncResult"
+        "202":
+          description: Pull or two-way synchronization is pending; no two-way push is started while pull remains pending
           content:
             application/json:
               schema:
@@ -6031,7 +6806,12 @@ paths:
       tags: [System]
       responses:
         "200":
-          description: Successful response
+          description: Successful response. The bound API listener also adds the diagnostic `x-decaid-listener-id` response header; clients must not treat it as a credential or requirement.
+          headers:
+            x-decaid-listener-id:
+              description: Cryptographically random diagnostic identity for this actual listener binding. It changes after a rebind and is not exposed through the API CORS header allowlist.
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -6732,6 +7512,18 @@ components:
         token is not confidential on the local network: HTTPS is proposed in
         #925 and separate full API authentication in #1135.
   schemas:
+    StoreError:
+      type: object
+      description: >-
+        Bounded storage coordination error. `message` is a fixed host string and
+        never contains stored values, paths or exception details.
+      required: [error, message]
+      properties:
+        error:
+          type: string
+          enum: [invalid_key, maintenance, quarantined, capacity, timeout, write_indeterminate, storage_error]
+        message:
+          type: string
     ScaleCommandError:
       type: object
       required: [error]
@@ -7626,7 +8418,14 @@ components:
 
     StepLimiter:
       type: object
-      description: Safety limiter for a step (caps the non-controlled variable)
+      description: >-
+        Safety limiter for a step (caps the non-controlled variable). On a
+        pressure-controlled step, a missing limiter or a value of 0 is uploaded
+        as a requested wire flow limiter of 8.0 mL/s with a 1.0 mL/s range (an
+        authored positive range is preserved) on both DE1 and Bengle. Explicit
+        nonzero values are sent unchanged. The stored and returned profile
+        keeps the value it was given; the default exists only in the frames
+        sent to the machine.
       required:
         - value
         - range
@@ -7987,7 +8786,7 @@ components:
           type: string
           nullable: true
         automaticUpdateCheck:
-          description: 'Whether to automatically check for updates. Automatic checks install plugin and skin updates, so setting true while it is off is gated only while extension management protection is ON and then requires a bearer token scoped extensions:manage (see POST /api/v1/settings); turning it off needs none.'
+          description: 'Whether automatic update checks are enabled: the app''s own app, skin and plugin checks, and its firmware metadata checks at startup and app resume (DE1 stable, at most once per 24 hours, metadata only, never a firmware download or install). Manual checks answer regardless, and turning this off never disables a manual firmware check or changes the firmware channel. Automatic checks install plugin and skin updates, so setting true while it is off is gated only while extension management protection is ON and then requires a bearer token scoped extensions:manage (see POST /api/v1/settings); turning it off needs none.'
           type: boolean
           nullable: true
         chargingMode:
@@ -8099,7 +8898,7 @@ components:
           type: string
           nullable: true
         automaticUpdateCheck:
-          description: Whether automatic update checking is enabled
+          description: Whether automatic update checking is enabled (app, skin and plugin checks plus firmware metadata checks at startup and resume)
           type: boolean
         chargingMode:
           type: string
@@ -8253,6 +9052,25 @@ components:
           type: string
         description:
           type: string
+        profileHash:
+          type: string
+          readOnly: true
+          description: |
+            Content hash of the `profile` embedded in this same object, derived by
+            the host on every response with the existing profile identity
+            algorithm and in the same format as `ProfileRecord.id`:
+            `profile:` followed by 20 lowercase hexadecimal characters. It is not
+            a workflow ID, not a metadata or compound hash, and not a stored-record
+            lookup; unsaved, edited and imported workflows are described by the
+            profile content they currently carry. Title, author and notes edits
+            keep the value; any execution-field edit (steps, temperatures, targets,
+            version, beverage type) changes it. The host never stores it as
+            authority or trusts one supplied by a client: a `profileHash` in a `PUT` body is
+            ignored and recomputed. Stored shot and steam workflows may carry the
+            value captured with them, and older records omit it, so readers must
+            tolerate its absence. A consumer that needs the exact profile identity
+            reads this field rather than matching on a title.
+          example: "profile:a3f2c8b4d1e6f9a21c7d"
         profile:
           $ref: "#/components/schemas/Profile"
         context:
@@ -8283,6 +9101,8 @@ components:
         explicit `null`. The `context` object is non-nullable as well; inside it,
         only `targetYield` is non-nullable, and every other context field still
         accepts an explicit `null` to clear it. See `WorkflowContextPatch`.
+        `profileHash` is not part of the patch contract: it is derived on every
+        response, so a supplied value is ignored rather than applied.
       properties:
         name:
           type: string
@@ -9262,7 +10082,7 @@ components:
       properties:
         status:
           type: string
-          enum: [complete, partial, failed, skipped]
+          enum: [complete, partial, failed, pending, skipped]
         complete:
           type: boolean
         partial:
@@ -9276,16 +10096,21 @@ components:
         statusCode:
           type: integer
           format: int32
+        omissions:
+          type: array
+          items:
+            type: string
+          description: Generic non-sensitive markers for data omitted from the phase
 
     SyncLegacyPhaseResult:
       type: object
       required: [error, message]
-      description: Fatal phase details preserved at the legacy pull or push path
+      description: Fatal or pending phase details preserved at the legacy pull or push path
       properties:
         status:
           oneOf:
             - type: string
-              enum: [complete, partial, failed, skipped]
+              enum: [complete, partial, failed, pending, skipped]
             - type: integer
               format: int32
         complete:
@@ -9302,17 +10127,41 @@ components:
           type: integer
           format: int32
 
+    DeferredImportStatus:
+      type: object
+      required: [status, importId]
+      properties:
+        status:
+          type: string
+          enum: [pending, completed, cancelled, failed]
+        importId:
+          type: string
+          description: Temporary opaque identifier retained only for this application session
+        complete:
+          type: boolean
+          description: Present only when an underlying phase result supplies it; false or absent for cancelled and failed outcomes
+        message:
+          type: string
+        error:
+          type: string
+        reason:
+          type: string
+        cancellationRequested:
+          type: boolean
+          description: True only while cancellation has been requested for a pending operation whose dispatched write is still settling.
+
     SyncResult:
       type: object
       required: [status, complete, partial, mode, phases]
       description: |
         Semantic result of a data sync operation. Direct section results are
         preserved under pull and push for compatibility. Phase metadata is
-        additive under phases.
+        additive under phases. Pending means a pull or two_way operation has
+        not reached a terminal outcome.
       properties:
         status:
           type: string
-          enum: [complete, partial, failed]
+          enum: [complete, partial, failed, pending]
         complete:
           type: boolean
         partial:
@@ -10038,3 +10887,813 @@ components:
         cause:
           type: string
           description: Original diagnostic cause (only present on status=error when available; omitted for typed cancellation)
+
+    FirmwareReleaseCheckRequest:
+      type: object
+      description: |
+        Strict body of the manual, metadata-only firmware release check. Any
+        field other than `machineFamily` and `channel` is rejected with 400.
+      additionalProperties: false
+      required: [machineFamily]
+      properties:
+        machineFamily:
+          type: string
+          enum: [de1, bengle]
+          description: Machine family whose release stream is checked.
+        channel:
+          type: string
+          enum: [stable, nightly]
+          description: >
+            Release stream to check. Defaults to `stable` only when the field is
+            absent; an explicit null or an unknown value is rejected, and no
+            channel ever falls back to the other.
+
+    FirmwareReleaseCheck:
+      type: object
+      description: |
+        Result of one metadata-only release check. Nothing here asserts that the
+        machine is current, that a candidate is installable, or that any package
+        was downloaded or written.
+      required:
+        - metadataOnly
+        - stream
+        - status
+        - reason
+        - checkedAt
+        - retryAt
+        - candidate
+        - staleEvidence
+      properties:
+        metadataOnly:
+          type: boolean
+          description: Always true; the response describes an observation only.
+          example: true
+        stream:
+          type: object
+          required: [machineFamily, channel]
+          properties:
+            machineFamily:
+              type: string
+              enum: [de1, bengle]
+            channel:
+              type: string
+              enum: [stable, nightly]
+        status:
+          type: string
+          description: >
+            `available` and `none_published` are complete answers about the
+            stream. `incomplete`, `unavailable` and `failed` are not, and must
+            never be presented as current.
+          enum: [available, none_published, incomplete, unavailable, failed]
+        reason:
+          description: >
+            Stable reason code for a result that is not a complete answer, or
+            null for `available` and `none_published`. Codes are identifiers, not
+            remote error text.
+          oneOf:
+            - type: string
+              enum:
+                - page_budget_exhausted
+                - page_malformed
+                - pagination_invalid
+                - payload_too_deep
+                - response_too_large
+                - timed_out
+                - rate_limited
+                - source_unavailable
+                - release_ambiguous
+                - selected_release_malformed
+                - discovery_unconfigured
+                - discovery_failed
+            - type: string
+              nullable: true
+              enum: [null]
+        checkedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: >
+            When the current result was observed, or null when the check never
+            reached the source.
+        retryAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: >
+            When the source asked the caller to retry, or null. Present for
+            `rate_limited`.
+        candidate:
+          description: Immutable identity of the observed release, or null.
+          oneOf:
+            - $ref: "#/components/schemas/FirmwareReleaseCandidateIdentity"
+            - type: object
+              nullable: true
+              enum: [null]
+        staleEvidence:
+          description: >
+            Older evidence attached to a check that did not complete. It is
+            separate from the current result and is never current.
+          oneOf:
+            - $ref: "#/components/schemas/FirmwareReleaseStaleEvidence"
+            - type: object
+              nullable: true
+              enum: [null]
+
+    FirmwareReleaseCandidateIdentity:
+      type: object
+      description: >
+        Immutable identity of one observed release, sufficient for a later
+        operation to select exactly that release. Download URLs are not
+        published here.
+      required:
+        - repository
+        - releaseId
+        - releaseTag
+        - releaseVersion
+        - machineFamily
+        - channel
+        - isPrerelease
+        - descriptorAssetId
+        - descriptorByteLength
+        - descriptorSha256
+        - archiveAssetId
+        - archiveByteLength
+        - archiveSha256
+      properties:
+        repository:
+          type: string
+          example: decentespresso/decent-firmware
+        releaseId:
+          type: integer
+          example: 123456789
+        releaseTag:
+          type: string
+          example: de1-stable-v1.2.3
+        releaseVersion:
+          type: string
+          description: Release version from the tag, never the installed build.
+          example: 1.2.3
+        machineFamily:
+          type: string
+          enum: [de1, bengle]
+        channel:
+          type: string
+          enum: [stable, nightly]
+        isPrerelease:
+          type: boolean
+        descriptorAssetId:
+          type: integer
+        descriptorByteLength:
+          type: integer
+        descriptorSha256:
+          type: string
+        archiveAssetId:
+          type: integer
+        archiveByteLength:
+          type: integer
+        archiveSha256:
+          type: string
+
+    FirmwareReleaseStaleEvidence:
+      type: object
+      description: >
+        Last complete answer from an earlier check, attached to a check that did
+        not complete. Reported separately from the current result.
+      required: [status, checkedAt, ageSeconds, candidate]
+      properties:
+        status:
+          type: string
+          enum: [available, none_published]
+        checkedAt:
+          type: string
+          format: date-time
+        ageSeconds:
+          type: integer
+          description: Age of this evidence at the time of the failed check.
+        candidate:
+          oneOf:
+            - $ref: "#/components/schemas/FirmwareReleaseCandidateIdentity"
+            - type: object
+              nullable: true
+              enum: [null]
+
+    FirmwareOnlinePrepareRequest:
+      type: object
+      description: |
+        Strict body of one install preview. The only accepted field is the exact
+        `candidate` object a complete, current firmware check published; any
+        other field is rejected with 400.
+      additionalProperties: false
+      required: [candidate]
+      properties:
+        candidate:
+          $ref: "#/components/schemas/FirmwareOnlineCandidateIdentity"
+
+    FirmwareOnlineCandidateIdentity:
+      type: object
+      description: >
+        The exact candidate identity a firmware check publishes, submitted back
+        unchanged for a preview. It is the same thirteen fields as
+        `FirmwareReleaseCandidateIdentity`, and it is closed: an unknown field,
+        a missing field, a mistyped field, a digest that is not 64 lowercase hex
+        characters, or a non-positive id or byte length is rejected with 400
+        before any source or machine is touched. There is no URL, redirect,
+        path, token or machine field to supply.
+      additionalProperties: false
+      required:
+        - repository
+        - releaseId
+        - releaseTag
+        - releaseVersion
+        - machineFamily
+        - channel
+        - isPrerelease
+        - descriptorAssetId
+        - descriptorByteLength
+        - descriptorSha256
+        - archiveAssetId
+        - archiveByteLength
+        - archiveSha256
+      properties:
+        repository:
+          type: string
+        releaseId:
+          type: integer
+        releaseTag:
+          type: string
+        releaseVersion:
+          type: string
+        machineFamily:
+          type: string
+          enum: [de1, bengle]
+        channel:
+          type: string
+          enum: [stable, nightly]
+        isPrerelease:
+          type: boolean
+        descriptorAssetId:
+          type: integer
+        descriptorByteLength:
+          type: integer
+        descriptorSha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+        archiveAssetId:
+          type: integer
+        archiveByteLength:
+          type: integer
+        archiveSha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+
+    FirmwareOnlinePrepareResult:
+      type: object
+      description: |
+        Outcome of one install preview request. Nothing here authorizes a write:
+        a prepared preview is not a confirmation, an approval, a staging result
+        or evidence that the candidate is installable, and it expires.
+      additionalProperties: false
+      required: [previewOnly, status, reason, preview]
+      properties:
+        previewOnly:
+          type: boolean
+          description: Always true; the response describes one prepared preview only.
+          example: true
+        status:
+          type: string
+          description: >
+            `prepared` means exactly one current preview exists. `refused` means
+            the request was understood and nothing was written or dispatched.
+            `unavailable` means no discovery source could answer, so nothing was
+            observed or touched.
+          enum: [prepared, refused, unavailable]
+        reason:
+          description: >
+            Stable snake_case refusal code, or null when `status` is `prepared`.
+            Codes are identifiers, never remote text or exception messages.
+            `preview_unconfigured` means this app has no installed preview
+            capability. `discovery_failed` means the shared source threw or
+            answered for another stream. The remaining discovery codes are the
+            metadata check's own issue codes, and the machine and package codes
+            are the managed preparation's own refusal codes.
+          oneOf:
+            - type: string
+              enum:
+                - preview_unconfigured
+                - discovery_failed
+                - discovery_incomplete
+                - discovery_unavailable
+                - no_candidate_published
+                - candidate_not_current
+                - preview_in_progress
+                - preview_exists
+                - prepare_failed
+                - page_budget_exhausted
+                - page_malformed
+                - pagination_invalid
+                - payload_too_deep
+                - response_too_large
+                - timed_out
+                - rate_limited
+                - source_unavailable
+                - release_ambiguous
+                - selected_release_malformed
+                - operation_in_progress
+                - machine_not_identified
+                - wrong_machine_family
+                - model_not_supported
+                - known_incompatible
+                - unsupported_target
+                - invalid_compatibility_assessment
+                - pending_operation_exists
+                - durable_state_unreadable
+                - candidate_not_pinned
+                - package_not_verified
+                - package_candidate_mismatch
+                - session_read_failed
+                - package_acquisition_failed
+                - cancelled
+            - type: string
+              nullable: true
+              enum: [null]
+        preview:
+          description: The one current preview, or null when none was prepared.
+          oneOf:
+            - $ref: "#/components/schemas/FirmwareOnlinePreview"
+            - type: object
+              nullable: true
+              enum: [null]
+
+    FirmwareOnlinePreview:
+      type: object
+      description: >
+        One prepared preview of one checked candidate on the connected machine.
+        It carries no session, transport or durable machine identity, no download
+        or archive URL, no credential and no remote string.
+      additionalProperties: false
+      required:
+        - operationId
+        - candidate
+        - target
+        - installedBuild
+        - expectedBuild
+        - compatibility
+        - warningCodes
+        - expiresAt
+      properties:
+        operationId:
+          type: string
+          description: >
+            Opaque identity of exactly this preview, used to abandon it. It is
+            not a permission and is never reused for another proposal.
+          example: 8e1f0d4b6c2a4f7d9b3e5a1c7d0f2e46
+        candidate:
+          $ref: "#/components/schemas/FirmwareReleaseCandidateIdentity"
+        target:
+          type: object
+          description: Normalized machine family and reported model.
+          additionalProperties: false
+          required: [family, model]
+          properties:
+            family:
+              type: string
+              enum: [de1, bengle]
+            model:
+              type: string
+              example: DE1Pro
+        installedBuild:
+          description: >
+            Installed build the machine reported when the preview was prepared,
+            or null when it reported none.
+          oneOf:
+            - type: integer
+            - type: integer
+              nullable: true
+              enum: [null]
+        expectedBuild:
+          type: integer
+          description: >
+            Installed build the candidate's manifest states, never the release
+            version or the source revision.
+          example: 1358
+        compatibility:
+          type: string
+          description: >
+            `compatible` when the injected evaluator admitted the candidate with
+            no unevidenced facts, `compatible_with_unknowns` when it admitted the
+            candidate while reporting facts it could not evidence. A known
+            incompatibility or an unsupported target never produces a preview.
+          enum: [compatible, compatible_with_unknowns]
+        warningCodes:
+          type: array
+          description: >
+            Every warning fact a later apply would have to acknowledge, sorted and
+            without duplicates.
+          items:
+            type: string
+            example: installed_build_unknown
+        expiresAt:
+          type: string
+          format: date-time
+          description: >
+            When this preview stops being offered, on the app's clock. The
+            lifetime is short, fixed and never renewed by a read, a repeat
+            preparation or a refused abandonment.
+
+    FirmwareOnlineAbandonResult:
+      type: object
+      description: >
+        Outcome of one abandonment. It reports whether exactly the named
+        operation was abandoned, never that any other proposal was touched.
+      additionalProperties: false
+      required: [status, reason, operationId]
+      properties:
+        status:
+          type: string
+          enum: [abandoned, refused, unavailable]
+        reason:
+          description: >
+            Stable snake_case code, or null when `status` is `abandoned`.
+            `unknown_operation` means the named operation is not the current
+            preview, `expired` means its lifetime elapsed first,
+            `release_in_progress` means a confirmed apply of that preview is in
+            flight so its proposal is still held, and `preview_unconfigured`
+            means this app has no preview capability.
+          oneOf:
+            - type: string
+              enum:
+                - preview_unconfigured
+                - unknown_operation
+                - expired
+                - release_in_progress
+            - type: string
+              nullable: true
+              enum: [null]
+        operationId:
+          type: string
+          description: The operation id this request named, echoed unchanged.
+
+    FirmwareOnlineConfirmRequest:
+      type: object
+      description: |
+        Strict body of one online install confirmation. It restates the exact
+        preview the caller was shown so a changed preview cannot be confirmed
+        with a stale body, and it carries no permission, no force flag and no
+        arbitrary field.
+      additionalProperties: false
+      required: [candidate, userConfirmed, warningCodes]
+      properties:
+        candidate:
+          $ref: "#/components/schemas/FirmwareOnlineCandidateIdentity"
+        userConfirmed:
+          type: boolean
+          description: >
+            The caller's record that a user explicitly affirmed installing
+            exactly this preview. Only `true` can be admitted: `false` is a
+            `confirmation_required` refusal, and a missing or non-boolean value
+            is a 400.
+        warningCodes:
+          type: array
+          description: >
+            The exact `warningCodes` the preview returned, each once and in any
+            order. A non-array, a non-string element, a malformed code or more
+            than 16 codes is a 400; a set that differs from the previewed one is
+            `warnings_mismatch` and a repeated code is `warnings_duplicate`.
+          maxItems: 16
+          items:
+            type: string
+            pattern: "^[a-z][a-z0-9_]*$"
+            maxLength: 64
+
+    FirmwareOnlineActivation:
+      type: object
+      description: >
+        The durable evidence one confirmation can prove for itself, reduced to
+        its state. It carries no record, store path, pin, machine or session
+        identity, and `staged` is not an active version. This route performs no
+        fresh readback, so historical `verified_active` evidence is withheld as
+        a null `activation` instead of being reported here; withholding it
+        changes no apply outcome and is never reported as a different state.
+      additionalProperties: false
+      required: [state, requiresFreshReadback]
+      properties:
+        state:
+          type: string
+          description: >
+            `transfer_intent` means the intent was recorded and the transfer's
+            outcome is unknown, and `staged` means it was verified and written
+            to the staging area. No other state is projected.
+          enum: [transfer_intent, staged]
+        requiresFreshReadback:
+          type: boolean
+          description: >
+            True for every projected activation, because staging is never
+            activation: a restart or power cycle and a fresh matching readback
+            are still required, and this route neither performs nor awaits one.
+          enum: [true]
+
+    FirmwareOnlineConfirmResult:
+      type: object
+      description: |
+        Outcome of one online install confirmation. Nothing here reports a
+        running firmware version: `staged` still awaits a power cycle and a fresh
+        matching readback, and no field carries a raw detail, an exception
+        message, a durable record, an operation store path, a session,
+        connection generation, serial or durable machine identity.
+      additionalProperties: false
+      required: [operationId, status, reason, activation]
+      properties:
+        operationId:
+          type: string
+          description: The operation id this request named, echoed unchanged.
+        status:
+          type: string
+          description: >
+            `refused` means this attempt erased nothing: no pre-erase approval
+            happened, so no write of this request reached the machine, though the
+            operation's own durable transfer intent can still be uncertain from
+            this same attempt (`intent_write_indeterminate`); `not_started` means
+            the transfer is proven not to have erased, so what happened to this
+            operation's own durable intent is reported separately and retained
+            evidence still blocks a new preview; `indeterminate` means the
+            machine may already have been erased, nothing is retried and no later
+            replay of this operation is admitted; `staged` means the package was
+            verified and a durable staged record was written; `unavailable` means
+            no operation capability is installed.
+          enum: [refused, not_started, indeterminate, staged, unavailable]
+        reason:
+          description: >
+            Stable snake_case code, or null when `status` is `staged`. Codes are
+            identifiers, never remote text or exception messages.
+            `operation_unconfigured` means this app has no installed operation
+            capability and `not_authorized` means the injected admission
+            decision did not admit exactly this request. The remaining codes are
+            the existing single-use confirmation's own refusal and outcome
+            codes.
+          oneOf:
+            - type: string
+              enum:
+                - operation_unconfigured
+                - not_authorized
+                - confirm_in_progress
+                - confirm_already_submitted
+                - confirmation_required
+                - candidate_mismatch
+                - warnings_mismatch
+                - warnings_duplicate
+                - warnings_malformed
+                - unknown_operation
+                - expired
+                - apply_failed
+                - transfer_not_started
+                - transfer_indeterminate
+                - staged_record_rejected
+                - apply_in_flight
+                - proposal_not_current
+                - acknowledgement_required
+                - acknowledgement_not_current
+                - acknowledgement_used
+                - session_changed
+                - connection_generation_changed
+                - machine_changed
+                - warnings_changed
+                - session_read_failed
+                - known_incompatible
+                - unsupported_target
+                - invalid_compatibility_assessment
+                - pending_operation_exists
+                - durable_state_unreadable
+                - cancelled
+                - intent_write_rejected
+                - intent_write_indeterminate
+            - type: string
+              nullable: true
+              enum: [null]
+        activation:
+          description: >
+            The durable evidence this confirmation can prove for itself, or
+            null when it observed none and when the only evidence is a
+            historical `verified_active` record that this route cannot
+            re-verify.
+          oneOf:
+            - $ref: "#/components/schemas/FirmwareOnlineActivation"
+            - type: object
+              nullable: true
+              enum: [null]
+
+    FirmwareOnlineCancelResult:
+      type: object
+      description: |
+        Outcome of one online install cancellation request. It reports whether a
+        stop was requested, never that one completed it, that nothing was erased
+        or that the machine is unchanged.
+      additionalProperties: false
+      required: [operationId, status, reason]
+      properties:
+        operationId:
+          type: string
+          description: The operation id this request named, echoed unchanged.
+        status:
+          type: string
+          description: >
+            `requested` means a stop was requested for exactly the admitted
+            confirmation of that operation and nothing more; `refused` means no
+            stop was requested and no other operation was touched; `unavailable`
+            means no operation capability is installed.
+          enum: [requested, refused, unavailable]
+        reason:
+          description: >
+            Stable snake_case code, or null when a stop was requested.
+            `operation_unconfigured` means this app has no installed operation
+            capability, `not_authorized` means the injected admission decision
+            did not admit exactly this request, and `cancel_not_in_flight` means
+            no confirmation of the named operation is in flight here.
+          oneOf:
+            - type: string
+              enum:
+                - operation_unconfigured
+                - not_authorized
+                - cancel_not_in_flight
+            - type: string
+              nullable: true
+              enum: [null]
+
+    FirmwareActivationStatusResult:
+      type: object
+      description: |
+        Durable activation status of one online install operation. It reports the
+        record on disk and nothing about what this request observed: no machine,
+        release source or readback was read, and nothing was written. It carries
+        no machine serial, durable machine identity, model, session, connection
+        generation, pinned candidate, digest, store path or raw diagnostic text.
+      additionalProperties: false
+      required: [operationId, status, reason]
+      properties:
+        operationId:
+          type: string
+          description: The operation id this request named, echoed unchanged.
+        status:
+          type: string
+          description: >
+            `unknown_operation` means no record is held for the id,
+            `unreadable` means the record exists and cannot be interpreted,
+            `transfer_indeterminate` means the transfer intent is recorded and
+            its outcome is unknown, `staged` means the transfer is recorded as
+            complete and still awaits a fresh readback, `verified_previously`
+            means a matching fresh readback was observed once and recorded, and
+            `unavailable` means no activation capability is installed or this
+            request was not admitted. `staged` is never an active version, and
+            `verified_previously` is never a claim about the firmware the machine
+            is running now.
+          enum:
+            - unknown_operation
+            - unreadable
+            - transfer_indeterminate
+            - staged
+            - verified_previously
+            - unavailable
+        reason:
+          description: >
+            Stable snake_case code, or null when the status alone answers.
+            `operation_unconfigured` means this app has no installed activation
+            capability and `not_authorized` means the injected admission decision
+            did not admit exactly this request; both accompany `unavailable`.
+            For `unreadable` it is this app's own record problem code:
+            `malformed`, `oversized`, `unsupported_version`, `read_failed` or
+            `path_unavailable`. Codes are identifiers, never remote text, a
+            record and never an exception message.
+          oneOf:
+            - type: string
+              enum:
+                - operation_unconfigured
+                - not_authorized
+                - malformed
+                - oversized
+                - unsupported_version
+                - read_failed
+                - path_unavailable
+            - type: string
+              nullable: true
+              enum: [null]
+
+    FirmwareActivationReconcileResult:
+      type: object
+      description: |
+        Outcome of one manual readback and reconciliation of one staged online
+        install operation. Nothing here reports a durable record, a store path, a
+        pin, a digest, a machine identity, a session, a connection generation or
+        a raw diagnostic, and no field describes a firmware version that this
+        request did not verify.
+      additionalProperties: false
+      required: [operationId, status, reason, freshness]
+      properties:
+        operationId:
+          type: string
+          description: The operation id this request named, echoed unchanged.
+        status:
+          type: string
+          description: >
+            `verified_active` means this request captured a fresh readback that
+            matched the pinned candidate after the recorded transfer and its
+            terminal outcome is durable; `verified_previously` means the
+            operation already held terminal evidence and this request read no
+            machine evidence; `transfer_indeterminate` means the recorded intent's
+            outcome is unknown and nothing was promoted; `mismatch` means the
+            supplied evidence positively disagrees with the pinned candidate;
+            `not_persisted` means the readback matched and the terminal write did
+            not complete; `inconclusive` means the evidence was missing, stale,
+            unsupported or replaced, so nothing is claimed either way;
+            `unknown_operation` and `unreadable` describe the durable record;
+            `refused` means this request was not admitted or could not be
+            attempted; `unavailable` means no activation capability is installed.
+          enum:
+            - verified_active
+            - verified_previously
+            - transfer_indeterminate
+            - mismatch
+            - not_persisted
+            - inconclusive
+            - unknown_operation
+            - unreadable
+            - refused
+            - unavailable
+        reason:
+          description: >
+            Stable snake_case code, or null when the status alone answers.
+            `operation_unconfigured` means this app has no installed activation
+            capability, `not_authorized` means the injected admission decision did
+            not admit exactly this request, `reconcile_in_progress` means another
+            reconciliation of this app is still in flight, `store_changed` means
+            the durable record is no longer the staged record this request
+            admitted (another target, candidate, state or reported transfer
+            time), `capture_lost` means the connection the readback was taken
+            from was no longer live, `expectation_unavailable` means no profile
+            expectation was stated and `readback_unavailable` means no readback
+            was available. For `unreadable` it is this app's own record problem
+            code. The remaining codes are the reviewed reconciler's own
+            unavailable, mismatch, not-persisted and record-rejection codes.
+            Codes are identifiers, never remote text or an exception message.
+          oneOf:
+            - type: string
+              enum:
+                - operation_unconfigured
+                - not_authorized
+                - reconcile_in_progress
+                - store_changed
+                - capture_lost
+                - expectation_unavailable
+                - readback_unavailable
+                - malformed
+                - oversized
+                - unsupported_version
+                - read_failed
+                - path_unavailable
+                - unbound_target
+                - anonymous_family
+                - anonymous_model
+                - anonymous_machine
+                - stale_readback
+                - unknown_stage_time
+                - unsupported_source_expectation
+                - missing_pinned_source
+                - missing_build
+                - missing_source
+                - insufficient_source_evidence
+                - missing_dirty
+                - expectation_pin_mismatch
+                - expectation_source_mismatch
+                - family_mismatch
+                - model_mismatch
+                - durable_id_mismatch
+                - build_mismatch
+                - source_mismatch
+                - dirty_mismatch
+                - pending_record_conflict
+                - operation_conflict
+                - record_limit_reached
+                - unknown_operation
+                - not_staged
+                - not_releasable
+                - target_mismatch
+                - pinned_candidate_mismatch
+                - staged_time_not_advancing
+                - snapshot_unreadable
+                - write_failed
+                - write_indeterminate
+            - type: string
+              nullable: true
+              enum: [null]
+        freshness:
+          description: >
+            How this request's own verification was placed after the recorded
+            transfer. `after_restart` means the readback was taken by a process
+            that started after it and `after_reconnect` means it was taken from a
+            session that connected after it. It is set only for
+            `verified_active`, is null for every other outcome, and it does not
+            measure a power cycle.
+          oneOf:
+            - type: string
+              enum: [after_restart, after_reconnect]
+            - type: string
+              nullable: true
+              enum: [null]

@@ -315,9 +315,7 @@ void main() {
       });
     }
 
-    testWidgets('the café hardening guide opens the live issue externally', (
-      tester,
-    ) async {
+    testWidgets('the provisioning guide opens externally', (tester) async {
       await useStoredMode(requireAuthorization: false);
       final launcher = _RecordingLauncher();
       final previous = UrlLauncherPlatform.instance;
@@ -326,14 +324,19 @@ void main() {
 
       await pumpSecurityPage(tester);
 
-      expect(find.textContaining('Future/planned guide'), findsOneWidget);
-      expect(find.textContaining('#1192'), findsWidgets);
+      expect(
+        find.text('Securing a tablet on a shared or commercial network'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Future/planned'), findsNothing);
 
-      await tester.tap(find.text('Café hardening guide'));
+      await tester.tap(find.text('Café and commercial device provisioning'));
       await tester.pumpAndSettle();
 
       expect(launcher.launched, [
-        Uri.parse('https://github.com/decentespresso/decaid/issues/1192'),
+        Uri.parse(
+          'https://github.com/decentespresso/decaid/blob/main/doc/deployment/cafe-provisioning.md',
+        ),
       ]);
       expect(launcher.modes, [PreferredLaunchMode.externalApplication]);
     });
@@ -350,7 +353,10 @@ void main() {
         expect(tester.takeException(), isNull);
         expect(find.text(authorizationLabel), findsOneWidget);
         expect(find.text('API tokens'), findsOneWidget);
-        expect(find.text('Café hardening guide'), findsOneWidget);
+        expect(
+          find.text('Café and commercial device provisioning'),
+          findsOneWidget,
+        );
       });
     }
   });

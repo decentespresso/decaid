@@ -2,7 +2,6 @@ name: PR checks
 
 on:
   pull_request:
-    branches: [main]
     types: [opened, synchronize, reopened, edited]
 
 concurrency:
@@ -141,9 +140,10 @@ jobs:
     timeout-minutes: 5
     outputs:
       python: ${{ steps.paths.outputs.python }}
+      windows_bootstrap: ${{ steps.windows-paths.outputs.windows_bootstrap }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -166,29 +166,151 @@ jobs:
             echo "python=true" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Detect Windows bootstrap changes
+        id: windows-paths
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if git diff --quiet "$BASE_SHA...$HEAD_SHA" -- \
+            scripts/ci/ensure-windows-unzip.sh scripts/ci/windows-unzip \
+            scripts/ci/test-windows-unzip.sh .github/workflows/pr-checks.yml \
+            .github/workflows/develop-builds.yml .github/workflows/release.yml; then
+            echo "windows_bootstrap=false" >> "$GITHUB_OUTPUT"
+          else
+            status=$?
+            if [ "$status" -ne 1 ]; then
+              exit "$status"
+            fi
+            echo "windows_bootstrap=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  windows-bootstrap:
+    name: Windows ZIP and cold Flutter setup
+    needs: changes
+    if: needs.changes.outputs.windows_bootstrap == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Force Windows ZIP fallback for cold-cache verification
+        shell: bash
+        run: bash scripts/ci/ensure-windows-unzip.sh --force
+
+      - name: Verify fallback takes precedence
+        shell: bash
+        run: |
+          expected="$(cygpath -u "$RUNNER_TEMP")/decaid-ci-bin/unzip"
+          actual="$(command -v unzip)"
+          if [[ "$(cygpath -aw "$actual")" != "$(cygpath -aw "$expected")" ]]; then
+            echo "Expected fallback at $expected, found $actual" >&2
+            exit 1
+          fi
+          cmp "$expected" scripts/ci/windows-unzip
+          echo "Forced fallback is active: $actual"
+
+      - name: Test ZIP extraction
+        shell: bash
+        run: bash scripts/ci/test-windows-unzip.sh
+
+      - name: Assert fresh SDK location
+        shell: pwsh
+        run: |
+          $sdk = Join-Path $env:RUNNER_TEMP "decaid-flutter-cold-${{ github.run_id }}-${{ github.run_attempt }}"
+          if (Test-Path $sdk) { throw "Cold SDK location already exists: $sdk" }
+
+      - name: Set up Flutter without caches
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.9'
+          cache: false
+          pub-cache: false
+          cache-path: ${{ runner.temp }}/decaid-flutter-cold-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Verify installed Flutter SDK
+        shell: pwsh
+        run: |
+          $expected = Join-Path $env:RUNNER_TEMP "decaid-flutter-cold-${{ github.run_id }}-${{ github.run_attempt }}/flutter"
+          if ((Resolve-Path $env:FLUTTER_ROOT).Path -ne (Resolve-Path $expected).Path) {
+            throw "Flutter was not installed at the cold SDK location"
+          }
+          $flutter = Join-Path $expected 'bin/flutter.bat'
+          & $flutter --version
+          if ($LASTEXITCODE -ne 0) { throw "Flutter initialization failed" }
+          $versionJson = & $flutter --version --machine
+          if ($LASTEXITCODE -ne 0) { throw "Flutter version check failed" }
+          $version = ($versionJson -join "`n") | ConvertFrom-Json
+          if ($version.frameworkVersion -ne '3.47.9') { throw "Unexpected Flutter SDK version" }
+          Write-Host "Cold SDK verified: Flutter $($version.frameworkVersion) at $expected"
+
   flutter:
-    name: Analyze / test
-    needs: contribution-policy
+    name: Flutter static checks
+    needs: [contribution-policy, flutter-manifest]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - name: Enforce contribution policy
-        if: needs.contribution-policy.result != 'success'
+      - name: Enforce policy and manifest checks
+        if: >-
+          needs.contribution-policy.result != 'success' || needs.flutter-manifest.result != 'success' ||
+          needs.flutter-manifest.outputs.manifest_artifact == '' || needs.flutter-manifest.outputs.dye2_version == ''
         run: |
-          echo "Contribution policy check failed; skipping test work." >&2
+          echo "Required policy or manifest inputs are missing; static checks cannot run. Rerun all jobs if needed." >&2
           exit 1
 
       - name: Check out repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
+
+      - name: Download exact Flutter test manifest
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.flutter-manifest.outputs.manifest_artifact }}
+          path: build/test-results
+
+      - name: Fetch and validate external plugins before static checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./scripts/fetch_dye2_plugin.sh
+          ./scripts/fetch_shot_upload_plugin.sh
+          ./scripts/fetch_dcamp_plugin.sh
+          python3 tool/ci/flutter_ci_provenance.py verify \
+            --manifest build/test-results/flutter-manifest.json \
+            --root "$GITHUB_WORKSPACE" \
+            --output build/test-results/static-dependencies.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DYE2_VERSION: ${{ needs.flutter-manifest.outputs.dye2_version }}
+
+      - name: Initialize static receipt
+        run: |
+          python3 tool/ci/flutter_ci_provenance.py receipt \
+            --manifest build/test-results/flutter-manifest.json \
+            --job static --success false \
+            --output build/test-results/receipt.json
+
+      - name: Check new test waits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 tool/ci/check_test_time.py "$BASE_SHA" "$HEAD_SHA"
 
       - name: Test release aliases
         run: scripts/test_release_aliases.sh
 
       - name: Test Decent app skill docs
-        run: scripts/test_decent_app_skill.sh
+        run: |
+          scripts/test_decent_app_skill.sh
+          python3 tool/ci/check_repo_map_test.py
+          python3 tool/ci/check_repo_map.py
 
       - name: Check Apple camera privacy declarations
         run: python3 tool/ci/check_apple_camera_privacy_test.py
@@ -230,15 +352,6 @@ jobs:
       # so populate them before any flutter command that touches assets
       # (analyze emits asset_directory_does_not_exist; test loads the
       # bundled_skins manifest at runtime).
-      - name: Fetch external plugins
-        shell: bash
-        run: |
-          ./scripts/fetch_dye2_plugin.sh
-          ./scripts/fetch_shot_upload_plugin.sh
-          ./scripts/fetch_dcamp_plugin.sh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
       # Tests only assert manifest shape (non-empty list of string IDs) and
       # `flutter analyze` only needs the asset dir to exist. Skip the real
       # bundler here — it makes 4+ unauthenticated api.github.com calls per
@@ -253,45 +366,283 @@ jobs:
       - name: Flutter analyze
         run: flutter analyze --no-pub
 
-      # flutter_js' QuickJS bridge ships a prebuilt .so inside its pub-cache
-      # checkout. macOS resolves it via @rpath automatically, but on Linux the
-      # test runner needs LD_LIBRARY_PATH pointed at it.
-      - name: Flutter test
-        shell: bash
+      - name: Create static success receipt
+        if: success()
         run: |
-          set -o pipefail
-          QUICKJS_LIB_DIR=$(find "$HOME/.pub-cache/git" -path '*dart_js*/linux/shared' -type d | head -1)
-          if [ -z "$QUICKJS_LIB_DIR" ]; then
-            echo "Could not locate flutter_js native lib dir under ~/.pub-cache/git"
+          python3 tool/ci/flutter_ci_provenance.py receipt \
+            --manifest build/test-results/flutter-manifest.json \
+            --job static --success true --root "$GITHUB_WORKSPACE" \
+            --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --output build/test-results/receipt.json
+
+      - name: Upload static receipt
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: flutter-ci-receipt-${{ github.run_id }}-${{ github.run_attempt }}-static
+          path: build/test-results/receipt.json
+          if-no-files-found: error
+          retention-days: 7
+
+
+  flutter-manifest:
+    name: Flutter test manifest
+    needs: contribution-policy
+    outputs:
+      dye2_version: ${{ steps.resolve-dye2.outputs.version }}
+      manifest_artifact: flutter-ci-manifest-${{ github.run_id }}-${{ github.run_attempt }}
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Enforce contribution policy
+        if: needs.contribution-policy.result != 'success'
+        run: |
+          echo "Contribution policy check failed; skipping manifest work." >&2
+          exit 1
+
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve DYE2 release once
+        id: resolve-dye2
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="$(gh release view --repo decentespresso/dye2 --json tagName -q .tagName)"
+          if [ -z "$version" ] || [ "$version" = null ]; then
+            echo "Could not resolve the latest DYE2 release" >&2
             exit 1
           fi
-          echo "Using QuickJS lib dir: $QUICKJS_LIB_DIR"
-          mkdir -p build/test-results
-          LD_LIBRARY_PATH="$QUICKJS_LIB_DIR:${LD_LIBRARY_PATH:-}" \
-            flutter test --no-pub --machine --concurrency=4 | \
-            tee build/test-results/flutter-events.json
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Gate slow test suites
-        if: ${{ success() && hashFiles('build/test-results/flutter-events.json') != '' }}
+      - name: Fetch external plugins and build checked-out test manifest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DYE2_VERSION: ${{ steps.resolve-dye2.outputs.version }}
+        run: |
+          set -euo pipefail
+          ./scripts/fetch_dye2_plugin.sh
+          ./scripts/fetch_shot_upload_plugin.sh
+          ./scripts/fetch_dcamp_plugin.sh
+          mkdir -p build/test-results
+          python3 tool/ci/flutter_test_shards.py manifest \
+            --root "$GITHUB_WORKSPACE" \
+            --timings tool/ci/flutter_test_timings.json \
+            --shards 6 \
+            --source-sha "$(git rev-parse HEAD)" \
+            --output build/test-results/flutter-manifest-base.json
+          python3 tool/ci/flutter_ci_provenance.py attach \
+            --manifest build/test-results/flutter-manifest-base.json \
+            --root "$GITHUB_WORKSPACE" \
+            --checkout-sha "$(git rev-parse HEAD)" \
+            --workflow-ref "$GITHUB_WORKFLOW_REF" \
+            --workflow-sha "$GITHUB_WORKFLOW_SHA" \
+            --run-id "$GITHUB_RUN_ID" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --head-sha "$(python3 -c 'import json,os; print(json.load(open(os.environ["GITHUB_EVENT_PATH"]))["pull_request"]["head"]["sha"])')" \
+            --output build/test-results/flutter-manifest.json
+
+      - name: Upload Flutter test manifest
+        uses: actions/upload-artifact@v7
+        with:
+          name: flutter-ci-manifest-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/test-results/flutter-manifest.json
+          if-no-files-found: error
+          retention-days: 7
+
+  flutter-shard:
+    name: Flutter test shard ${{ matrix.shard }}
+    needs: [contribution-policy, flutter-manifest]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Initialize shard receipt
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          mkdir -p build/test-results
+          printf '{"version":1,"success":false,"shard":%s,"source_sha":"%s","suite_count":0,"visible_test_count":0,"successful_test_count":0,"skipped_test_count":0}\n' "$SHARD" "$(git rev-parse HEAD)" > build/test-results/receipt.json
+
+      - name: Enforce policy and manifest checks
+        if: >-
+          needs.contribution-policy.result != 'success' || needs.flutter-manifest.result != 'success' ||
+          needs.flutter-manifest.outputs.manifest_artifact == '' || needs.flutter-manifest.outputs.dye2_version == ''
+        run: |
+          echo "Required policy or manifest inputs are missing; shard cannot run. Rerun all jobs if needed." >&2
+          exit 1
+
+      - name: Download exact Flutter test manifest
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.flutter-manifest.outputs.manifest_artifact }}
+          path: build/test-results
+
+      - name: Fetch and validate external plugins before shard work
         shell: bash
         run: |
-          python3 tool/ci/summarize_flutter_tests.py \
-            build/test-results/flutter-events.json \
-            --max-active-ms 20000
+          set -euo pipefail
+          ./scripts/fetch_dye2_plugin.sh
+          ./scripts/fetch_shot_upload_plugin.sh
+          ./scripts/fetch_dcamp_plugin.sh
+          python3 tool/ci/flutter_ci_provenance.py verify \
+            --manifest build/test-results/flutter-manifest.json \
+            --root "$GITHUB_WORKSPACE" \
+            --output build/test-results/shard-dependencies.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DYE2_VERSION: ${{ needs.flutter-manifest.outputs.dye2_version }}
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.9'
+          cache: true
+          pub-cache: true
+
+      - name: Flutter pub get
+        run: flutter pub get
+
+      - name: Stub bundled_skins (CI only)
+        run: |
+          mkdir -p assets/bundled_skins
+          printf '["stub-skin"]\n' > assets/bundled_skins/manifest.json
+          : > assets/bundled_skins/stub-skin.zip
+
+      - name: Flutter test shard
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set +e
+          QUICKJS_LIB_DIR=$(find "$HOME/.pub-cache/git" -path '*dart_js*/linux/shared' -type d | head -1)
+          if [ -z "$QUICKJS_LIB_DIR" ]; then
+            echo "Could not locate flutter_js native lib dir under ~/.pub-cache/git" >&2
+            exit 1
+          fi
+          mkdir -p build/test-results
+          LD_LIBRARY_PATH="$QUICKJS_LIB_DIR:${LD_LIBRARY_PATH:-}" \
+            python3 tool/ci/flutter_test_shards.py run \
+              --manifest build/test-results/flutter-manifest.json \
+              --events build/test-results/flutter-events.json \
+              --shard "$SHARD" -- \
+              flutter test --no-pub --machine --concurrency=4
+          flutter_status=$?
+          python3 tool/ci/flutter_test_shards.py verify \
+            --manifest build/test-results/flutter-manifest.json \
+            --events build/test-results/flutter-events.json \
+            --root "$GITHUB_WORKSPACE" \
+            --shard "$SHARD"
+          verify_status=$?
+          if [ "$flutter_status" -eq 0 ] && [ "$verify_status" -eq 0 ]; then
+            python3 tool/ci/summarize_flutter_tests.py \
+              build/test-results/flutter-events.json --max-active-ms 20000
+            gate_status=$?
+          else
+            gate_status=1
+          fi
+          if [ "$flutter_status" -ne 0 ] || [ "$verify_status" -ne 0 ] || [ "$gate_status" -ne 0 ]; then
+            exit 1
+          fi
 
       - name: Summarize Flutter tests
         if: ${{ always() && hashFiles('build/test-results/flutter-events.json') != '' }}
         continue-on-error: true
         run: python3 tool/ci/summarize_flutter_tests.py build/test-results/flutter-events.json
 
+      - name: Create success receipt
+        if: success()
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          python3 tool/ci/flutter_test_shards.py receipt \
+            --manifest build/test-results/flutter-manifest.json \
+            --events build/test-results/flutter-events.json \
+            --root "$GITHUB_WORKSPACE" \
+            --shard "$SHARD" \
+            --output build/test-results/receipt.json
+
       - name: Upload Flutter test events
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: flutter-test-events
+          name: flutter-ci-events-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
           path: build/test-results/flutter-events.json
-          if-no-files-found: ignore
+          if-no-files-found: error
           retention-days: 7
+
+      - name: Upload Flutter shard receipt
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: flutter-ci-receipt-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
+          path: build/test-results/receipt.json
+          if-no-files-found: error
+          retention-days: 7
+
+  flutter-aggregate:
+    name: Analyze / test
+    needs: [contribution-policy, flutter, flutter-manifest, flutter-shard]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Download all same-run manifest producer artifacts
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          pattern: flutter-ci-manifest-${{ github.run_id }}-*
+          path: build/aggregate-manifest
+          merge-multiple: false
+
+      - name: Download immutable shard and static receipts
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          pattern: flutter-ci-receipt-${{ github.run_id }}-*
+          path: build/receipts
+          merge-multiple: false
+
+      - name: Enforce complete Flutter aggregate
+        env:
+          CONTRIBUTION_RESULT: ${{ needs.contribution-policy.result }}
+          STATIC_RESULT: ${{ needs.flutter.result }}
+          MANIFEST_RESULT: ${{ needs.flutter-manifest.result }}
+          SHARD_RESULT: ${{ needs.flutter-shard.result }}
+        run: |
+          python3 tool/ci/flutter_test_shards.py aggregate \
+            --receipts build/receipts \
+            --shards 6 \
+            --status "contribution-policy=$CONTRIBUTION_RESULT" \
+            --status "static=$STATIC_RESULT" \
+            --status "manifest=$MANIFEST_RESULT" \
+            --status "shard-matrix=$SHARD_RESULT" \
+            --manifest build/aggregate-manifest \
+            --root "$GITHUB_WORKSPACE" \
+            --jobs-url "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all" \
+            --event "$GITHUB_EVENT_PATH" \
+            --workflow-sha "$GITHUB_WORKFLOW_SHA"
 
   build-smoke:
     name: Linux build smoke
@@ -300,7 +651,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Check out repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -373,6 +724,69 @@ jobs:
           APPIMAGE="$RUNNER_TEMP/decaid-linux-x86_64-v0.0.0-test.AppImage"
           scripts/verify_appimage.sh "$APPIMAGE" x86-64
 
+  native-serial:
+    name: Native serial read / shutdown
+    needs: contribution-policy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Linux dependencies
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libsecret-1-dev
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.9'
+          cache: true
+          pub-cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Fetch external plugins
+        run: |
+          ./scripts/fetch_dye2_plugin.sh
+          ./scripts/fetch_shot_upload_plugin.sh
+          ./scripts/fetch_dcamp_plugin.sh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Stub bundled skins
+        run: |
+          mkdir -p assets/bundled_skins
+          printf '["stub-skin"]\n' > assets/bundled_skins/manifest.json
+          : > assets/bundled_skins/stub-skin.zip
+
+      - name: Build matching native library
+        run: flutter build linux --release --no-pub
+
+      - name: Run native serial suites without skips
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/test-results/native-serial
+          for suite in test/services/serial/*_test.dart; do
+            events="build/test-results/native-serial/$(basename "$suite" .dart).json"
+            python3 tool/serial_test/run_pty.py \
+              flutter test --no-pub --machine "$suite" | tee "$events"
+            python3 tool/ci/check_native_serial_tests.py "$events" "$suite"
+          done
+
+      - name: Upload native serial evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-serial-events
+          path: build/test-results/native-serial/*.json
+          if-no-files-found: error
+          retention-days: 7
+
   tools:
     name: Python tools tests
     needs: changes
@@ -381,7 +795,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Check out repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Install Python dependencies
         run: python3 -m pip install --quiet pyyaml
@@ -390,10 +804,15 @@ jobs:
         run: |
           python3 tools/analyze_weight_flow_test.py
           python3 -m unittest tool/ci/test_release_filenames.py
+          python3 -m unittest tool/ci/test_release_macos_smoke.py
           python3 tool/ci/summarize_flutter_tests_test.py
+          python3 tool/ci/flutter_test_shards_test.py
+          python3 tool/ci/flutter_ci_provenance_test.py
+          python3 tool/ci/check_native_serial_tests_test.py
           python3 scripts/test_release_dye2.py
           python3 tool/ci/check_pr_evidence_test.py
           python3 tool/ci/test_contribution_policy.py
+          python3 tool/ci/check_test_time_test.py
 
   pr-evidence-advisory:
     name: PR evidence advisory
@@ -402,7 +821,7 @@ jobs:
     continue-on-error: true
     steps:
       - name: Check out repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Report PR evidence findings
         continue-on-error: true

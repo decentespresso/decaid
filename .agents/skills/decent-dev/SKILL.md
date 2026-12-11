@@ -69,6 +69,22 @@ the keystore rules; read it rather than working from memory. What it means in th
   that is already there.
 - Never commit the copies: no gitignored build inputs, no bundled plugin binaries, no keystores.
 
+## Evidence hygiene
+
+Captures live in the worktree and the worktree outlives the task. Copying build output into an
+evidence directory is how a checkout under 1 MB grows to 9 GB.
+
+- Never copy `build/`, `.dart_tool/`, `Pods/`, SPM checkouts, `node_modules/`, or `.gradle/` into
+  `.lane/`, `doc/`, or any evidence directory. They regenerate on the next build and each can be
+  gigabytes — the #1366 lane reached 9 GB from three captures of the same `example/build/macos`.
+- Keep the recipe, not the tree: the exact command, its exit status, the log or digest, and the SHA.
+  Reference the path inside the worktree instead of duplicating it.
+- When a build product *is* the evidence (a resolved framework path, a linked library version), keep
+  the smallest artifact that shows it — the `otool -L` transcript, the `xcodebuild -showBuildSettings`
+  excerpt — and the command that rebuilds it.
+- Before closing a task or lane, run `du -sh .lane build .dart_tool 2>/dev/null` in the worktree and
+  delete captures you have already reported. A lane that leaves gigabytes behind is not finished.
+
 ## Physical Android device
 
 The tablet is the primary target for onboarding, settings, and permission flows. `adb` works in
@@ -131,7 +147,9 @@ skins. Reach for it before the `pm clear` above, which stays a full reset.
 
 `--force-onboarding` clears four presentation keys in `lib/main.dart` — `onboardingCompleted`,
 `accountStepSeen`, `androidWarningDismissed`, and the shot-upload seen flag that
-`prepareOnboardingStartup` re-arms alongside the legacy `AutoUpload` migration. Other one-time prompts
+`prepareOnboardingStartup` re-arms alongside the legacy `AutoUpload` migration — plus the versioned
+step-ID progress record (`onboardingProgress`, see `doc/onboarding.md`), so a forced run always starts
+from the first eligible stage. Other one-time prompts
 (for example `telemetryConsentDialogShown` or consent keys) keep their state. Because the flag re-arms
 every step it does clear, behaviour that depends on "already answered" — a step that must appear only
 once, an opt-in cleared after it has been applied — cannot be verified while the flag is on. Verify those

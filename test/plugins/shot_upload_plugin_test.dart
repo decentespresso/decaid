@@ -23,6 +23,9 @@ class _FakeCredentialStore implements CredentialStore {
 
 class _FakeKeyValueStore implements KeyValueStoreService {
   @override
+  String namespaceIdentity(String namespace) => namespace;
+
+  @override
   Future<void> initialize() async {}
   @override
   Future<void> set({

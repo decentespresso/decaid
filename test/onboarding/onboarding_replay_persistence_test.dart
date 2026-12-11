@@ -1,11 +1,14 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:reaprime/src/onboarding_feature/onboarding_progress.dart';
 import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:reaprime/src/settings/settings_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:shared_preferences_platform_interface/types.dart';
+
+import 'onboarding_progress_store_support.dart';
 
 base class _MemoryAsyncPreferences extends SharedPreferencesAsyncPlatform {
   final values = <String, Object>{};
@@ -121,17 +124,23 @@ base class _MemoryAsyncPreferences extends SharedPreferencesAsyncPlatform {
 
 void main() {
   late _MemoryAsyncPreferences platform;
+  late InMemoryOnboardingProgressStore progressStore;
 
   setUp(() {
     platform = _MemoryAsyncPreferences();
     SharedPreferencesAsyncPlatform.instance = platform;
     SharedPreferences.resetStatic();
+    progressStore = InMemoryOnboardingProgressStore();
   });
 
   tearDown(() {
     SharedPreferencesAsyncPlatform.instance = null;
     SharedPreferences.resetStatic();
   });
+
+  SettingsController newController() =>
+      SettingsController(SharedPreferencesSettingsService())
+        ..onboardingProgressStore = progressStore;
 
   Future<SettingsController> configuredInstallation() async {
     final service = SharedPreferencesSettingsService();
@@ -146,7 +155,14 @@ void main() {
       'AutoUpload': true,
       'autoload': false,
     });
-    final controller = SettingsController(SharedPreferencesSettingsService());
+    await progressStore.save(
+      const OnboardingProgressRecord(
+        currentStepId: 'scan',
+        completedStepIds: ['welcome', 'login', 'import'],
+        flowCompleted: true,
+      ),
+    );
+    final controller = newController();
     await controller.loadSettings();
     return controller;
   }
@@ -185,7 +201,7 @@ void main() {
     final controller = await configuredInstallation();
     await controller.requestOnboardingReplay();
 
-    final reloaded = SettingsController(SharedPreferencesSettingsService());
+    final reloaded = newController();
     await reloaded.loadSettings();
 
     expect(reloaded.onboardingCompleted, isTrue);
@@ -225,7 +241,7 @@ void main() {
       await controller.setAndroidWarningDismissed(true);
       await controller.setShotUploadStepSeen(true);
 
-      final nextLaunch = SettingsController(SharedPreferencesSettingsService());
+      final nextLaunch = newController();
       await nextLaunch.loadSettings();
       expect(await nextLaunch.consumeOnboardingReplayRequest(), isFalse);
       expect(nextLaunch.onboardingCompleted, isTrue);
@@ -239,7 +255,7 @@ void main() {
     'replay re-arms the step without consuming a pending decision',
     () async {
       await SharedPreferencesSettingsService().setShotUploadDecision(true);
-      final controller = SettingsController(SharedPreferencesSettingsService());
+      final controller = newController();
       await controller.loadSettings();
       expect(controller.shotUploadPendingDecision, isTrue);
 
@@ -325,7 +341,7 @@ void main() {
       isFalse,
     );
 
-    final relaunched = SettingsController(SharedPreferencesSettingsService());
+    final relaunched = newController();
     await relaunched.loadSettings();
     expect(relaunched.onboardingCompleted, isFalse);
     expect(relaunched.accountStepSeen, isFalse);
@@ -344,5 +360,106 @@ void main() {
     expect(await service.shotUploadPendingDecision(), isNull);
     expect(await service.shotUploadRecordedAnswer(), isTrue);
     expect(await service.shotUploadStepSeen(), isTrue);
+  });
+
+  test(
+    'a cold replay clears the step-ID progress but no real choice',
+    () async {
+      final controller = await configuredInstallation();
+      expect((await progressStore.load())!.flowCompleted, isTrue);
+      await controller.requestOnboardingReplay();
+
+      expect(await controller.consumeOnboardingReplayRequest(), isTrue);
+
+      expect(
+        await progressStore.load(),
+        isNull,
+        reason: 'replay re-arms presentation progress, not user settings',
+      );
+      expect(progressStore.clears, 1);
+      expect(
+        jsonDecode(
+          platform.values['plugin.settings.shot-upload.reaplugin'] as String,
+        ),
+        {'AutoUpload': true, 'autoload': false},
+      );
+      expect(
+        jsonDecode(
+          platform.values[SettingsKeys.shotUploadDecision.name] as String,
+        ),
+        {'answer': true, 'pending': false, 'seen': false},
+        reason: 'the recorded consent answer survives with only seen re-armed',
+      );
+      expect(platform.values[SettingsKeys.defaultSkinId.name], 'custom.js');
+      expect(
+        platform.values[SettingsKeys.preferredMachineId.name],
+        'de1-serial-123',
+      );
+    },
+  );
+
+  test(
+    'a soft restart keeps the armed request and the stored progress',
+    () async {
+      final controller = await configuredInstallation();
+      await controller.requestOnboardingReplay();
+
+      final reloaded = newController();
+      await reloaded.loadSettings();
+
+      expect((await progressStore.load())!.currentStepId, 'scan');
+      expect(progressStore.clears, 0);
+    },
+  );
+
+  test('forcing the wizard clears only the step-ID progress', () async {
+    final controller = await configuredInstallation();
+
+    await controller.clearOnboardingProgress();
+
+    expect(await progressStore.load(), isNull);
+    expect(
+      controller.onboardingCompleted,
+      isTrue,
+      reason: 'a forced launch re-arms the keys itself; nothing else changes',
+    );
+    expect(platform.values[SettingsKeys.defaultSkinId.name], 'custom.js');
+    expect(
+      platform.values[SettingsKeys.preferredMachineId.name],
+      'de1-serial-123',
+    );
+    expect(
+      jsonDecode(
+        platform.values['plugin.settings.shot-upload.reaplugin'] as String,
+      ),
+      {'AutoUpload': true, 'autoload': false},
+    );
+  });
+
+  test('a failed progress clear keeps the replay request armed', () async {
+    final controller = await configuredInstallation();
+    await controller.requestOnboardingReplay();
+    progressStore.failClears = true;
+
+    await expectLater(
+      controller.consumeOnboardingReplayRequest(),
+      throwsA(isA<StateError>()),
+    );
+
+    expect(
+      platform.values[SettingsKeys.onboardingReplayRequested.name],
+      isTrue,
+      reason: 'an uncommitted replay is never acknowledged',
+    );
+    expect(controller.onboardingCompleted, isTrue);
+    expect((await progressStore.load())!.currentStepId, 'scan');
+
+    progressStore.failClears = false;
+    expect(await controller.consumeOnboardingReplayRequest(), isTrue);
+    expect(await progressStore.load(), isNull);
+    expect(
+      platform.values[SettingsKeys.onboardingReplayRequested.name],
+      isFalse,
+    );
   });
 }

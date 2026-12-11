@@ -39,6 +39,7 @@ abstract class SettingsService {
   Future<String?> preferredGrinderDeviceId();
   Future<void> setPreferredGrinderDeviceId(String? deviceId);
   Future<String> defaultSkinId();
+  Future<String?> persistedDefaultSkinId();
   Future<void> setDefaultSkinId(String skinId);
   Future<bool> requireExtensionManagementAuthorization();
   Future<void> setRequireExtensionManagementAuthorization(bool value);
@@ -102,6 +103,20 @@ abstract class SettingsService {
 
   Future<bool?> featureFlag(FeatureFlag flag);
   Future<void> setFeatureFlag(FeatureFlag flag, bool value);
+}
+
+abstract class LegacySelectedSkinLookup {
+  Future<String?> selectedSkinId();
+}
+
+class SharedPrefsLegacySelectedSkinLookup implements LegacySelectedSkinLookup {
+  static const String key = 'selected_webui_skin_id';
+
+  @override
+  Future<String?> selectedSkinId() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(key);
+  }
 }
 
 class SharedPreferencesSettingsService extends SettingsService {
@@ -295,6 +310,11 @@ class SharedPreferencesSettingsService extends SettingsService {
       return 'streamline.js';
     }
     return stored ?? 'streamline.js';
+  }
+
+  @override
+  Future<String?> persistedDefaultSkinId() async {
+    return await prefs.getString(SettingsKeys.defaultSkinId.name);
   }
 
   @override

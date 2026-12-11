@@ -159,6 +159,13 @@ class DataSyncHandler {
       if (originRefusal != null) return originRefusal;
     }
 
+    final authorizationRevalidator =
+        request.context[extensionManagementRevalidatorContextKey]
+            is ExtensionManagementRevalidator
+        ? (request.context[extensionManagementRevalidatorContextKey]
+              as ExtensionManagementRevalidator)
+        : null;
+    final extensionsAuthorized = authorizationRevalidator != null;
     DataTransferPhaseOutcome? pull;
     DataTransferPhaseOutcome? push;
 
@@ -168,9 +175,8 @@ class DataSyncHandler {
           targetUri,
           strategy,
           expectedSections,
-          extensionsAuthorized: pullsSettings
-              ? await mayManageExtensions(request)
-              : false,
+          extensionsAuthorized: extensionsAuthorized,
+          authorizationRevalidator: authorizationRevalidator?.current,
         );
       } catch (error) {
         pull = _failure(error);
@@ -179,14 +185,28 @@ class DataSyncHandler {
 
     if (mode == SyncMode.push) {
       try {
-        push = await _push(targetUri, strategy, sections, expectedSections);
+        push = await _push(
+          targetUri,
+          strategy,
+          sections,
+          expectedSections,
+          extensionsAuthorized: extensionsAuthorized,
+          authorizationRevalidator: authorizationRevalidator?.current,
+        );
       } catch (error) {
         push = _failure(error);
       }
     } else if (mode == SyncMode.twoWay) {
-      if (pull!.complete || continueOnPullFailure) {
+      if (pull!.complete || (continueOnPullFailure && !pull.pending)) {
         try {
-          push = await _push(targetUri, strategy, sections, expectedSections);
+          push = await _push(
+            targetUri,
+            strategy,
+            sections,
+            expectedSections,
+            extensionsAuthorized: extensionsAuthorized,
+            authorizationRevalidator: authorizationRevalidator?.current,
+          );
         } catch (error) {
           push = _failure(error);
         }
@@ -208,6 +228,7 @@ class DataSyncHandler {
     ConflictStrategy strategy,
     List<String> expectedSections, {
     required bool extensionsAuthorized,
+    Future<bool> Function()? authorizationRevalidator,
   }) async {
     final limits = _exportHandler.limits;
     _log.info('Pulling data from $targetUri');
@@ -227,7 +248,7 @@ class DataSyncHandler {
           .send(request)
           .timeout(_remaining(deadline));
 
-      if (streamed.statusCode != 200) {
+      if (streamed.statusCode != 200 && streamed.statusCode != 202) {
         throw SyncTargetException(
           'Target error',
           'Target returned status ${streamed.statusCode}',
@@ -278,11 +299,19 @@ class DataSyncHandler {
         await raf.close();
       }
 
+      final legacyOutcome = await _readLegacyPullOutcome(
+        zipFile,
+        expectedSections,
+        statusCode: streamed.statusCode,
+      );
+      if (legacyOutcome != null) return legacyOutcome;
+
       final outcome = await _exportHandler.importFromZipFile(
         zipFile,
         strategy,
         sections: expectedSections,
         extensionsAuthorized: extensionsAuthorized,
+        authorizationRevalidator: authorizationRevalidator,
       );
       return outcome.phase;
     } finally {
@@ -290,27 +319,67 @@ class DataSyncHandler {
     }
   }
 
+  Future<DataTransferPhaseOutcome?> _readLegacyPullOutcome(
+    File responseFile,
+    List<String> expectedSections, {
+    required int statusCode,
+  }) async {
+    final length = await responseFile.length();
+    if (length == 0 || length > _exportHandler.limits.maxSyncResponseBytes) {
+      return null;
+    }
+    final bytes = await responseFile.readAsBytes();
+    final first = bytes.firstWhere((byte) => byte > 0x20, orElse: () => 0);
+    if (first != 0x7B) return null;
+
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(utf8.decode(bytes));
+    } catch (_) {
+      return null;
+    }
+    if (decoded is! Map) return null;
+    final map = Map<String, dynamic>.from(decoded);
+    if (!map.containsKey('status') &&
+        !map.containsKey('sections') &&
+        !map.containsKey('complete') &&
+        !map.containsKey('partial')) {
+      return null;
+    }
+    return DataTransferPhaseOutcome.fromRemote(
+      map,
+      expectedSections,
+      statusCode: statusCode,
+    );
+  }
+
   Future<DataTransferPhaseOutcome> _push(
     Uri targetUri,
     ConflictStrategy strategy,
     List<String>? sections,
-    List<String> expectedSections,
-  ) async {
+    List<String> expectedSections, {
+    required bool extensionsAuthorized,
+    Future<bool> Function()? authorizationRevalidator,
+  }) async {
     final limits = _exportHandler.limits;
     _log.info('Pushing data to $targetUri');
     final tempDir = await TempArchiveDir.create('reaprime-sync-push-');
     try {
-      final File zipFile;
+      final localOmissions = <String>{};
+      final DataExportArchive archive;
       try {
-        zipFile = await _exportHandler.exportToZipFile(
+        archive = await _exportHandler.exportToZipArchive(
           tempDir.directory,
           sections: sections,
+          extensionsAuthorized: extensionsAuthorized,
+          authorizationRevalidator: authorizationRevalidator,
+          omissionSink: localOmissions.add,
         );
       } catch (error) {
         throw _LocalExportException(error);
       }
 
-      final length = await zipFile.length();
+      final length = await archive.file.length();
       final deadline = DateTime.now().add(limits.syncOverallTimeout);
       final abortCompleter = Completer<void>();
       final request = http.AbortableStreamedRequest(
@@ -326,12 +395,17 @@ class DataSyncHandler {
       var bodySent = false;
       var aborted = false;
       Stream<List<int>> bodyStream() async* {
-        await for (final chunk in zipFile.openRead()) {
+        await for (final chunk in archive.file.openRead()) {
           yield chunk;
         }
         bodySent = true;
       }
 
+      try {
+        await archive.verifyReadyForDelivery();
+      } catch (error) {
+        throw _LocalExportException(error);
+      }
       final bodyStreamDone = request.sink.addStream(bodyStream()).then((
         _,
       ) async {
@@ -353,7 +427,7 @@ class DataSyncHandler {
         ], eagerError: true).timeout(_remaining(deadline));
         final streamed = completed.first as http.StreamedResponse;
         final statusCode = streamed.statusCode;
-        if (statusCode != 200 && statusCode != 207) {
+        if (statusCode != 200 && statusCode != 202 && statusCode != 207) {
           throw SyncTargetException(
             'Target error',
             'Target returned status $statusCode',
@@ -378,10 +452,35 @@ class DataSyncHandler {
             reason: 'invalid_json',
           );
         }
-        return DataTransferPhaseOutcome.fromRemote(
+        if (statusCode == 202) {
+          return DataTransferPhaseOutcome(
+            status: DataTransferStatus.pending,
+            sections: const {},
+            error: 'Target pending',
+            message: 'The target has not completed the import.',
+            reason: 'pending',
+            statusCode: statusCode,
+          );
+        }
+        final remoteOutcome = DataTransferPhaseOutcome.fromRemote(
           decoded,
           expectedSections,
           minimumStatus: statusCode == 207 ? DataTransferStatus.partial : null,
+        );
+        if (localOmissions.isEmpty ||
+            (remoteOutcome.status != DataTransferStatus.complete &&
+                remoteOutcome.status != DataTransferStatus.partial)) {
+          return remoteOutcome;
+        }
+        return DataTransferPhaseOutcome(
+          status: DataTransferStatus.partial,
+          sections: remoteOutcome.sections,
+          error: remoteOutcome.error,
+          message:
+              remoteOutcome.message ?? 'The local export omitted some data.',
+          reason: 'local_omission',
+          statusCode: remoteOutcome.statusCode,
+          pendingImportId: remoteOutcome.pendingImportId,
         );
       } on TimeoutException {
         final uploadComplete = bodySent;
@@ -431,6 +530,13 @@ class DataSyncHandler {
     };
 
     if (status == DataTransferStatus.complete) return jsonOk(result);
+    if (status == DataTransferStatus.pending) {
+      return Response(
+        202,
+        body: jsonEncode(result),
+        headers: {'content-type': 'application/json'},
+      );
+    }
     if (mode == SyncMode.twoWay && status == DataTransferStatus.partial) {
       return jsonMultiStatus(result);
     }
@@ -451,6 +557,9 @@ class DataSyncHandler {
   ) {
     if (phases.every((phase) => phase.complete)) {
       return DataTransferStatus.complete;
+    }
+    if (phases.any((phase) => phase.pending)) {
+      return DataTransferStatus.pending;
     }
     if (mode == SyncMode.twoWay &&
         phases.any(
@@ -476,6 +585,13 @@ class DataSyncHandler {
       );
     }
     if (error is _LocalExportException) {
+      if (error.cause is DataExportOwnershipChangedException) {
+        return DataTransferPhaseOutcome.failed(
+          error: 'ownership_changed',
+          message: DataExportOwnershipChangedException.retryMessage,
+          reason: 'ownership_changed',
+        );
+      }
       return DataTransferPhaseOutcome.failed(
         error: 'Local export failed',
         message: '${error.cause}',

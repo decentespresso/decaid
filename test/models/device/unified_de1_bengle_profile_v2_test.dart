@@ -7,6 +7,7 @@ import 'package:reaprime/src/models/device/impl/de1/de1.models.dart';
 import 'package:reaprime/src/models/device/impl/de1/unified_de1/unified_de1.dart';
 
 import '../../helpers/fake_ble_transport.dart';
+import '../../helpers/profile_upload_transport.dart';
 
 Profile _representativeProfile() => const Profile(
   version: '2',
@@ -73,8 +74,8 @@ void main() {
       final payloads = profilePayloads(transport.writes);
       expect(
         payloads.length,
-        greaterThanOrEqualTo(5),
-        reason: 'header + 2 frames + 1 extension + tail',
+        profileLimiterBaselineEncoding ? 5 : 6,
+        reason: 'header + 2 frames + 2 extensions + tail',
       );
 
       final header = payloads[0];
@@ -104,7 +105,15 @@ void main() {
       expect(ext0[1], 128, reason: 'limiter 8 × 16 = 0x80');
       expect(ext0[2], 32, reason: 'limiter range 2 × 16 = 0x20');
 
-      final tail = payloads[4];
+      if (!profileLimiterBaselineEncoding) {
+        final ext1 = payloads[4];
+        expect(ext1, hasLength(8));
+        expect(ext1[0], 33, reason: 'extension index');
+        expect(ext1[1], 128, reason: 'default limiter 8 × 16 = 0x80');
+        expect(ext1[2], 16, reason: 'default limiter range 1 × 16 = 0x10');
+      }
+
+      final tail = payloads[profileLimiterBaselineEncoding ? 4 : 5];
       expect(tail, hasLength(8));
       expect(tail[0], 2, reason: 'step count in tail');
       expect(tail.sublist(1), everyElement(0), reason: 'tail padding');
@@ -154,7 +163,7 @@ void main() {
       await bengle.setProfile(_representativeProfile());
 
       final payloads = profilePayloads(transport.writes);
-      expect(payloads.length, greaterThanOrEqualTo(5));
+      expect(payloads.length, profileLimiterBaselineEncoding ? 5 : 6);
 
       final header = payloads[0];
       expect(header[0], 2, reason: 'header version v2 for Bengle');
@@ -173,9 +182,19 @@ void main() {
       expect(ext0[1], 80, reason: 'limiter 8 × 10 = 0x50');
       expect(ext0[2], 20, reason: 'limiter range 2 × 10 = 0x14');
 
+      if (!profileLimiterBaselineEncoding) {
+        final ext1 = payloads[4];
+        expect(ext1[1], 80, reason: 'default limiter 8 × 10 = 0x50');
+        expect(ext1[2], 10, reason: 'default limiter range 1 × 10 = 0x0A');
+      }
+
       expect(frame0[3], 184, reason: 'temperature unchanged');
       expect(frame1[3], 184, reason: 'temperature unchanged');
-      expect(payloads[4][0], 2, reason: 'tail unchanged');
+      expect(
+        payloads[profileLimiterBaselineEncoding ? 4 : 5][0],
+        2,
+        reason: 'tail unchanged',
+      );
     });
 
     test('rounding: 9.25 * 10 = 92.5 → 93', () async {

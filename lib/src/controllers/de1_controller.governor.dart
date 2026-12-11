@@ -17,6 +17,7 @@ final class _PendingDe1Write<T> {
     required this.replayPolicy,
     this.coalescingKey,
     this.firmwareDiagnostic,
+    this.admissionLease,
   });
 
   final Future<T> Function(De1Interface device) call;
@@ -26,6 +27,7 @@ final class _PendingDe1Write<T> {
   final De1ReplayPolicy replayPolicy;
   final String? coalescingKey;
   final _FirmwareDiagnosticContext? firmwareDiagnostic;
+  final HostOperationLease? admissionLease;
 }
 
 extension De1Governor on De1Controller {
@@ -50,7 +52,20 @@ extension De1Governor on De1Controller {
     String? coalescingKey,
     bool firmwareDiagnostic = false,
   }) {
-    connectedDe1();
+    final admission = _admission;
+    final admissionResult = admission?.tryAcquireHostOperation(
+      HostOperationKind.machineWrite,
+    );
+    final admissionLease = admissionResult?.value;
+    if (admissionResult != null && admissionLease == null) {
+      throw DeviceOperationAdmissionException(admissionResult.code!);
+    }
+    try {
+      connectedDe1();
+    } catch (_) {
+      if (admissionLease != null) admission!.release(admissionLease);
+      rethrow;
+    }
     final completer = Completer<T>();
     final operation = _PendingDe1Write<T>(
       call: write,
@@ -62,6 +77,7 @@ extension De1Governor on De1Controller {
       firmwareDiagnostic: firmwareDiagnostic
           ? _FirmwareDiagnosticContext()
           : null,
+      admissionLease: admissionLease,
     );
 
     if (coalescingKey != null) {
@@ -82,6 +98,9 @@ extension De1Governor on De1Controller {
         replaced!.completer.completeError(
           De1WriteSupersededException(coalescingKey),
         );
+        if (replaced!.admissionLease != null) {
+          admission!.release(replaced!.admissionLease!);
+        }
         return completer.future;
       }
     }
@@ -91,6 +110,7 @@ extension De1Governor on De1Controller {
       completer.completeError(
         De1WriteQueueFullException(maxPendingDeviceWrites),
       );
+      if (admissionLease != null) admission!.release(admissionLease);
       return completer.future;
     }
 
@@ -107,7 +127,12 @@ extension De1Governor on De1Controller {
     final operation = _activeDeviceWrite;
     if (operation == null) return;
     try {
-      operation.completer.complete(await _runDeviceWrite(operation));
+      final backend = _runDeviceWrite(operation);
+      operation.completer.complete(
+        await (operation.admissionLease == null
+            ? backend
+            : _admission!.trackBackend(operation.admissionLease!, backend)),
+      );
     } catch (error, stackTrace) {
       operation.completer.completeError(error, stackTrace);
     } finally {

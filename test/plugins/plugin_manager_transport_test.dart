@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/plugins/plugin_manager.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
+import 'package:reaprime/src/services/device_operation_admission.dart';
 
 import 'plugin_test_helpers.dart';
 
@@ -322,6 +323,137 @@ void main() {
   });
 
   group('websocket', () {
+    test(
+      'dispose retains blocked native connect admission until settlement',
+      () async {
+        final server = await startWsServer((ws) {
+          ws.listen((_) {});
+        });
+        final connector = Completer<WebSocket>();
+        final admission = DeviceOperationAdmission();
+        final manager = PluginManager(
+          kvStore: FakeKeyValueStoreService(),
+          admission: admission,
+          connectWebSocket: (url, {protocols}) => connector.future,
+        );
+        await manager.loadPlugin(
+          id: 'dispose-blocked-connect.plugin',
+          manifest: testManifest(
+            'dispose-blocked-connect.plugin',
+            permissions: const {
+              PluginPermissions.emit,
+              PluginPermissions.networkWebsocket,
+            },
+          ),
+          settings: const {},
+          jsCode:
+              '''
+          function createPlugin(host) {
+            return {
+              id: "dispose-blocked-connect.plugin",
+              onLoad() {
+                host.transport.open({
+                  kind: "websocket",
+                  url: "ws://127.0.0.1:${server.port}/blocked"
+                });
+              }
+            };
+          }
+        ''',
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(admission.activeOperationCount, 1);
+
+        await manager.dispose();
+        expect(admission.activeOperationCount, 1);
+        connector.complete(
+          await WebSocket.connect('ws://127.0.0.1:${server.port}/settlement'),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(admission.activeOperationCount, 0);
+        expect(admission.unresolvedBackendCount, 0);
+      },
+    );
+
+    test('onLoad transport action is refused during restoration', () async {
+      final admission = DeviceOperationAdmission();
+      final restoringManager = PluginManager(
+        kvStore: FakeKeyValueStoreService(),
+        admission: admission,
+      );
+      addTearDown(restoringManager.dispose);
+      final lease = admission.tryAcquireRestoration().value!;
+      addTearDown(() => admission.release(lease));
+      final result = restoringManager.emitStream
+          .where((event) => event['event'] == 'result')
+          .map((event) => event['payload'])
+          .first;
+
+      await restoringManager.loadPlugin(
+        id: 'onload-restoration.plugin',
+        manifest: testManifest(
+          'onload-restoration.plugin',
+          permissions: const {
+            PluginPermissions.emit,
+            PluginPermissions.networkWebsocket,
+          },
+        ),
+        settings: const {},
+        restorationLease: lease,
+        jsCode: '''
+          function createPlugin(host) {
+            return {
+              id: "onload-restoration.plugin",
+              onLoad() {
+                host.transport.open({
+                  kind: "websocket",
+                  url: "ws://127.0.0.1:1/refused"
+                }).then(
+                  () => host.emit("result", "unexpected"),
+                  (e) => host.emit("result", JSON.stringify({ code: e.code, message: e.message }))
+                );
+              }
+            };
+          }
+        ''',
+      );
+
+      final payload = jsonDecode(
+        await result.timeout(const Duration(seconds: 2)),
+      );
+      expect(payload['code'], 'maintenance');
+      expect(admission.activeOperationCount, 0);
+    });
+
+    test('send failure releases host admission lease', () async {
+      final server = await startWsServer((ws) {
+        ws.listen((data) {});
+      });
+      final result = await runPluginResult(
+        manager,
+        id: 'send-failure-admission.plugin',
+        permissions: const {
+          PluginPermissions.emit,
+          PluginPermissions.networkWebsocket,
+        },
+        jsBody:
+            '''
+          host.transport.open({
+            kind: "websocket",
+            url: "ws://127.0.0.1:${server.port}/x"
+          }).then((opened) =>
+            host.transport.send(opened.handle, { type: "invalid" })
+          ).then(
+            () => host.emit("result", "unexpected"),
+            (e) => host.emit("result", e.message)
+          );
+        ''',
+      );
+
+      expect(result, contains('type'));
+      expect(manager.admission.activeOperationCount, 0);
+    });
+
     test('text frame round-trips with dataType text', () async {
       final server = await startWsServer((ws) {
         ws.listen((data) {

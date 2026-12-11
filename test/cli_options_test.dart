@@ -16,6 +16,7 @@ void main() {
       expect(args.extensionsToken, isNull);
       expect(args.skinId, isNull);
       expect(args.skinPath, isNull);
+      expect(args.checkNativeDependencies, isFalse);
     });
 
     test('--serial', () {
@@ -69,6 +70,24 @@ void main() {
       final args = parseCliArgs(['--print-storage-paths']);
       expect(args.printStoragePaths, isTrue);
     });
+
+    test('--check-native-dependencies', () {
+      final args = parseCliArgs(['--check-native-dependencies']);
+      expect(args.checkNativeDependencies, isTrue);
+      expect(args.printStoragePaths, isFalse);
+    });
+
+    test(
+      '--check-native-dependencies with --print-storage-paths parses both',
+      () {
+        final args = parseCliArgs([
+          '--check-native-dependencies',
+          '--print-storage-paths',
+        ]);
+        expect(args.checkNativeDependencies, isTrue);
+        expect(args.printStoragePaths, isTrue);
+      },
+    );
 
     test('--trust-consent is repeatable', () {
       final args = parseCliArgs([
@@ -133,6 +152,7 @@ void main() {
         '--direct',
         '--no-account',
         '--dummy-account',
+        '--check-native-dependencies',
         '--trust-consent=skin:streamline.js',
         '--trust-all-consent',
         '--skin=streamline.js',
@@ -148,6 +168,7 @@ void main() {
       expect(args.trustAllConsent, isTrue);
       expect(args.skinId, 'streamline.js');
       expect(args.skinPath, '/tmp/test-skin');
+      expect(args.checkNativeDependencies, isTrue);
     });
 
     test('--no-serial (negation)', () {

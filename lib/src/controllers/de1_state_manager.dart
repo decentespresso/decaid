@@ -191,6 +191,7 @@ class De1StateManager with WidgetsBindingObserver {
     if (machine == null) _dismissIdentityDialog();
     _snapshotSubscription?.cancel();
     _snapshotSubscription = null;
+    _previousMachineState = null;
     _identityPromptedMachines.clear();
 
     if (machine != null) {
@@ -565,7 +566,6 @@ class De1StateManager with WidgetsBindingObserver {
     final scalePowerMode = _settingsController.scalePowerMode;
 
     if (scalePowerMode != ScalePowerMode.disabled &&
-        _previousMachineState == MachineState.idle &&
         currentState == MachineState.sleeping) {
       _logger.info(
         'Machine going to sleep, managing scale power (mode: ${scalePowerMode.name})',

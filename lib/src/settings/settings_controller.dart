@@ -2,6 +2,7 @@ import 'package:reaprime/src/models/device/device_identity.dart';
 import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'package:logging/logging.dart';
+import 'package:reaprime/src/onboarding_feature/onboarding_progress.dart';
 import 'package:reaprime/src/services/android_updater.dart';
 import 'package:reaprime/src/settings/charging_mode.dart';
 import 'package:reaprime/src/settings/feature_flags.dart';
@@ -18,6 +19,8 @@ class SettingsController with ChangeNotifier {
   SettingsController(this._settingsService);
 
   final SettingsService _settingsService;
+
+  OnboardingProgressStore? onboardingProgressStore;
 
   ThemeMode _themeMode = ThemeMode.system;
 
@@ -530,6 +533,7 @@ class SettingsController with ChangeNotifier {
     await _settingsService.setAccountStepSeen(false);
     await _settingsService.setAndroidWarningDismissed(false);
     await _settingsService.setShotUploadStepSeen(false);
+    await clearOnboardingProgress();
     _onboardingCompleted = false;
     _accountStepSeen = false;
     _androidWarningDismissed = false;
@@ -541,6 +545,10 @@ class SettingsController with ChangeNotifier {
     await _settingsService.setOnboardingReplayRequested(true);
   }
 
+  Future<void> clearOnboardingProgress() async {
+    await onboardingProgressStore?.clear();
+  }
+
   Future<bool> consumeOnboardingReplayRequest() async {
     if (!await _settingsService.onboardingReplayRequested()) return false;
     await resetOnboardingPresentationProgress();
@@ -550,15 +558,15 @@ class SettingsController with ChangeNotifier {
 
   Future<void> setOnboardingCompleted(bool value) async {
     if (value == _onboardingCompleted) return;
-    _onboardingCompleted = value;
     await _settingsService.setOnboardingCompleted(value);
+    _onboardingCompleted = value;
     notifyListeners();
   }
 
   Future<void> setAccountStepSeen(bool value) async {
     if (value == _accountStepSeen) return;
-    _accountStepSeen = value;
     await _settingsService.setAccountStepSeen(value);
+    _accountStepSeen = value;
     notifyListeners();
   }
 
@@ -603,8 +611,8 @@ class SettingsController with ChangeNotifier {
 
   Future<void> setAndroidWarningDismissed(bool value) async {
     if (value == _androidWarningDismissed) return;
-    _androidWarningDismissed = value;
     await _settingsService.setAndroidWarningDismissed(value);
+    _androidWarningDismissed = value;
     notifyListeners();
   }
 

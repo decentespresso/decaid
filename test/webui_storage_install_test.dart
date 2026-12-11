@@ -575,6 +575,100 @@ void main() {
       );
     });
 
+    String writeSkinZip({
+      required Map<String, Object?> manifest,
+      Map<String, Object?>? fallbackManifest,
+      String root = '',
+      String fileName = 'vendor-bundle.zip',
+    }) {
+      String entryName(String name) => root.isEmpty ? name : '$root/$name';
+      final archive = Archive()
+        ..addFile(
+          ArchiveFile.string(
+            entryName('skin-manifest.json'),
+            jsonEncode(manifest),
+          ),
+        )
+        ..addFile(
+          ArchiveFile.string(entryName('index.html'), '<html>skin</html>'),
+        );
+      if (fallbackManifest != null) {
+        archive.addFile(
+          ArchiveFile.string(
+            entryName('manifest.json'),
+            jsonEncode(fallbackManifest),
+          ),
+        );
+      }
+      final zipPath = '${tmpRoot.path}/$fileName';
+      File(zipPath).writeAsBytesSync(ZipEncoder().encode(archive));
+      return zipPath;
+    }
+
+    test('installs a flat ZIP whose optional manifest fields are omitted '
+        'under its declared id rather than its filename', () async {
+      final zipPath = writeSkinZip(manifest: {'id': 'test.skin'});
+
+      final skinId = await storage.installFromPath(zipPath);
+
+      expect(skinId, 'test.skin');
+      final skin = storage.getSkin('test.skin')!;
+      expect(skin.name, 'test.skin');
+      expect(skin.description, isNull);
+      expect(skin.version, isNull);
+    });
+
+    test(
+      'installs a wrapped ZIP whose optional manifest fields are null',
+      () async {
+        final zipPath = writeSkinZip(
+          manifest: {
+            'id': 'test.skin',
+            'name': 'Studio',
+            'description': null,
+            'version': null,
+          },
+          root: 'studio-skin-main',
+        );
+
+        final skinId = await storage.installFromPath(zipPath);
+
+        expect(skinId, 'test.skin');
+        final skin = storage.getSkin('test.skin')!;
+        expect(skin.name, 'Studio');
+        expect(skin.description, isNull);
+        expect(skin.version, isNull);
+      },
+    );
+
+    test('prefers skin-manifest.json over manifest.json', () async {
+      final zipPath = writeSkinZip(
+        manifest: {'id': 'primary.skin'},
+        fallbackManifest: {'id': 'fallback.skin'},
+      );
+
+      final skinId = await storage.installFromPath(zipPath);
+
+      expect(skinId, 'primary.skin');
+      expect(storage.getSkin('fallback.skin'), isNull);
+    });
+
+    test('rejects a manifest that declares a non-string known field', () async {
+      final zipPath = writeSkinZip(manifest: {'id': 'test.skin', 'name': 7});
+
+      await expectLater(
+        storage.installFromPath(zipPath),
+        throwsA(
+          isA<FormatException>().having(
+            (error) => error.message,
+            'message',
+            contains('"name"'),
+          ),
+        ),
+      );
+      expect(storage.getSkin('test.skin'), isNull);
+    });
+
     test('overwriteIfExists:false leaves an existing skin untouched', () async {
       await storage.installFromPath(makeSkinSource('0.1.33').path);
       expect(installedVersion(), '0.1.33');

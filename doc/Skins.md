@@ -57,7 +57,27 @@ The **Streamline Project** is a reference implementation:
 - **WebSocket API**: Port 8080 - Real-time state updates, shot telemetry
 - **API Documentation**: Port 4001 - Interactive API docs (when enabled)
 
-### Embedded Skin Lifecycle
+### Listener Recovery and Embedded Skin Lifecycle
+
+On foreground resume, Decaid probes the API, stable entry redirect, and active
+skin listener. It rebinds only listeners that do not respond, reusing the
+existing API handlers and skin selection. Recovery is single-flight and bounded;
+a failed bind remains available through the skin's retry action. An intentional
+server stop or an installation with no active skin is not restarted.
+
+Each actual API, skin, entry, or alias binding has its own identity, exposed as
+an additive `x-decaid-listener-id` diagnostic header on ordinary HTTP responses.
+The value is cryptographically random and changes for every new binding; it is
+not an authentication credential, client requirement, or protection against a
+malicious local proxy. Successful WebSocket upgrades use the hijacked handshake
+path and do not carry this marker; existing WebSocket behavior is unchanged.
+Recovery requires the exact retained-listener value in addition to the existing
+status, content-type, and redirect checks, so an unrelated or replacement server
+cannot claim ownership by returning the same response shape. The marker is not
+listed in the API's CORS-exposed headers. If an assigned skin port is occupied,
+Decaid keeps the occupied port rejected and serves the skin on its existing
+temporary-port fallback; occupied API or entry ports produce the existing
+bounded actionable recovery failure.
 
 On Android and iOS, Decaid pauses the embedded WebView while the app is
 backgrounded. After ten minutes in the background, it unloads the page and
@@ -66,6 +86,58 @@ this reload should be persisted through the Decaid API or browser storage.
 
 On Android, Decaid disables the WebView's native overscroll effect without
 disabling ordinary page scrolling.
+
+### App Lifecycle Events
+
+Skins observe workflow and WebUI server lifecycle changes on the read-only
+`/ws/v1/app/events` WebSocket (port 8080). It is the supported alternative to
+polling the workflow or guessing when the entry redirect is ready. Nothing the
+skin sends is dispatched: the socket cannot switch skins, reload a WebView or
+change app state.
+
+Every frame is one versioned envelope
+(`version`, `id`, `event`, `timestamp`, optional `data`).
+
+- `workflow.snapshot` — sent once per subscription with the complete current
+  workflow and its `revision`, so a skin needs no extra REST request to render
+  current state.
+- `workflow.updated` — sent after every committed revision from any source,
+  carrying the same `revision` and complete `workflow` JSON.
+- `webui.server.ready` — sent after the active skin HTTP listener and the entry
+  redirect actually serve, with the serving `port` and, when the served
+  directory has a known public ID, `skinId`.
+  It does **not** mean the embedded WebView adopted that port; no native SkinView
+  readiness event exists.
+- `webui.server.stopped` — sent after the previously serving skin listener
+  actually closed, with its `port` and, when known, `skinId`. It follows an
+  explicit stop, an intentional replacement (before the new
+  `webui.server.ready`), and confirmed closure during recovery, even when the
+  replacement reuses the same port. A failed replacement reports no readiness;
+  retries do not repeat the previous shutdown. Entry-only repairs emit no skin
+  lifecycle events. An attempt that never served reports no stop.
+
+```javascript
+const events = new WebSocket(`ws://${location.hostname}:8080/ws/v1/app/events`);
+events.onmessage = (message) => {
+  const frame = JSON.parse(message.data);
+  if (frame.event === 'workflow.snapshot' || frame.event === 'workflow.updated') {
+    renderWorkflow(frame.data.workflow, frame.data.revision);
+  } else if (frame.event === 'webui.server.ready') {
+    noteServingPort(frame.data.port, frame.data.skinId);
+  } else if (frame.event === 'webui.server.stopped') {
+    noteServerStopped(frame.data.port, frame.data.skinId);
+  }
+};
+```
+
+Delivery is best-effort live broadcast with no replay, durable history or
+exactly-once guarantee. On reconnect, take the new `workflow.snapshot` as
+authoritative and ignore any assumption about occurrences you missed; revisions
+are process-local and restart from that snapshot. Apply `workflow.updated`
+frames in the order received (revisions increase), and tolerate unknown event
+names, unknown `data` fields and absent optional fields — the catalogue grows by
+additive events without an envelope version bump. Plugin event permissions and
+other WebSocket channels are unaffected.
 
 WebView pause/resume and timer bridge failures are awaited and logged without
 terminating the view; unsupported methods are skipped. Timer operations are
@@ -157,7 +229,8 @@ the API stays unauthenticated in both modes. The full list is in
 There is no loopback or update-check exception in either mode: with protection
 ON, `POST /api/v1/webui/skins/update` and `POST /api/v1/plugins/update` need the
 same credential as the other management routes, and the
-`automaticUpdateCheck` setting only governs the app's own scheduled checks.
+`automaticUpdateCheck` setting only governs the app's own scheduled checks
+(app, skin, plugin and firmware metadata checks) and never a manual call.
 
 A skin page's management calls are also checked against its browser `Origin`,
 in both modes and before any handler work. The trusted skin origin is the live
@@ -405,6 +478,121 @@ A skin that must not lose state across such a run should persist it through the
 Decaid API rather than browser storage. The KV endpoints are unaffected by
 origin, because that data lives in the app.
 
+### Read-only Clean Bundled Source Observation
+
+`WebUIStorage.qualifyCleanBundledSkinSource` is an opt-in internal query with
+no production caller. It compares the exact selected managed package's complete
+file paths and bytes with one unique build-bundled ZIP. Modified, custom or
+updated packages without an exact clean bundled match reject; their normal
+installation and serving behavior is unchanged. Unreadable or uncertain sources,
+unsafe paths, links and over-budget packages reject rather than select a fallback.
+
+The installed package is inspected as files and directories only: each managed
+entry is classified with a non-following filesystem entity check, so a FIFO,
+socket or other special entry rejects instead of being read as a regular file,
+and the same check is repeated at each file read boundary. Archive identity is
+read only from a normalized package-root manifest, never from a nested one, so a
+manifest the installer would not read cannot qualify a package. Archive entry
+kinds follow the installer's own rule, in which a directory is an entry whose
+name ends with a slash; a contradictory Unix mode, a directory entry whose local
+and central headers disagree, or a directory entry that declares a payload
+rejects. That reconciliation covers every entry, including the single top-level
+folder that is treated as a prefix rather than package content, so a wrapper
+directory cannot qualify the package while describing a different root or a
+payload of its own.
+
+Qualification is content correspondence at observation time, not installation
+origin, durable package preservation, personal-state cleanup or reset eligibility.
+The managed root must be trusted; reads are not atomic against concurrent swaps,
+so an entity check and the following open can still straddle a swap. A future
+guarded operation must quiesce the package, revalidate and independently preserve
+the clean source. Destructive new-owner reset remains disabled. See the
+[Slice 4 design](plans/archive/1259-new-owner-reset/slice-4-clean-skin-source.md)
+for limits and remaining prerequisites.
+
+### In-memory Bundled Source Reacquisition
+
+`WebUIStorage.acquireCleanBundledSkinSource` is an opt-in internal operation
+that re-reads one exact listed bundled asset key for the retained skin ID,
+without consulting an installed package. It validates the declared identity, safe archive layout, complete file
+sizes/checksums and a nonempty entrypoint, and returns a defensive in-memory ZIP
+snapshot or an explicit rejection. Asset filenames are not skin identities;
+another key with the same declared identity is not a fallback. No production
+caller, installation or destructive-reset authority is added.
+
+This is current-build availability and structural consistency only, not
+authenticity, historical byte equality, durable escrow or a guarantee across
+upgrades. Existing custom skins and ordinary installation/serving behavior are
+unchanged. Clean-source reading shares the installer's nullable-string validation
+for known manifest fields and reconciles decoder-provided data-descriptor CRC and
+sizes with central metadata before qualification/acquisition. Descriptor rejection
+tests use inert metadata; a valid descriptor package exercises the real installer
+and reader. No malformed descriptor archive is used for negative coverage.
+See the [Slice 6 design](plans/archive/1259-new-owner-reset/slice-6-bundled-source-reacquisition.md)
+for the inactive boundary and remaining prerequisites.
+
+### Isolated Retained Package Readback
+
+The existing recovery file-storage owner now has opt-in fixed-slot snapshot
+write/read operations for a successful acquired package up to 32 MiB. They use
+an explicitly supplied, already owned recovery directory, preserve conflicting
+or interrupted evidence, verify identical retries, and return defensive bytes
+only after bounded length/SHA-256 checks against a supplied expected handle.
+Staging must be absent before publication can report success. No production
+caller or journal binding is added; v1/v2 and normal installation are unchanged.
+
+Disposable fresh-reader tests carry the expected handle independently and install
+and resolve returned bytes through normal owners without the old build bundle.
+This is not autonomous restart recovery, authenticity of caller-supplied identity
+labels, cross-upgrade trust, directory durability, power-loss proof or final
+escrow. A serialized caller must already own the root; hostile/concurrent path
+swaps are not covered. Interrupted staging deliberately blocks retries until an
+explicit recovery policy exists; no automatic cleanup is provided. Destructive
+reset remains disabled. See the
+[Slice 7 design](plans/archive/1259-new-owner-reset/slice-7-retained-package-snapshot.md).
+
+### Journal-bound Retained Package Readback
+
+The existing recovery file-store owner can opt in to a distinct strict v3
+`retentionPrepared` envelope in the fixed journal slot. It records the complete
+v2 retained selection and acquisition-derived package length/SHA-256, with
+matching skin ID and bundled asset key. A new reader supplied only the owned
+recovery root reconstructs that evidence and bounded-verifies the snapshot;
+it does not need a carried handle or the old bundle. Synthetic integration
+uses the normal installer and managed selected-skin resolver on returned bytes.
+
+This path has no production caller. Ordinary v1/v2 readers reject the envelope,
+so existing admission is uncertain; no startup code or reset state changes.
+Package bytes precede the envelope, so a slot-only interruption has no marker
+and does not block ordinary startup. Exact retries are read-only and refuse
+missing/changed bytes or either staging name; no cleanup or fallback occurs.
+Consistency is not authenticity, authority, cross-upgrade trust, native durability
+or destructive-reset readiness. See the
+[Slice 8 design](plans/archive/1259-new-owner-reset/slice-8-journal-bound-snapshot.md).
+
+### Managed Skin Release Mirrors
+
+Managed Streamline.js releases use the fixed Decaid mirror when its fresh,
+successfully reconciled metadata matches the requested stable or beta release.
+Discovery validates the canonical repository, tag, asset, publication data, size
+and SHA-256 before any archive is downloaded, so routine discovery does not call
+the GitHub API. Invalid, stale or unavailable metadata uses the existing bounded
+GitHub release discovery and credential/rate-limit behavior. An eligible artifact
+may follow only its exact immutable GitHub release asset and GitHub delivery hosts;
+mirror requests never carry account credentials or cookies. Size and digest
+failures discard untrusted bytes and leave the installed skin unchanged. Custom
+assets, branches, arbitrary URLs, unlisted repositories and disabled sources keep
+their direct existing paths.
+
+Freshness requires `sync_status: ok` and `last_successful_sync_at` within two
+hours, allowing at most five minutes of future clock skew. Neither `generated_at`
+nor an HTTP 304 can refresh that evidence. Metadata requests have a 15-second
+total deadline; artifact attempts have a 30-second header timeout and a
+60-second total deadline, including redirects and body delivery. A slow stream
+cannot extend these deadlines. Ordinary transfer failure may retry only the same
+immutable GitHub tag and asset with the original size and digest requirements;
+integrity failures do not retry and report that the package was discarded.
+
 ### Offline Operation
 
 Decaid serves installed skins from `localhost`, so Wi-Fi and internet access
@@ -496,7 +684,9 @@ Diagnostic builds (`--dart-define=diagnostics=true`) bundle the temporary
 to `/ws/v1/devices` and `/ws/v1/machine/snapshot`, guides the sleep and
 scale-power sequence, and exports a timestamped JSON report. The diagnostics
 endpoint is read-only; discovery probes are explicit calls to
-`/api/v1/devices/scan?connect=false` or `connect=true`.
+`/api/v1/devices/scan?connect=false` or `connect=true`. The harness folder is
+only seeded when no recorded source reserves that skin id, so a diagnostic
+build cannot fill or claim an installation it does not own.
 
 ## Core API Endpoints
 
@@ -573,6 +763,44 @@ managed firmware updates. `updateAvailable: false` does not necessarily mean
 "up to date": `not_newer` means the installed build is current or newer,
 while `model_incompatible` and eligibility status `unknown` describe different
 states that should not be presented as current.
+
+#### Online Firmware Release Check
+```http
+POST /api/v1/machine/firmware/check
+Content-Type: application/json
+
+{"machineFamily": "de1", "channel": "stable"}
+```
+
+Ask the host to run one manual metadata check of the published firmware release
+stream. This is a separate, additive call: the bundled catalog above is
+unchanged, no machine connection is required, and nothing is downloaded,
+installed or scheduled. Send `machineFamily` (`de1` or `bengle`); `channel`
+(`stable` or `nightly`) defaults to `stable` only when omitted, so a nightly
+stream is only ever checked when it is asked for explicitly.
+
+Read `status`, not the HTTP code: `available` and `none_published` are complete
+answers about the stream, while `incomplete`, `unavailable` and `failed` are
+not and must never be shown as current. `reason` distinguishes a rate limit
+(with `retryAt`), an unavailable source, a rejected newest release
+(`selected_release_malformed`, with no older release substituted) and a source
+this host has not configured (`discovery_unconfigured`). `candidate` is the
+observed release's immutable identity. It carries no download URL and says
+nothing about install permission, the installed build, or the active firmware.
+`staleEvidence` is older evidence attached to a check that did not complete and
+is never current.
+
+The host may also check this source on its own: at startup and on app resume it
+checks the DE1 stable stream at most once per 24 hours, following the
+`automaticUpdateCheck` setting, and it never downloads or installs a firmware
+package and never writes to a machine (it only keeps its own metadata evidence
+locally). This does not pre-empt manual checks. Standard Decaid accepts only the
+supported DE1 metadata profile. A selected release outside that profile
+(including Bengle) returns `failed` with `selected_release_malformed`.
+
+Standard Decaid exposes this metadata check to skins, but does not support
+installing published firmware through REST. For Bengle, use the native
+[Machine Debug firmware controls](DeviceManagement.md#install-published-bengle-firmware).
 
 #### Get Machine State
 ```http
@@ -3378,7 +3606,9 @@ ApplicationDocuments/
     │   ├── _next/            # Next.js example
     │   └── ...
     ├── another-skin/
-    └── .rea_metadata.json    # Version tracking (managed by REA)
+    ├── .rea_metadata.json    # Version tracking (managed by REA)
+    ├── .bundled_asset_registry.json  # Skins installed from the bundled assets
+    └── .detached_recovery.json       # Manual recovery proof for a detached legacy skin
 ```
 
 > **Skin id restrictions:** A skin's id (from `skin-manifest.json`, `manifest.json`, or the install folder name) becomes a directory name under `web-ui/`, so it must be a single safe filesystem path component: no `/` or `\` separators, no `.` or `..`, no leading drive letter or NUL byte, and no Windows-reserved characters. Unsafe ids are rejected with a clear error and the skin is not installed.
@@ -3387,6 +3617,271 @@ If more than one installed folder declares the same skin ID, the folder whose
 name equals that ID takes precedence, regardless of discovery order. A
 legacy-only installation still works. Decaid does not remove the other folders
 as part of discovery or origin preservation.
+
+#### One skin per distribution source
+
+Each GitHub distribution source identifies exactly one skin:
+
+- **GitHub release repository**: one skin per `owner/repository`. Release tags,
+  asset names and prerelease selection do **not** create separate identities,
+  so every release of a repository must ship the same skin id.
+- **GitHub branch**: one skin per `owner/repository@branch`. Different branches
+  of one repository may provide different skins, so a second skin needs its own
+  repository or its own branch.
+
+Owner and repository names are compared case-insensitively; branch names are
+compared exactly. A source keeps its identity across the representations
+Decaid records: `github_release:owner/repo@tag`,
+`github_branch:owner/repo@branch` and the
+`https://github.com/owner/repo/archive/refs/heads/branch.zip` archive URL all
+resolve to the same source, so a hand-installed skin and a remotely bundled
+copy of the same source are never two skins.
+
+A package whose manifest declares a skin id other than the one already bound to
+its source is rejected, and a source that existing metadata associates with
+more than one installed skin is reported as a conflict instead of picking one
+of them. Rejection leaves the installed files, settings, default skin selection
+and source metadata unchanged, and the error names the source, the expected
+skin id, the received skin id and how to recover: remove the extra skin and
+install it again from its own repository or branch. Multiple release streams in
+one repository are not supported.
+
+#### Configured skin identity
+
+Every remote source in `skin_sources.json` declares the skin it provides:
+
+```json
+{ "type": "github_release", "repo": "NilsBruch/NSX", "skinId": "NSX-skin" }
+```
+
+The configured id is the identity of that source regardless of which release is
+latest, of the release tag or asset name, of repository casing and of the order
+in which skins were installed. A package from that source that declares any
+other skin id is rejected before installed files are replaced, including when
+the configured skin is not installed at all yet.
+
+Each configured id is the `id` the skin declares in the root manifest of its
+published release asset, read from the asset itself (`unzip -p <asset>
+manifest.json` or `skin-manifest.json`), not from the repository name, the asset
+file name, the release tag or the display name. Release tags and asset names
+are shown only to identify the inspected asset; Decaid never derives an
+identity from them, and a tag is not assumed to equal the manifest version.
+
+| Repository | Release | Asset | SHA256 | Manifest id |
+| --- | --- | --- | --- | --- |
+| `decentespresso/streamline-js` | <https://github.com/decentespresso/streamline-js/releases/tag/v0.2.35> | `streamline.js-v0.2.35.zip` | `a120fbbdec3551db959b40a8ccd441c1f2c2b19d65536fa7e2206659e07ee544` | `streamline.js` |
+| `tadelv/passione` | <https://github.com/tadelv/passione/releases/tag/v0.9.7> | `passione-v0.9.7.zip` | `33a5eca875e69a265ad61c6501b12c3fdbfdcc25463bc670db719182080db8c8` | `passione` |
+| `rotium/OverDose` | <https://github.com/rotium/OverDose/releases/tag/v0.0.13> | `overdose-v0.0.13.zip` | `c713362e78b9744dfaef493b7f1d751d0daefb992b8dacaf61ecac465df92f21` | `overdose` |
+| `giladger/Beanie` | <https://github.com/giladger/Beanie/releases/tag/v0.3.13> | `beanie-v0.3.13.zip` | `a23bb43b5f91d9e7f0bbf8a36783b6dd36646f9443d3ea0f6ae49a69575b0a1d` | `beanie` |
+| `NilsBruch/NSX` | <https://github.com/NilsBruch/NSX/releases/tag/v0.4.4> | `NSX-v0.4.4.zip` | `51e0f33207d8a43344d746aa42ee8b7dbc5bb86d7423900abf532926f03e36b5` | `NSX-skin` |
+| `Sabotage1/WorkFlow-Skin` | <https://github.com/Sabotage1/WorkFlow-Skin/releases/tag/v0.6.12> | `workflow-skin.zip` | `0bfdc5946aa95ebedc5d877a0d648bd76580e5a43513f3dff18fc38b29f288b0` | `workflow-skin` |
+| `decentespresso/insight-js` | <https://github.com/decentespresso/insight-js/releases/tag/v0.2.7> | `insight-v0.2.7.zip` | `31d49bde0a3152643b3a4aa44cb35a64a92c1e82a926b8f328d7dde058ff2dba` | `insight` |
+
+Retrieval: `GET https://api.github.com/repos/<repo>/releases/latest` selected
+each asset, the `.zip` asset was downloaded once and hashed with `sha256sum`,
+and its root manifest was printed with `unzip -p`. Observed on 2026-12-03. The
+asset contents were inspected only for that root manifest; nothing was
+extracted or executed. `skin_sources.json` stays the single definition of a
+configured source; no second identity catalog exists.
+
+#### The same skin id from a different source
+
+Two distribution sources can publish skins that declare the same manifest id. A
+fork may legitimately retain that id, but in this release Decaid keeps
+one installation per skin id: a fork and the original cannot be installed side
+by side, and no source replaces an installation that came from another source.
+Source-qualified installation identities and coexistence belong to #1016.
+
+A package from a different distribution source is rejected before any file,
+source record, bundled classification, cached validator or default selection is
+changed:
+
+- The existing skin keeps its files, its recorded source, its bundled or
+  removable status and its selection, and its own source still updates it.
+- The error names the skin id and both sources, for example
+  `Skin "alpha" is already installed from GitHub release repository
+  "acme/release-skin", so GitHub release repository "acme/fork-skin" was
+  rejected instead of replacing it.` The REST install endpoints report it as a
+  failed install; a bundled source reports it as a failed entry of the update
+  check, so unrelated skins still install and update.
+- Same-source updates, reinstalls, and the repair of a missing or incomplete
+  same-source package are unaffected, as are release tags, asset names,
+  repository casing and branch names. The check runs before a cached ETag or
+  Last-Modified match may refresh the record, so a matching validator cannot
+  make a fork package look like the configured source's current release.
+- Distribution URLs that are not GitHub release repositories or branches are
+  their own source: the exact URL identifies it, and a different URL with the
+  same skin id is rejected. Reinstalling from the same URL still works.
+
+Which installation is protected:
+
+- A skin installed from a configured remote source keeps its recorded source.
+  If its files are missing or incomplete, the record still reserves the skin
+  id: the same source can repair it, and another source cannot take it over.
+- A skin installed from the app's bundled asset archives keeps its protection.
+  An asset installation records its origin in `.bundled_asset_registry.json`
+  when it is installed; an installation installed by an older build without
+  that record is recognised when its files still match the bundled archive.
+  Matching the archive is fallback evidence for an unrecorded installation, so
+  a recorded independent source wins: a tracked fork whose files happen to
+  match a bundled archive byte for byte stays unbundled, removable, selected
+  and updating from its own source. A package that merely declares the id of a
+  bundled skin is not bundled either. A stale bundled classification on a
+  package with a different recorded source is not authorisation to overwrite
+  it.
+- A bundled archive file name is not a manifest id. `bundle_skins.sh` names
+  each archive after its source repository, so `streamline.js` ships as
+  `streamline-js.zip` and `NSX-skin` as `NSX.zip`. Startup reads the declared
+  id from each archive listed in `assets/bundled_skins/manifest.json` under the
+  same bounded parsing, size and aggregate budget as clean retention, and then
+  classifies or seeds the id the archive declares instead of the file name. An
+  unrelated directory that happens to carry a repository name neither
+  suppresses seeding of the declared id nor becomes a skin id. The listed
+  archives are trusted only as a complete set, exactly as clean retention
+  refuses to qualify a source it cannot read in full: a listed archive the
+  asset bundle cannot read, one above the per-archive or aggregate budget, one
+  without a usable root manifest, or a declaration that is not a usable skin id
+  revokes declared-id classification and startup seeding for the whole manifest
+  rather than certifying the archives inspected before it. Two listed archives
+  declaring one id are ambiguous, so neither grants that id a bundled
+  classification or a startup seed.
+- Startup asset seeding never fills a skin id that a recorded source reserves.
+  When the package directory is missing but `.rea_metadata.json` still records
+  a source, the bundled asset for that id is not copied, the id is not recorded
+  as an asset installation and the record is left as it is: only that source
+  can repair or replace the installation. The same applies when a local
+  installation in another directory declares that id without a recorded
+  source: startup adds no canonical copy beside it, so the local installation
+  keeps its selection and stays unbundled and removable. An unreserved bundled
+  asset still seeds at startup, and the configured publisher of a recorded
+  asset seed still repairs it.
+- An installation with no recorded source and no bundled classification is
+  never claimed as bundled, and no distribution source adopts it
+  automatically. The configured publisher of that skin id reports a conflict
+  and the local package stays; the message asks the user to remove it first.
+  This also covers a local package in a renamed directory whose manifest
+  declares the id: the canonical package is not added beside it, so the local
+  selection is not superseded by a second copy of the same id.
+- A bundled classification without a recorded source (for example after the
+  metadata file was lost) is not permission to install from any source. The one
+  exception is the packaged original itself: when startup recorded its asset
+  installation, or its files match a bundled asset archive exactly, the source
+  that `skin_sources.json` configures for that skin id installs and repairs it,
+  including missing files before its first remote update, because that is how a
+  factory-seeded skin receives its first update. Every other source for that id
+  reports a conflict, and a package that merely declares the id keeps no such
+  permission.
+- A local file install cannot replace a bundled skin, and it cannot replace a
+  skin installed from a distribution source either: a local path carries no
+  source identity, so accepting it would leave the recorded source describing a
+  package it did not install. Remove the installed skin first. A skin installed
+  from a local file can still be replaced by a later local install. Declining to
+  overwrite is not a way around these checks: a local package is also refused
+  when it would fill the missing directory of a recorded or bundled
+  installation, so the recorded source keeps describing the skin id and repairs
+  it itself.
+
+Detached legacy bindings are recovered by an explicit manual install from the
+skin's own source, not by a startup or update check. The startup migration
+records a fingerprint of the exact installation it detaches, and that proof
+survives restarts and failed attempts until the skin is recovered or removed.
+The proof belongs to one installation, not to a skin id: it combines the
+package directory, that directory's own change timestamps and a bounded hash of
+its files. Different content in the same directory, a fresh directory holding
+identical bytes, or the same id reused anywhere else does not inherit it, and
+the successful recovery or the removal of the skin clears it. A legacy binding
+that the migration does not detach stays refused rather than being reassigned
+to another source.
+
+A replacement that fails after the installer moved the installation aside
+restores the original directory, and the proof is then rebound to that
+restored installation, because a directory rename changes its change timestamp
+without changing a single file. The proof is rebound only when the
+installation about to be replaced matched it before the replacement started,
+so a failed reinstall cannot refresh a stale proof for a directory that was
+recreated outside the app. The failed install still reports its error and
+leaves the files and the source record unchanged, and the same manual recovery
+can be retried after the failure and after a restart. Replacing the directory
+with a copy that merely carries identical bytes is not a restore: it does not
+inherit the proof and the recovery is refused.
+
+Older builds can already have removed the source association and the bundled
+marker without leaving any recovery proof. That disk state is indistinguishable
+from an unrelated local package, so Decaid keeps the installation instead of
+adopting it: the files, the selection, ordinary use and ordinary removal all
+stay, the configured source reports the conflict described above, and nothing
+is removed automatically. A user who wants the other source removes the local
+copy through normal skin management and installs from that source, which then
+records the new association. This accepted compatibility behaviour is what an
+affected installation sees until source-qualified installation identities
+arrive with #1016.
+
+Concurrent install and update attempts for one skin id are committed one at a
+time: the collision check, the installed files and the published source record
+are one critical section per destination. Two sources cannot both pass the
+check, and the loser reports the same conflict. Downloads are not serialized
+with each other, so unrelated sources keep installing in parallel.
+
+Removing the installed skin and installing the other source is the supported
+way to switch a skin id between sources. Bundled skins cannot be removed, so a
+fork of a bundled skin id cannot replace the bundled copy until #1016 supports
+two installations of one id.
+
+#### Legacy Nova installations of `NilsBruch/NSX`
+
+`NilsBruch/NSX` published two independent skins from one release repository:
+
+| Skin id | Release | Asset | SHA256 |
+| --- | --- | --- | --- |
+| `NSX-skin` | <https://github.com/NilsBruch/NSX/releases/tag/v0.4.4> | `NSX-v0.4.4.zip` | `51e0f33207d8a43344d746aa42ee8b7dbc5bb86d7423900abf532926f03e36b5` |
+| `Nova-skin` | <https://github.com/NilsBruch/NSX/releases/tag/nova-v0.2.2> | `Nova-v0.2.2.zip` | `1e59dfc390f12e4920f977ac0b96114159aeb828d01dc5c028273a678f20b2ef` |
+
+Earlier Decaid releases recorded both skins against that one release source, so
+every check downloaded an `NSX-skin` package for an installed `Nova-skin` (and
+the reverse) and the source could not update either of them. `skin_sources.json`
+now declares `NSX-skin` as the identity of that source.
+
+At startup, before any update check and without needing the network, Decaid
+detaches an installed skin that is recorded against a source whose configured
+`skinId` is a different skin. Only the source association and the
+remote-bundled marker are removed. The folder, its manifest, the default-skin
+setting and the installed skin itself are untouched, so it stays usable and
+becomes a normally removable local skin, and the source is free to provide its
+configured skin again. The correction is idempotent, applies only to sources
+that configure `skinId`, and never touches a skin that is already recorded
+against its own source, including a `Nova-skin` installed from a different
+repository.
+
+| | Before | After |
+| --- | --- | --- |
+| Installed Nova from `NilsBruch/NSX` | recorded against the NSX release source, every NSX package rejected, Nova never updates | installed locally, selectable and removable, no longer part of that source |
+| Installed NSX from `NilsBruch/NSX` | update check blocked by the extra Nova binding | installs and updates from the repository |
+| Recovering Nova | impossible without deleting it | reinstall Nova from its own repository; it updates again and no longer blocks NSX |
+
+Reinstalling a detached skin from another source clears its remote-bundled
+marker only after the installation succeeds, so a failed reinstall keeps the
+files, the recorded source and the removal protection it had. A manual
+reinstall that stays on a configured remote source keeps the marker.
+
+An installation that already moved to its own source before that correction
+existed keeps the marker the old release wrote. At the same startup point and
+without the network, Decaid clears that marker for a `Nova-skin` whose recorded
+source resolves to a GitHub release or branch (including a branch archive URL)
+that no remote source in `skin_sources.json` provides. Only the marker is
+removed: the recorded association stays verbatim, including its release tag or
+branch, asset name and prerelease selection, and the files, the manifest and
+the default-skin setting are untouched. Nothing else needs reinstalling, and
+the skin is then updated from its recorded source and removable again. The rule
+is idempotent, runs before updates and never clears a marker for a source that
+is still configured, for a source it cannot resolve, or for any other skin, so
+remote bundled and asset-seeded skins that are not affected keep their update
+and removal protection.
+
+Limitations: Decaid cannot publish Nova anywhere. Until Nova has its own
+distribution source the detached copy can only be updated by installing it from
+that new source, and the NSX repository must stop shipping `Nova-skin` for the
+old source to check successfully. The corrections above do not depend on
+that upstream change.
 
 ### Cross-Skin Asset Sharing
 
@@ -3975,6 +4470,7 @@ Decaid tracks skin metadata in `.rea_metadata.json`:
     "etag": "\"abc123def456\"",
     "lastModified": "Wed, 01 Feb 2026 12:00:00 GMT",
     "commitHash": "branch:dist",
+    "installedVersion": "1.4.0",
     "installedAt": "2026-02-01T12:00:00Z",
     "lastChecked": "2026-02-09T10:30:00Z"
   }
@@ -3989,6 +4485,25 @@ Decaid tracks skin metadata in `.rea_metadata.json`:
   tracking) are stored alongside and re-applied on every update.
 - A plain `http(s)://` URL — raw URL installs, tracked via `etag` /
   `lastModified` headers
+
+`installedVersion` records the `version` the installed package's manifest
+declared when Decaid installed it. It is a copy of the installed manifest value,
+not a remote answer, and it is never taken from a release tag, `commitHash`, an
+`etag` / `lastModified` header or the asset file name. It is internal on-disk
+tracking for cache-hit verification only: the `reaMetadata` of
+`GET /api/v1/webui/skins`, `GET /api/v1/webui/skins/{id}` and
+`GET /api/v1/webui/skins/default` never carries an `installedVersion` key, not
+even as `null`.
+
+`sourceUrl` records the distribution source identity, not the exact release: a
+release repository is one source for every tag, asset and prerelease, and a
+branch is one source for its exact `owner/repository@branch`. A source that
+resolves to a second skin id is rejected with an actionable error instead of
+replacing the installed skin — see
+[One skin per distribution source](#one-skin-per-distribution-source).
+A skin that the startup correction detached from its source has no entry here
+until it is installed again; see
+[Legacy Nova installations of `NilsBruch/NSX`](#legacy-nova-installations-of-nilsbruchnsx).
 
 ### Installed version versus remote version
 
@@ -4039,12 +4554,54 @@ rejected as an invalid package and the installed skin is left alone.
   `releaseAssetName` and `includePrerelease`). The comparison uses that recorded
   source identity, not the installed manifest `version`.
 - The package download is skipped only when the recorded source still
-  matches: the resolved release tag is the recorded one, or the source
-  returns the recorded HTTP `ETag` / `Last-Modified` validator. When neither
-  matches, including when the source supplies no validator, the package may be
-  downloaded and reinstalled even if its URL and content are unchanged.
+  matches and the installed package is verified: the resolved release tag is
+  the recorded one, or the source returns the recorded HTTP `ETag` /
+  `Last-Modified` validator, and the installed package passes the inspection
+  below. When neither matches, including when the source supplies no validator,
+  the package may be downloaded and reinstalled even if its URL and content are
+  unchanged. See [Cache-hit verification](#cache-hit-verification).
 - Updates are automatic for remote bundled skins and all user-installed skins
   (GitHub branch, GitHub release, or raw URL)
+
+### Cache-hit verification
+
+An unchanged validator is not proof that the installed package is intact, so
+Decaid inspects the installed canonical package before it reports
+`alreadyCurrent` for a cache hit. The inspected conditions are the same for a
+release whose recorded tag still matches and for a branch or URL whose `etag` or
+`lastModified` still matches:
+
+- the skin directory exists inside the managed root and resolves to it, or to
+a package whose manifest declares the bound skin id when the directory was
+renamed;
+- `index.html` is a readable regular file inside the package;
+- `skin-manifest.json` (or `manifest.json`) is readable JSON whose `id` is the
+bound skin id;
+- the manifest `version` equals the `installedVersion` recorded in
+`.rea_metadata.json` (that field is storage-only and never leaves the device).
+
+A missing directory, a package without `index.html`, an unreadable manifest, a
+manifest that declares another skin id, or a version that differs from the
+recorded one all fall back to the conservative path: the source is downloaded
+and the package is reinstalled, and the result is reported as `updated`. Files,
+the recorded source and the remote-bundled marker are only replaced by a
+successful reinstall, so a failed download reports `failed` and leaves the
+installed state as it was.
+
+A healthy, unchanged package still reports `alreadyCurrent` without downloading
+anything, for a matching release tag, a matching branch `etag` and a matching
+URL `etag` or `Last-Modified`.
+
+Limits, by design: Decaid compares identity, entry point and the recorded
+manifest version, not package content. A restored or hand-edited copy that
+declares the same skin id and the same version as the recorded one cannot be
+distinguished from the copy that was downloaded. The check reads only the
+installed manifest, so an asset replaced upstream under an unchanged tag stays
+invisible to it until a download is triggered for another reason. A record
+written by an older Decaid version has no `installedVersion`, so its first
+check after the upgrade re-downloads the source once and records it. No content
+digest or other unbounded hash is stored, and no persisted schema was
+redesigned for this check.
 
 ---
 

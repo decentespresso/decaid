@@ -4,16 +4,27 @@ import 'dart:io';
 
 import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive_ce_flutter/hive_flutter.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:reaprime/src/services/storage/hive_store_service.dart';
+import 'package:reaprime/src/services/storage/plugin_storage_ownership.dart';
 import 'package:reaprime/src/controllers/persistence_controller.dart';
 import 'package:reaprime/src/models/data/workflow_context.dart';
+import 'package:reaprime/src/services/storage/storage_operation_coordinator.dart';
+import 'package:reaprime/src/services/device_operation_admission.dart';
+import 'package:reaprime/src/services/account/proxy_token_service.dart';
 import 'package:reaprime/src/services/webserver/data_export/data_export_section.dart';
 import 'package:reaprime/src/services/webserver/data_export/shot_export_section.dart';
 import 'package:reaprime/src/services/webserver/data_export/data_transfer_limits.dart';
+import 'package:reaprime/src/services/webserver/data_export/data_transfer_result.dart';
+import 'package:reaprime/src/services/webserver/data_export/kv_store_export_section.dart';
 import 'package:reaprime/src/services/webserver/data_export_handler.dart';
+import 'package:reaprime/src/services/webserver/extension_management_auth.dart';
 import 'package:shelf_plus/shelf_plus.dart';
 
 import 'streaming_test_helpers.dart';
 import '../helpers/shot_event_storage.dart';
+import '../plugins/plugin_test_helpers.dart';
 
 void corruptCentralDirectoryCrc(List<int> zipBytes, String filename) {
   final nameBytes = utf8.encode(filename);
@@ -80,6 +91,45 @@ class MockExportSection implements DataExportSection {
   }
 }
 
+class _ThrowingImportSection implements DataExportSection {
+  _ThrowingImportSection(this.filename);
+
+  @override
+  final String filename;
+
+  @override
+  Future<void> exportJson(JsonSink output) async => output.writeRaw('[]');
+
+  @override
+  Future<SectionImportResult> importJson(
+    SectionJsonInput input,
+    ConflictStrategy strategy,
+  ) async => throw StateError('later section failed');
+}
+
+class _BlockingImportSection implements DataExportSection {
+  final started = Completer<void>();
+  final release = Completer<void>();
+  var completed = false;
+
+  @override
+  final filename = 'profiles.json';
+
+  @override
+  Future<void> exportJson(JsonSink output) async => output.writeRaw('[]');
+
+  @override
+  Future<SectionImportResult> importJson(
+    SectionJsonInput input,
+    ConflictStrategy strategy,
+  ) async {
+    started.complete();
+    await release.future;
+    completed = true;
+    return const SectionImportResult(imported: 1);
+  }
+}
+
 class OversizeExportSection implements DataExportSection {
   @override
   final String filename;
@@ -97,6 +147,185 @@ class OversizeExportSection implements DataExportSection {
     SectionJsonInput input,
     ConflictStrategy strategy,
   ) async => const SectionImportResult();
+}
+
+class _CancelableStore extends FakeKeyValueStoreService {
+  final readStarted = Completer<void>();
+  final releaseRead = Completer<void>();
+
+  @override
+  Future<Object?> get({
+    String namespace = 'default',
+    required String key,
+  }) async {
+    if (!readStarted.isCompleted) readStarted.complete();
+    await releaseRead.future;
+    return super.get(namespace: namespace, key: key);
+  }
+}
+
+class _CountingStore extends FakeKeyValueStoreService {
+  int setCalls = 0;
+  final Completer<void> firstSet = Completer<void>();
+
+  @override
+  Future<void> set({
+    String namespace = 'default',
+    required String key,
+    required Object value,
+  }) async {
+    setCalls++;
+    if (!firstSet.isCompleted) firstSet.complete();
+    await super.set(namespace: namespace, key: key, value: value);
+  }
+}
+
+class _FailingStore extends FakeKeyValueStoreService {
+  final Completer<void> setCalled = Completer<void>();
+  final Completer<void> setFinished = Completer<void>();
+
+  @override
+  Future<void> set({
+    String namespace = 'default',
+    required String key,
+    required Object value,
+  }) async {
+    if (!setCalled.isCompleted) setCalled.complete();
+    try {
+      throw StateError('write failed');
+    } finally {
+      if (!setFinished.isCompleted) setFinished.complete();
+    }
+  }
+}
+
+class _RevocationStore extends FakeKeyValueStoreService {
+  final Completer<void> readStarted = Completer<void>();
+  final Completer<void> releaseRead = Completer<void>();
+  int setCalls = 0;
+
+  @override
+  Future<Object?> get({
+    String namespace = 'default',
+    required String key,
+  }) async {
+    if (!readStarted.isCompleted) readStarted.complete();
+    await releaseRead.future;
+    return super.get(namespace: namespace, key: key);
+  }
+
+  @override
+  Future<void> set({
+    String namespace = 'default',
+    required String key,
+    required Object value,
+  }) async {
+    setCalls++;
+    await super.set(namespace: namespace, key: key, value: value);
+  }
+}
+
+class _DispatchingStore extends FakeKeyValueStoreService {
+  final Completer<void> setStarted = Completer<void>();
+  final Completer<void> releaseSet = Completer<void>();
+  int setCalls = 0;
+
+  @override
+  Future<void> set({
+    String namespace = 'default',
+    required String key,
+    required Object value,
+  }) async {
+    setCalls++;
+    if (!setStarted.isCompleted) {
+      setStarted.complete();
+      await releaseSet.future;
+    }
+    await super.set(namespace: namespace, key: key, value: value);
+  }
+}
+
+class _RevocationAfterFirstReadStore extends FakeKeyValueStoreService {
+  final Completer<void> secondReadStarted = Completer<void>();
+  final Completer<void> releaseSecondRead = Completer<void>();
+  int getCalls = 0;
+  int setCalls = 0;
+
+  @override
+  Future<Object?> get({
+    String namespace = 'default',
+    required String key,
+  }) async {
+    getCalls++;
+    if (getCalls == 2) {
+      if (!secondReadStarted.isCompleted) secondReadStarted.complete();
+      await releaseSecondRead.future;
+    }
+    return super.get(namespace: namespace, key: key);
+  }
+
+  @override
+  Future<void> set({
+    String namespace = 'default',
+    required String key,
+    required Object value,
+  }) async {
+    setCalls++;
+    await super.set(namespace: namespace, key: key, value: value);
+  }
+}
+
+class ControlledPeriodicTimer implements Timer {
+  ControlledPeriodicTimer(this._callback);
+
+  final void Function(Timer) _callback;
+  var _active = true;
+  var _tick = 0;
+
+  void fire() {
+    if (!_active) return;
+    _tick++;
+    _callback(this);
+  }
+
+  @override
+  void cancel() => _active = false;
+
+  @override
+  bool get isActive => _active;
+
+  @override
+  int get tick => _tick;
+}
+
+Future<T> runWithControlledPeriodicTimer<T>(
+  Future<T> Function() operation,
+  void Function(ControlledPeriodicTimer timer) onTimer,
+) => runZoned(
+  operation,
+  zoneSpecification: ZoneSpecification(
+    createPeriodicTimer: (self, parent, zone, duration, callback) {
+      final timer = ControlledPeriodicTimer(callback);
+      onTimer(timer);
+      return timer;
+    },
+  ),
+);
+
+class PumpController {
+  PumpController(this._pump);
+
+  final void Function() _pump;
+
+  void elapse(Duration _) => _pump();
+}
+
+Future<void> runFakeAsyncTest(Future<void> Function(PumpController pump) body) {
+  late ControlledPeriodicTimer timer;
+  return runWithControlledPeriodicTimer(
+    () => body(PumpController(() => timer.fire())),
+    (value) => timer = value,
+  );
 }
 
 class UnicodeExportSection implements DataExportSection {
@@ -144,6 +373,8 @@ class ControlledTimer implements Timer {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   late DataExportHandler handler;
   late MockExportSection profileSection;
   late MockExportSection shotsSection;
@@ -220,6 +451,16 @@ void main() {
 
   Future<List<int>> responseBytes(Response response) async {
     return await response.read().expand((b) => b).toList();
+  }
+
+  Future<Directory> deferredTempDir(String suffix) async {
+    final directory = await Directory.systemTemp.createTemp(
+      'deferred-$suffix-',
+    );
+    addTearDown(() async {
+      if (await directory.exists()) await directory.delete(recursive: true);
+    });
+    return directory;
   }
 
   group('DataExportHandler', () {
@@ -322,6 +563,72 @@ void main() {
         },
       );
 
+      test('refuses delivery after ownership drift', () async {
+        SharedPreferences.setMockInitialValues({});
+        final store = FakeKeyValueStoreService();
+        await store.set(
+          namespace: 'protected.namespace',
+          key: 'secret',
+          value: 'PROTECTED_EXPORT_VALUE',
+        );
+        final ownership = PluginStorageOwnershipRegistry(
+          preferencesKey: 'export.delivery-drift.ownership',
+          namespaceIdentity: (identity) =>
+              identity == 'protected.plugin' ? 'protected.namespace' : identity,
+        );
+        await ownership.initialize();
+        final exportHandler = DataExportHandler(
+          sections: [
+            KvStoreExportSection(
+              store: store,
+              ownership: ownership,
+              coordinator: StorageOperationCoordinator(),
+            ),
+          ],
+          tempDirParent: scratchDir,
+          beforeArchiveDelivery: () async {
+            await ownership.registerExplicit(
+              pluginId: 'protected.plugin',
+              namespace: 'protected.namespace',
+            );
+          },
+        );
+        final app = Router().plus;
+        exportHandler.addRoutes(app);
+
+        final response = await app.call(
+          Request('GET', Uri.parse('http://localhost/api/v1/data/export')),
+        );
+        final body = await response.readAsString();
+
+        expect(
+          response.statusCode,
+          409,
+          reason: 'EXPORT_DELIVERED_AFTER_OWNERSHIP_DRIFT',
+        );
+        expect(body, contains('ownership changed during export; retry'));
+        expect(
+          body,
+          isNot(contains('PROTECTED_EXPORT_VALUE')),
+          reason: 'EXPORT_DELIVERED_AFTER_OWNERSHIP_DRIFT',
+        );
+        expect(
+          body,
+          isNot(contains('protected.plugin')),
+          reason: 'EXPORT_DELIVERED_AFTER_OWNERSHIP_DRIFT',
+        );
+        expect(
+          body,
+          isNot(contains('protected.namespace')),
+          reason: 'EXPORT_DELIVERED_AFTER_OWNERSHIP_DRIFT',
+        );
+        expect(
+          await scratchDir.list(recursive: true).toList(),
+          isEmpty,
+          reason: 'EXPORT_DELIVERED_AFTER_OWNERSHIP_DRIFT',
+        );
+      });
+
       test('ZIP contains metadata.json with correct fields', () async {
         final response = await sendGet('/api/v1/data/export');
         final bytes = await responseBytes(response);
@@ -339,6 +646,91 @@ void main() {
         expect(metadata.containsKey('exportTimestamp'), isTrue);
         expect(metadata.containsKey('platform'), isTrue);
       });
+
+      test(
+        'a foreign origin gets ordinary export data without plugin identifiers',
+        () async {
+          SharedPreferences.setMockInitialValues({});
+          final store = FakeKeyValueStoreService();
+          await store.set(namespace: 'ordinary', key: 'visible', value: true);
+          await store.set(
+            namespace: 'foreign.plugin',
+            key: 'secret',
+            value: true,
+          );
+          final ownership = PluginStorageOwnershipRegistry(
+            namespaceIdentity: store.namespaceIdentity,
+            preferencesKey: 'export.origin.ownership',
+          );
+          await ownership.initialize();
+          await ownership.registerExplicit(
+            pluginId: 'foreign.plugin',
+            namespace: 'foreign.plugin',
+          );
+          final exportHandler = DataExportHandler(
+            sections: [
+              KvStoreExportSection(
+                store: store,
+                coordinator: StorageOperationCoordinator(),
+                ownership: ownership,
+              ),
+            ],
+            tempDirParent: scratchDir,
+          );
+          final app = Router().plus;
+          exportHandler.addRoutes(app);
+          final tokens = ProxyTokenService()
+            ..registerToken(
+              'export-origin-manager',
+              const ProxyCaller(
+                id: 'export-origin-manager',
+                scopes: {ProxyTokenService.scopeExtensionsManage},
+              ),
+            );
+          final guarded = const Pipeline()
+              .addMiddleware(
+                extensionManagementBrowserOriginMiddleware(
+                  ExtensionManagementBrowserOrigins(
+                    apiListenerPort: () => 8080,
+                    pagePorts: () => const {25707},
+                    deviceAddresses: () async => const {'192.168.12.64'},
+                  ),
+                ),
+              )
+              .addMiddleware(
+                extensionManagementAuthMiddleware(
+                  tokens,
+                  requireExtensionManagementAuthorization: () async => false,
+                ),
+              )
+              .addHandler(app.call);
+
+          final response = await guarded(
+            Request(
+              'GET',
+              Uri.parse('http://localhost/api/v1/data/export'),
+              headers: const {
+                'origin': 'https://evil.example',
+                'authorization': 'Bearer export-origin-manager',
+              },
+            ),
+          );
+          expect(response.statusCode, 200);
+          final archive = ZipDecoder().decodeBytes(
+            await responseBytes(response),
+          );
+          final exported = jsonDecode(
+            utf8.decode(archive.findFile('store.json')!.content),
+          ) as Map<String, dynamic>;
+          expect(
+            exported['namespaces'],
+            containsPair('ordinary', {'visible': true}),
+          );
+          expect(exported['namespaces'], isNot(contains('foreign.plugin')));
+          expect(exported['ownership'], isNull);
+          expect(exported['omissions'], ['protected_plugin_storage']);
+        },
+      );
 
       test('ZIP contains section files with correct data and is readable by '
           'the previous ZipDecoder', () async {
@@ -490,6 +882,235 @@ void main() {
     });
 
     group('POST /api/v1/data/import', () {
+      test('protected middleware keeps ordinary legacy import compatible and gates plugin storage', () async {
+        SharedPreferences.setMockInitialValues({});
+        final ordinary = FakeKeyValueStoreService();
+        final plugins = FakeKeyValueStoreService();
+        final ownership = PluginStorageOwnershipRegistry(
+          namespaceIdentity: plugins.namespaceIdentity,
+          preferencesKey: 'import.auth.matrix',
+        );
+        await ownership.initialize();
+        await ownership.registerExplicit(pluginId: 'Skale', namespace: 'SKALE');
+        final exportHandler = DataExportHandler(
+          sections: [
+            KvStoreExportSection(
+              store: ordinary,
+              pluginStore: plugins,
+              ownership: ownership,
+              coordinator: StorageOperationCoordinator(),
+            ),
+          ],
+          tempDirParent: scratchDir,
+        );
+        final router = Router().plus;
+        exportHandler.addRoutes(router);
+        final tokens = ProxyTokenService()
+          ..registerToken(
+            'valid-import-token',
+            const ProxyCaller(
+              id: 'api:import-test',
+              scopes: {ProxyTokenService.scopeExtensionsManage},
+            ),
+          )
+          ..registerToken(
+            'wrong-scope-import-token',
+            const ProxyCaller(id: 'api:wrong-scope', scopes: {}),
+          );
+        final guarded = const Pipeline()
+            .addMiddleware(
+              extensionManagementAuthMiddleware(
+                tokens,
+                requireExtensionManagementAuthorization: () async => true,
+              ),
+            )
+            .addHandler(router.call);
+        final ordinaryZip = buildZip({
+          'metadata.json': {'formatVersion': 1},
+          'store.json': {
+            'namespaces': {
+              'legacy': {'key': 'ordinary'},
+            },
+          },
+        });
+        final ordinaryResponse = await guarded(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/data/import'),
+            body: ordinaryZip,
+          ),
+        );
+        expect(ordinaryResponse.statusCode, 200);
+        expect(await ordinary.get(namespace: 'legacy', key: 'key'), 'ordinary');
+
+        final pluginZip = buildZip({
+          'metadata.json': {'formatVersion': 1},
+          'store.json': {
+            'namespaces': {
+              'SKALE': {'secret': 'protected'},
+            },
+          },
+        });
+        Future<Response> importWith(String? token) async => await guarded(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/data/import'),
+            body: pluginZip,
+            headers: {if (token != null) 'authorization': 'Bearer $token'},
+          ),
+        );
+
+        for (final token in [
+          null,
+          'invalid-import-token',
+          'wrong-scope-import-token',
+        ]) {
+          final response = await importWith(token);
+          expect(response.statusCode, 207, reason: '$token');
+          expect(
+            await plugins.get(namespace: 'SKALE', key: 'secret'),
+            isNull,
+            reason: '$token bypassed plugin storage authorization',
+          );
+        }
+        final authorized = await importWith('valid-import-token');
+        expect(authorized.statusCode, 200);
+        expect(
+          await plugins.get(namespace: 'skale', key: 'secret'),
+          'protected',
+        );
+      });
+
+      test(
+        'protected HTTP import keeps real Default plugin storage isolated',
+        () async {
+          final hiveDir = await Directory.systemTemp.createTemp(
+            'import-auth-default-',
+          );
+          addTearDown(() async {
+            await Hive.close();
+            await hiveDir.delete(recursive: true);
+          });
+          Hive.init(hiveDir.path);
+          SharedPreferences.setMockInitialValues({});
+          final rest = HiveStoreService(defaultNamespace: 'kvStore');
+          final plugins = HiveStoreService(defaultNamespace: 'plugins');
+          await rest.initialize();
+          await plugins.initialize();
+          await plugins.set(namespace: 'Default', key: 'secret', value: 'old');
+          final ownership = PluginStorageOwnershipRegistry(
+            namespaceIdentity: plugins.namespaceIdentity,
+            preferencesKey: 'import.auth.default',
+          );
+          await ownership.initialize();
+          await ownership.registerExplicit(
+            pluginId: 'Default',
+            namespace: 'Default',
+          );
+          final exportHandler = DataExportHandler(
+            sections: [
+              KvStoreExportSection(
+                store: rest,
+                pluginStore: plugins,
+                ownership: ownership,
+                coordinator: StorageOperationCoordinator(),
+              ),
+            ],
+            tempDirParent: scratchDir,
+          );
+          final router = Router().plus;
+          exportHandler.addRoutes(router);
+          final tokens = ProxyTokenService()
+            ..registerToken(
+              'default-import-token',
+              const ProxyCaller(
+                id: 'api:default-import-test',
+                scopes: {ProxyTokenService.scopeExtensionsManage},
+              ),
+            );
+          final guarded = const Pipeline()
+              .addMiddleware(
+                extensionManagementAuthMiddleware(
+                  tokens,
+                  requireExtensionManagementAuthorization: () async => true,
+                ),
+              )
+              .addHandler(router.call);
+          final zip = buildZip({
+            'metadata.json': {'formatVersion': 1},
+            'store.json': {
+              'namespaces': {
+                'DEFAULT': {'secret': 'new'},
+              },
+            },
+          });
+
+          final unauthorized = await guarded(
+            Request(
+              'POST',
+              Uri.parse('http://localhost/api/v1/data/import'),
+              body: zip,
+            ),
+          );
+          expect(unauthorized.statusCode, 207);
+          expect(await plugins.get(namespace: 'Default', key: 'secret'), 'old');
+
+          final authorized = await guarded(
+            Request(
+              'POST',
+              Uri.parse(
+                'http://localhost/api/v1/data/import?onConflict=overwrite',
+              ),
+              body: zip,
+              headers: const {'authorization': 'Bearer default-import-token'},
+            ),
+          );
+          expect(authorized.statusCode, 200);
+          expect(await plugins.get(namespace: 'Default', key: 'secret'), 'new');
+        },
+      );
+
+      test('LATER_SECTION_FAILURE_HID_COMMITTED_SECTION preserves earlier progress', () async {
+        final first = MockExportSection(
+          filename: 'profiles.json',
+          importResult: const SectionImportResult(imported: 1),
+        );
+        final failing = _ThrowingImportSection('shots.json');
+        final local = DataExportHandler(
+          sections: [first, failing],
+          tempDirParent: scratchDir,
+        );
+        final zip = File('${scratchDir.path}/later-failure.zip')
+          ..writeAsBytesSync(
+            buildZip({
+              'metadata.json': {'formatVersion': 1},
+              'profiles.json': [],
+              'shots.json': [],
+            }),
+          );
+
+        final outcome = await local.importFromZipFile(
+          zip,
+          ConflictStrategy.overwrite,
+        );
+
+        expect(
+          outcome.phase.status,
+          DataTransferStatus.partial,
+          reason: 'LATER_SECTION_FAILURE_HID_COMMITTED_SECTION',
+        );
+        expect(
+          outcome.phase.sections['profiles']?.result['imported'],
+          1,
+          reason: 'LATER_SECTION_FAILURE_HID_COMMITTED_SECTION',
+        );
+        expect(
+          outcome.phase.sections['shots']?.result['errors'],
+          contains(contains('later section failed')),
+          reason: 'LATER_SECTION_FAILURE_HID_COMMITTED_SECTION',
+        );
+      });
+
       test('with a legacy in-memory ZIP returns import summary', () async {
         final zipBytes = buildZip({
           'metadata.json': {'formatVersion': 1, 'platform': 'macos'},
@@ -527,6 +1148,1333 @@ void main() {
         } finally {
           await tempDir.delete(recursive: true);
         }
+      });
+
+      test('a refused store restore imports no other section', () async {
+        final coordinator = StorageOperationCoordinator(
+          limits: const StorageOperationLimits(
+            operationTimeout: Duration(milliseconds: 50),
+          ),
+        );
+        await expectLater(
+          coordinator.write('plugin.a', 'k', () => Completer<void>().future),
+          throwsA(isA<StorageOperationException>()),
+        );
+        final store = FakeKeyValueStoreService();
+        final guarded = DataExportHandler(
+          sections: [
+            profileSection,
+            KvStoreExportSection(store: store, coordinator: coordinator),
+          ],
+          tempDirParent: scratchDir,
+        );
+        final app = Router().plus;
+        guarded.addRoutes(app);
+
+        final response = await app.call(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/data/import'),
+            body: buildZip({
+              'metadata.json': {'formatVersion': 1, 'platform': 'macos'},
+              'profiles.json': [
+                {'id': 'p1'},
+              ],
+              'store.json': {
+                'namespaces': {
+                  'plugin.a': {'k': 'restored'},
+                },
+              },
+            }),
+          ),
+        );
+
+        expect(response.statusCode, 207);
+        final body =
+            jsonDecode(await response.readAsString()) as Map<String, dynamic>;
+        expect(profileSection.importCalls, 0);
+        expect(await store.get(namespace: 'plugin.a', key: 'k'), isNull);
+        for (final section in ['profiles', 'store']) {
+          expect(body[section]['status'], 'failed');
+          expect(body[section]['errors'].single, contains('unresolved_writes'));
+        }
+      });
+
+      test(
+        'defers selected plugin import when runtime safety is unavailable',
+        () async {
+          SharedPreferences.setMockInitialValues({});
+          final store = FakeKeyValueStoreService();
+          final ownership = PluginStorageOwnershipRegistry(
+            namespaceIdentity: store.namespaceIdentity,
+            preferencesKey: 'deferred.import.ownership',
+          );
+          await ownership.initialize();
+          final deferred = DataExportHandler(
+            sections: [
+              KvStoreExportSection(
+                store: store,
+                ownership: ownership,
+                coordinator: StorageOperationCoordinator(),
+              ),
+            ],
+            tempDirParent: scratchDir,
+            pluginStorageRestoreSafe: () async => false,
+          );
+          final tokens = ProxyTokenService()
+            ..registerToken(
+              'deferred-manager-token',
+              const ProxyCaller(
+                id: 'api:test',
+                scopes: {ProxyTokenService.scopeExtensionsManage},
+              ),
+            );
+          final revalidator = ExtensionManagementRevalidator(
+            null,
+            tokens,
+            'deferred-manager-token',
+            null,
+          );
+          final app = Router().plus;
+          deferred.addRoutes(app);
+          final response = await app.call(
+            Request(
+              'POST',
+              Uri.parse('http://localhost/api/v1/data/import'),
+              context: {extensionManagementRevalidatorContextKey: revalidator},
+              body: buildZip({
+                'metadata.json': {'formatVersion': 1},
+                'store.json': {
+                  'namespaces': {
+                    'deferred.plugin': {'key': 'value'},
+                  },
+                  'ownership': [
+                    {
+                      'pluginId': 'deferred.plugin',
+                      'namespace': 'deferred.plugin',
+                    },
+                  ],
+                },
+              }),
+            ),
+          );
+
+          expect(response.statusCode, 202);
+          final body = jsonDecode(await response.readAsString());
+          expect(body['status'], 'pending');
+          expect(body['importId'], isA<String>());
+          expect(
+            await store.get(namespace: 'deferred.plugin', key: 'key'),
+            isNull,
+          );
+        },
+      );
+
+      test('revoked live authorization cancels deferred import', () async {
+        await runFakeAsyncTest((async) async {
+          final deferredDir = await deferredTempDir('revoked');
+          SharedPreferences.setMockInitialValues({});
+          final store = FakeKeyValueStoreService();
+          final ownership = PluginStorageOwnershipRegistry(
+            namespaceIdentity: store.namespaceIdentity,
+            preferencesKey: 'deferred.revoked.ownership',
+          );
+          await ownership.initialize();
+          final tokens = ProxyTokenService()
+            ..registerToken(
+              'deferred-revoked-token',
+              const ProxyCaller(
+                id: 'api:test',
+                scopes: {ProxyTokenService.scopeExtensionsManage},
+              ),
+            )
+            ..registerToken(
+              'deferred-status-token',
+              const ProxyCaller(
+                id: 'api:status',
+                scopes: {ProxyTokenService.scopeExtensionsManage},
+              ),
+            );
+          var safe = false;
+          final handlerWithPending = DataExportHandler(
+            sections: [
+              KvStoreExportSection(
+                store: store,
+                ownership: ownership,
+                coordinator: StorageOperationCoordinator(),
+              ),
+            ],
+            tempDirParent: deferredDir,
+            pluginStorageRestoreSafe: () async => safe,
+          );
+          final app = Router().plus;
+          handlerWithPending.addRoutes(app);
+          final revalidator = ExtensionManagementRevalidator(
+            null,
+            tokens,
+            'deferred-revoked-token',
+            null,
+          );
+          final authorizationChecked = Completer<void>();
+          Future<bool> revalidate() async {
+            final result = await revalidator.current();
+            if (!authorizationChecked.isCompleted) {
+              authorizationChecked.complete();
+            }
+            return result;
+          }
+
+          final outcome = await handlerWithPending.importFromZipFile(
+            File('${deferredDir.path}/revoked.zip')..writeAsBytesSync(
+              buildZip({
+                'metadata.json': {'formatVersion': 1},
+                'store.json': {
+                  'namespaces': {
+                    'revoked.plugin': {'key': 'value'},
+                  },
+                  'ownership': [
+                    {
+                      'pluginId': 'revoked.plugin',
+                      'namespace': 'revoked.plugin',
+                    },
+                  ],
+                },
+              }),
+            ),
+            ConflictStrategy.skip,
+            extensionsAuthorized: true,
+            authorizationRevalidator: revalidate,
+          );
+          final importId = outcome.pendingImportId!;
+          tokens.revokeToken('deferred-revoked-token');
+          safe = true;
+          async.elapse(const Duration(milliseconds: 300));
+          await authorizationChecked.future;
+          await Future<void>.value();
+          final statusResponse = await app.call(
+            Request(
+              'GET',
+              Uri.parse('http://localhost/api/v1/data/import/$importId'),
+              context: {
+                extensionManagementRevalidatorContextKey:
+                    ExtensionManagementRevalidator(
+                      null,
+                      tokens,
+                      'deferred-status-token',
+                      null,
+                    ),
+              },
+            ),
+          );
+          final status = jsonDecode(await statusResponse.readAsString());
+          expect(statusResponse.statusCode, 200);
+          expect(status['status'], 'cancelled');
+          expect(
+            await store.get(namespace: 'revoked.plugin', key: 'key'),
+            isNull,
+          );
+          await handlerWithPending.dispose();
+        });
+      });
+
+      test(
+        'current authorization policy is revalidated before execution',
+        () async {
+          await runFakeAsyncTest((async) async {
+            final deferredDir = await deferredTempDir('policy');
+            SharedPreferences.setMockInitialValues({});
+            final store = FakeKeyValueStoreService();
+            final ownership = PluginStorageOwnershipRegistry(
+              namespaceIdentity: store.namespaceIdentity,
+              preferencesKey: 'deferred.policy.ownership',
+            );
+            await ownership.initialize();
+            var policyRequiresAuthorization = false;
+            var safe = false;
+            final tokens = ProxyTokenService()
+              ..registerToken(
+                'deferred-policy-status',
+                const ProxyCaller(
+                  id: 'api:status',
+                  scopes: {ProxyTokenService.scopeExtensionsManage},
+                ),
+              );
+            final deferred = DataExportHandler(
+              sections: [
+                KvStoreExportSection(
+                  store: store,
+                  ownership: ownership,
+                  coordinator: StorageOperationCoordinator(),
+                ),
+              ],
+              tempDirParent: deferredDir,
+              pluginStorageRestoreSafe: () async => safe,
+            );
+            final revalidator = ExtensionManagementRevalidator(
+              null,
+              null,
+              null,
+              () async => policyRequiresAuthorization,
+            );
+            var authorizationChecks = 0;
+            final authorizationChecked = Completer<void>();
+            Future<bool> revalidate() async {
+              final result = await revalidator.current();
+              authorizationChecks++;
+              if (authorizationChecks == 2 &&
+                  !authorizationChecked.isCompleted) {
+                authorizationChecked.complete();
+              }
+              return result;
+            }
+
+            final zip = File('${deferredDir.path}/policy.zip')
+              ..writeAsBytesSync(
+                buildZip({
+                  'metadata.json': {'formatVersion': 1},
+                  'store.json': {
+                    'namespaces': {
+                      'policy.plugin': {'key': 'value'},
+                    },
+                    'ownership': [
+                      {
+                        'pluginId': 'policy.plugin',
+                        'namespace': 'policy.plugin',
+                      },
+                    ],
+                  },
+                }),
+              );
+            final outcome = await deferred.importFromZipFile(
+              zip,
+              ConflictStrategy.skip,
+              extensionsAuthorized: true,
+              authorizationRevalidator: revalidate,
+            );
+            final importId = outcome.pendingImportId!;
+            policyRequiresAuthorization = true;
+            safe = true;
+            async.elapse(const Duration(milliseconds: 300));
+            await authorizationChecked.future;
+            await Future<void>.value();
+            final app = Router().plus;
+            deferred.addRoutes(app);
+            final statusResponse = await app.call(
+              Request(
+                'GET',
+                Uri.parse('http://localhost/api/v1/data/import/$importId'),
+                context: {
+                  extensionManagementRevalidatorContextKey:
+                      ExtensionManagementRevalidator(
+                        null,
+                        tokens,
+                        'deferred-policy-status',
+                        null,
+                      ),
+                },
+              ),
+            );
+            final status = jsonDecode(await statusResponse.readAsString());
+            expect(status['status'], 'cancelled');
+            expect(
+              await store.get(namespace: 'policy.plugin', key: 'key'),
+              isNull,
+            );
+            await deferred.dispose();
+          });
+        },
+      );
+
+      test(
+        'cancel while plugin import is executing prevents storage mutation',
+        () async {
+          final store = _CancelableStore();
+          SharedPreferences.setMockInitialValues({});
+          final ownership = PluginStorageOwnershipRegistry(
+            namespaceIdentity: store.namespaceIdentity,
+            preferencesKey: 'deferred.cancel.executing.ownership',
+          );
+          await ownership.initialize();
+          await ownership.registerExplicit(
+            pluginId: 'cancel.executing.plugin',
+            namespace: 'cancel.executing.plugin',
+          );
+          var safe = false;
+          final pendingHandler = DataExportHandler(
+            sections: [
+              KvStoreExportSection(
+                store: store,
+                ownership: ownership,
+                coordinator: StorageOperationCoordinator(),
+              ),
+            ],
+            tempDirParent: scratchDir,
+            pluginStorageRestoreSafe: () async => safe,
+          );
+          final app = Router().plus;
+          pendingHandler.addRoutes(app);
+          final tokens = ProxyTokenService()
+            ..registerToken(
+              'cancel-executing-token',
+              const ProxyCaller(
+                id: 'api:cancel-executing',
+                scopes: {ProxyTokenService.scopeExtensionsManage},
+              ),
+            );
+          final revalidator = ExtensionManagementRevalidator(
+            null,
+            tokens,
+            'cancel-executing-token',
+            null,
+          );
+          final archive = File('${scratchDir.path}/cancel-executing.zip')
+            ..writeAsBytesSync(
+              buildZip({
+                'metadata.json': {'formatVersion': 1},
+                'store.json': {
+                  'namespaces': {
+                    'cancel.executing.plugin': {'key': 'value'},
+                  },
+                  'ownership': [
+                    {
+                      'pluginId': 'cancel.executing.plugin',
+                      'namespace': 'cancel.executing.plugin',
+                    },
+                  ],
+                },
+              }),
+            );
+          final outcome = await pendingHandler.importFromZipFile(
+            archive,
+            ConflictStrategy.overwrite,
+            extensionsAuthorized: true,
+            authorizationRevalidator: revalidator.current,
+          );
+          final importId = outcome.pendingImportId!;
+          safe = true;
+          await store.readStarted.future.timeout(const Duration(seconds: 3));
+
+          final cancel = await app.call(
+            Request(
+              'POST',
+              Uri.parse('http://localhost/api/v1/data/import/$importId/cancel'),
+              context: {extensionManagementRevalidatorContextKey: revalidator},
+            ),
+          );
+          expect(cancel.statusCode, 200);
+          final cancelBody = jsonDecode(await cancel.readAsString());
+          expect(cancelBody['status'], 'pending');
+          expect(cancelBody['cancellationRequested'], isTrue);
+
+          store.releaseRead.complete();
+          await pendingHandler.pendingPumpSettled;
+          expect(
+            await store.get(namespace: 'cancel.executing.plugin', key: 'key'),
+            isNull,
+          );
+          await pendingHandler.dispose();
+        },
+      );
+
+      test(
+        'cancel while deferred safety is awaited prevents execution',
+        () async {
+          await runFakeAsyncTest((async) async {
+            final deferredDir = await deferredTempDir('cancel');
+            SharedPreferences.setMockInitialValues({});
+            final store = FakeKeyValueStoreService();
+            final ownership = PluginStorageOwnershipRegistry(
+              namespaceIdentity: store.namespaceIdentity,
+              preferencesKey: 'deferred.cancel.ownership',
+            );
+            await ownership.initialize();
+            final tokens = ProxyTokenService()
+              ..registerToken(
+                'deferred-cancel-token',
+                const ProxyCaller(
+                  id: 'api:cancel',
+                  scopes: {ProxyTokenService.scopeExtensionsManage},
+                ),
+              );
+            var safetyChecks = 0;
+            final safetyAwaited = Completer<void>();
+            final gate = Completer<bool>();
+            final deferred = DataExportHandler(
+              sections: [
+                KvStoreExportSection(
+                  store: store,
+                  ownership: ownership,
+                  coordinator: StorageOperationCoordinator(),
+                ),
+              ],
+              tempDirParent: deferredDir,
+              pluginStorageRestoreSafe: () async {
+                safetyChecks++;
+                if (safetyChecks == 1) return false;
+                if (!safetyAwaited.isCompleted) safetyAwaited.complete();
+                return gate.future;
+              },
+            );
+            final app = Router().plus;
+            deferred.addRoutes(app);
+            final revalidator = ExtensionManagementRevalidator(
+              null,
+              tokens,
+              'deferred-cancel-token',
+              null,
+            );
+            final zip = File('${deferredDir.path}/cancel.zip')
+              ..writeAsBytesSync(
+                buildZip({
+                  'metadata.json': {'formatVersion': 1},
+                  'store.json': {
+                    'namespaces': {
+                      'cancel.plugin': {'key': 'value'},
+                    },
+                    'ownership': [
+                      {
+                        'pluginId': 'cancel.plugin',
+                        'namespace': 'cancel.plugin',
+                      },
+                    ],
+                  },
+                }),
+              );
+            final outcome = await deferred.importFromZipFile(
+              zip,
+              ConflictStrategy.skip,
+              extensionsAuthorized: true,
+              authorizationRevalidator: revalidator.current,
+            );
+            final importId = outcome.pendingImportId!;
+            async.elapse(const Duration(milliseconds: 300));
+            await safetyAwaited.future;
+            final cancel = await app.call(
+              Request(
+                'POST',
+                Uri.parse(
+                  'http://localhost/api/v1/data/import/$importId/cancel',
+                ),
+                context: {
+                  extensionManagementRevalidatorContextKey: revalidator,
+                },
+              ),
+            );
+            expect(cancel.statusCode, 200);
+            gate.complete(true);
+            await Future<void>.value();
+            final status = jsonDecode(await cancel.readAsString());
+            expect(status['status'], 'cancelled');
+            expect(
+              await store.get(namespace: 'cancel.plugin', key: 'key'),
+              isNull,
+            );
+            await deferred.dispose();
+          });
+        },
+      );
+
+      test('CANCELLED_REPORTED_WHILE_WRITE_LANDED accounts for a later section write', () async {
+        await runFakeAsyncTest((async) async {
+          final deferredDir = await deferredTempDir('cancel-later-section');
+          SharedPreferences.setMockInitialValues({});
+          final store = FakeKeyValueStoreService();
+          final ownership = PluginStorageOwnershipRegistry(
+            namespaceIdentity: store.namespaceIdentity,
+            preferencesKey: 'deferred.cancel-later-section.ownership',
+          );
+          await ownership.initialize();
+          await ownership.registerExplicit(
+            pluginId: 'cancel-later.plugin',
+            namespace: 'cancel-later.plugin',
+          );
+          final profile = _BlockingImportSection();
+          var safe = false;
+          final deferred = DataExportHandler(
+            sections: [
+              KvStoreExportSection(
+                store: store,
+                ownership: ownership,
+                coordinator: StorageOperationCoordinator(),
+              ),
+              profile,
+              shotsSection,
+            ],
+            tempDirParent: deferredDir,
+            pluginStorageRestoreSafe: () async => safe,
+          );
+          final app = Router().plus;
+          deferred.addRoutes(app);
+          final tokens = ProxyTokenService()
+            ..registerToken(
+              'cancel-later-token',
+              const ProxyCaller(
+                id: 'api:cancel-later',
+                scopes: {ProxyTokenService.scopeExtensionsManage},
+              ),
+            );
+          final revalidator = ExtensionManagementRevalidator(
+            null,
+            tokens,
+            'cancel-later-token',
+            null,
+          );
+          final zip = File('${deferredDir.path}/cancel-later.zip')
+            ..writeAsBytesSync(
+              buildZip({
+                'metadata.json': {'formatVersion': 1},
+                'store.json': {
+                  'namespaces': {
+                    'cancel-later.plugin': {'key': 'value'},
+                  },
+                  'ownership': [
+                    {
+                      'pluginId': 'cancel-later.plugin',
+                      'namespace': 'cancel-later.plugin',
+                    },
+                  ],
+                },
+                'profiles.json': [
+                  {'id': 'profile'},
+                ],
+                'shots.json': [
+                  {'id': 'shot'},
+                ],
+              }),
+            );
+          final outcome = await deferred.importFromZipFile(
+            zip,
+            ConflictStrategy.overwrite,
+            authorizationRevalidator: revalidator.current,
+          );
+          final importId = outcome.pendingImportId!;
+          safe = true;
+          async.elapse(const Duration(milliseconds: 300));
+          await profile.started.future;
+
+          final cancel = await app.call(
+            Request(
+              'POST',
+              Uri.parse('http://localhost/api/v1/data/import/$importId/cancel'),
+              context: {extensionManagementRevalidatorContextKey: revalidator},
+            ),
+          );
+          expect(cancel.statusCode, 200);
+          expect(
+            jsonDecode(await cancel.readAsString())['cancellationRequested'],
+            isTrue,
+          );
+
+          profile.release.complete();
+          await deferred.pendingPumpSettled;
+          final statusResponse = await app.call(
+            Request(
+              'GET',
+              Uri.parse('http://localhost/api/v1/data/import/$importId'),
+              context: {extensionManagementRevalidatorContextKey: revalidator},
+            ),
+          );
+          final status = jsonDecode(await statusResponse.readAsString());
+          if (status['status'] == 'cancelled') {
+            fail(
+              'CANCELLED_REPORTED_WHILE_WRITE_LANDED: later section write '
+              'was not accounted for',
+            );
+          }
+          expect(profile.completed, isTrue);
+          expect(
+            status['status'],
+            'failed',
+            reason: 'CANCEL_HID_COMMITTED_SECTION',
+          );
+          expect(
+            status['cancellationRequested'],
+            isTrue,
+            reason: 'CANCEL_HID_COMMITTED_SECTION',
+          );
+          expect(
+            status['profiles']['imported'],
+            greaterThan(0),
+            reason: 'CANCEL_HID_COMMITTED_SECTION',
+          );
+          await deferred.dispose();
+        });
+      });
+
+      test('keeps one deferred import pending while a host operation remains active', () async {
+        await runFakeAsyncTest((async) async {
+          final deferredDir = await deferredTempDir('host-operation');
+          SharedPreferences.setMockInitialValues({});
+          final store = _CountingStore();
+          final ownership = PluginStorageOwnershipRegistry(
+            namespaceIdentity: store.namespaceIdentity,
+            preferencesKey: 'deferred.host-operation.ownership',
+          );
+          await ownership.initialize();
+          await ownership.registerExplicit(
+            pluginId: 'host-operation.plugin',
+            namespace: 'host-operation.plugin',
+          );
+          final admission = DeviceOperationAdmission();
+          final operation = admission.tryAcquireHostOperation(
+            HostOperationKind.machineState,
+          );
+          expect(operation.isAdmitted, isTrue);
+          final deferred = DataExportHandler(
+            admission: admission,
+            sections: [
+              KvStoreExportSection(
+                store: store,
+                ownership: ownership,
+                coordinator: StorageOperationCoordinator(),
+                admission: admission,
+              ),
+              profileSection,
+            ],
+            tempDirParent: deferredDir,
+            pluginStorageRestoreSafe: () async => true,
+          );
+          final app = Router().plus;
+          deferred.addRoutes(app);
+          final tokens = ProxyTokenService()
+            ..registerToken(
+              'host-operation-token',
+              const ProxyCaller(
+                id: 'api:host-operation',
+                scopes: {ProxyTokenService.scopeExtensionsManage},
+              ),
+            );
+          final revalidator = ExtensionManagementRevalidator(
+            null,
+            tokens,
+            'host-operation-token',
+            null,
+          );
+          final zip = File('${deferredDir.path}/host-operation.zip')
+            ..writeAsBytesSync(
+              buildZip({
+                'metadata.json': {'formatVersion': 1},
+                'store.json': {
+                  'namespaces': {
+                    'host-operation.plugin': {'key': 'value'},
+                  },
+                  'ownership': [
+                    {
+                      'pluginId': 'host-operation.plugin',
+                      'namespace': 'host-operation.plugin',
+                    },
+                  ],
+                },
+                'profiles.json': [
+                  {'id': 'unrelated'},
+                ],
+              }),
+            );
+          final outcome = await deferred.importFromZipFile(
+            zip,
+            ConflictStrategy.overwrite,
+            authorizationRevalidator: revalidator.current,
+          );
+          final importId = outcome.pendingImportId!;
+
+          async.elapse(const Duration(milliseconds: 300));
+          await deferred.pendingPumpSettled;
+          async.elapse(const Duration(milliseconds: 300));
+          await deferred.pendingPumpSettled;
+          expect(store.setCalls, 0);
+          expect(profileSection.importCalls, 0);
+          final pendingResponse = await app.call(
+            Request(
+              'GET',
+              Uri.parse('http://localhost/api/v1/data/import/$importId'),
+              context: {extensionManagementRevalidatorContextKey: revalidator},
+            ),
+          );
+          expect(pendingResponse.statusCode, 202);
+          expect(
+            jsonDecode(await pendingResponse.readAsString())['status'],
+            'pending',
+          );
+
+          admission.release(operation.value!);
+          async.elapse(const Duration(milliseconds: 300));
+          await store.firstSet.future;
+          await deferred.pendingPumpSettled;
+          expect(store.setCalls, 1);
+          expect(profileSection.importCalls, 1);
+          expect(
+            await store.get(namespace: 'host-operation.plugin', key: 'key'),
+            'value',
+          );
+          await deferred.dispose();
+        });
+      });
+
+      test(
+        'rechecks authorization after a deferred destination read',
+        () async {
+          await runFakeAsyncTest((async) async {
+            final deferredDir = await deferredTempDir('revocation-read');
+            SharedPreferences.setMockInitialValues({});
+            final store = _RevocationStore();
+            final ownership = PluginStorageOwnershipRegistry(
+              namespaceIdentity: store.namespaceIdentity,
+              preferencesKey: 'deferred.revocation-read.ownership',
+            );
+            await ownership.initialize();
+            await ownership.registerExplicit(
+              pluginId: 'revocation-read.plugin',
+              namespace: 'revocation-read.plugin',
+            );
+            var authorized = true;
+            var safe = false;
+            final deferred = DataExportHandler(
+              sections: [
+                KvStoreExportSection(
+                  store: store,
+                  ownership: ownership,
+                  coordinator: StorageOperationCoordinator(),
+                ),
+              ],
+              tempDirParent: deferredDir,
+              pluginStorageRestoreSafe: () async => safe,
+            );
+            final zip = File('${deferredDir.path}/revocation-read.zip')
+              ..writeAsBytesSync(
+                buildZip({
+                  'metadata.json': {'formatVersion': 1},
+                  'store.json': {
+                    'namespaces': {
+                      'revocation-read.plugin': {'key': 'value'},
+                    },
+                    'ownership': [
+                      {
+                        'pluginId': 'revocation-read.plugin',
+                        'namespace': 'revocation-read.plugin',
+                      },
+                    ],
+                  },
+                }),
+              );
+            final outcome = await deferred.importFromZipFile(
+              zip,
+              ConflictStrategy.overwrite,
+              authorizationRevalidator: () async => authorized,
+            );
+            expect(outcome.pendingImportId, isNotNull);
+            safe = true;
+            async.elapse(const Duration(milliseconds: 300));
+            await store.readStarted.future;
+            authorized = false;
+            store.releaseRead.complete();
+            await deferred.pendingPumpSettled;
+            expect(store.setCalls, 0);
+            expect(
+              await store.get(namespace: 'revocation-read.plugin', key: 'key'),
+              isNull,
+            );
+            await deferred.dispose();
+          });
+        },
+      );
+
+      test('reports an incomplete deferred import after authorization revocation follows progress', () async {
+        await runFakeAsyncTest((async) async {
+          final deferredDir = await deferredTempDir('revocation-progress');
+          SharedPreferences.setMockInitialValues({});
+          final store = _RevocationAfterFirstReadStore();
+          final ownership = PluginStorageOwnershipRegistry(
+            namespaceIdentity: store.namespaceIdentity,
+            preferencesKey: 'deferred.revocation-progress.ownership',
+          );
+          await ownership.initialize();
+          await ownership.registerExplicit(
+            pluginId: 'revocation-progress.plugin',
+            namespace: 'revocation-progress.plugin',
+          );
+          var authorized = true;
+          var safe = false;
+          final deferred = DataExportHandler(
+            sections: [
+              KvStoreExportSection(
+                store: store,
+                ownership: ownership,
+                coordinator: StorageOperationCoordinator(),
+              ),
+            ],
+            tempDirParent: deferredDir,
+            pluginStorageRestoreSafe: () async => safe,
+          );
+          final app = Router().plus;
+          deferred.addRoutes(app);
+          final tokens = ProxyTokenService()
+            ..registerToken(
+              'revocation-progress-token',
+              const ProxyCaller(
+                id: 'api:revocation-progress',
+                scopes: {ProxyTokenService.scopeExtensionsManage},
+              ),
+            );
+          final revalidator = ExtensionManagementRevalidator(
+            null,
+            tokens,
+            'revocation-progress-token',
+            null,
+          );
+          final zip = File('${deferredDir.path}/revocation-progress.zip')
+            ..writeAsBytesSync(
+              buildZip({
+                'metadata.json': {'formatVersion': 1},
+                'store.json': {
+                  'namespaces': {
+                    'revocation-progress.plugin': {
+                      'first': 'one',
+                      'second': 'two',
+                    },
+                  },
+                  'ownership': [
+                    {
+                      'pluginId': 'revocation-progress.plugin',
+                      'namespace': 'revocation-progress.plugin',
+                    },
+                  ],
+                },
+              }),
+            );
+          final outcome = await deferred.importFromZipFile(
+            zip,
+            ConflictStrategy.overwrite,
+            authorizationRevalidator: () async => authorized,
+          );
+          final importId = outcome.pendingImportId!;
+          safe = true;
+          async.elapse(const Duration(milliseconds: 300));
+          await store.secondReadStarted.future;
+          authorized = false;
+          store.releaseSecondRead.complete();
+          await deferred.pendingPumpSettled;
+
+          final statusResponse = await app.call(
+            Request(
+              'GET',
+              Uri.parse('http://localhost/api/v1/data/import/$importId'),
+              context: {extensionManagementRevalidatorContextKey: revalidator},
+            ),
+          );
+          final status = jsonDecode(await statusResponse.readAsString());
+          expect(statusResponse.statusCode, 200);
+          expect(status['status'], 'failed');
+          expect(status['store']['status'], 'partial');
+          expect(status['store']['imported'], 1);
+          expect(store.setCalls, 1);
+          await deferred.dispose();
+        });
+      });
+
+      test('reports an incomplete deferred import after cancellation follows progress', () async {
+        await runFakeAsyncTest((async) async {
+          final deferredDir = await deferredTempDir('cancel-progress');
+          SharedPreferences.setMockInitialValues({});
+          final store = _DispatchingStore();
+          final ownership = PluginStorageOwnershipRegistry(
+            namespaceIdentity: store.namespaceIdentity,
+            preferencesKey: 'deferred.cancel-progress.ownership',
+          );
+          await ownership.initialize();
+          await ownership.registerExplicit(
+            pluginId: 'cancel-progress.plugin',
+            namespace: 'cancel-progress.plugin',
+          );
+          var safe = false;
+          final deferred = DataExportHandler(
+            sections: [
+              KvStoreExportSection(
+                store: store,
+                ownership: ownership,
+                coordinator: StorageOperationCoordinator(),
+              ),
+            ],
+            tempDirParent: deferredDir,
+            pluginStorageRestoreSafe: () async => safe,
+          );
+          final app = Router().plus;
+          deferred.addRoutes(app);
+          final tokens = ProxyTokenService()
+            ..registerToken(
+              'cancel-progress-token',
+              const ProxyCaller(
+                id: 'api:cancel-progress',
+                scopes: {ProxyTokenService.scopeExtensionsManage},
+              ),
+            );
+          final revalidator = ExtensionManagementRevalidator(
+            null,
+            tokens,
+            'cancel-progress-token',
+            null,
+          );
+          final zip = File('${deferredDir.path}/cancel-progress.zip')
+            ..writeAsBytesSync(
+              buildZip({
+                'metadata.json': {'formatVersion': 1},
+                'store.json': {
+                  'namespaces': {
+                    'cancel-progress.plugin': {'first': 'one', 'second': 'two'},
+                  },
+                  'ownership': [
+                    {
+                      'pluginId': 'cancel-progress.plugin',
+                      'namespace': 'cancel-progress.plugin',
+                    },
+                  ],
+                },
+              }),
+            );
+          final outcome = await deferred.importFromZipFile(
+            zip,
+            ConflictStrategy.overwrite,
+            authorizationRevalidator: revalidator.current,
+          );
+          final importId = outcome.pendingImportId!;
+          safe = true;
+          async.elapse(const Duration(milliseconds: 300));
+          await store.setStarted.future;
+          final cancel = await app.call(
+            Request(
+              'POST',
+              Uri.parse('http://localhost/api/v1/data/import/$importId/cancel'),
+              context: {extensionManagementRevalidatorContextKey: revalidator},
+            ),
+          );
+          final cancelBody = jsonDecode(await cancel.readAsString());
+          expect(cancel.statusCode, 200);
+          expect(cancelBody['status'], 'pending');
+          expect(cancelBody['cancellationRequested'], isTrue);
+          store.releaseSet.complete();
+          await deferred.pendingPumpSettled;
+
+          final statusResponse = await app.call(
+            Request(
+              'GET',
+              Uri.parse('http://localhost/api/v1/data/import/$importId'),
+              context: {extensionManagementRevalidatorContextKey: revalidator},
+            ),
+          );
+          final status = jsonDecode(await statusResponse.readAsString());
+          expect(statusResponse.statusCode, 200);
+          expect(status['status'], 'failed');
+          expect(status['store']['status'], 'partial');
+          expect(status['store']['imported'], 1);
+          expect(store.setCalls, 1);
+          await deferred.dispose();
+        });
+      });
+
+      test(
+        'reports settlement after cancellation follows a dispatched write',
+        () async {
+          await runFakeAsyncTest((async) async {
+            final deferredDir = await deferredTempDir('cancel-dispatched');
+            SharedPreferences.setMockInitialValues({});
+            final store = _DispatchingStore();
+            final ownership = PluginStorageOwnershipRegistry(
+              namespaceIdentity: store.namespaceIdentity,
+              preferencesKey: 'deferred.cancel-dispatched.ownership',
+            );
+            await ownership.initialize();
+            await ownership.registerExplicit(
+              pluginId: 'cancel-dispatched.plugin',
+              namespace: 'cancel-dispatched.plugin',
+            );
+            var safe = false;
+            final deferred = DataExportHandler(
+              sections: [
+                KvStoreExportSection(
+                  store: store,
+                  ownership: ownership,
+                  coordinator: StorageOperationCoordinator(),
+                ),
+              ],
+              tempDirParent: deferredDir,
+              pluginStorageRestoreSafe: () async => safe,
+            );
+            final app = Router().plus;
+            deferred.addRoutes(app);
+            final tokens = ProxyTokenService()
+              ..registerToken(
+                'cancel-dispatched-token',
+                const ProxyCaller(
+                  id: 'api:cancel-dispatched',
+                  scopes: {ProxyTokenService.scopeExtensionsManage},
+                ),
+              );
+            final revalidator = ExtensionManagementRevalidator(
+              null,
+              tokens,
+              'cancel-dispatched-token',
+              null,
+            );
+            final zip = File('${deferredDir.path}/cancel-dispatched.zip')
+              ..writeAsBytesSync(
+                buildZip({
+                  'metadata.json': {'formatVersion': 1},
+                  'store.json': {
+                    'namespaces': {
+                      'cancel-dispatched.plugin': {'key': 'value'},
+                    },
+                    'ownership': [
+                      {
+                        'pluginId': 'cancel-dispatched.plugin',
+                        'namespace': 'cancel-dispatched.plugin',
+                      },
+                    ],
+                  },
+                }),
+              );
+            final outcome = await deferred.importFromZipFile(
+              zip,
+              ConflictStrategy.overwrite,
+              authorizationRevalidator: revalidator.current,
+            );
+            final importId = outcome.pendingImportId!;
+            safe = true;
+            async.elapse(const Duration(milliseconds: 300));
+            await store.setStarted.future;
+
+            final cancel = await app.call(
+              Request(
+                'POST',
+                Uri.parse(
+                  'http://localhost/api/v1/data/import/$importId/cancel',
+                ),
+                context: {
+                  extensionManagementRevalidatorContextKey: revalidator,
+                },
+              ),
+            );
+            expect(cancel.statusCode, 200);
+            final cancelBody = jsonDecode(await cancel.readAsString());
+            expect(cancelBody['status'], 'pending');
+            expect(cancelBody['cancellationRequested'], isTrue);
+
+            store.releaseSet.complete();
+            await deferred.pendingPumpSettled;
+            final status = await app.call(
+              Request(
+                'GET',
+                Uri.parse('http://localhost/api/v1/data/import/$importId'),
+                context: {
+                  extensionManagementRevalidatorContextKey: revalidator,
+                },
+              ),
+            );
+            final body = jsonDecode(await status.readAsString());
+            expect(body['status'], 'completed');
+            expect(body['store']['status'], 'complete');
+            expect(body['store']['imported'], 1);
+            expect(
+              await store.get(
+                namespace: 'cancel-dispatched.plugin',
+                key: 'key',
+              ),
+              'value',
+            );
+            await deferred.dispose();
+          });
+        },
+      );
+
+      test('only one deferred import can be pending', () async {
+        final deferredDir = await deferredTempDir('capacity');
+        SharedPreferences.setMockInitialValues({});
+        final store = FakeKeyValueStoreService();
+        final ownership = PluginStorageOwnershipRegistry(
+          namespaceIdentity: store.namespaceIdentity,
+          preferencesKey: 'deferred.capacity.ownership',
+        );
+        await ownership.initialize();
+        final deferred = DataExportHandler(
+          sections: [
+            KvStoreExportSection(
+              store: store,
+              ownership: ownership,
+              coordinator: StorageOperationCoordinator(),
+            ),
+          ],
+          tempDirParent: deferredDir,
+          pluginStorageRestoreSafe: () async => false,
+        );
+        addTearDown(deferred.dispose);
+        final zip = File('${deferredDir.path}/capacity.zip')
+          ..writeAsBytesSync(
+            buildZip({
+              'metadata.json': {'formatVersion': 1},
+              'store.json': {
+                'namespaces': {
+                  'capacity.plugin': {'key': 'value'},
+                },
+                'ownership': [
+                  {
+                    'pluginId': 'capacity.plugin',
+                    'namespace': 'capacity.plugin',
+                  },
+                ],
+              },
+            }),
+          );
+        Future<bool> revalidator() async => true;
+        final first = await deferred.importFromZipFile(
+          zip,
+          ConflictStrategy.skip,
+          extensionsAuthorized: true,
+          authorizationRevalidator: revalidator,
+        );
+        final second = await deferred.importFromZipFile(
+          zip,
+          ConflictStrategy.skip,
+          extensionsAuthorized: true,
+          authorizationRevalidator: revalidator,
+        );
+        expect(first.pendingImportId, isNotNull);
+        expect(second.isFailed, isTrue);
+        expect(second.phase.reason, 'deferred_capacity');
+      });
+
+      test(
+        'concurrent pending pumps execute one deferred import once',
+        () async {
+          await runFakeAsyncTest((async) async {
+            final deferredDir = await deferredTempDir('once');
+            SharedPreferences.setMockInitialValues({});
+            final store = _CountingStore();
+            final ownership = PluginStorageOwnershipRegistry(
+              namespaceIdentity: store.namespaceIdentity,
+              preferencesKey: 'deferred.once.ownership',
+            );
+            await ownership.initialize();
+            var safe = false;
+            final deferred = DataExportHandler(
+              sections: [
+                KvStoreExportSection(
+                  store: store,
+                  ownership: ownership,
+                  coordinator: StorageOperationCoordinator(),
+                ),
+              ],
+              tempDirParent: deferredDir,
+              pluginStorageRestoreSafe: () async => safe,
+            );
+            final zip = File('${deferredDir.path}/once.zip')
+              ..writeAsBytesSync(
+                buildZip({
+                  'metadata.json': {'formatVersion': 1},
+                  'store.json': {
+                    'namespaces': {
+                      'once.plugin': {'key': 'value'},
+                    },
+                    'ownership': [
+                      {'pluginId': 'once.plugin', 'namespace': 'once.plugin'},
+                    ],
+                  },
+                }),
+              );
+            final outcome = await deferred.importFromZipFile(
+              zip,
+              ConflictStrategy.skip,
+              extensionsAuthorized: true,
+              authorizationRevalidator: () async => true,
+            );
+            expect(outcome.pendingImportId, isNotNull);
+            safe = true;
+            async.elapse(const Duration(milliseconds: 300));
+            await store.firstSet.future;
+            await Future<void>.value();
+            expect(store.setCalls, 1);
+            await deferred.dispose();
+          });
+        },
+      );
+
+      test('terminal deferred failure is not reported as success', () async {
+        await runFakeAsyncTest((async) async {
+          final deferredDir = await deferredTempDir('failure');
+          SharedPreferences.setMockInitialValues({});
+          final store = _FailingStore();
+          final ownership = PluginStorageOwnershipRegistry(
+            namespaceIdentity: store.namespaceIdentity,
+            preferencesKey: 'deferred.failure.ownership',
+          );
+          await ownership.initialize();
+          final tokens = ProxyTokenService()
+            ..registerToken(
+              'deferred-failure-token',
+              const ProxyCaller(
+                id: 'api:failure',
+                scopes: {ProxyTokenService.scopeExtensionsManage},
+              ),
+            );
+          var safe = false;
+          final deferred = DataExportHandler(
+            sections: [
+              KvStoreExportSection(
+                store: store,
+                ownership: ownership,
+                coordinator: StorageOperationCoordinator(),
+              ),
+            ],
+            tempDirParent: deferredDir,
+            pluginStorageRestoreSafe: () async => safe,
+          );
+          final app = Router().plus;
+          deferred.addRoutes(app);
+          final revalidator = ExtensionManagementRevalidator(
+            null,
+            tokens,
+            'deferred-failure-token',
+            null,
+          );
+          final zip = File('${deferredDir.path}/failure.zip')
+            ..writeAsBytesSync(
+              buildZip({
+                'metadata.json': {'formatVersion': 1},
+                'store.json': {
+                  'namespaces': {
+                    'failure.plugin': {'key': 'value'},
+                  },
+                  'ownership': [
+                    {
+                      'pluginId': 'failure.plugin',
+                      'namespace': 'failure.plugin',
+                    },
+                  ],
+                },
+              }),
+            );
+          final outcome = await deferred.importFromZipFile(
+            zip,
+            ConflictStrategy.skip,
+            extensionsAuthorized: true,
+            authorizationRevalidator: revalidator.current,
+          );
+          final importId = outcome.pendingImportId!;
+          safe = true;
+          async.elapse(const Duration(milliseconds: 300));
+          await deferred.pendingPumpSettled;
+          await store.setFinished.future;
+
+          final statusResponse = await app.call(
+            Request(
+              'GET',
+              Uri.parse('http://localhost/api/v1/data/import/$importId'),
+              context: {extensionManagementRevalidatorContextKey: revalidator},
+            ),
+          );
+          final status = jsonDecode(await statusResponse.readAsString());
+          expect(statusResponse.statusCode, 200);
+          expect(status['status'], 'failed');
+          expect(status['complete'], isNot(true));
+          await deferred.dispose();
+        });
       });
 
       test('uses skip strategy by default', () async {

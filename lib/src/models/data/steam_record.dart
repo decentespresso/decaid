@@ -1,6 +1,7 @@
 import 'package:reaprime/src/models/data/shot_annotations.dart';
 import 'package:reaprime/src/models/data/steam_snapshot.dart';
 import 'package:reaprime/src/models/data/workflow.dart';
+import 'package:reaprime/src/util/iso_time.dart';
 
 class SteamRecord {
   final String id;
@@ -20,7 +21,7 @@ class SteamRecord {
   Map<String, dynamic> toJson() {
     return {
       'id': id,
-      'timestamp': timestamp.toIso8601String(),
+      'timestamp': toIso8601WithOffset(timestamp),
       'measurements': measurements.map((e) => e.toJson()).toList(),
       'workflow': workflow.toJson(),
       if (annotations != null) 'annotations': annotations!.toJson(),
@@ -30,7 +31,7 @@ class SteamRecord {
   Map<String, dynamic> toJsonWithoutMeasurements() {
     return {
       'id': id,
-      'timestamp': timestamp.toIso8601String(),
+      'timestamp': toIso8601WithOffset(timestamp),
       'workflow': workflow.toJson(),
       if (annotations != null) 'annotations': annotations!.toJson(),
     };
@@ -39,7 +40,7 @@ class SteamRecord {
   factory SteamRecord.fromJson(Map<String, dynamic> json) {
     return SteamRecord(
       id: json['id'] as String,
-      timestamp: DateTime.parse(json['timestamp'] as String),
+      timestamp: parseIso8601Timestamp(json['timestamp'] as String),
       measurements: (json['measurements'] as List? ?? const [])
           .map((e) => SteamSnapshot.fromJson(e as Map<String, dynamic>))
           .toList(),

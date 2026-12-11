@@ -12,23 +12,52 @@ import 'package:reaprime/src/home_feature/forms/steam_form.dart';
 import 'package:reaprime/src/models/data/shot_state_event.dart';
 import 'package:reaprime/src/models/data/workflow.dart';
 import 'package:reaprime/src/models/device/de1_interface.dart';
+import 'package:reaprime/src/models/device/de1_rawmessage.dart';
 import 'package:reaprime/src/models/device/device.dart';
 import 'package:reaprime/src/models/device/device_identity.dart';
 import 'package:reaprime/src/models/device/firmware_update_state.dart';
 import 'package:reaprime/src/models/device/machine.dart';
 import 'package:reaprime/src/models/device/impl/de1/unified_de1/unified_de1.dart';
+import 'package:reaprime/src/models/device/managed_firmware_upload.dart';
 import 'package:reaprime/src/models/errors.dart';
+import 'package:reaprime/src/services/firmware/firmware_managed_apply.dart';
+import 'package:reaprime/src/services/firmware/firmware_managed_session.dart';
 import 'package:reaprime/src/settings/machine_settings_store.dart';
+import 'package:reaprime/src/services/device_operation_admission.dart';
 import 'package:rxdart/subjects.dart';
 
 part 'de1_controller.defaults.dart';
 part 'de1_controller.governor.dart';
 
+/// The controller connection, device and transport session a managed firmware
+/// upload was admitted on, re-checked before the write starts and again at the
+/// device's erase boundary.
+final class _ManagedFirmwareBinding {
+  _ManagedFirmwareBinding({
+    required this.device,
+    required this.boundary,
+    required this.guard,
+    required this.admittedGeneration,
+  });
+
+  final De1Interface device;
+  final FirmwareManagedEraseBoundary boundary;
+  final FirmwareManagedPreEraseGuard guard;
+  final int admittedGeneration;
+
+  /// Whether this upload's own cancellation was already requested through its
+  /// admission, so a second request cannot reach another upload.
+  bool cancellationRequested = false;
+}
+
 class De1Controller {
   final DeviceController _deviceController;
   final MachineSettingsStore _machineSettings;
+  final DeviceOperationAdmission? _admission;
 
   Workflow? defaultWorkflow;
+
+  DeviceOperationAdmission? get admission => _admission;
 
   De1Interface? _de1;
   final Set<String> _seenSerials = {};
@@ -114,6 +143,7 @@ class De1Controller {
   bool _firmwareUpdateStarted = false;
   bool _firmwareCancellationRequested = false;
   _PendingDe1Write<dynamic>? _pendingFirmwareWrite;
+  _ManagedFirmwareBinding? _activeManagedUpload;
 
   int _connectionGeneration = 0;
   String _connectionMachineIdentity = '';
@@ -133,6 +163,7 @@ class De1Controller {
   De1Controller({
     required DeviceController controller,
     MachineSettingsStore? machineSettings,
+    this._admission,
     this.machineReplacementTimeout =
         ConnectionTimings.machineReplacementTimeout,
     this.maxPendingDeviceWrites = 32,
@@ -362,10 +393,14 @@ class De1Controller {
   Future<void> _shotSettingsUpdate(De1ShotSettings data) async {
     _shotSettingsDebounce?.cancel();
     final generation = _connectionGeneration;
+    final device = _de1;
+    if (device == null) return;
+    bool stillCurrent() =>
+        generation == _connectionGeneration && identical(_de1, device);
     _shotSettingsDebounce = Timer(
       ConnectionTimings.shotSettingsDebounce,
       () async {
-        if (generation != _connectionGeneration || _de1 == null) {
+        if (!stillCurrent()) {
           _log.fine(
             'Shot settings debounce fired after disconnect '
             '(gen=$generation, current=$_connectionGeneration) — skipping',
@@ -374,7 +409,7 @@ class De1Controller {
         }
         _log.info('Processing shot settings update (debounced)');
         try {
-          await _processShotSettingsUpdate(data);
+          await _processShotSettingsUpdate(data, device, stillCurrent);
         } on DeviceNotConnectedException catch (e) {
           _log.fine('Shot settings update aborted by disconnect: $e');
         } on MmrTimeoutException catch (e) {
@@ -387,8 +422,13 @@ class De1Controller {
     );
   }
 
-  Future<void> _processShotSettingsUpdate(De1ShotSettings data) async {
-    var steamFlow = await connectedDe1().getSteamFlow();
+  Future<void> _processShotSettingsUpdate(
+    De1ShotSettings data,
+    De1Interface device,
+    bool Function() stillCurrent,
+  ) async {
+    final steamFlow = await device.getSteamFlow();
+    if (!stillCurrent()) return;
     _steamDataController.add(
       SteamSettings(
         duration: data.targetSteamDuration,
@@ -396,7 +436,8 @@ class De1Controller {
         flow: steamFlow,
       ),
     );
-    var hwFlow = await connectedDe1().getHotWaterFlow();
+    final hwFlow = await device.getHotWaterFlow();
+    if (!stillCurrent()) return;
     _hotWaterDataController.add(
       HotWaterData(
         volume: data.targetHotWaterVolume,
@@ -405,18 +446,19 @@ class De1Controller {
         duration: data.targetHotWaterDuration,
       ),
     );
-    {
-      var flow = await connectedDe1().getFlushFlow();
-      var time = await connectedDe1().getFlushTimeout();
-      var temp = await connectedDe1().getFlushTemperature();
-      _rinseStream.add(
-        RinseData(
-          flow: flow,
-          duration: time.toInt(),
-          targetTemperature: temp.toInt(),
-        ),
-      );
-    }
+    final flow = await device.getFlushFlow();
+    if (!stillCurrent()) return;
+    final time = await device.getFlushTimeout();
+    if (!stillCurrent()) return;
+    final temp = await device.getFlushTemperature();
+    if (!stillCurrent()) return;
+    _rinseStream.add(
+      RinseData(
+        flow: flow,
+        duration: time.toInt(),
+        targetTemperature: temp.toInt(),
+      ),
+    );
   }
 
   De1Interface connectedDe1() {
@@ -812,7 +854,18 @@ class De1Controller {
 
   Future<void> requestMachineState(MachineState state) {
     if (state == MachineState.idle) {
-      return connectedDe1().requestState(state);
+      final device = connectedDe1();
+      final admission = _admission;
+      if (admission == null) return device.requestState(state);
+      final result = admission.tryAcquireCleanupOperation(
+        HostOperationKind.idle,
+      );
+      final lease = result.value;
+      if (lease == null) throw DeviceOperationAdmissionException(result.code!);
+      return admission.trackBackend(
+        lease,
+        Future.sync(() => device.requestState(state)),
+      );
     }
     return runDeviceWrite((device) => device.requestState(state));
   }
@@ -832,6 +885,24 @@ class De1Controller {
     return runDeviceWrite((device) => device.sendUserPresent());
   }
 
+  Future<void> sendRawMessage(De1RawMessage message) async {
+    final device = connectedDe1();
+    final admission = _admission;
+    if (admission == null) {
+      device.sendRawMessage(message);
+      return;
+    }
+    final result = admission.tryAcquireHostOperation(
+      HostOperationKind.machineWrite,
+    );
+    final lease = result.value;
+    if (lease == null) throw DeviceOperationAdmissionException(result.code!);
+    await admission.trackBackend(
+      lease,
+      Future.sync(() => device.sendRawMessage(message)),
+    );
+  }
+
   Future<bool> requestShotStepSkip(bool Function() stillApplicable) {
     return requestMachineStateIf(MachineState.skipStep, stillApplicable);
   }
@@ -840,6 +911,163 @@ class De1Controller {
     Uint8List image, {
     required void Function(double progress) onProgress,
     void Function()? onStart,
+  }) => _startFirmwareUpload(image, onProgress: onProgress, onStart: onStart);
+
+  /// Starts a managed upload that evaluates [guard] once at the device's own
+  /// erase dispatch boundary.
+  ///
+  /// The upload uses the same exclusive device-write queue, cancellation and
+  /// terminal state as [updateFirmware]. It refuses a device without
+  /// [ManagedFirmwareUploadCapability] or without an active session, and the
+  /// admitted controller connection, device and session are re-checked before
+  /// the write starts and again at the erase boundary, so a replaced connection
+  /// can neither start nor approve the erase.
+  ///
+  /// The returned admission's cancel reaches this upload only: it does nothing
+  /// after this upload ended, so a later raw, bundled or managed upload on the
+  /// same machine is never cancelled by it.
+  FirmwareManagedUploadAdmission updateFirmwareManaged(
+    Uint8List image, {
+    required void Function(double progress) onProgress,
+    required FirmwareManagedPreEraseGuard guard,
+    void Function()? onStart,
+  }) {
+    final device = connectedDe1();
+    final boundary = _managedUploadOn(device).managedFirmwareBoundary;
+    if (boundary == null) {
+      throw StateError(
+        'updateFirmwareManaged requires an active transport session',
+      );
+    }
+    final managed = _ManagedFirmwareBinding(
+      device: device,
+      boundary: boundary,
+      guard: guard,
+      admittedGeneration: _connectionGeneration,
+    );
+    final done = _startFirmwareUpload(
+      image,
+      onProgress: onProgress,
+      onStart: onStart,
+      managed: managed,
+    );
+    return FirmwareManagedUploadAdmission(
+      done: done,
+      cancel: () => _cancelManagedFirmwareUpload(managed),
+    );
+  }
+
+  ManagedFirmwareUploadCapability _managedUploadOn(De1Interface device) {
+    final Object target = device;
+    if (target is ManagedFirmwareUploadCapability) return target;
+    throw ManagedFirmwareUploadUnsupportedException(device.deviceId);
+  }
+
+  /// Refuses a managed upload whose admitted device or transport session is no
+  /// longer the one that would dispatch, before the write or `onStart` runs.
+  void _refuseReassignedManagedUpload(
+    De1Interface device,
+    _ManagedFirmwareBinding managed,
+  ) {
+    if (!identical(device, managed.device)) {
+      throw ManagedFirmwareUploadUnsupportedException(device.deviceId);
+    }
+    if (managed.admittedGeneration != _connectionGeneration) {
+      throw StateError('Machine changed during device write');
+    }
+    if (!_sameManagedBoundary(
+      _managedUploadOn(device).managedFirmwareBoundary,
+      managed.boundary,
+    )) {
+      throw StateError(
+        'The transport session changed before the managed erase was armed',
+      );
+    }
+  }
+
+  /// Binds the caller's guard to the admitted connection, device and session, so
+  /// a guard armed for one of them cannot approve an erase dispatched after any
+  /// of them was replaced or after this upload's own cancellation was requested.
+  FirmwareManagedPreEraseGuard _boundManagedEraseGuard(
+    De1Interface device,
+    _ManagedFirmwareBinding managed,
+  ) {
+    return (boundary) {
+      if (managed.cancellationRequested) {
+        throw const FirmwareManagedPreEraseRejected(
+          FirmwareManagedPreEraseRejection.cancelled,
+          'the admitted managed upload was cancelled before its erase',
+        );
+      }
+      if (managed.admittedGeneration != _connectionGeneration ||
+          !identical(device, connectedDe1OrNull) ||
+          !_sameManagedBoundary(boundary, managed.boundary) ||
+          !_sameManagedBoundary(
+            _managedUploadOn(device).managedFirmwareBoundary,
+            managed.boundary,
+          )) {
+        throw const FirmwareManagedPreEraseRejected(
+          FirmwareManagedPreEraseRejection.sessionMismatch,
+          'the admitted connection is no longer bound to this erase',
+        );
+      }
+      managed.guard(boundary);
+    };
+  }
+
+  static bool _sameManagedBoundary(
+    FirmwareManagedEraseBoundary? left,
+    FirmwareManagedEraseBoundary? right,
+  ) =>
+      left != null &&
+      right != null &&
+      left.sessionId == right.sessionId &&
+      left.connectionGeneration == right.connectionGeneration &&
+      left.durableMachineId == right.durableMachineId;
+
+  /// Cancels [managed]'s own upload and nothing else.
+  ///
+  /// A managed upload that the controller no longer holds is stale, so this is a
+  /// no-op: an upload admitted after it, and any raw or bundled update, keeps
+  /// running. The device is only asked to cancel while it is still the admitted
+  /// device on the admitted connection and transport session, so a session the
+  /// device replaced internally is never cancelled through the replacement.
+  void _cancelManagedFirmwareUpload(_ManagedFirmwareBinding managed) {
+    if (!identical(_activeManagedUpload, managed) ||
+        managed.cancellationRequested) {
+      return;
+    }
+    managed.cancellationRequested = true;
+    if (_firmwareUpdatePending && !_firmwareUpdateStarted) {
+      _firmwareCancellationRequested = true;
+      final pending = _pendingFirmwareWrite;
+      _pendingFirmwareWrite = null;
+      if (pending != null && _pendingDeviceWrites.remove(pending)) {
+        pending.completer.completeError(
+          const FirmwareUpdateCancelledException(),
+        );
+      }
+      return;
+    }
+    if (!_firmwareUpdateStarted) return;
+    final device = connectedDe1OrNull;
+    if (device == null ||
+        !identical(device, managed.device) ||
+        managed.admittedGeneration != _connectionGeneration ||
+        !_sameManagedBoundary(
+          _managedUploadOn(device).managedFirmwareBoundary,
+          managed.boundary,
+        )) {
+      return;
+    }
+    unawaited(device.cancelFirmwareUpload().catchError((Object _) {}));
+  }
+
+  Future<void> _startFirmwareUpload(
+    Uint8List image, {
+    required void Function(double progress) onProgress,
+    void Function()? onStart,
+    _ManagedFirmwareBinding? managed,
   }) {
     if (_firmwareUpdatePending ||
         connectedDe1().firmwareUpdateState != FirmwareUpdateState.idle) {
@@ -852,6 +1080,7 @@ class De1Controller {
     _firmwareUpdatePending = true;
     _firmwareUpdateStarted = false;
     _firmwareCancellationRequested = false;
+    _activeManagedUpload = managed;
     final firmwareStopwatch = Stopwatch()..start();
     final queued = _activeDeviceWrite != null;
     _log.fine(
@@ -865,6 +1094,7 @@ class De1Controller {
         if (_firmwareCancellationRequested) {
           throw const FirmwareUpdateCancelledException();
         }
+        if (managed != null) _refuseReassignedManagedUpload(device, managed);
         _firmwareUpdateStarted = true;
         _log.fine(
           'firmware stage=onStart '
@@ -872,19 +1102,28 @@ class De1Controller {
           'elapsed=${firmwareStopwatch.elapsedMilliseconds}ms',
         );
         onStart?.call();
-        return device.updateFirmware(image, onProgress: onProgress);
+        if (managed == null) {
+          return device.updateFirmware(image, onProgress: onProgress);
+        }
+        return _managedUploadOn(device).updateFirmwareManaged(
+          image,
+          onProgress: onProgress,
+          guard: _boundManagedEraseGuard(device, managed),
+        );
       }, firmwareDiagnostic: true);
       if (queued) _pendingFirmwareWrite = _pendingDeviceWrites.last;
     } catch (_) {
       _firmwareUpdatePending = false;
       _firmwareUpdateStarted = false;
       _firmwareCancellationRequested = false;
+      _activeManagedUpload = null;
       rethrow;
     }
     void clearState() {
       _firmwareUpdatePending = false;
       _firmwareUpdateStarted = false;
       _firmwareCancellationRequested = false;
+      _activeManagedUpload = null;
     }
 
     operation.then(
@@ -903,6 +1142,9 @@ class De1Controller {
         pending.completer.completeError(
           const FirmwareUpdateCancelledException(),
         );
+        final admission = _admission;
+        final lease = pending.admissionLease;
+        if (admission != null && lease != null) admission.release(lease);
       }
       return Future.value();
     }
@@ -910,6 +1152,7 @@ class De1Controller {
   }
 
   Future<void> dispose() async {
+    _connectionGeneration++;
     _shotSettingsDebounce?.cancel();
     _shotSettingsDebounce = null;
     for (final sub in _subscriptions) {

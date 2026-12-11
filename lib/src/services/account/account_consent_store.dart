@@ -10,43 +10,59 @@ class AccountConsentStore {
   final String _storageKey;
 
   Map<String, AccountConsentDecision>? _decisions;
-  Future<void>? _loading;
-  Future<void> _writeTail = Future<void>.value();
+  Future<void> _tail = Future<void>.value();
+  int _resetGeneration = 0;
 
   AccountConsentStore({
     required this._credentialStore,
     this._storageKey = 'account_proxy_consent',
   });
 
-  Future<AccountConsentDecision?> read(String key) async {
-    await _ensureLoaded();
-    return _decisions![key];
-  }
+  int get resetGeneration => _resetGeneration;
 
-  Future<void> write(String key, AccountConsentDecision decision) {
-    return _enqueue(() async {
-      await _ensureLoaded();
-      final updated = {..._decisions!, key: decision};
-      await _persist(updated);
-      _decisions = updated;
+  Future<AccountConsentDecision?> read(String key) => _serialize(() async {
+    await _loadIfNeeded();
+    return _decisions![key];
+  });
+
+  Future<void> write(String key, AccountConsentDecision decision) =>
+      _serialize(() async {
+        await _loadIfNeeded();
+        final updated = {..._decisions!, key: decision};
+        await _persist(updated);
+        _decisions = updated;
+      });
+
+  Future<bool> writeIfCurrent(
+    String key,
+    AccountConsentDecision decision, {
+    required int resetGeneration,
+  }) => _serialize(() async {
+    if (resetGeneration != _resetGeneration) return false;
+    await _loadIfNeeded();
+    if (resetGeneration != _resetGeneration) return false;
+    final updated = {..._decisions!, key: decision};
+    await _persist(updated);
+    _decisions = updated;
+    return resetGeneration == _resetGeneration;
+  });
+
+  Future<void> reset() {
+    _resetGeneration++;
+    return _serialize(() async {
+      _decisions = null;
+      await _credentialStore.delete(key: _storageKey);
+      final remaining = await _credentialStore.read(key: _storageKey);
+      if (remaining != null) {
+        throw StateError('account consent decisions survived reset');
+      }
+      _decisions = const {};
     });
   }
 
-  Future<void> _ensureLoaded() async {
+  Future<void> _loadIfNeeded() async {
     if (_decisions != null) return;
-    final loading = _loading;
-    if (loading != null) return loading;
 
-    final next = _load();
-    _loading = next;
-    try {
-      await next;
-    } finally {
-      if (identical(_loading, next)) _loading = null;
-    }
-  }
-
-  Future<void> _load() async {
     final raw = await _credentialStore.read(key: _storageKey);
     if (raw == null || raw.isEmpty) {
       _decisions = const {};
@@ -84,12 +100,9 @@ class AccountConsentStore {
     );
   }
 
-  Future<void> _enqueue(Future<void> Function() operation) {
-    final result = _writeTail.then((_) => operation());
-    _writeTail = result.then<void>(
-      (_) {},
-      onError: (Object _, StackTrace _) {},
-    );
+  Future<T> _serialize<T>(Future<T> Function() operation) {
+    final result = _tail.then((_) => operation());
+    _tail = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
     return result;
   }
 }

@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/models/device/device.dart';
+import 'package:reaprime/src/models/device/impl/decent_temp/temperature.dart';
 import 'package:reaprime/src/models/errors.dart';
 import 'package:shelf_plus/shelf_plus.dart';
 import 'package:reaprime/src/controllers/connection_error.dart';
@@ -17,6 +19,7 @@ import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:reaprime/src/services/webserver_service.dart';
 import 'package:rxdart/rxdart.dart';
 
+import 'helpers/fake_ble_transport.dart';
 import 'helpers/mock_de1_controller.dart';
 import 'helpers/mock_device_discovery_service.dart';
 import 'helpers/mock_device_scanner.dart';
@@ -284,6 +287,118 @@ void main() {
         expect(body['outcome'], 'alreadyConnected');
         expect(body['state'], 'connected');
         expect(sensor.connectCallCount, 0);
+      },
+    );
+
+    test('cancelled sensor connect is not reported as connected', () async {
+      final sensor = _CancelledSensor(deviceId: 'sensor-cancelled');
+      mockDiscovery.addDevice(sensor);
+      await Future.delayed(Duration.zero);
+
+      final response = await sendPut(
+        '/api/v1/devices/connect',
+        body: jsonEncode({'deviceId': sensor.deviceId}),
+      );
+      final body = jsonDecode(await response.readAsString());
+
+      expect(response.statusCode, 503);
+      expect(body['outcome'], 'failed');
+      expect(body['state'], 'disconnected');
+      expect(body['connectionError']['kind'], 'sensorConnectFailed');
+    });
+
+    test('connect during a connected sensor teardown fails instead of '
+        'reporting alreadyConnected', () async {
+      final transport = _TeardownGatedTempTransport();
+      final sensor = DecentTemp(transport: transport);
+      addTearDown(() async {
+        final gate = transport.teardownGate;
+        if (gate != null && !gate.isCompleted) gate.complete();
+        await sensor.disconnect();
+        await transport.dispose();
+      });
+      mockDiscovery.addDevice(sensor);
+      await Future.delayed(Duration.zero);
+      await sensor.onConnect();
+
+      transport.teardownGate = Completer<void>();
+      final disconnecting = sensor.disconnect();
+      await transport.teardownStarted.future;
+
+      final response = await sendPut(
+        '/api/v1/devices/connect',
+        body: jsonEncode({'deviceId': sensor.deviceId}),
+      );
+      final body = jsonDecode(await response.readAsString());
+      expect(response.statusCode, 503);
+      expect(body['outcome'], 'failed');
+      expect(body['state'], 'disconnected');
+
+      transport.teardownGate!.complete();
+      await disconnecting;
+
+      final retry = await sendPut(
+        '/api/v1/devices/connect',
+        body: jsonEncode({'deviceId': sensor.deviceId}),
+      );
+      final retryBody = jsonDecode(await retry.readAsString());
+      expect(retry.statusCode, 200);
+      expect(retryBody['outcome'], 'connected');
+    });
+
+    test(
+      'connect during a held recovery cleanup fails promptly, then recovers',
+      () async {
+        final transport = _TeardownGatedTempTransport();
+        final sensor = DecentTemp(transport: transport);
+        addTearDown(() async {
+          final gate = transport.teardownGate;
+          if (gate != null && !gate.isCompleted) gate.complete();
+          await sensor.disconnect();
+          await transport.dispose();
+        });
+        mockDiscovery.addDevice(sensor);
+        await Future.delayed(Duration.zero);
+        await sensor.onConnect();
+
+        // The ordinary teardown fails: the driver must keep the connection
+        // quarantined and expose it through the shared REST/WS handler.
+        transport.failDisconnect = true;
+        await expectLater(sensor.disconnect(), throwsA(isA<StateError>()));
+        transport.failDisconnect = false;
+
+        // Hold the recovery cleanup that the next API connects start.
+        transport.teardownGate = Completer<void>();
+        final attemptsBefore = transport.disconnectAttempts;
+        final responses = await Future.wait([
+          sendPut(
+            '/api/v1/devices/connect',
+            body: jsonEncode({'deviceId': sensor.deviceId}),
+          ),
+          sendPut(
+            '/api/v1/devices/connect',
+            body: jsonEncode({'deviceId': sensor.deviceId}),
+          ),
+        ]).timeout(const Duration(seconds: 2));
+        for (final response in responses) {
+          final body = jsonDecode(await response.readAsString());
+          expect(response.statusCode, 503);
+          expect(body['outcome'], 'failed');
+          expect(body['state'], 'disconnected');
+        }
+        // Concurrent requests share one cleanup attempt.
+        expect(transport.disconnectAttempts, attemptsBefore + 1);
+
+        // Release the cleanup; a subsequent connect recovers.
+        transport.teardownGate!.complete();
+        await pumpEventQueue();
+        final retry = await sendPut(
+          '/api/v1/devices/connect',
+          body: jsonEncode({'deviceId': sensor.deviceId}),
+        );
+        final retryBody = jsonDecode(await retry.readAsString());
+        expect(retry.statusCode, 200);
+        expect(retryBody['outcome'], 'connected');
       },
     );
 
@@ -1067,6 +1182,68 @@ class _BlockingTestScale extends TestScale {
 
   @override
   Future<void> onConnect() => blocker.future;
+}
+
+class _CancelledSensor extends TestSensor {
+  _CancelledSensor({required super.deviceId})
+    : super(state: ConnectionState.disconnected);
+
+  @override
+  Future<void> onConnect() async {
+    connectCallCount++;
+    throw StateError(
+      'Temperature sensor connection was cancelled by a disconnect',
+    );
+  }
+}
+
+/// Models a confirmed native teardown for the Decent Temp driver: the
+/// disconnect future stays pending until the test releases it.
+class _TeardownGatedTempTransport extends FakeBleTransport {
+  _TeardownGatedTempTransport() {
+    emitConnectionState(ConnectionState.connected);
+  }
+
+  Completer<void>? teardownGate;
+  final teardownStarted = Completer<void>();
+  bool failDisconnect = false;
+  int disconnectAttempts = 0;
+  Object? lastTeardownError;
+
+  @override
+  Future<void> connect() async {
+    await super.connect();
+    emitConnectionState(ConnectionState.connected);
+  }
+
+  @override
+  Future<void> disconnect() async {
+    disconnectAttempts++;
+    if (!teardownStarted.isCompleted) teardownStarted.complete();
+    final gate = teardownGate;
+    if (gate != null) await gate.future;
+    if (failDisconnect) {
+      final error = StateError('teardown failed');
+      lastTeardownError = error;
+      throw error;
+    }
+    await super.disconnect();
+    emitConnectionState(ConnectionState.disconnected);
+  }
+
+  @override
+  Future<List<String>> discoverServices() async => [
+    DecentTemp.serviceIdentifier.long,
+  ];
+
+  @override
+  Future<void> subscribe(
+    String serviceUUID,
+    String characteristicUUID,
+    void Function(Uint8List) callback,
+  ) async {
+    subscribers[characteristicUUID] = callback;
+  }
 }
 
 class _MetadataScale extends TestScale implements DeviceInformationCapable {

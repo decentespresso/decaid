@@ -61,14 +61,19 @@ class ScanStepView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final visit = onboardingController.currentVisit;
     return ScanFlowView(
       connectionManager: connectionManager,
       deviceController: deviceController,
       settingsController: settingsController,
       scanStateGuardian: scanStateGuardian,
       directConnect: directConnect,
-      onConnected: onboardingController.advance,
-      onExit: onSkipToDashboard ?? onboardingController.advance,
+      ownsSystemBack: !onboardingController.canGoBack,
+      onConnected: () => onboardingController.advance(visit: visit),
+      onExit: () => onboardingController.skipCurrent(
+        visit: visit,
+        onAccepted: onSkipToDashboard,
+      ),
       exitLabel: skipExitLabel,
       exitHelp: skipExitHelp,
     );

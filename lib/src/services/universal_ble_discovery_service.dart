@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 
+import 'package:clock/clock.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:reaprime/src/models/adapter_state.dart';
 import 'package:reaprime/src/models/device/device_implementation.dart';
 import 'package:reaprime/src/models/device/remembered_device.dart';
@@ -16,6 +18,7 @@ import 'package:reaprime/src/services/ble/universal_ble_transport.dart';
 import 'package:reaprime/src/services/device_factory.dart';
 import 'package:reaprime/src/services/device_matcher.dart';
 import 'package:reaprime/src/models/device/device_watch.dart';
+import 'package:reaprime/src/models/device/device_scanner.dart';
 import 'package:reaprime/src/models/device/watch_filter.dart';
 import 'package:reaprime/src/models/device/watch_state.dart';
 import 'package:reaprime/src/models/device/ble_scan_state.dart';
@@ -42,8 +45,28 @@ class _AdvertisementStats {
   String? name;
 }
 
+class _ScaleWatchHandover {
+  _ScaleWatchHandover({
+    required this.physicalId,
+    required this.scanGeneration,
+    required this.registryRevision,
+    required this.adapterGeneration,
+    required this.driver,
+    required this.evidence,
+  }) : expiresAt = clock.now().add(const Duration(seconds: 5));
+
+  final String physicalId;
+  final int scanGeneration;
+  final int registryRevision;
+  final int adapterGeneration;
+  final PluginBleDriver driver;
+  final BleAdvertisementEvidence evidence;
+  final DateTime expiresAt;
+  bool consumed = false;
+}
+
 class UniversalBleDiscoveryService extends BleDiscoveryService
-    implements DeviceWatchCapable {
+    implements DeviceWatchCapable, ScaleWatchHandoverScanner {
   UniversalBleDiscoveryService({
     bool Function()? watchSupportGate,
     bool Function()? requiresSystemDevice,
@@ -51,7 +74,9 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
     BleTransportFactory? transportFactory,
     this._pluginBleService,
     this.scanDuration = const Duration(seconds: 15),
-  }) : _watchSupportGate = watchSupportGate ?? (() => Platform.isAndroid),
+    AppLifecycleState? Function()? appLifecycleState,
+  }) : _appLifecycleState = appLifecycleState ?? (() => null),
+       _watchSupportGate = watchSupportGate ?? (() => Platform.isAndroid),
        _requiresSystemDevice =
            requiresSystemDevice ?? (() => Platform.isIOS || Platform.isMacOS),
        requestLargeMtuNonAndroid = requestLargeMtuNonAndroid ?? (() => false),
@@ -71,6 +96,7 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
     );
   }
 
+  final AppLifecycleState? Function() _appLifecycleState;
   final bool Function() _watchSupportGate;
   final bool Function() _requiresSystemDevice;
   final BleTransportFactory _transportFactory;
@@ -85,8 +111,14 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
   StreamSubscription<int>? _registrySubscription;
   Future<void> _registryReconciliation = Future.value();
   bool _watchIncludesPluginDrivers = false;
+  _ScaleWatchHandover? _scaleWatchHandover;
 
-  void _advanceScanGeneration() {
+  void _invalidateScaleWatchHandover() {
+    _scaleWatchHandover = null;
+  }
+
+  void _advanceScanGeneration({bool preserveScaleWatchHandover = false}) {
+    if (!preserveScaleWatchHandover) _invalidateScaleWatchHandover();
     _scanGeneration++;
     _bleEvidence.beginGeneration(_scanGeneration);
     _bleObservations.clear();
@@ -202,10 +234,106 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
 
   bool _watchStartNeedsRetry = false;
 
-  static const _watchRefreshInterval = Duration(minutes: 25);
+  static const _watchRefreshInterval = Duration(minutes: 4);
 
-  static const _watchLivenessInterval = Duration(seconds: 90);
+  static const _watchLivenessInterval = Duration(seconds: 30);
   Timer? _watchLivenessTimer;
+  bool _watchHeardAdvertisement = false;
+  int _watchAdvertisementsSinceProbe = 0;
+  bool _watchHeardPreferred = false;
+  ({bool heardAny, bool heardPreferred})? _lastLoggedWatchInterval;
+  final Set<String> _loggedPreferredIgnoreReasons = {};
+  int _osScanStarts = 0;
+
+  void _resetWatchAdvertisementTracking() {
+    _watchHeardAdvertisement = false;
+    _watchAdvertisementsSinceProbe = 0;
+    _watchHeardPreferred = false;
+    _lastLoggedWatchInterval = null;
+    _loggedPreferredIgnoreReasons.clear();
+  }
+
+  void _noteWatchAdvertisement(String deviceId) {
+    _watchHeardAdvertisement = true;
+    _watchAdvertisementsSinceProbe++;
+    if (_isWatchedPreferred(deviceId)) {
+      _watchHeardPreferred = true;
+    }
+  }
+
+  bool _isWatchedPreferred(String physicalId) =>
+      switch (_watchRequested?.preferredDeviceId) {
+        final preferredId? => _preferenceNamesPhysicalDevice(
+          preferredId,
+          physicalId,
+        ),
+        null => false,
+      };
+
+  void _logWatchInterval() {
+    final interval = (
+      heardAny: _watchAdvertisementsSinceProbe > 0,
+      heardPreferred: _watchHeardPreferred,
+    );
+    _watchHeardPreferred = false;
+    if (interval == _lastLoggedWatchInterval) return;
+    _lastLoggedWatchInterval = interval;
+    log.info(
+      'Watch interval: advertisements=$_watchAdvertisementsSinceProbe, '
+      'preferredHeard=${interval.heardPreferred}',
+    );
+  }
+
+  void _notePreferredIgnored(String deviceId, int generation, String reason) {
+    if (generation != _scanGeneration || !_isWatchedPreferred(deviceId)) {
+      return;
+    }
+    if (!_loggedPreferredIgnoreReasons.add(reason)) return;
+    log.info('Ignoring preferred device $deviceId: $reason');
+  }
+
+  void _logOsScanStart(BleScanOwner owner) {
+    _osScanStarts++;
+    log.info('OS scan start #$_osScanStarts (owner: ${owner.name})');
+  }
+
+  void _logOsScanStop(BleScanOwner owner) {
+    log.info('OS scan stop (owner: ${owner.name})');
+  }
+
+  Future<void> _logScaleWatchStart(
+    DeviceWatchFilter filter,
+    int generation,
+  ) async {
+    final preferredId = filter.preferredDeviceId;
+    if (preferredId == null) return;
+    final app = _appLifecycleState()?.name ?? 'unknown';
+    final id = normalizeBleDeviceId(preferredId);
+    final cached = _cachedPreferredDevice(preferredId);
+    final cachedState = cached == null
+        ? 'none'
+        : (await _cachedConnectionState(cached))?.name ?? 'unknown';
+    if (generation != _scanGeneration) return;
+    log.info(
+      'Scale watch started: app=$app, preferred=$id, cached=$cachedState',
+    );
+  }
+
+  Device? _cachedPreferredDevice(String preferredId) {
+    for (final MapEntry(key: physicalId, value: device) in _devices.entries) {
+      if (_preferenceNamesPhysicalDevice(preferredId, physicalId)) {
+        return device;
+      }
+    }
+    return null;
+  }
+
+  bool _watchWentSilentSinceProbe() {
+    final wentSilent =
+        _watchHeardAdvertisement && _watchAdvertisementsSinceProbe == 0;
+    _watchAdvertisementsSinceProbe = 0;
+    return wentSilent;
+  }
 
   final StreamController<void> _watchFailureController =
       StreamController.broadcast();
@@ -224,6 +352,54 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
   DeviceWatchState get currentDeviceWatchState => _watchStateSubject.value;
   bool get watchDeviceSubscriptionInstalled => _watchScanSub != null;
   int get scanFailureCount => _scanFailureCount;
+
+  @override
+  Object? claimScaleWatchHandover(Device device) {
+    if (!_watchScanActive ||
+        _disposed ||
+        _adapterStateSubject.value != AdapterState.poweredOn ||
+        _scaleWatchHandover != null) {
+      return null;
+    }
+    final entry = _devices.entries
+        .where((entry) => identical(entry.value, device))
+        .firstOrNull;
+    if (entry == null) return null;
+    final physicalId = entry.key;
+    final decision = _pluginOwnership[physicalId];
+    final plugins = _plugins;
+    final evidence = _bleEvidence.get(physicalId);
+    if (plugins == null ||
+        evidence == null ||
+        decision == null ||
+        decision.kind != PluginBleOwnership.plugin ||
+        decision.drivers.length != 1 ||
+        !plugins.matchesCandidate(device, decision.drivers.single) ||
+        plugins.registry.isClaimed(physicalId) ||
+        decision.registryRevision != plugins.registry.revision ||
+        !plugins.registry.isCurrent(decision.drivers.single) ||
+        !plugins.runtimeAlive(decision.drivers.single)) {
+      return null;
+    }
+    final claim = _ScaleWatchHandover(
+      physicalId: physicalId,
+      scanGeneration: _scanGeneration,
+      registryRevision: decision.registryRevision,
+      adapterGeneration: _watchAdapterGeneration,
+      driver: decision.drivers.single,
+      evidence: evidence,
+    );
+    _scaleWatchHandover = claim;
+    return claim;
+  }
+
+  @override
+  void cancelScaleWatchHandover(Object claim) {
+    if (identical(_scaleWatchHandover, claim)) {
+      _invalidateScaleWatchHandover();
+    }
+  }
+
   String? get latestScanFailure => _latestScanFailure;
   DateTime? get latestScanFailureAt => _latestScanFailureAt;
 
@@ -325,9 +501,12 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
     _cancelWatchScanSub();
     if (_scanOwner == BleScanOwner.watch) {
       _scanPhase = stopOsScan ? BleScanPhase.stopping : BleScanPhase.idle;
-      _advanceScanGeneration();
+      _advanceScanGeneration(
+        preserveScaleWatchHandover: _scaleWatchHandover != null,
+      );
     }
     if (stopOsScan) {
+      _logOsScanStop(BleScanOwner.watch);
       try {
         await UniversalBle.stopScan();
       } catch (e, st) {
@@ -359,6 +538,19 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
         _watchFailureController.add(null);
       }
     }
+  }
+
+  Future<void> _recycleWatchScan(String context) async {
+    try {
+      await _deactivateWatchScan(stopOsScan: true, context: context);
+    } catch (_) {
+      _watchRequested = null;
+      if (!_watchFailureController.isClosed) {
+        _watchFailureController.add(null);
+      }
+      return;
+    }
+    await _restartWatchOrReportFailure(context);
   }
 
   Future<void> _startWatchScan() {
@@ -400,12 +592,15 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
     _advanceScanGeneration();
     final generation = _scanGeneration;
 
+    _resetWatchAdvertisementTracking();
     _watchScanSub = UniversalBle.scanStream.listen((result) async {
+      _noteWatchAdvertisement(result.deviceId);
       await _deviceScanned(result, generation: generation);
     });
 
     final namePrefix = filter.namePrefix;
     _watchIncludesPluginDrivers = _plugins?.registry.hasDrivers == true;
+    _logOsScanStart(BleScanOwner.watch);
     try {
       await UniversalBle.startScan(
         scanFilter: ScanFilter(
@@ -456,6 +651,7 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
     _armWatchRefresh();
     _armWatchLiveness();
     log.info('Background device watch started (prefix: $namePrefix)');
+    unawaited(_logScaleWatchStart(filter, generation));
   }
 
   void _armWatchLiveness() {
@@ -463,6 +659,7 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
     _watchLivenessTimer = Timer(_watchLivenessInterval, () async {
       _watchLivenessTimer = null;
       if (!_watchScanActive || _isScanning) return;
+      _logWatchInterval();
       bool alive;
       try {
         alive = await UniversalBle.isScanning();
@@ -471,13 +668,18 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
         alive = true;
       }
       if (!_watchScanActive || _isScanning) return;
-      if (alive) {
+      if (!alive) {
+        log.warning('Watch scan died silently (isScanning=false); restarting');
+        await _deactivateWatchScan(stopOsScan: false, context: 'liveness');
+        await _restartWatchOrReportFailure('liveness restart');
+        return;
+      }
+      if (!_watchWentSilentSinceProbe()) {
         _armWatchLiveness();
         return;
       }
-      log.warning('Watch scan died silently (isScanning=false); restarting');
-      await _deactivateWatchScan(stopOsScan: false, context: 'liveness');
-      await _restartWatchOrReportFailure('liveness restart');
+      log.info('Watch scan stopped hearing advertisements; restarting');
+      await _recycleWatchScan('watch-silence');
     });
   }
 
@@ -486,9 +688,8 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
     _watchRefreshTimer = Timer(_watchRefreshInterval, () async {
       _watchRefreshTimer = null;
       if (!_watchScanActive || _isScanning) return;
-      log.fine('Refreshing watch scan (30-min opportunistic-downgrade guard)');
-      await _deactivateWatchScan(stopOsScan: true, context: 'watch-refresh');
-      await _restartWatchOrReportFailure('watch-refresh');
+      log.fine('Refreshing watch scan (opportunistic-downgrade guard)');
+      await _recycleWatchScan('watch-refresh');
     });
   }
 
@@ -532,6 +733,7 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
     _lastWatchAdapterState = state;
     _watchAdapterGeneration++;
     if (state == AdapterState.poweredOff) {
+      _invalidateScaleWatchHandover();
       _adapterOffBoundaryPending = true;
       if (_watchScanActive) {
         unawaited(
@@ -676,6 +878,7 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
     if (_availabilitySubscription != null) return;
     _disposed = false;
     _registrySubscription ??= _plugins?.registry.changes.listen((_) {
+      _invalidateScaleWatchHandover();
       if (_disposed) return;
       _registryReconciliation = _registryReconciliation
           .then((_) => _reconcilePluginCandidates())
@@ -752,6 +955,7 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
       }
       return;
     }
+    _logOsScanStop(_scanOwner);
     await UniversalBle.stopScan();
   }
 
@@ -773,6 +977,7 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
         await start;
       } catch (_) {}
     }
+    _logOsScanStop(BleScanOwner.burst);
     try {
       await UniversalBle.stopScan();
     } catch (e, st) {
@@ -865,6 +1070,7 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
               ),
             )
           : null;
+      _logOsScanStart(BleScanOwner.burst);
       final start = UniversalBle.startScan(
         scanFilter: scanFilter,
         platformConfig: platformConfig,
@@ -1041,6 +1247,51 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
     }
   }
 
+  bool _admitPluginCandidate(String deviceId, PluginBleDriver driver) {
+    if (_disposed || _adapterStateSubject.value != AdapterState.poweredOn) {
+      return false;
+    }
+    final plugins = _plugins;
+    if (plugins == null ||
+        !plugins.registry.acceptingConnections ||
+        !plugins.registry.isCurrent(driver) ||
+        !plugins.runtimeAlive(driver)) {
+      return false;
+    }
+    final handover = _scaleWatchHandover;
+    if (handover != null) {
+      if (handover.consumed ||
+          clock.now().isAfter(handover.expiresAt) ||
+          handover.physicalId != deviceId ||
+          handover.driver != driver ||
+          handover.scanGeneration + 1 != _scanGeneration ||
+          _scanOwner != BleScanOwner.none ||
+          handover.adapterGeneration != _watchAdapterGeneration ||
+          handover.registryRevision != plugins.registry.revision ||
+          plugins.registry.isClaimed(deviceId) ||
+          !plugins.registry.isCurrent(handover.driver)) {
+        return false;
+      }
+      final decision = plugins.registry.decide(handover.evidence);
+      if (decision.kind != PluginBleOwnership.plugin ||
+          decision.registryRevision != handover.registryRevision ||
+          decision.drivers.length != 1 ||
+          decision.drivers.single != handover.driver) {
+        return false;
+      }
+      handover.consumed = true;
+      _scaleWatchHandover = null;
+      return true;
+    }
+    final evidence = _bleEvidence.get(deviceId);
+    if (evidence == null) return false;
+    final owner = plugins.registry.decide(evidence);
+    return owner.kind == PluginBleOwnership.plugin &&
+        owner.registryRevision == plugins.registry.revision &&
+        owner.drivers.length == 1 &&
+        owner.drivers.single == driver;
+  }
+
   Future<void> _processBleObservation(String deviceId, int generation) async {
     final device = _bleObservations[deviceId];
     if (device == null || generation != _scanGeneration || _disposed) return;
@@ -1057,18 +1308,39 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
       if (existing != null) {
         final state = await _cachedConnectionState(existing);
         if (!identical(_devices[deviceId], existing)) return;
-        if (plugins?.registry.isClaimed(deviceId) == true) return;
+        if (plugins?.registry.isClaimed(deviceId) == true) {
+          _notePreferredIgnored(deviceId, generation, 'plugin claim');
+          return;
+        }
         if (state == null ||
             state == ConnectionState.connecting ||
             state == ConnectionState.disconnecting) {
+          _notePreferredIgnored(
+            deviceId,
+            generation,
+            'cached state ${state?.name ?? 'unknown'}',
+          );
           return;
         }
-        if (state == ConnectionState.discovered && plugins == null) return;
+        if (state == ConnectionState.discovered && plugins == null) {
+          _notePreferredIgnored(
+            deviceId,
+            generation,
+            'cached state discovered',
+          );
+          return;
+        }
         if (state == ConnectionState.connected) {
           var nativeLink = await _nativeLinkState(existing.deviceId);
           if (nativeLink == null ||
               nativeLink == BleConnectionState.connected ||
               nativeLink == BleConnectionState.connecting) {
+            _notePreferredIgnored(
+              deviceId,
+              generation,
+              'cached state connected, native link '
+              '${nativeLink?.name ?? 'unknown'}',
+            );
             return;
           }
           if (!identical(_devices[deviceId], existing)) return;
@@ -1077,12 +1349,23 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
               latestState == ConnectionState.discovered ||
               latestState == ConnectionState.connecting ||
               latestState == ConnectionState.disconnecting) {
+            _notePreferredIgnored(
+              deviceId,
+              generation,
+              'cached state ${latestState?.name ?? 'unknown'}',
+            );
             return;
           }
           nativeLink = await _nativeLinkState(existing.deviceId);
           if (nativeLink == null ||
               nativeLink == BleConnectionState.connected ||
               nativeLink == BleConnectionState.connecting) {
+            _notePreferredIgnored(
+              deviceId,
+              generation,
+              'cached state connected, native link '
+              '${nativeLink?.name ?? 'unknown'}',
+            );
             return;
           }
           if (!identical(_devices[deviceId], existing)) return;
@@ -1091,6 +1374,11 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
               finalState == ConnectionState.discovered ||
               finalState == ConnectionState.connecting ||
               finalState == ConnectionState.disconnecting) {
+            _notePreferredIgnored(
+              deviceId,
+              generation,
+              'cached state ${finalState?.name ?? 'unknown'}',
+            );
             return;
           }
           if (!identical(_devices[deviceId], existing)) return;
@@ -1102,6 +1390,11 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
         if (state == ConnectionState.discovered &&
             decision?.kind == PluginBleOwnership.plugin &&
             plugins!.matchesCandidate(existing, decision!.drivers.single)) {
+          _notePreferredIgnored(
+            deviceId,
+            generation,
+            'cached plugin candidate current',
+          );
           return;
         }
         if (state == ConnectionState.discovered &&
@@ -1109,15 +1402,35 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
             previousDecision?.registryRevision == decision!.registryRevision &&
             existing.implementation ==
                 DeviceMatcher.implementationForName(name)) {
+          _notePreferredIgnored(
+            deviceId,
+            generation,
+            'cached native candidate current',
+          );
           return;
         }
-        if (plugins?.registry.isClaimed(deviceId) == true) return;
-        if (!await _evictCachedDevice(deviceId, existing)) return;
+        if (plugins?.registry.isClaimed(deviceId) == true) {
+          _notePreferredIgnored(deviceId, generation, 'plugin claim');
+          return;
+        }
+        if (!await _evictCachedDevice(deviceId, existing)) {
+          _notePreferredIgnored(
+            deviceId,
+            generation,
+            'cached device not evicted',
+          );
+          return;
+        }
         await plugins?.discardInactive(existing);
       }
 
       if (decision?.kind == PluginBleOwnership.pending ||
           decision?.kind == PluginBleOwnership.conflict) {
+        _notePreferredIgnored(
+          deviceId,
+          generation,
+          'ownership ${decision!.kind.name}',
+        );
         return;
       }
       if (decision?.kind != PluginBleOwnership.plugin && name.isEmpty) return;
@@ -1133,17 +1446,8 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
                 physicalId: deviceId,
                 evidence: evidence,
                 createTransport: () => _createTransport(device),
-                admit: () {
-                  if (_disposed ||
-                      _adapterStateSubject.value != AdapterState.poweredOn) {
-                    return false;
-                  }
-                  final current = _bleEvidence.get(deviceId);
-                  if (current == null) return false;
-                  final owner = plugins.registry.decide(current);
-                  return owner.kind == PluginBleOwnership.plugin &&
-                      identical(owner.drivers.single, decision.drivers.single);
-                },
+                admit: () =>
+                    _admitPluginCandidate(deviceId, decision.drivers.single),
               )
             : DeviceMatcher.match(
                 transport: _nativeTransport(device),
@@ -1315,6 +1619,7 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
 
   Future<void> dispose() async {
     if (_disposed) return;
+    _invalidateScaleWatchHandover();
     _disposed = true;
     await _registrySubscription?.cancel();
     _registrySubscription = null;
@@ -1336,4 +1641,11 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
     }
     if (!_watchStateSubject.isClosed) await _watchStateSubject.close();
   }
+}
+
+bool _preferenceNamesPhysicalDevice(String preferredId, String physicalId) {
+  final preferred = normalizeBleDeviceId(preferredId);
+  final physical = normalizeBleDeviceId(physicalId);
+  if (preferred == physical) return true;
+  return preferred.startsWith('plugin:') && preferred.endsWith(':$physical');
 }

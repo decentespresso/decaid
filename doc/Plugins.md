@@ -325,7 +325,148 @@ host.storage({
 });
 ```
 
-**Note:** namespace is not used by Decaid internally, the plugin storage is namespaced to the plugins' identifier.
+**Note:** namespace is not used by Decaid internally, the plugin storage is namespaced to the plugins' identifier. Ordinary plugin storage is included in backup and synchronization when ownership is known, but it may contain sensitive values and exported archives must be protected. Secure plugin settings and the separate credential store are excluded; they are never represented in `store.json`.
+
+Backup `store.json` keeps its existing `namespaces` map and may add additive
+`ownership` metadata for validated plugin ID/namespace claims. Installed,
+disabled, and explicitly recorded previously installed plugins can therefore
+be discovered without opening their namespace in the current session. Legacy
+archives without ownership metadata remain compatible, and unidentified
+legacy namespaces retain ordinary storage behavior. `skip` and `overwrite`
+retain their existing conflict semantics.
+
+In protected mode, an unauthorized export omits protected plugin storage and
+adds only the non-sensitive `omissions: ["protected_plugin_storage"]` flag.
+Import and synchronization do not modify omitted protected storage and report
+an incomplete result rather than completion. A selected import that includes
+owned storage remains pending while an affected plugin generation has a live
+host-admitted driver connection or session, including an idle session. The
+session is not disconnected, interrupted, or replayed; restoration begins
+only after it closes. The pending response is session-scoped and uses generic
+status text without revealing protected plugin identities.
+
+These legacy commands answer with `storageRead {key, value}` and
+`storageWrite <data>` events and carry no request ID. They are unchanged for
+plugins that do not opt in to correlated results.
+
+#### Correlated storage results (storage protocol 2)
+
+Hosts that support correlated results expose `host.storageVersion === 2`.
+Older hosts leave it undefined; keep using the legacy commands there. A plugin
+opts in per command by adding `version: 2` and a `requestId`:
+
+```javascript
+let nextStorageRequest = 0;
+const pending = new Map();
+
+function storage(command) {
+  const requestId = nextStorageRequest++;
+  return new Promise((resolve, reject) => {
+    pending.set(requestId, { resolve, reject });
+    host.storage({ ...command, version: 2, requestId });
+  });
+}
+
+// in onEvent(event)
+if (event.name === "storageResult") {
+  const entry = pending.get(event.payload.requestId);
+  if (!entry) return;
+  pending.delete(event.payload.requestId);
+  event.payload.ok ? entry.resolve(event.payload.value) : entry.reject(event.payload.error);
+}
+```
+
+- `requestId` is a nonnegative JavaScript safe integer (`0` to
+  `Number.MAX_SAFE_INTEGER`). Each ID must be greater than every ID the same
+  plugin generation already sent. Reused, lower or malformed IDs are dropped
+  without a result, so the original request still gets its single result; the
+  host keeps only the highest ID, so it cannot tell an unused lower ID from a
+  reused one. The first drop in a generation is logged as a warning. Send IDs
+  from one increasing counter and do not reorder commands before sending them.
+  The sequence restarts with each new generation.
+- Only `version: 2` opts in. A command with any other `version`, or none,
+  stays on the legacy path unchanged, as it did before storage protocol 2.
+- Every accepted command gets exactly one `storageResult` event, delivered
+  only to the generation that sent it. Results for a generation that has been
+  unloaded or replaced are discarded. Concurrent requests can settle in any
+  order.
+- Success: `{requestId, operation, generation, ok: true}`, plus `value` for a
+  read (`null` when the key is missing). A version 2 command emits no legacy
+  `storageRead` or `storageWrite` event.
+- Failure: `{requestId, operation, generation, ok: false, error: {code,
+  message}}`. `operation` is `null` when the command type is not `read` or
+  `write`. Messages are fixed host strings; they never contain stored values,
+  paths, credentials or exception details.
+
+| `error.code` | Meaning |
+| --- | --- |
+| `invalid_command` | Unknown type, missing key, or a write without `data`. |
+| `invalid_key` | The key is longer than 255 bytes of UTF-8. |
+| `capacity` | The plugin already has 32 storage operations outstanding. |
+| `quarantined` | An earlier write to this key timed out and has not settled. |
+| `maintenance` | The host is restoring or maintaining this plugin's storage. |
+| `timeout` | A read took longer than 5 seconds, or a write could not start within 5 seconds and was not applied. |
+| `write_indeterminate` | A write started but did not settle within 5 seconds; it may still be applied. |
+| `storage_error` | The storage backend failed, or a read value cannot be encoded as JSON. |
+
+Bounds and ordering apply to legacy and version 2 commands alike:
+
+- Keys are strings of at most 255 bytes of UTF-8, the Hive limit. Longer keys
+  are refused before they reach storage, and a backup restore skips them. Values are not size-limited by the
+  host.
+- A timeout ends the plugin's wait, not the backend operation. A timed-out
+  operation that reached the backend still counts toward the 32-operation
+  budget until it settles; a queued write that gave up before starting frees
+  its slot at once. The budget is per plugin and survives reload, so a
+  replacement generation cannot bypass a stuck predecessor.
+- Writes to the same key run one at a time in the order they were accepted,
+  across generations. After a `write_indeterminate` result the key is
+  quarantined: later writes to it fail with `quarantined` until the earlier
+  write actually settles or the app restarts. Reloading the plugin does not
+  clear quarantine, and the host never replays a timed-out write; the plugin
+  decides whether to write again. Other keys stay writable.
+- Reads have no read-after-write guarantee until the corresponding write
+  succeeds.
+- A version 2 command over the budget fails at once with `capacity`. A legacy
+  command has no way to report that, so it waits for a free slot instead,
+  behind at most 256 other waiting commands of the same plugin, and runs in
+  arrival order. A legacy command that finds the wait full, or does not get a
+  slot within 5 seconds, fails with `capacity`.
+- Legacy events are dispatched only for operations that settle within the
+  deadline; failed, refused or timed-out legacy operations are logged as
+  warnings without an event, as failures were before.
+- Every storage operation settles within its 5-second deadline, so unload and
+  reload wait at most that long for outstanding storage work and a stuck
+  backend cannot block lifecycle completion. Writes issued from
+  `onUnload` are still accepted while the generation retires.
+- Backup restore, data sync and every `/api/v1/store` route use the same
+  storage coordinator, so a REST write to the plugin's namespace is ordered
+  with plugin writes to the same key. Namespaces are matched by the Hive box
+  they open: case-insensitively, and the REST `default` namespace is the same
+  as `kvStore`.
+- Backup restore and data sync hold the namespaces they restore. While a
+  restore holds a namespace, new plugin reads and writes to it fail with
+  `maintenance`, and so do REST reads, writes and deletes. Reads admitted
+  before the restore are not waited for. A restore waits up to 5 seconds for
+  outstanding writes to the namespaces it restores and is refused while any
+  write stays unresolved; a refused restore imports no section of the
+  backup.
+- An automatically reloaded generation that was running before restoration is
+  marked restricted. Its `onLoad` code, timers, Promise continuations, fetches,
+  `host.decentProxy`, `host.localApi`, and unscoped `host.transport` actions
+  retain their normal permissions but cannot initiate a device or machine
+  action. Registration, logging, storage, notifications, timers, and passive
+  events remain available. A host-admitted device connect may use only the
+  existing invocation-bound transport or device session; that capability ends
+  with the invocation or session, and it never enables the whole generation.
+  Retired-generation cleanup keeps its existing stop, abort, disconnect, GATT
+  read, and transport-close behavior. During host maintenance, cleanup handlers
+  must pass the invocation capability supplied by the host as the trailing
+  argument to their transport or GATT operation. A saved connect context or
+  transport/GATT object alone confers no maintenance authority; missing or
+  mismatched capabilities are refused. Ordinary operation outside maintenance
+  is unchanged. Handlers that ignore the supplied capability continue to work
+  normally, but cannot perform maintenance-time cleanup through that context.
 
 ### `host.decentProxy(path, options)`
 Call the Decent account proxy without exposing stored credentials to plugin code. `GET` requires the read-only `proxy.decent_api` permission. `POST` requires the distinct write permission `proxy.decent_api.write` **and** is restricted to an explicit path allowlist (currently only `support/api/shot_upload`); other methods/paths are rejected and logged. The first request from each plugin id pauses for approval in Decaid's native UI. Explicit allow and deny decisions are remembered; denial or timeout rejects the call before any upstream request.
@@ -510,7 +651,11 @@ Machine broadcasts require `events.machine`. Shot lifecycle broadcasts require
   returned by `WorkflowController.currentWorkflow.toJson()`. A permitted plugin
   receives the current workflow when a controller is attached or replaced and
   after each successful load or reload. Later events are delivered when the
-  workflow revision changes.
+  workflow revision changes. The payload is the same serialization
+  `GET /api/v1/workflow` returns and includes its top-level `profileHash`, the
+  host-computed content hash of the payload's own embedded `profile`. Read that
+  field for profile identity instead of re-deriving a hash or matching on a
+  title; see [Api.md](Api.md#workflow-profile-hash).
 
   ```javascript
   {
@@ -519,6 +664,7 @@ Machine broadcasts require `events.machine`. Shot lifecycle broadcasts require
       id: "workflow-id",
       name: "Espresso",
       description: "",
+      profileHash: "profile:a3f2c8b4d1e6f9a21c7d",
       profile: { /* profile fields */ },
       context: {
         targetDoseWeight: 18.0,
@@ -556,6 +702,9 @@ Machine broadcasts require `events.machine`. Shot lifecycle broadcasts require
   ```
 
 - **`storageWrite`**: Confirmation of storage write
+- **`storageResult`**: Correlated result of a version 2 `host.storage` command;
+  see "Correlated storage results" above. Delivered only to the generation that
+  sent the command.
 - **`shotStored`**: A new shot finished persisting, including successful backup, Settings JSON, and De1App/onboarding backup imports. Payload: `{id: "<shot id>"}`.
 - **`shotUpdated`**: A stored shot was edited (e.g. notes in History, `PUT /api/v1/shots/<id>`, or a changed backup overwrite). The payload always contains `id`, `shot` (current metadata without measurements), and `patch` (fields changed by this mutation). PUT preserves the submitted request patch; native edits provide an equivalent field patch; backup overwrites provide changed replacement metadata, with removed fields set to `null`. Measurement-only overwrites can have an empty metadata patch. Unchanged, skipped, and failed imports emit no Shot event. Events are per Shot, not batched. The Visualizer plugin uses the patch to forward-sync only edited fields without overwriting unrelated remote edits.
 
@@ -1687,8 +1836,6 @@ it in Decaid UI.
 ## External First-Party Plugins
 
 DYE2 ships from [decentespresso/dye2](https://github.com/decentespresso/dye2), the Decent shot upload plugin ships from [decentespresso/shot-upload](https://github.com/decentespresso/shot-upload), and the dcamp community plugin ships from [decentespresso/decaid-dcamp-plugin](https://github.com/decentespresso/decaid-dcamp-plugin). Each repository publishes a `.reaplugin` directory as a release ZIP. CI and local setup run `scripts/fetch_dye2_plugin.sh`, `scripts/fetch_shot_upload_plugin.sh`, and `scripts/fetch_dcamp_plugin.sh` to download releases, verify their manifest contracts, and unpack them into `assets/plugins/`. DYE2 is not pinned: `scripts/fetch_dye2_plugin.sh` resolves the latest `decentespresso/dye2` release at build time, so a DYE2 fix ships without a Decaid PR and DYE2 code is reviewed in its own repository. Release builds resolve that tag once in `release-metadata` and pass it as `DYE2_VERSION` to every platform job, including reruns of failed jobs. Outside releases, the fetch script still resolves the latest tag unless `DYE2_VERSION=vX.Y.Z` selects a specific release. The shot upload and dcamp plugins are still pinned by version and checksum; bump those in a normal PR when their repositories publish a new release.
-
-`packages/dye2-plugin/` still holds the DYE2 plugin's original TypeScript + Vite source and is useful as a reference for advanced patterns (REST API client, HTML template rendering, Vite dev server — see `packages/dye2-plugin/README.md`), but it is **not** built or bundled by Decaid anymore and is not authoritative for what ships. Treat the external repositories as the source of truth; update the in-tree DYE2 copy only if it is being kept in sync deliberately.
 
 ## Distribution and Updates
 

@@ -89,11 +89,31 @@ class _ImportStepViewState extends State<_ImportStepView> {
   ImportResult? _importResult;
   int _filesCopied = 0;
   int _filesToCopy = 0;
+  late final StepVisit _visit;
+
+  @override
+  void initState() {
+    super.initState();
+    _visit = widget.controller.currentVisit;
+  }
 
   Future<void> _onComplete() async {
     await _cleanupSafStaging();
-    await widget.settingsController.setOnboardingCompleted(true);
-    widget.controller.advance();
+    await widget.controller.advance(visit: _visit);
+  }
+
+  Future<void> _onSkip() async {
+    await _cleanupSafStaging();
+    await widget.controller.skipCurrent(visit: _visit);
+  }
+
+  Future<void> _runImportWork(Future<void> Function() work) async {
+    if (!widget.controller.beginStepAction(_visit)) return;
+    try {
+      await work();
+    } finally {
+      widget.controller.endStepAction(_visit);
+    }
   }
 
   Future<void> _cleanupSafStaging() async {
@@ -108,7 +128,10 @@ class _ImportStepViewState extends State<_ImportStepView> {
     super.dispose();
   }
 
-  Future<void> _onFolderSelected(String folderPathOrUri) async {
+  Future<void> _onFolderSelected(String folderPathOrUri) =>
+      _runImportWork(() => _importFolder(folderPathOrUri));
+
+  Future<void> _importFolder(String folderPathOrUri) async {
     String effectivePath = folderPathOrUri;
 
     if (Platform.isAndroid) {
@@ -166,7 +189,10 @@ class _ImportStepViewState extends State<_ImportStepView> {
     });
   }
 
-  Future<void> _onZipSelected(String filePath) async {
+  Future<void> _onZipSelected(String filePath) =>
+      _runImportWork(() => _importZip(filePath));
+
+  Future<void> _importZip(String filePath) async {
     setState(() {
       _phase = _ImportPhase.importing;
       _progress = const ImportProgress(current: 0, total: 1, phase: 'backup');
@@ -224,7 +250,9 @@ class _ImportStepViewState extends State<_ImportStepView> {
     }
   }
 
-  Future<void> _onImportAll() async {
+  Future<void> _onImportAll() => _runImportWork(_importScanned);
+
+  Future<void> _importScanned() async {
     final scanResult = _scanResult;
     if (scanResult == null) return;
 
@@ -301,7 +329,7 @@ class _ImportStepViewState extends State<_ImportStepView> {
         _ImportPhase.pickSource => ImportSourcePicker(
           onDe1appFolderSelected: _onFolderSelected,
           onZipFileSelected: _onZipSelected,
-          onSkip: _onComplete,
+          onSkip: _onSkip,
         ),
         _ImportPhase.copying => Center(
           child: Column(

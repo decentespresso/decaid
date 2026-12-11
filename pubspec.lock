@@ -941,8 +941,8 @@ packages:
     dependency: "direct overridden"
     description:
       path: "."
-      ref: "fix/reader-isolate-uhandled-throw"
-      resolved-ref: "4df4db2334446fdb6fcb8f632f70841889b1353d"
+      ref: "0feae27eaea03f7633787b92e70a8a322306f0ae"
+      resolved-ref: "0feae27eaea03f7633787b92e70a8a322306f0ae"
       url: "https://github.com/tadelv/libserialport.dart"
     source: git
     version: "0.3.0+1"

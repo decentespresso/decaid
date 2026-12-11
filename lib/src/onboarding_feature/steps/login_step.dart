@@ -15,19 +15,47 @@ OnboardingStep createLoginStep({
   required SettingsController settingsController,
   AppLogUploadService? appLogUploadService,
 }) {
+  var presentedInThisRun = false;
   return OnboardingStep(
     id: 'login',
     shouldShow: () async =>
-        !settingsController.accountStepSeen &&
+        !settingsController.onboardingCompleted &&
+        (!settingsController.accountStepSeen || presentedInThisRun) &&
         !(await accountService.hasLinkedAccount()),
-    builder: (controller) => LoginStepWidget(
-      accountService: accountService,
-      appLogUploadService: appLogUploadService,
-      onComplete: () async {
-        await settingsController.setAccountStepSeen(true);
-        controller.advance();
-      },
-    ),
+    builder: (controller) {
+      presentedInThisRun = true;
+      final visit = controller.currentVisit;
+      late final Future<void> Function() commit;
+
+      Future<void> commitLeased() async {
+        if (!controller.isCurrentVisit(visit)) return;
+        try {
+          await settingsController.setAccountStepSeen(true);
+          await controller.advance(visit: visit);
+        } catch (error) {
+          controller.failStepAction(visit, error, retry: commit);
+        }
+      }
+
+      commit = () async {
+        if (!controller.beginStepAction(visit)) return;
+        try {
+          await commitLeased();
+        } finally {
+          controller.endStepAction(visit);
+        }
+      };
+
+      return LoginStepWidget(
+        accountService: accountService,
+        appLogUploadService: appLogUploadService,
+        onComplete: commit,
+        onSignedIn: commitLeased,
+        isVisitCurrent: () => controller.isCurrentVisit(visit),
+        onBeginLogin: () => controller.beginStepAction(visit),
+        onEndLogin: () => controller.endStepAction(visit),
+      );
+    },
   );
 }
 
@@ -36,11 +64,23 @@ class LoginStepWidget extends StatefulWidget {
   final AppLogUploadService? appLogUploadService;
   final VoidCallback onComplete;
 
+  final Future<void> Function()? onSignedIn;
+
+  final bool Function()? isVisitCurrent;
+
+  final bool Function()? onBeginLogin;
+
+  final VoidCallback? onEndLogin;
+
   const LoginStepWidget({
     super.key,
     required this.accountService,
     this.appLogUploadService,
     required this.onComplete,
+    this.onSignedIn,
+    this.isVisitCurrent,
+    this.onBeginLogin,
+    this.onEndLogin,
   });
 
   @override
@@ -113,6 +153,8 @@ class _LoginStepWidgetState extends State<LoginStepWidget> {
         DecentLoginForm(
           accountService: widget.accountService,
           onSuccess: _onSignedIn,
+          onLoginStart: widget.onBeginLogin,
+          onLoginEnd: widget.onEndLogin,
           secondaryLabel: 'Skip for now',
           onSecondary: widget.onComplete,
         ),
@@ -158,16 +200,25 @@ class _LoginStepWidgetState extends State<LoginStepWidget> {
   }
 
   Future<void> _onSignedIn() async {
+    final current = widget.isVisitCurrent ?? _alwaysCurrent;
     final uploadService = widget.appLogUploadService;
-    if (_shareLogs && uploadService != null) {
+    if (_shareLogs && uploadService != null && current()) {
       try {
         await uploadService.setEnabled(true);
       } catch (e, st) {
         _log.warning('Failed to enable app log sharing', e, st);
       }
     }
+    if (!current()) return;
+    final signedIn = widget.onSignedIn;
+    if (signedIn != null) {
+      await signedIn();
+      return;
+    }
     widget.onComplete();
   }
+
+  static bool _alwaysCurrent() => true;
 
   void _checkAgain() {
     if (!mounted) return;

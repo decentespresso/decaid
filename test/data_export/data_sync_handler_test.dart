@@ -4,14 +4,54 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 import 'package:http/testing.dart' as http_testing;
+import 'package:reaprime/src/services/storage/kv_store_service.dart';
+import 'package:reaprime/src/services/storage/plugin_storage_ownership.dart';
+import 'package:reaprime/src/services/storage/storage_operation_coordinator.dart';
 import 'package:reaprime/src/services/webserver/data_export/data_export_section.dart';
 import 'package:reaprime/src/services/webserver/data_export/data_transfer_limits.dart';
+import 'package:reaprime/src/services/webserver/data_export/kv_store_export_section.dart';
 import 'package:reaprime/src/services/webserver/data_export_handler.dart';
 import 'package:reaprime/src/services/webserver/data_sync_handler.dart';
+import 'package:reaprime/src/services/webserver/extension_management_auth.dart';
 import 'package:shelf_plus/shelf_plus.dart';
+
+class _OmittingExportSection implements DataExportSection {
+  _OmittingExportSection(this.omit);
+
+  final bool omit;
+
+  @override
+  String get filename => 'store.json';
+
+  @override
+  Future<void> exportJson(JsonSink output) async {
+    if (omit) {
+      final sink = Zone.current[kvStoreOmissionZoneKey];
+      if (sink is void Function(String)) {
+        sink('protected_plugin_storage');
+      }
+    }
+    output.writeRaw(
+      jsonEncode({
+        'namespaces': {},
+        if (omit) 'omissions': ['protected_plugin_storage'],
+      }),
+    );
+  }
+
+  @override
+  Future<SectionImportResult> importJson(
+    SectionJsonInput input,
+    ConflictStrategy strategy,
+  ) async {
+    await for (final _ in input.valuesAtDepth(2)) {}
+    return const SectionImportResult(imported: 1);
+  }
+}
 
 class MockExportSection implements DataExportSection {
   @override
@@ -51,6 +91,51 @@ class MockExportSection implements DataExportSection {
   }
 
   int get calls => _calls;
+}
+
+class _MemoryStore implements KeyValueStoreService {
+  final Map<String, Map<String, Object>> values = {};
+
+  @override
+  Future<void> initialize() async {}
+
+  @override
+  List<String> get namespaces => values.keys.toList();
+
+  @override
+  String namespaceIdentity(String namespace) => namespace.toLowerCase();
+
+  @override
+  Future<List<String>> keys({String namespace = 'default'}) async =>
+      (values[namespace.toLowerCase()] ?? {}).keys.toList();
+
+  @override
+  Future<Object?> get({
+    String namespace = 'default',
+    required String key,
+  }) async => values[namespace.toLowerCase()]?[key];
+
+  @override
+  Future<void> set({
+    String namespace = 'default',
+    required String key,
+    required Object value,
+  }) async {
+    values.putIfAbsent(namespace.toLowerCase(), () => {})[key] = value;
+  }
+
+  @override
+  Future<bool> delete({
+    String namespace = 'default',
+    required String key,
+  }) async {
+    values[namespace.toLowerCase()]?.remove(key);
+    return true;
+  }
+
+  @override
+  Future<Map<String, Object>> getAll({String namespace = 'default'}) async =>
+      Map.of(values[namespace.toLowerCase()] ?? {});
 }
 
 class SlowImportSection extends MockExportSection {
@@ -277,6 +362,169 @@ void main() {
   };
 
   group('DataSyncHandler', () {
+    test('refuses upload after ownership drift', () async {
+      SharedPreferences.setMockInitialValues({});
+      final store = _MemoryStore();
+      await store.set(
+        namespace: 'protected.namespace',
+        key: 'secret',
+        value: 'PROTECTED_SYNC_VALUE',
+      );
+      final ownership = PluginStorageOwnershipRegistry(
+        preferencesKey: 'sync.delivery-drift.ownership',
+        namespaceIdentity: (identity) =>
+            identity == 'protected.plugin' ? 'protected.namespace' : identity,
+      );
+      await ownership.initialize();
+      var uploadRequests = 0;
+      final exportHandler = DataExportHandler(
+        sections: [
+          KvStoreExportSection(
+            store: store,
+            ownership: ownership,
+            coordinator: StorageOperationCoordinator(),
+          ),
+        ],
+        beforeArchiveDelivery: () async {
+          await ownership.registerExplicit(
+            pluginId: 'protected.plugin',
+            namespace: 'protected.namespace',
+          );
+        },
+      );
+      final syncHandler = DataSyncHandler(
+        exportHandler: exportHandler,
+        httpClient: http_testing.MockClient((request) async {
+          if (request.method == 'POST') uploadRequests++;
+          return http.Response(
+            jsonEncode({'status': 'complete', 'complete': true}),
+            200,
+          );
+        }),
+      );
+      final app = Router().plus;
+      syncHandler.addRoutes(app);
+
+      final response = await app.call(
+        Request(
+          'POST',
+          Uri.parse('http://localhost/api/v1/data/sync'),
+          body: jsonEncode(requestBody(mode: 'push')),
+          headers: {'content-type': 'application/json'},
+        ),
+      );
+      final body = await response.readAsString();
+      final decoded = jsonDecode(body) as Map<String, dynamic>;
+
+      expect(uploadRequests, 0, reason: 'SYNC_UPLOADED_AFTER_OWNERSHIP_DRIFT');
+      expect(
+        decoded['status'],
+        'failed',
+        reason: 'SYNC_UPLOADED_AFTER_OWNERSHIP_DRIFT',
+      );
+      expect(
+        decoded['phases']['push']['reason'],
+        'ownership_changed',
+        reason: 'SYNC_UPLOADED_AFTER_OWNERSHIP_DRIFT',
+      );
+      expect(
+        body,
+        isNot(contains('PROTECTED_SYNC_VALUE')),
+        reason: 'SYNC_UPLOADED_AFTER_OWNERSHIP_DRIFT',
+      );
+      expect(
+        body,
+        isNot(contains('protected.plugin')),
+        reason: 'SYNC_UPLOADED_AFTER_OWNERSHIP_DRIFT',
+      );
+      expect(
+        body,
+        isNot(contains('protected.namespace')),
+        reason: 'SYNC_UPLOADED_AFTER_OWNERSHIP_DRIFT',
+      );
+    });
+
+    group('local export omissions', () {
+      Future<Map<String, dynamic>> runPush({
+        required bool omit,
+        String mode = 'push',
+      }) async {
+        final storeSection = _OmittingExportSection(omit);
+        final exportHandler = DataExportHandler(
+          sections: [storeSection, sections.first],
+        );
+        final syncHandler = DataSyncHandler(
+          exportHandler: exportHandler,
+          httpClient: http_testing.MockClient((request) async {
+            if (request.method == 'GET') {
+              return http.Response.bytes(
+                buildZip({
+                  'store.json': {'namespaces': {}},
+                  'profiles.json': [],
+                }),
+                200,
+              );
+            }
+            return http.Response(
+              '{"store":{"imported":1},"profiles":{"imported":1}}',
+              200,
+            );
+          }),
+        );
+        final app = Router().plus;
+        syncHandler.addRoutes(app);
+        final revalidator = ExtensionManagementRevalidator(
+          null,
+          null,
+          null,
+          () async => omit,
+        );
+        final response = await app.call(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/data/sync'),
+            body: jsonEncode(requestBody(mode: mode)),
+            headers: {
+              'content-type': 'application/json',
+              'x-test-marker': 'PUSH_OMISSION_REPORTED_COMPLETE',
+            },
+            context: {extensionManagementRevalidatorContextKey: revalidator},
+          ),
+        );
+        return Map<String, dynamic>.from(
+          jsonDecode(await response.readAsString()) as Map,
+        );
+      }
+
+      test(
+        'reports local omission when legacy target reports complete',
+        () async {
+          final result = await runPush(omit: true);
+          expect(result['status'], 'partial');
+          expect(result['phases']['push']['status'], 'partial');
+          expect(result['phases']['push']['reason'], 'local_omission');
+          expect(result['push']['store']['imported'], 1);
+        },
+      );
+
+      test('keeps complete result when local export has no omission', () async {
+        final result = await runPush(omit: false);
+        expect(result['status'], 'complete');
+        expect(result['phases']['push']['status'], 'complete');
+      });
+
+      test('two_way does not claim complete after a local omission', () async {
+        final result = await runPush(omit: true, mode: 'two_way');
+        expect(result['status'], 'partial', reason: '$result');
+        expect(result['complete'], isFalse, reason: '$result');
+        expect(
+          result['phases']['push']['status'],
+          'partial',
+          reason: '$result',
+        );
+      });
+    });
+
     group('validation', () {
       test('uses all registered sections when sections are omitted for pull '
           'and push', () async {
@@ -781,6 +1029,102 @@ void main() {
     });
 
     group('pull', () {
+      test('generated omitted store ZIP imports ordinary data but blocks two-way push', () async {
+        final sourceDir = await Directory.systemTemp.createTemp(
+          'sync-omission-source-',
+        );
+        final destinationDir = await Directory.systemTemp.createTemp(
+          'sync-omission-destination-',
+        );
+        addTearDown(() async {
+          await sourceDir.delete(recursive: true);
+          await destinationDir.delete(recursive: true);
+        });
+
+        SharedPreferences.setMockInitialValues({});
+        final sourceRest = _MemoryStore();
+        final sourcePlugin = _MemoryStore();
+        await sourceRest.set(key: 'ordinary', value: 'value');
+        await sourcePlugin.set(
+          namespace: 'skale',
+          key: 'secret',
+          value: 'hidden',
+        );
+        final sourceOwnership = PluginStorageOwnershipRegistry(
+          namespaceIdentity: sourcePlugin.namespaceIdentity,
+          preferencesKey: 'sync.omission.source',
+        );
+        await sourceOwnership.initialize();
+        await sourceOwnership.registerExplicit(
+          pluginId: 'skale',
+          namespace: 'skale',
+        );
+        final source = DataExportHandler(
+          sections: [
+            KvStoreExportSection(
+              store: sourceRest,
+              pluginStore: sourcePlugin,
+              ownership: sourceOwnership,
+              coordinator: StorageOperationCoordinator(),
+            ),
+            MockExportSection(filename: 'profiles.json', exportData: []),
+            MockExportSection(filename: 'shots.json', exportData: []),
+          ],
+          tempDirParent: sourceDir,
+        );
+        final zip = await source.exportToZipFile(
+          sourceDir,
+          extensionsAuthorized: false,
+        );
+        final zipBytes = await zip.readAsBytes();
+        var pushCalls = 0;
+        final client = http_testing.MockClient((request) async {
+          if (request.method == 'GET') {
+            return http.Response.bytes(zipBytes, 200);
+          }
+          pushCalls++;
+          return http.Response(
+            '{"store":{"imported":1},"profiles":{"imported":1},"shots":{"imported":1}}',
+            200,
+          );
+        });
+        final destinationRest = _MemoryStore();
+        final destinationPlugin = _MemoryStore();
+        final destinationOwnership = PluginStorageOwnershipRegistry(
+          namespaceIdentity: destinationPlugin.namespaceIdentity,
+          preferencesKey: 'sync.omission.destination',
+        );
+        await destinationOwnership.initialize();
+        final destination = buildSyncHandler(
+          client,
+          registeredSections: [
+            KvStoreExportSection(
+              store: destinationRest,
+              pluginStore: destinationPlugin,
+              ownership: destinationOwnership,
+              coordinator: StorageOperationCoordinator(),
+            ),
+            MockExportSection(filename: 'profiles.json'),
+            MockExportSection(filename: 'shots.json'),
+          ],
+        );
+
+        final response = await sendSync(
+          destination,
+          requestBody(mode: 'two_way'),
+        );
+        final body = jsonDecode(await response.readAsString());
+        expect(response.statusCode, 207);
+        expect(body['phases']['pull']['status'], 'partial');
+        expect(body['phases']['push']['status'], 'skipped');
+        expect(body['phases']['push']['reason'], 'pull_not_complete');
+        expect(
+          await destinationRest.get(namespace: 'default', key: 'ordinary'),
+          'value',
+        );
+        expect(pushCalls, 0);
+      });
+
       test('streams a remote archive and imports it', () async {
         final targetZip = buildZip({
           'metadata.json': {'formatVersion': 1},
@@ -905,6 +1249,49 @@ void main() {
         expect(body['push']['reason'], 'local_export_failed');
       });
 
+      test(
+        'a remote 202 remains pending instead of reporting complete',
+        () async {
+          final client = http_testing.MockClient((request) async {
+            return http.Response(
+              '{"status":"pending","importId":"remote-1"}',
+              202,
+            );
+          });
+          final handler = buildSyncHandler(client);
+          final response = await sendSync(handler, requestBody(mode: 'push'));
+          final body = jsonDecode(await response.readAsString());
+
+          expect(response.statusCode, 202);
+          expect(body['complete'], isFalse);
+          expect(body['status'], 'pending');
+          expect(body['phases']['push']['status'], 'pending');
+        },
+      );
+
+      test('omitted protected plugin export cannot report complete', () async {
+        final client = http_testing.MockClient((request) async {
+          return http.Response(
+            jsonEncode({
+              'status': 'complete',
+              'complete': true,
+              'sections': {
+                'profiles': {'imported': 1},
+                'shots': {'imported': 1},
+              },
+              'omissions': ['protected_plugin_storage'],
+            }),
+            200,
+          );
+        });
+        final handler = buildSyncHandler(client);
+        final response = await sendSync(handler, requestBody(mode: 'push'));
+        final body = jsonDecode(await response.readAsString());
+
+        expect(response.statusCode, isNot(200));
+        expect(body['complete'], isFalse);
+      });
+
       test('classifies remote 207 as a partial push', () async {
         final client = http_testing.MockClient((request) async {
           return http.Response(
@@ -1024,6 +1411,42 @@ void main() {
         expect(body['phases']['pull']['status'], 'failed');
         expect(body['phases']['push']['status'], 'complete');
       });
+
+      test(
+        'pending pull prevents push even when continuation is requested',
+        () async {
+          var pushCalled = false;
+          final client = http_testing.MockClient((request) async {
+            if (request.method == 'GET') {
+              return http.Response(
+                jsonEncode({
+                  'status': 'pending',
+                  'complete': false,
+                  'sections': {
+                    'profiles': {'status': 'pending'},
+                    'shots': {'status': 'pending'},
+                  },
+                }),
+                200,
+              );
+            }
+            pushCalled = true;
+            return http.Response('{}', 200);
+          });
+          final handler = buildSyncHandler(client);
+          final response = await sendSync(
+            handler,
+            requestBody(mode: 'two_way', continueOnPullFailure: true),
+          );
+          final body = jsonDecode(await response.readAsString());
+
+          expect(pushCalled, isFalse);
+          expect(response.statusCode, 202);
+          expect(body['complete'], isFalse);
+          expect(body['phases']['pull']['status'], 'pending');
+          expect(body['phases']['push']['status'], 'skipped');
+        },
+      );
 
       test('returns 207 when pull completes and push is partial', () async {
         final targetZip = buildZip({

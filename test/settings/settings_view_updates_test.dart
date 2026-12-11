@@ -43,6 +43,9 @@ class _OfflineContentStorage extends WebUIStorage {
   int downloadCalls = 0;
 
   @override
+  Future<void> updateAllSkins() => downloadRemoteSkins();
+
+  @override
   Future<void> downloadRemoteSkins() async {
     downloadCalls++;
     if (downloadError != null) throw downloadError!;
@@ -238,7 +241,11 @@ void main() {
         macos: true,
         initializeService: true,
       );
+      final storage =
+          tester.widget<SettingsView>(find.byType(SettingsView)).webUIStorage!
+              as _OfflineContentStorage;
 
+      expect(storage.downloadCalls, 1);
       expect(updater.checkCalls, 1);
 
       await tester.tap(

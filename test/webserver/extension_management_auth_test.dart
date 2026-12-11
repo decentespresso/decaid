@@ -326,6 +326,46 @@ void main() {
     });
   });
 
+  group('live revalidation', () {
+    test('rechecks current policy and token state for each call', () async {
+      var protect = true;
+      final liveHandler = const Pipeline()
+          .addMiddleware(
+            extensionManagementAuthMiddleware(
+              tokens,
+              requireExtensionManagementAuthorization: () async => protect,
+            ),
+          )
+          .addHandler((request) {
+            reached.add(request);
+            return Response.ok('inner');
+          });
+
+      final response = await liveHandler(
+        Request(
+          'GET',
+          Uri.parse('http://localhost/api/v1/plugins'),
+          headers: {'authorization': 'Bearer $_managerToken'},
+        ),
+      );
+      expect(response.statusCode, 200);
+      final request = reached.single;
+      expect(await mayManageExtensionsLive(request), isTrue);
+
+      tokens.revokeToken(_managerToken);
+      expect(await mayManageExtensionsLive(request), isFalse);
+
+      protect = false;
+      expect(await mayManageExtensionsLive(request), isTrue);
+
+      final revalidator =
+          request.context[extensionManagementRevalidatorContextKey]
+              as ExtensionManagementRevalidator;
+      revalidator.invalidate();
+      expect(await mayManageExtensionsLive(request), isFalse);
+    });
+  });
+
   group('handler checks', () {
     test('a request that skipped the middleware is refused', () async {
       final request = Request('POST', Uri.parse('http://localhost/x'));
@@ -1532,6 +1572,29 @@ void main() {
         expect(reached, hasLength(1), reason: '$method $path');
       }
     });
+
+    test(
+      'an untrusted preflight for conditional routes keeps compatibility',
+      () async {
+        for (final (method, path) in const [
+          ('GET', '/api/v1/data/export'),
+          ('GET', '/api/v1/store/ordinary'),
+          ('POST', '/api/v1/store/ordinary/key'),
+          ('DELETE', '/api/v1/store/ordinary/key'),
+        ]) {
+          reached.clear();
+          final response = await request(
+            'OPTIONS',
+            path,
+            origin: untrustedOrigin,
+            headers: {'access-control-request-method': method},
+            through: guarded(protect: false),
+          );
+          expect(response.statusCode, 200, reason: '$method $path');
+          expect(reached, hasLength(1), reason: '$method $path');
+        }
+      },
+    );
 
     test(
       'an untrusted preflight for a mutation on a shared path is refused',

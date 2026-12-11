@@ -437,8 +437,8 @@ Decaid 0.9.2 shipped the decaid#1031 policy always on. 0.9.3 removes that
 always-on protection for both new and existing installations and makes it an
 opt-in setting, so upgrading is a deliberate security downgrade until the
 toggle is turned on. Fleet and café operators should turn the toggle on and
-restrict network access to the device; the provisioning guide is issue #1192
-and is not published yet.
+restrict network access to the device, following
+[Café and commercial device provisioning](deployment/cafe-provisioning.md).
 
 ---
 
@@ -492,6 +492,7 @@ For browser clients on a different origin, `ETag` is exposed via `Access-Control
 | POST | `/api/v1/machine/firmware` | Raw firmware upload (NDJSON progress stream) | `firmware_handler.dart` |
 | DELETE | `/api/v1/machine/firmware` | Cancel in-progress firmware update (idempotent) | `firmware_handler.dart` |
 | POST | `/api/v1/machine/firmware/apply` | Managed firmware apply: resolve, validate, upload; HTTP 200 admits the NDJSON stream, whose terminal `done`/`error` event reports outcome | `firmware_handler.dart` |
+| POST | `/api/v1/machine/firmware/check` | Manual, metadata-only check of the published release stream for one machine family and channel; no machine read, download, install or background check | `firmware_handler.dart` |
 | — | USB charger | Controlled via `POST /api/v1/machine/settings` with `{"usb": "enable"}` or `{"usb": "disable"}` | |
 | GET | `/api/v1/machine/waterLevels` | Latest water levels (`currentLevel`, `refillLevel` threshold), the payload `/ws/v1/machine/waterLevels` sends. Waits up to 4 s for the first report after connect, then 504 | |
 | POST | `/api/v1/machine/waterLevels` | Update water level threshold; retained per machine and reapplied after reconnect | |
@@ -530,6 +531,40 @@ Managed apply accepts `{"artifactId":"de1-1352","force":false}` with a 64 KiB bo
 Raw and managed updates return `application/x-ndjson`. Events are ordered `erasing`, zero or more `uploading`, then `done`; failures after streaming starts terminate with `error`. A pre-start controller or initialization failure may emit only one terminal `error` without `erasing`. Error events include diagnostic `stage`/`cause` when available; cancellation intentionally omits failure-stage metadata. Upload progress is emitted in approximately one-percent increments. The stream remains open during final machine verification, and `done` is sent only after the DE1 reports `FF FF FD`. The app waits for that value on the machine's notification and on a bounded poll of the firmware-map register, whichever answers first, so an update still completes on firmware that never sends the terminal notification. The erase and verify waits stay bounded, so a stuck update fails rather than hangs. Client disconnect and `DELETE` cancel a pending update before it starts or forward cancellation to an active update.
 
 Pre-stream responses are `400` for malformed input, `404` for an unknown artifact, `408` when a request body stalls, `409` for an active update, `413` when a raw upload exceeds 16 MiB or a managed request exceeds 64 KiB, `422` for validation or policy rejection, and `503` when apply requires a machine or the machine write queue is full. Idempotent cancellation returns `202` with `{"operation":{"state":"idle"}}` when no update remains active.
+
+The online release check is separate from, and additive to, the bundled catalog and both upload paths. `POST /api/v1/machine/firmware/check` runs one manual metadata check of the public release source for one stream and returns what the check observed; it reads no machine, downloads no package, writes nothing, starts no periodic or background check, and reuses no app update-channel preference. The body is strict and limited to 64 KiB with a 10-second body-read timeout: `machineFamily` (`de1` or `bengle`) is required, `channel` (`stable` or `nightly`) defaults to `stable` only when absent, and an explicit null, an unknown value, or any other field returns `400`.
+
+The response is always `metadataOnly: true` and always carries `stream`, `status` (`available`, `none_published`, `incomplete`, `unavailable`, `failed`), `reason`, `checkedAt`, `retryAt`, `candidate` and `staleEvidence`. HTTP 200 means the check ran, not that the machine is current or that a candidate is installable. `available` and `none_published` are complete answers about the stream; `incomplete`, `unavailable` and `failed` are not and must not be shown as current. `failed` with `selected_release_malformed` means the newest release was rejected and no older release is substituted; `unavailable` with `rate_limited` carries `retryAt`; `unavailable` with `discovery_unconfigured` means this app has no installed release source. `candidate` carries the immutable identity of the observed release (repository, release id and tag, release version, stream, asset ids, byte lengths and SHA-256 digests) and no download URL, controller or session identifier, machine serial or source error detail. `staleEvidence` is older evidence attached to an incomplete check and is never current.
+
+Standard Decaid shares one anonymous metadata source between this REST check and its automatic checks. The source accepts only the supported DE1 metadata profile, with no readback metadata or compatibility restrictions. A selected release outside that profile (including Bengle) returns `failed` with `selected_release_malformed`. Native Bengle updates use a separate flow; they do not enable REST installation or change this metadata contract.
+
+Automatic checks are separate from this route and never change its behaviour. At startup and on app resume the app checks the DE1 stable stream only, at most once per 24 hours across the whole repository, honouring the existing `automaticUpdateCheck` preference and the source's rate-limit cooldown. An automatic check downloads no firmware package, installs nothing, reads no machine, writes nothing to a machine, and starts no timer or recheck loop; it does persist its own discovery metadata locally (the last known evidence and the 24-hour admission bound). A manual check never consumes that window and answers with no machine and with automatic checks off.
+
+##### Experimental online installation contract (not available in standard Decaid)
+
+Standard Decaid does not configure any of the `/api/v1/machine/firmware/online/...` capabilities below. A well-formed request returns `unavailable`: `preview_unconfigured` for prepare or abandon, or `operation_unconfigured` for confirm, cancel or activation. Native Bengle installation does not enable these routes. The following contract describes experimental host integrations, not a workflow for consumers or skins.
+
+An install preview is preparation only. `POST /api/v1/machine/firmware/online/prepare` accepts `{"candidate": <the exact candidate object a check published>}` and prepares at most one short-lived preview of that candidate. The body is strict and limited to 64 KiB with a 10-second body-read timeout: `candidate` is the only accepted field, and that object must carry exactly the thirteen published identity fields with their published types, both digests at 64 lowercase hex characters and both byte lengths positive. An unknown field, a missing field or a mistyped field returns `400` before any source or machine is touched, and no URL, redirect, path, token or machine field is accepted. A complete, well-formed candidate that the fresh check no longer reports is not a `400`: it returns `200` with `status` `refused` and `reason` `candidate_not_current`.
+
+The candidate is re-checked against the same release source the metadata check uses - a host installs one source and shares it, so both observe the same repository, cache and rate-limit policy - and the preview is prepared only when that fresh observation is complete and `available` and agrees on every identity field. Older evidence is never substituted: an `incomplete`, `unavailable` or `failed` recheck and a stream that published nothing are refusals with their own `reason`. The preview adds no signature, provenance or trust anchor beyond what the source itself reported. Machine eligibility, package acquisition and verification, warning facts and compatibility are the managed apply path's: a disconnected or unidentified machine, a known incompatibility, an unsupported target, an unverifiable package or unresolved pending evidence is a refusal, and nothing is written or dispatched. Proving a package invalid requires fetching it, so a refusal may follow an acquisition and does not report what was or was not downloaded. At most one preview exists at a time, including while a preparation is in flight, so a second or concurrent request is refused rather than duplicating an acquisition; only a preparation that fails releases its own reservation, and a refusal of a second or concurrent request leaves the current reservation untouched.
+
+A preview response is always `previewOnly: true` and always carries `status` (`prepared`, `refused`, `unavailable`), `reason` and `preview`. HTTP 200 means the request was served, not that anything is approved or installable; `unavailable` with `preview_unconfigured` means this app has no installed preview capability. A prepared `preview` carries `operationId`, the trusted `candidate` identity, `target` (`family` and `model`), `installedBuild` as observed (or null), `expectedBuild` from the manifest, `compatibility` (`compatible` or `compatible_with_unknowns`), `warningCodes` and `expiresAt`. It carries no session, transport or durable machine identity, no download or archive URL, no credential and no remote text, and it is not a confirmation, an approval, a staging result or an authorization to write.
+
+A preview expires after a short, fixed lifetime that is never renewed by a read, a repeat preparation or a refused abandonment. `DELETE /api/v1/machine/firmware/online/proposals/{operationId}` abandons exactly the preview whose opaque id is named, decoding the percent-encoded path component once like other opaque ids, and always answers with `status` (`abandoned`, `refused`, `unavailable`), `reason` and the echoed `operationId`. A repeated, stale or unrelated id is refused with `unknown_operation`, and an id whose lifetime elapsed first reports `expired`; neither touches a replacement. While a confirmed apply of the current preview is in flight its proposal cannot be released, so the request is refused with `release_in_progress` and the preview stays current. Nothing here survives an app restart.
+
+A confirmation is the only way a prepared preview can be applied. REST confirmation is absent from the default composition; native Machine Debug installation does not authorize these routes. A host that installs both uses one preview owner for both, and the handler refuses a composition that would prepare on one owner and confirm on another, so a prepared preview and its confirmation can never belong to different instances. `POST /api/v1/machine/firmware/online/proposals/{operationId}/confirm` accepts `{"candidate": <the preview's exact candidate object>, "userConfirmed": true, "warningCodes": [...]}` with the same 64 KiB limit and 10-second body-read timeout. The body is strict and closed: `candidate` must be the identity the preview returned, `userConfirmed` must be an explicit boolean, and `warningCodes` must be an array of at most 16 bounded snake_case codes. An unknown field - including `force`, a URL, a path, a token or a machine field - a missing or mistyped field, a malformed code or an oversized array returns `400` before the machine, the package or the durable store is touched. `userConfirmed: false` is not a `400`: it returns `200` with `status` `refused` and `reason` `confirmation_required`.
+
+This route is not an authorization surface. A host must inject a dedicated admission decision that answers for exactly the submitted request - the action, the operation id and the resubmitted candidate, affirmation and warning codes - and only that decision admits anything. That decision is also given the server-side request as this app received it, so it can verify the caller's own headers or request context instead of a body field, and two callers submitting identical bodies stay distinguishable. Without one, both this route and cancellation answer `200` with `status` `unavailable` and `reason` `operation_unconfigured`; a denial or a throwing decision answers `refused` with `not_authorized`. The preview id, the candidate echo, the warning acknowledgement, the loopback origin and the existing firmware routes are not caller authorization, and no existing scope, account credential or app preference is reused. When admitted, the request uses the existing single-use confirmation: a changed candidate is `candidate_mismatch`, warning codes that are not exactly the previewed ones are `warnings_mismatch` (a repeated code is `warnings_duplicate`), a superseded or ended operation is `unknown_operation` or `expired`, a confirmation already in flight is `confirm_in_progress`, and a preview that already submitted its one acknowledgement cannot be confirmed again.
+
+The response always carries `operationId`, `status`, `reason` and `activation`. `status` is `refused` (this attempt erased nothing: no pre-erase approval happened, so no write of this request reached the machine, though its own durable transfer intent can still be uncertain from this same attempt - `intent_write_indeterminate` - and an earlier attempt may already have left indeterminate evidence, so a refusal is not proof that the operation has no durable evidence), `not_started` (the transfer is proven not to have erased; what happened to this operation's own durable intent is reported separately), `indeterminate` (the machine may already have been erased, nothing is retried and no replay of this operation is admitted), `staged` (the package was verified and a durable staged record was written) or `unavailable`. `reason` is a stable snake_case code or null, never remote text, an exception message or a raw detail. `activation` is null or `{state, requiresFreshReadback}`, where `state` is `transfer_intent` or `staged` and `requiresFreshReadback` is always `true`; it carries no record, store path, pin, session, connection generation, serial or durable machine identity. This route performs no fresh readback, so historical `verified_active` evidence from an earlier readback is withheld as a null `activation` rather than reported as an activation, and it is never replaced by a different state or outcome. `staged` is never reported as an active version: a restart or power cycle plus a fresh matching readback are still required, and this route neither performs nor awaits that readback. A lost HTTP response is not a retry and never becomes a success; repeating the request cannot mint a second confirmation.
+
+`POST /api/v1/machine/firmware/online/proposals/{operationId}/cancel` requests a stop for the one confirmation this app admitted for exactly that opaque id, decoding the path component once. It carries no request field: an absent body and `{}` are both accepted, while an explicit `null`, a scalar, an array or any field returns `400`. It needs its own admission decision, is given the same server-side request as a confirmation, and never reuses the decision made for the confirmation; without one it answers `unavailable` with `operation_unconfigured`, and a denial answers `refused` with `not_authorized`. `requested` means exactly that - a stop was requested - so it never proves that nothing was erased, that the transfer ended, that the machine is unchanged or that a fresh readback happened. Only the confirmation's own reported evidence classifies the terminal outcome (`not_started` or `indeterminate`), and a stop requested after the pre-erase guard approved stays indeterminate. A repeated request for the same in-flight operation is acknowledged as a request again. An id this admission did not admit is never `cancel_not_in_flight`: a denial or a throwing decision is `refused` with `not_authorized` before any binding is consulted, while an unknown, stale, expired, ended or unrelated id is `refused` with `cancel_not_in_flight` and never replaces, re-targets or fires another operation's stop signal; it cannot reach a later confirmation, a raw or bundled upload or the legacy `DELETE /api/v1/machine/firmware` route.
+
+`GET /api/v1/machine/firmware/online/proposals/{operationId}/activation` reports the durable activation evidence of exactly that operation, decoding the path component once; an id no record could carry is answered as `unknown_operation` rather than read. It reads one durable record and nothing else - no machine, no release source, no metadata check, no upload, no install, no fresh readback and no write - so it reports the record on disk after an app restart and never in-process memory. It reads the same store the reconciliation route reads and writes, so a status and a reconciliation can never observe different evidence. It is absent from the default composition and needs its own admission decision for the status action of that operation, given the server-side request this app received; without one it answers `unavailable` with `operation_unconfigured`, and a denial or a throwing decision answers `unavailable` with `not_authorized`. `status` is `unknown_operation` (no record), `unreadable` (the record cannot be interpreted; `reason` is one of this app's own problem codes, never a raw detail), `transfer_indeterminate` (the intent is recorded and the transfer outcome is unknown), `staged` (the transfer is recorded as complete and still awaits a fresh readback) or `verified_previously` (a matching fresh readback was observed once and recorded). `staged` is never an active version, and `verified_previously` is never a claim about the firmware the machine is running now. No field carries a machine serial, durable machine identity, model, session, connection generation, pinned candidate, digest, store path or raw diagnostic text.
+
+`POST /api/v1/machine/firmware/online/proposals/{operationId}/activation` runs one readback and reconciliation for exactly that operation. It carries no request field - an absent body and `{}` are both accepted, while an explicit `null`, a scalar, an array, a malformed body or any field returns `400` - so no client-supplied evidence, candidate, build, revision, timestamp or session can enter the decision. It needs its own admission decision for the reconcile action of that operation, is given the same server-side request, and never reuses a decision made for a status read, a confirmation, a cancellation or a preview; without one it answers `unavailable` with `operation_unconfigured`, and a denial or a throwing decision answers `refused` with `not_authorized` before any record is read or any machine evidence is captured.
+
+Only a staged record of exactly that operation is reconciled. A recorded transfer intent has an unknown outcome, so its evidence is never read and it is reported as `transfer_indeterminate`; a record that already holds terminal evidence is reported as `verified_previously` without reading the machine again, so a verification is never repeated, replayed or re-observed on demand. The expectation and the readback are supplied by this app's own profile and machine evidence source, bound to the pinned candidate the record carries, and the reviewed reconciler over the same durable store decides the outcome against the recorded target, pin and staged time. No stated expectation, no readback, a readback that cannot be placed after the recorded transfer, and missing identity, build, source or dirty evidence are `inconclusive` with their own stable codes, and a positive disagreement with the pinned candidate is `mismatch` with its own code; neither changes the durable record. The staged record this request admitted is read again once the readback is captured, before anything is written: a record whose state, reported transfer time, target or pinned candidate changed since that admission is `inconclusive` with `store_changed`, so a record substituted for the admitted one is never promoted to `verified_active`. That readback is also bound to the session and connection generation it was taken from by the injected evidence source, that binding is rechecked after the capture and again directly before the terminal write, and a connection that was lost is `inconclusive` with `capture_lost` and leaves the durable record unchanged. `verified_active` is the only outcome that describes a verification this request made, and it is reported only when that verification's terminal write completed: `not_persisted` with `write_failed` means the previous evidence is intact, `not_persisted` with `write_indeterminate` means the durable outcome is unknown and must be re-read rather than assumed, and `inconclusive` with `store_changed` also covers a record that changed again after that terminal write, so no verification is reported for a record this request did not admit. A competing reconciliation of the same app is `refused` with `reconcile_in_progress` before any evidence is read. `freshness` is set only for `verified_active`: `after_restart` for a readback taken by a process that started after the recorded transfer, `after_reconnect` for one taken from a session that connected after it. It is an ordering claim about this app's own timestamps, so this route does not measure a power cycle, does not prompt a hardware step, and does not establish that the installed image matches the release's expected build beyond the recorded pin; trust normalization and power-cycle provenance remain prerequisites of a later real validation.
 
 ### Scale
 
@@ -796,6 +831,31 @@ those encoding limits are not API validity claims. See
 [workflow-numeric-limits.md](workflow-numeric-limits.md) for the field inventory
 and evidence.
 
+#### Workflow profile hash
+
+The workflow JSON returned by `GET` and `PUT /api/v1/workflow`, by the
+`/ws/v1/app/events` `workflow` payload, and by the plugin `workflowUpdated`
+event is one serialization, so all of them agree. It carries a top-level
+`profileHash`: the content hash of the `profile` embedded in that same object,
+computed by the host with the existing profile identity algorithm and in the
+existing record-ID format (`profile:` plus 20 lowercase hexadecimal characters,
+see [Profiles.md](Profiles.md#hash-types)). It is not a workflow ID, not the
+metadata or compound hash, and not a lookup of a stored profile record: an
+unsaved, edited or imported workflow is described by the profile content it
+currently carries.
+
+Because the hash covers execution fields only, renaming the profile or editing
+its `title`, `author` or `notes` keeps the value, while changing `steps`,
+temperatures, targets, `version` or `beverage_type` changes it. Two workflows
+whose profiles differ only in presentation therefore share one `profileHash`.
+The value is derived, never stored as authority: hosts ignore a `profileHash`
+supplied in a `PUT` body and recompute it from the resulting `profile`, and a
+missing or malformed `profile` still fails the existing validation instead of
+producing a hash. Stored shot and steam records may carry the value captured
+with them, and older records omit it, so readers must tolerate its absence.
+A consumer that needs the exact profile identity reads this field instead of
+matching on a title or guessing a stored-record identity.
+
 ### Beans
 
 Bean, bean-batch, and grinder updates use tri-state patch semantics: omitted
@@ -939,7 +999,7 @@ check runs to completion, even if some skins fail. Each `results` entry has
 string only when `status` is `failed`. A `500` now means the check itself could
 not run, not that some items failed. A manual call answers regardless of the
 `automaticUpdateCheck` setting, which governs only the app's own scheduled
-checks.
+checks (app, skin, plugin and firmware metadata checks) and never a manual call.
 
 `GET /api/v1/webui/skins` and `GET /api/v1/webui/skins/:id` report installed
 state only. `version` is read from the installed skin's `skin-manifest.json`
@@ -1092,23 +1152,46 @@ single-owner: no other reader may hold the port while Decaid owns it.
 
 `GET /api/v1/store/:namespace?full=1` returns the entire namespace as a `{key: value}` map in one request instead of one GET per key. It sends an `ETag`, so a repeat request with `If-None-Match` returns `304 Not Modified` when nothing changed — cheap to poll. Without the flag the endpoint returns just the array of keys.
 
+Every `/api/v1/store` route shares plugin storage's coordinator (`host.storage` uses the plugin id as its namespace; namespaces are matched by the Hive box they open, so case-insensitively, and `default` is the same namespace as `kvStore`). A write runs after earlier writes to the same key, including plugin writes. When a request cannot run, nothing is read or written and the response is `{"error": <code>, "message": <fixed text>}`:
+
+| Status | `error` | Meaning |
+| --- | --- | --- |
+| 400 | `invalid_key` | The key is longer than 255 bytes of UTF-8, which Hive cannot store. |
+| 503 | `maintenance` | A backup import or data sync is restoring this namespace; retry later. |
+| 503 | `quarantined` | An earlier write to this key timed out and has not settled; retry later. |
+| 503 | `capacity` | The namespace already has 32 outstanding storage operations. |
+| 504 | `timeout` | A read did not finish within 5 seconds, or a write could not start within 5 seconds and was not applied. |
+| 504 | `write_indeterminate` | The write started but did not settle within 5 seconds; it may still be applied, and the key stays quarantined until it settles. |
+| 500 | `storage_error` | The storage backend failed, or a `GET` value cannot be encoded as JSON. |
+
+`GET` routes report `maintenance`, `capacity`, `timeout` and `storage_error` the same way, and `invalid_key` for a single key. A `GET` admitted before a restore started is not waited for and can observe the namespace while it is restored.
+
 ### Data Management
 
 | Method | Path | Description | Handler |
 |--------|------|-------------|---------|
 | GET | `/api/v1/data/export` | Export full backup as ZIP | `data_export_handler.dart` |
 | POST | `/api/v1/data/import` | Import from ZIP (raw bytes, `Content-Type: application/zip`) | |
+| GET | `/api/v1/data/import/:id` | Poll temporary deferred import status | `data_export_handler.dart` |
+| DELETE | `/api/v1/data/import/:id` | Cancel temporary deferred import | `data_export_handler.dart` |
+| POST | `/api/v1/data/import/:id/cancel` | Cancel temporary deferred import (alias) | `data_export_handler.dart` |
 | POST | `/api/v1/data/sync` | Sync with another Bridge instance | `data_sync_handler.dart` |
 
 Sync accepts `target` (URL), `mode` (`pull`, `push`, `two_way`), `onConflict` (`skip` or `overwrite`), and `sections` (profiles, shots, workflow, settings, store, steams, beans, grinders). The `target` must be an HTTP/HTTPS origin with no path, query, or fragment; a trailing slash is accepted and equivalent, and IPv4, hostname, and IPv6 hosts are supported. Other forms return `400` before any network request. `sections` is optional for all three modes; omission means all locally registered sections. An explicitly empty or malformed list, or unknown section, returns `400` before any network request. Duplicate names are deduplicated in first-occurrence order.
 
 Sync responses use semantic results rather than transport status alone. Each direct section under `pull.<section>` and `push.<section>` remains available and gains `status` (`complete`, `partial`, or `failed`). Additive phase metadata is under `phases.<phase>` with `status`, `complete`, and `partial`; fatal phase details remain available at the legacy `pull` or `push` path and are repeated under `phases`. Skipped-push reasons are reported under `phases`. A phase is complete only when every expected section is represented without errors. Warnings, conflict skips, and zero imported records do not make a valid section partial. Section errors with progress are partial; errors without progress are failed. Partial imports are not transactional.
 
-In `two_way` mode, push runs only after every expected pull section completes by default. Set `continueOnPullFailure: true` to explicitly continue after a partial or failed pull; the option is limited to `two_way` and is never inferred from overwrite handling. A complete operation returns `200`, an incomplete single-direction operation returns `502`, and an incomplete two-way operation with meaningful progress returns `207`; a two-way operation with no complete or partial phase returns `502` (its body may still report `partial` only when meaningful progress exists). Legacy flat and structured remote import responses are supported, but malformed, contradictory, hybrid, missing-section, and HTTP `200` responses with embedded errors are not treated as success.
+In `two_way` mode, push runs only after every expected pull section completes by default. Set `continueOnPullFailure: true` to explicitly continue after a partial or failed pull; a pending pull is never eligible for push, even with continuation enabled. The option is limited to `two_way` and is never inferred from overwrite handling. A complete operation returns `200`, a pending pull or two-way operation returns `202`, an incomplete single-direction operation returns `502`, and an incomplete two-way operation with meaningful progress returns `207`; a two-way operation with no complete or partial phase returns `502` (its body may still report `partial` only when meaningful progress exists). Legacy flat and structured remote import responses, including legacy pending pull outcomes, are supported, but malformed, contradictory, hybrid, missing-section, and HTTP `200` responses with embedded errors are not treated as success.
 
 Backups are ZIP archives with one JSON file per registered section:
 `profiles.json`, `shots.json`, `workflow.json`, `settings.json`, `store.json`,
-`steams.json`, `beans.json`, and `grinders.json`. Import matches files by their
+`steams.json`, `beans.json`, and `grinders.json`. `store.json` retains its
+namespace map and may add an `ownership` array containing validated plugin ID
+and namespace claims. Ownership metadata is additive and is not trusted until
+validated; legacy archives without it remain importable. Ordinary plugin
+storage is eligible for backup and may contain sensitive values, so archives
+must be handled accordingly. The separate secure credential store, including
+secure plugin settings, is never exported or restored. Import matches files by their
 registered section names; unknown files are ignored, but an archive must contain
 at least one recognized selected section. `metadata.json` is not payload:
 metadata-only, empty, and unknown-only archives return `400`. Metadata is
@@ -1118,19 +1201,64 @@ structural JSON are validated for every selected section before storage is
 mutated; any failure returns `400` without importing a section. Semantic record
 errors are processed independently and are not transactional, so successful
 sections are not rolled back when another section reports semantic errors.
+`store.json` is imported first and holds plugin storage's maintenance boundary
+for the namespaces it restores. If that boundary is refused, because a write to
+one of those namespaces is still unresolved, no section is imported and every
+selected section reports the refusal; retry once plugin storage settles or after
+restarting the app. Previously running plugins that reload after a successful
+restore are restricted generations: registration, logging, storage, timers and
+passive events remain available, but restore-triggered startup code and delayed
+continuations cannot use fetch, local API, Decent proxy, or unscoped transport
+to initiate device or machine actions. A distinct host-admitted device
+connect may use only its existing invocation/session-scoped capability; it does
+not permanently authorize the restored generation. Cleanup retains its normal
+stop, abort, disconnect and transport-settlement behavior.
 Export is atomic: if any requested
 section fails to export, the request returns an error identifying the failed
-section(s) and no partial ZIP is returned.
+section(s) and no partial ZIP is returned. In protected mode, plugin-owned
+storage that the caller is not authorized to read is omitted from `store.json`
+and reported only by the generic `omissions: ["protected_plugin_storage"]`
+flag; no protected namespace or value is disclosed. A resulting import or sync
+that cannot complete all selected work reports an incomplete status rather than
+success. Export authorization is linearized by reading the ownership snapshot
+and authorization decision before section serialization; the ZIP is serialized
+against that snapshot. Ownership is rechecked after ZIP finalization and again
+immediately before HTTP response delivery (after the file-length await) or
+before a sync push starts its request body. A post-serialization ownership
+change disposes the temporary archive and refuses delivery with retryable
+`409` / `ownership_changed` and the generic message `ownership changed during
+export; retry`; no protected value, namespace, or plugin identity is included.
 
 `POST /api/v1/data/import` preserves its section-keyed response body. `200`
 means at least one recognized section was processed and every processed section
-completed without errors. `207 Multi-Status` means at least one processed
-section contains errors; successful sections, counts, warnings, and errors are
-all retained. Warnings and conflict-strategy skips alone still return `200`.
-Clients must inspect both the HTTP status and each section result. Invalid
-backup archives return `400` with `error` and `message`. Only an archive that
-exceeds the 4096-entry safety limit includes `reason: "too_many_entries"`;
-other invalid archives and `400` responses omit `reason`.
+completed without errors. `202 Accepted` means the selected import was deferred
+as one pending session-scoped operation because plugin storage was not yet safe
+to restore; this includes an affected plugin generation with a live
+host-admitted driver connection or session. Live sessions remain open and are
+never interrupted, disconnected, or replayed. The body contains a temporary
+opaque `importId` and a non-sensitive message that does not disclose protected
+plugin identities. No section is applied before execution. Poll
+`GET /api/v1/data/import/:id` (202 while pending, 200 at a terminal outcome) and
+cancel with `DELETE /api/v1/data/import/:id` or
+`POST /api/v1/data/import/:id/cancel`. Only one pending archive is retained;
+status and bearer credentials are session-only, and current authorization,
+ownership, eligibility, and safety are revalidated before execution. While a
+pending dispatched write is settling, the status response may include
+`cancellationRequested: true`; terminal outcomes remain `completed`, `cancelled`,
+or `failed`. A failed terminal outcome may retain section-level `partial`
+progress and imported/skipped counts; cancelled and failed imports never claim
+success. Missing, invalid, or incorrectly scoped credentials return
+401 on status and cancellation routes; browser-origin refusals remain 403.
+Unknown IDs are 404 and the status/cancel routes use the current
+extension-management authorization policy.
+
+`207 Multi-Status` means at least one processed section contains errors;
+successful sections, counts, warnings, and errors are all retained. Warnings
+and conflict-strategy skips alone still return `200`. Clients must inspect both
+the HTTP status and each section result. Invalid backup archives return `400`
+with `error` and `message`. Only an archive that exceeds the 4096-entry safety
+limit includes `reason: "too_many_entries"`; other invalid archives and `400`
+responses omit `reason`.
 
 Data sync preserves the same phase distinction. A complete pull or push is
 represented by `200`. An incomplete single-direction sync returns `502`, even
@@ -1159,7 +1287,10 @@ pass begins. ZIP bombs, duplicate names, encrypted/unsupported entries, CRC
 failures, truncation, Zip64, and malformed JSON all fail safely. A 30-second
 idle request body is cancelled with `408`.
 - **Sync** pulls stream the remote response into a temporary ZIP; pushes
-export locally and stream the file with a known content length.
+export locally and stream the file with a known content length. The push uses
+this same ownership snapshot linearization: ownership is read before section
+serialization, checked after ZIP finalization, and checked again immediately
+before the request body is sent.
 - **Native transfer** downloads the localhost export into a temporary file
 (validating HTTP status and `application/zip` before presenting a
 destination), shares it via the OS share sheet on iOS/Android, and streams
@@ -1201,7 +1332,7 @@ The **proxy** lets clients *use* the account without ever seeing the credentials
 
 | Method | Path | Description | Handler |
 |--------|------|-------------|---------|
-| GET | `/api/v1/info` | Build metadata (version, commit, branch) + gateway LAN IP (`localIp`) | `info_handler.dart` |
+| GET | `/api/v1/info` | Build metadata (version, commit, branch) + gateway LAN IP (`localIp`); responses also carry the additive `x-decaid-listener-id` diagnostic header while this listener is bound | `info_handler.dart` |
 | GET | `/api/v1/diagnostics/ble` | Read-only BLE adapter, scan/watch ownership, reconnect policy, cache, and advertisement diagnostics | `ble_diagnostics_handler.dart` |
 | GET | `/api/v1/update` | App-update state snapshot (`phase`, `latestVersion`, `releaseNotes`, `releaseUrl`, `installable`). Pure read — no network call; force a re-check via `/ws/v1/update`. | `update_handler.dart` |
 | POST | `/api/v1/feedback` | Submit feedback with an authenticated Decent account (creates GitHub issue; optional Support-link status) | `feedback_handler.dart` |
@@ -1342,6 +1473,68 @@ All WebSocket endpoints are on port 8080 at `/ws/v1/...`. See [`assets/api/webso
 | `/ws/v1/webview/logs` | WebView console log stream | WebView console messages |
 | `/ws/v1/display` | Display state changes | Brightness, wakelock |
 | `/ws/v1/update` | App-update state stream. Also accepts `{"command":"check"}` (refused on macOS and on externally managed App Store/TestFlight builds, where the store owns app updates) and `{"command":"install"}` (Android installs; refused elsewhere). Unsupported-platform/build refusals reply `{"error","url"}` carrying `releaseUrl`. Missing Android installation authorization replies only to the requesting client with `{"error":"Installation requires approval on the Android device","reason":"local_approval_required"}`, before any download or settings navigation, without changing the shared update state. Retry explicitly after granting permission locally. | `phase`, `progress`, `latestVersion`, `installable` |
+| `/ws/v1/app/events` | Read-only, versioned app lifecycle feed: workflow snapshots/updates and WebUI server readiness. Nothing a client sends is dispatched. See [App lifecycle events](#app-lifecycle-events). | `version`, `id`, `event`, `timestamp`, optional `data` |
+
+### App lifecycle events
+
+`/ws/v1/app/events` is a read-only v1 feed for skins and external API clients. It is not a command
+channel: inbound frames are ignored, and subscribing never authorizes skin switching, WebView control
+or any other state change. Every frame is one envelope:
+
+```json
+{
+  "version": 1,
+  "id": "b8c5b8a0-9c6a-4a29-8102-73c02ab463e5",
+  "event": "webui.server.ready",
+  "timestamp": "2026-11-06T07:10:00Z",
+  "data": {"skinId": "streamline", "port": 43210}
+}
+```
+
+- `version` is the envelope schema version (currently `1`); additive `data` fields do not bump it and
+  a breaking envelope change does. `id` identifies this occurrence — one live occurrence uses the same
+  `id`, `timestamp`, `event` and `data` on every connection. `timestamp` is UTC RFC 3339 at emission.
+  `data` is omitted when the occurrence has no payload.
+
+| Event | `data` | When it is published |
+|-------|--------|----------------------|
+| `workflow.snapshot` | `revision`, `workflow` | Once per subscription, before any live occurrence, with the complete current workflow |
+| `workflow.updated` | `revision`, `workflow` | After each committed `WorkflowController` revision, from any source (REST `PUT`, native UI, plugins) |
+| `webui.server.ready` | `skinId`, `port` | After the active skin listener and the entry redirect actually serve this generation |
+| `webui.server.stopped` | `skinId`, `port` | After the previously serving skin listener actually closed: an explicit stop, replacement, or confirmed closure during recovery |
+
+`revision` is the existing process-local `WorkflowController` revision, which also increments for a
+no-op `PUT /api/v1/workflow`; revisions are strictly increasing on one connection and restart from the
+new snapshot after an app restart. `workflow` is the same complete JSON the workflow resource exposes.
+`skinId` is the authoritative public ID of the served skin from the installed-skin registry (or an
+explicit skin ID override) and is omitted when the served directory has no known public ID;
+filesystem paths and directory names are never published.
+
+Delivery is best-effort live broadcast. There is no stored history, replay or exactly-once guarantee: an
+occurrence published before a subscription is never replayed, and a connection-specific snapshot is not
+replay. On reconnect, take the new `workflow.snapshot` as authoritative instead of assuming missed
+occurrences, then apply `workflow.updated` in revision order; a dropped connection is recovered by
+reconnecting (or by reading `GET /api/v1/workflow`).
+
+Lifecycle accuracy: `webui.server.ready` is never published before both listeners serve — a failed bind
+publishes no readiness, and a superseded generation reports no readiness at all. `webui.server.stopped`
+carries the skin and port that were actually serving before the shutdown and is published only after that
+listener closed: on an explicit stop, on an intentional replacement (the previous server stops before the
+new `ready`), and on a replacement that fails and leaves nothing serving (the previous server stops with
+no new `ready`). A generation that never became active, or an attempt whose cleanup never served,
+reports no stop, and a losing attempt never publishes a stop for the generation that won. Recovery that
+only repairs the entry redirect emits no skin lifecycle events. Recovery that confirms closure of a
+previously serving skin listener publishes `webui.server.stopped` with its previous identity and port,
+then `webui.server.ready` after the replacement serves, even when it reuses the same port. A failed
+recovery bind publishes no readiness; retries do not repeat the previous shutdown. Timestamps describe
+emission/observation, not an inferred earlier loss time. `webui.server.ready` means the HTTP skin server and entry
+redirect serve — not that an embedded WebView adopted the port. No native SkinView readiness event is
+defined.
+
+Forward compatibility: consumers must tolerate unknown `event` values, unknown fields inside `data` and
+absent optional fields. The catalogue is intentionally small and grows only by additive events.
+Existing plugin delivery (`events.machine`, `events.shots`, `events.workflow` including
+`workflowUpdated`), other typed WebSocket channels and admission limits are unchanged by this feed.
 
 ### Machine sockets re-bind across a reconnect
 
@@ -1478,7 +1671,7 @@ Built-in settings dashboard accessible at `/api/v1/plugins/settings.reaplugin/ui
 
 ### DYE2 Plugin (`dye2.reaplugin`)
 
-Bean and grinder management. See [`packages/dye2-plugin/README.md`](../packages/dye2-plugin/README.md).
+Bean and grinder management. Source and documentation: [decentespresso/dye2](https://github.com/decentespresso/dye2).
 
 ### Scale information
 

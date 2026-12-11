@@ -13,6 +13,7 @@ class PluginBoundSensor extends PluginProtocolDevice implements Sensor {
     required super.deviceId,
     required super.name,
     required super.invoke,
+    super.admission,
     required super.transportType,
     super.prepareConnection,
     required super.onReady,

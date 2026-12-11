@@ -7,6 +7,7 @@ import 'package:reaprime/src/models/device/transport/data_transport.dart';
 import 'package:reaprime/src/plugins/plugin_ble_matcher.dart';
 import 'package:reaprime/src/plugins/plugin_ble_registry.dart';
 import 'package:reaprime/src/plugins/plugin_ble_session.dart';
+import 'package:reaprime/src/plugins/plugin_device_contract.dart';
 import 'package:reaprime/src/plugins/plugin_manager.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
 
@@ -41,8 +42,10 @@ function createPlugin(host) {
                 host.emit('sample', data);
               });
             },
-            async disconnect({gatt}) {
-              if (gatt) await gatt.writeWithResponse('180f', '2a19', 'AA==');
+            async disconnect({gatt}, capability) {
+              if (gatt) {
+                await gatt.writeWithResponse('180f', '2a19', 'AA==', capability);
+              }
             },
             async execute(command) {
               await context.gatt.writeWithResponse('180f', '2a19', 'AQ==');
@@ -56,6 +59,21 @@ function createPlugin(host) {
   };
 }
 ''';
+
+class _BlockingPluginBleFixtureTransport extends PluginBleFixtureTransport {
+  _BlockingPluginBleFixtureTransport(super.physicalId);
+
+  final connectEntered = Completer<void>();
+  final connectRelease = Completer<void>();
+
+  @override
+  Future<void> connect() async {
+    connectCalls++;
+    if (!connectEntered.isCompleted) connectEntered.complete();
+    await connectRelease.future;
+    states.add(ConnectionState.connected);
+  }
+}
 
 PluginManifest bleSensorManifest({String id = 'ble.sensor'}) => testManifest(
   id,
@@ -135,6 +153,86 @@ void main() {
         settings: {},
         jsCode: source,
       );
+
+  test('BLE_PREPARE_BYPASSED_CONNECTION_LEASE: restoration refuses before BLE preparation', () async {
+    final manager = PluginManager(kvStore: FakeKeyValueStoreService());
+    addTearDown(manager.dispose);
+    await load(manager);
+    final transport = PluginBleFixtureTransport('AA:BB');
+    final sensor = await manager.bleService.createCandidate(
+      driver: manager.bleService.registry
+          .decide(BleAdvertisementEvidence(serviceUuids: ['180f']))
+          .drivers
+          .single,
+      physicalId: 'AA:BB',
+      evidence: BleAdvertisementEvidence(serviceUuids: ['180f']),
+      admit: () => true,
+      createTransport: () => transport,
+    ) as Sensor;
+    final restoration = manager.admission.tryAcquireRestoration().value!;
+    addTearDown(() => manager.admission.release(restoration));
+
+    await expectLater(
+      sensor.onConnect(),
+      throwsA(
+        isA<PluginDeviceException>().having(
+          (error) => error.code,
+          'code',
+          'maintenance',
+        ),
+      ),
+      reason: 'BLE_PREPARE_BYPASSED_CONNECTION_LEASE',
+    );
+    expect(
+      transport.connectCalls,
+      0,
+      reason: 'BLE_PREPARE_BYPASSED_CONNECTION_LEASE',
+    );
+    expect(
+      manager.bleService.registry.isClaimed('AA:BB'),
+      isFalse,
+      reason: 'BLE_PREPARE_BYPASSED_CONNECTION_LEASE',
+    );
+  });
+
+  test('RESTORATION_ADMITTED_DURING_PREPARE: connection lease blocks restoration during BLE preparation', () async {
+    final manager = PluginManager(kvStore: FakeKeyValueStoreService());
+    addTearDown(manager.dispose);
+    await load(
+      manager,
+      source: bleSensorSource.replaceFirst(
+        'const services = await session.gatt.discoverServices();',
+        'return; const services = [];',
+      ),
+    );
+    _BlockingPluginBleFixtureTransport? blocking;
+    final sensor = await manager.bleService.createCandidate(
+      driver: manager.bleService.registry
+          .decide(BleAdvertisementEvidence(serviceUuids: ['180f']))
+          .drivers
+          .single,
+      physicalId: 'AA:BB',
+      evidence: BleAdvertisementEvidence(serviceUuids: ['180f']),
+      admit: () => true,
+      createTransport: () {
+        return blocking = _BlockingPluginBleFixtureTransport('AA:BB');
+      },
+    ) as Sensor;
+
+    final connecting = sensor.onConnect();
+    await blocking!.connectEntered.future;
+    final restoration = manager.admission.tryAcquireRestoration();
+    expect(
+      restoration.isRefused,
+      isTrue,
+      reason: 'RESTORATION_ADMITTED_DURING_PREPARE',
+    );
+    blocking!.connectRelease.complete();
+    await connecting;
+    final admitted = manager.admission.tryAcquireRestoration();
+    expect(admitted.isAdmitted, isTrue);
+    manager.admission.release(admitted.value!);
+  });
 
   test('cache retirement preserves an occupied plugin binding', () async {
     final manager = PluginManager(kvStore: FakeKeyValueStoreService());

@@ -1,4 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
+
+import 'package:reaprime/src/services/webserver/data_export/kv_store_export_section.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/settings/gateway_mode.dart';
@@ -8,6 +11,18 @@ import 'package:reaprime/src/services/webserver/data_export/settings_export_sect
 
 import '../helpers/mock_settings_service.dart';
 import 'streaming_test_helpers.dart';
+
+class _BlockingGatewaySettingsService extends MockSettingsService {
+  final gatewayWriteStarted = Completer<void>();
+  final releaseGatewayWrite = Completer<void>();
+
+  @override
+  Future<void> updateGatewayMode(GatewayMode mode) async {
+    gatewayWriteStarted.complete();
+    await releaseGatewayWrite.future;
+    await super.updateGatewayMode(mode);
+  }
+}
 
 Future<Map<String, dynamic>> exportSettings(
   SettingsExportSection section,
@@ -82,6 +97,43 @@ void main() {
   });
 
   group('import', () {
+    test('protected settings require live authorization at mutation', () async {
+      final blockingService = _BlockingGatewaySettingsService();
+      final blockingController = SettingsController(blockingService);
+      addTearDown(blockingController.dispose);
+      await blockingController.loadSettings();
+      final blockingSection = SettingsExportSection(
+        controller: blockingController,
+      );
+      var authorized = true;
+      final importFuture = runZoned(
+        () => blockingSection.importJson(
+          StringJsonInput(
+            '{"settings":{"gatewayMode":"full",'
+            '"defaultSkinId":"revoked.skin"}}',
+          ),
+          ConflictStrategy.overwrite,
+          extensionsAuthorized: true,
+        ),
+        zoneValues: {
+          kvStoreCurrentAuthorizationZoneKey: () async => authorized,
+        },
+      );
+
+      await blockingService.gatewayWriteStarted.future;
+      authorized = false;
+      blockingService.releaseGatewayWrite.complete();
+      final result = await importFuture;
+
+      expect(
+        blockingController.defaultSkinId,
+        isNot('revoked.skin'),
+        reason: 'SETTINGS_MUTATED_WITHOUT_LIVE_AUTH',
+      );
+      expect(result.skipped, 1, reason: 'SETTINGS_MUTATED_WITHOUT_LIVE_AUTH');
+      expect(blockingController.gatewayMode, GatewayMode.full);
+    });
+
     test('imports settings from exported data', () async {
       await controller.updateGatewayMode(GatewayMode.full);
       await controller.setWeightFlowMultiplier(2.5);
