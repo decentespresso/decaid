@@ -128,12 +128,16 @@ _Server _happyServer({Map<String, Object>? tokens}) => _Server((request) async {
   return http.Response('unexpected ${request.url}', 500);
 });
 
-class _ManualAdapter implements OAuthBrowserAdapter {
+class _ManualAdapter
+    implements OAuthBrowserAdapter, OAuthWebsiteSignOutLauncher {
   final List<Completer<Uri?>> _pending = <Completer<Uri?>>[];
   final Map<String, Completer<Uri?>> _byState = <String, Completer<Uri?>>{};
   final List<Uri> authorizationUris = <Uri>[];
   final List<OAuthCallbackValidator> validators = <OAuthCallbackValidator>[];
   final List<OAuthCancellation> cancellations = <OAuthCancellation>[];
+  final List<Uri> signOutUris = <Uri>[];
+  bool signOutResult = true;
+  Object? signOutFailure;
   int closeCalls = 0;
   bool stuckClose = false;
   Completer<void>? closeGate;
@@ -145,7 +149,7 @@ class _ManualAdapter implements OAuthBrowserAdapter {
   OAuthCallbackValidator get lastValidator => validators.last;
   OAuthCancellation get lastCancellation => cancellations.last;
 
-  String get lastState => lastAuthorizationUri.queryParameters['state']!;
+  String get lastState => lastValidator.expectedState!;
 
   void deliver(Uri uri) =>
       _pending.firstWhere((c) => !c.isCompleted).complete(uri);
@@ -165,7 +169,9 @@ class _ManualAdapter implements OAuthBrowserAdapter {
     cancellations.add(cancellation);
     final completer = Completer<Uri?>();
     _pending.add(completer);
-    _byState[authorizationUri.queryParameters['state']!] = completer;
+    _byState[validator.expectedState ??
+            authorizationUri.queryParameters['state']!] =
+        completer;
     _live++;
     if (_live > maxLive) maxLive = _live;
     return completer.future.whenComplete(() => _live--);
@@ -177,6 +183,14 @@ class _ManualAdapter implements OAuthBrowserAdapter {
     if (stuckClose) await Completer<void>().future;
     final gate = closeGate;
     if (gate != null) await gate.future;
+  }
+
+  @override
+  Future<bool> openSignOutPage(Uri uri) async {
+    signOutUris.add(uri);
+    final failure = signOutFailure;
+    if (failure != null) throw failure;
+    return signOutResult;
   }
 }
 
@@ -259,6 +273,27 @@ class _NullAdapter implements OAuthBrowserAdapter {
   @override
   Future<void> close() async {
     closeCalls++;
+  }
+}
+
+class _StuckSignOutAdapter
+    implements OAuthBrowserAdapter, OAuthWebsiteSignOutLauncher {
+  int signOutCalls = 0;
+
+  @override
+  Future<Uri?> awaitCallback({
+    required Uri authorizationUri,
+    required OAuthCallbackValidator validator,
+    required OAuthCancellation cancellation,
+  }) async => null;
+
+  @override
+  Future<void> close() async {}
+
+  @override
+  Future<bool> openSignOutPage(Uri uri) {
+    signOutCalls++;
+    return Completer<bool>().future;
   }
 }
 
@@ -2043,6 +2078,137 @@ void main() {
 
     test('rejects a redirect carrying a fragment', () {
       expectRejected(Uri.parse('http://127.0.0.1:8721/callback#frag'));
+    });
+  });
+
+  group('fresh authentication', () {
+    test('routes the browser through the website sign-in reset', () async {
+      final server = _happyServer();
+      final adapter = _ManualAdapter();
+      final client = clientFor(server.client, adapter);
+
+      unawaited(client.authorize(freshAuthentication: true));
+      await pumpEventQueue();
+
+      final launched = adapter.lastAuthorizationUri;
+      expect(launched.scheme, 'https');
+      expect(launched.host, 'decentespresso.com');
+      expect(launched.path, '/support/login');
+      expect(launched.queryParameters.keys, unorderedEquals(['reset', 'dest']));
+      expect(launched.queryParameters['reset'], '1');
+
+      final supportHop = Uri.parse(launched.queryParameters['dest']!);
+      expect(supportHop.hasScheme, isFalse);
+      expect(supportHop.path, '/support/');
+      expect(supportHop.queryParameters.keys, ['dest']);
+
+      final authorization = Uri.parse(supportHop.queryParameters['dest']!);
+      expect(authorization.hasScheme, isFalse);
+      expect(authorization.path, '/support/oauth2/authorize');
+      expect(authorization.queryParameters['response_type'], 'code');
+      expect(authorization.queryParameters['client_id'], 'decaid');
+      expect(
+        authorization.queryParameters['redirect_uri'],
+        kLoopbackRedirect.toString(),
+      );
+      expect(
+        authorization.queryParameters['state'],
+        adapter.lastValidator.expectedState,
+      );
+      expect(authorization.queryParameters['code_challenge_method'], 'S256');
+      expect(
+        authorization.queryParameters['code_challenge'],
+        hasLength(greaterThan(20)),
+      );
+    });
+
+    test('keeps the transaction state for callback validation', () async {
+      final server = _happyServer();
+      final adapter = _ManualAdapter();
+      final client = clientFor(server.client, adapter);
+
+      final pending = client.authorize(freshAuthentication: true);
+      await pumpEventQueue();
+      final state = adapter.lastValidator.expectedState!;
+      expect(state, isNotEmpty);
+
+      adapter.deliver(withCode(kLoopbackRedirect, 'auth-code-fresh', state));
+
+      final session = await pending;
+      expect(session.tokens.accessToken, 'access-token-1');
+      expect(session.identity.accountId, 'account-abc');
+      expect(
+        server.to(kTokenUrl).single.headers['content-type'],
+        contains('application/x-www-form-urlencoded'),
+      );
+    });
+
+    test('launches the authorization endpoint directly by default', () async {
+      final server = _happyServer();
+      final adapter = _ManualAdapter();
+      final client = clientFor(server.client, adapter);
+
+      unawaited(client.authorize());
+      await pumpEventQueue();
+
+      final launched = adapter.lastAuthorizationUri;
+      expect(launched.toString(), startsWith(kAuthorizeUrl));
+      expect(launched.queryParameters.containsKey('reset'), isFalse);
+      adapter.deliver(
+        withCode(
+          kLoopbackRedirect,
+          'auth-code-plain',
+          adapter.lastValidator.expectedState!,
+        ),
+      );
+      await pumpEventQueue();
+    });
+  });
+
+  group('website sign-out', () {
+    test('opens the account site sign-out page', () async {
+      final adapter = _ManualAdapter();
+      final client = clientFor(_happyServer().client, adapter);
+
+      expect(await client.openWebsiteSignOut(), isTrue);
+      expect(
+        adapter.signOutUris.single.toString(),
+        'https://decentespresso.com/support/logout',
+      );
+    });
+
+    test('reports a browser that refused the page', () async {
+      final adapter = _ManualAdapter()..signOutResult = false;
+      final client = clientFor(_happyServer().client, adapter);
+
+      expect(await client.openWebsiteSignOut(), isFalse);
+    });
+
+    test('reports a browser that failed to open', () async {
+      final adapter = _ManualAdapter()
+        ..signOutFailure = StateError('no browser');
+      final client = clientFor(_happyServer().client, adapter);
+
+      expect(await client.openWebsiteSignOut(), isFalse);
+    });
+
+    test('reports a browser adapter without a sign-out page', () async {
+      final client = clientFor(_happyServer().client, _NullAdapter());
+
+      expect(await client.openWebsiteSignOut(), isFalse);
+    });
+
+    test('a launcher that never returns is bounded', () async {
+      final adapter = _StuckSignOutAdapter();
+      final client = DecentOAuthClient(
+        httpClient: _happyServer().client,
+        browserAdapter: adapter,
+        redirectUri: kLoopbackRedirect,
+        signOutLaunchTimeout: const Duration(milliseconds: 20),
+      );
+
+      expect(await client.openWebsiteSignOut(), isFalse);
+      expect(adapter.signOutCalls, 1);
     });
   });
 }

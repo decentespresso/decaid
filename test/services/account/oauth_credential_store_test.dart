@@ -608,39 +608,38 @@ void main() {
     }
   });
 
-  test(
-    'production OAuth activation stays off and compositing obeys it',
-    () async {
-      expect(decentOAuthActivationEnabled, isFalse);
+  test('production composition builds the enabled OAuth session', () async {
+    expect(decentOAuthActivationEnabled, isTrue);
 
+    final composed = await composeDecentOAuthSession(
+      developmentIdentity: false,
+    );
+    addTearDown(() => composed?.session.dispose());
+
+    expect(composed, isNotNull);
+    expect(composed!.client, isA<DecentOAuthClient>());
+    expect(composed.session, isA<DecentOAuthSessionProvider>());
+    expect(composed.session.snapshot.state, DecentOAuthSessionState.absent);
+    expect(
+      platform.storageCalls.map(
+        (call) => (call.arguments as Map)['key'] as String,
+      ),
+      [kDecentOAuthSessionStagedStoreKey, kDecentOAuthSessionStoreKey],
+    );
+    expect(platform.commitCalls, isEmpty);
+    expect(platform.legacyCommitCalls, isEmpty);
+    expect(platform.values, isEmpty);
+  });
+
+  test(
+    'development identity composes no OAuth session or store access',
+    () async {
       final composed = await composeDecentOAuthSession(
-        developmentIdentity: false,
+        developmentIdentity: true,
       );
 
       expect(composed, isNull);
       expect(platform.calls, isEmpty);
-
-      final source = File('lib/main.dart').readAsStringSync();
-      expect(
-        source,
-        contains('const bool decentOAuthActivationEnabled = false;'),
-      );
-      final gateLines = source
-          .split('\n')
-          .where((line) => line.contains('decentOAuthActivationEnabled'))
-          .toList();
-      expect(
-        gateLines.where((line) => line.contains('fromEnvironment')),
-        isEmpty,
-      );
-      expect(
-        gateLines.where((line) => line.contains('= false;')),
-        hasLength(1),
-      );
-      expect(
-        source,
-        contains('if (!decentOAuthActivationEnabled) return null;'),
-      );
     },
   );
 

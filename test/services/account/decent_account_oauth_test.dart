@@ -150,11 +150,15 @@ class _MemoryStore implements CredentialStore {
   }
 }
 
-class _Browser implements OAuthBrowserAdapter {
+class _Browser implements OAuthBrowserAdapter, OAuthWebsiteSignOutLauncher {
   _Browser({this.authorize = true});
 
   bool authorize;
   int launches = 0;
+  Uri? lastAuthorizationUri;
+  bool signOutResult = true;
+  Object? signOutFailure;
+  final List<Uri> signOutUris = <Uri>[];
 
   @override
   Future<Uri?> awaitCallback({
@@ -163,8 +167,10 @@ class _Browser implements OAuthBrowserAdapter {
     required OAuthCancellation cancellation,
   }) async {
     launches++;
+    lastAuthorizationUri = authorizationUri;
     if (!authorize) return null;
-    final state = authorizationUri.queryParameters['state'];
+    final state =
+        validator.expectedState ?? authorizationUri.queryParameters['state'];
     if (state == null) return null;
     return _redirect.replace(
       queryParameters: <String, String>{'code': 'code-1', 'state': state},
@@ -173,6 +179,14 @@ class _Browser implements OAuthBrowserAdapter {
 
   @override
   Future<void> close() async {}
+
+  @override
+  Future<bool> openSignOutPage(Uri uri) async {
+    signOutUris.add(uri);
+    final failure = signOutFailure;
+    if (failure != null) throw failure;
+    return signOutResult;
+  }
 }
 
 /// Emulates a real transport: a request whose abort trigger already completed
@@ -1366,6 +1380,233 @@ void main() {
       await expectLater(pending, throwsA(anything));
       expect(world.store.values[kDecentOAuthMachinesStoreKey], isNull);
       expect(service.usableRegisteredMachines, isEmpty);
+    });
+  });
+
+  group('shared-device unlink', () {
+    Uri authorizationTarget(Uri launched) {
+      final supportHop = Uri.parse(launched.queryParameters['dest']!);
+      return Uri.parse(supportHop.queryParameters['dest']!);
+    }
+
+    test(
+      'linking after unlink requires fresh browser authentication',
+      () async {
+        final world = _World();
+        final service = world.service();
+        await service.initialize();
+        await service.signInWithDecent();
+        expect(
+          world.browser.lastAuthorizationUri!.path,
+          '/support/oauth2/authorize',
+        );
+
+        await service.logout();
+        final outcome = await service.signInWithDecent();
+
+        expect(outcome, DecentSignInOutcome.signedIn);
+        final launched = world.browser.lastAuthorizationUri!;
+        expect(launched.path, '/support/login');
+        expect(launched.queryParameters['reset'], '1');
+        final target = authorizationTarget(launched);
+        expect(target.path, '/support/oauth2/authorize');
+        expect(target.queryParameters['client_id'], 'decaid');
+        expect(target.queryParameters['redirect_uri'], _redirect.toString());
+      },
+    );
+
+    test('a linked session keeps linking without the reset', () async {
+      final world = _World();
+      final service = world.service();
+      await service.initialize();
+      await service.signInWithDecent();
+
+      await service.signInWithDecent();
+
+      final launched = world.browser.lastAuthorizationUri!;
+      expect(launched.path, '/support/oauth2/authorize');
+      expect(launched.queryParameters.containsKey('reset'), isFalse);
+    });
+
+    test('a cancelled fresh sign-in keeps requiring it', () async {
+      final world = _World();
+      final service = world.service();
+      await service.initialize();
+      await service.signInWithDecent();
+      await service.logout();
+
+      world.browser.authorize = false;
+      expect(await service.signInWithDecent(), DecentSignInOutcome.cancelled);
+      expect(world.provider.snapshot.state, DecentOAuthSessionState.signedOut);
+      expect(await service.hasLinkedAccount(), isFalse);
+
+      world.browser.authorize = true;
+      await service.signInWithDecent();
+      expect(world.browser.lastAuthorizationUri!.path, '/support/login');
+      expect(world.browser.lastAuthorizationUri!.queryParameters['reset'], '1');
+    });
+
+    test(
+      'unlink without a browser still requires fresh authentication',
+      () async {
+        final world = _World();
+        final service = world.service();
+        await service.initialize();
+        await service.signInWithDecent();
+        world.browser.signOutResult = false;
+        world.browser.signOutFailure = StateError('offline');
+
+        await service.logout();
+        expect(
+          await service.openWebsiteSignOut(),
+          DecentWebsiteSignOut.unavailable,
+        );
+        await service.signInWithDecent();
+
+        expect(world.browser.lastAuthorizationUri!.path, '/support/login');
+      },
+    );
+
+    test('the requirement survives a restart', () async {
+      final world = _World();
+      final service = world.service();
+      await service.initialize();
+      await service.signInWithDecent();
+      await service.logout();
+
+      final restarted = world.fork();
+      final restartedService = restarted.service();
+      await restartedService.initialize();
+      expect(
+        restarted.provider.snapshot.state,
+        DecentOAuthSessionState.signedOut,
+      );
+
+      await restartedService.signInWithDecent();
+
+      final launched = restarted.browser.lastAuthorizationUri!;
+      expect(launched.path, '/support/login');
+      expect(launched.queryParameters['reset'], '1');
+      expect(authorizationTarget(launched).path, '/support/oauth2/authorize');
+    });
+
+    test('a refused tombstone still requires fresh authentication after a '
+        'restart', () async {
+      final world = _World();
+      final service = world.service();
+      await service.initialize();
+      await service.signInWithDecent();
+      world.browser.signOutResult = false;
+      world.browser.signOutFailure = StateError('offline');
+      world.store.stateWriteSteps['signedOut'] = <String>['before'];
+
+      await service.logout();
+
+      expect(world.store.values[kDecentOAuthSessionStoreKey], isNull);
+      expect(
+        world.store.values[kDecentOAuthQuarantineStoreKey],
+        kDecentOAuthSignedOutStoreRecord,
+      );
+      expect(world.provider.snapshot.state, DecentOAuthSessionState.signedOut);
+      expect(await service.hasLinkedAccount(), isFalse);
+      expect(
+        await service.openWebsiteSignOut(),
+        DecentWebsiteSignOut.unavailable,
+      );
+
+      final restarted = world.fork();
+      final restartedService = restarted.service();
+      await restartedService.initialize();
+      expect(await restartedService.hasLinkedAccount(), isFalse);
+      expect(
+        restarted.provider.snapshot.state,
+        DecentOAuthSessionState.signedOut,
+      );
+
+      final outcome = await restartedService.signInWithDecent();
+
+      expect(outcome, DecentSignInOutcome.signedIn);
+      final launched = restarted.browser.lastAuthorizationUri!;
+      expect(
+        launched.path,
+        '/support/login',
+        reason:
+            'a cold start after a local unlink must not reuse the previous '
+            'website session',
+      );
+      expect(launched.queryParameters['reset'], '1');
+      final target = authorizationTarget(launched);
+      expect(target.path, '/support/oauth2/authorize');
+      expect(target.queryParameters['client_id'], 'decaid');
+      expect(target.queryParameters['redirect_uri'], _redirect.toString());
+      expect(restarted.store.values[kDecentOAuthQuarantineStoreKey], isNull);
+      expect(restarted.provider.snapshot.state, DecentOAuthSessionState.active);
+      expect(await restartedService.hasLinkedAccount(), isTrue);
+    });
+
+    test('logout never launches a browser on its own', () async {
+      final world = _World();
+      final service = world.service();
+      await service.initialize();
+      await service.signInWithDecent();
+
+      await service.logout();
+
+      expect(world.browser.signOutUris, isEmpty);
+      expect(world.provider.snapshot.state, DecentOAuthSessionState.signedOut);
+      expect(await service.hasLinkedAccount(), isFalse);
+    });
+
+    test('the interactive sign-out opens the approved page', () async {
+      final world = _World();
+      final service = world.service();
+      await service.initialize();
+      await service.signInWithDecent();
+
+      await service.logout();
+      final result = await service.openWebsiteSignOut();
+
+      expect(result, DecentWebsiteSignOut.opened);
+      expect(
+        world.browser.signOutUris.single.toString(),
+        'https://decentespresso.com/support/logout',
+      );
+      expect(world.provider.snapshot.state, DecentOAuthSessionState.signedOut);
+      expect(await service.hasLinkedAccount(), isFalse);
+    });
+
+    test('a browser that refused the page can be asked again', () async {
+      final world = _World();
+      final service = world.service();
+      await service.initialize();
+      await service.signInWithDecent();
+      world.browser.signOutResult = false;
+
+      await service.logout();
+      expect(
+        await service.openWebsiteSignOut(),
+        DecentWebsiteSignOut.unavailable,
+      );
+      expect(await service.hasLinkedAccount(), isFalse);
+
+      world.browser.signOutResult = true;
+      expect(await service.openWebsiteSignOut(), DecentWebsiteSignOut.opened);
+      expect(world.browser.signOutUris, hasLength(2));
+    });
+
+    test('a legacy install has no website session to end', () async {
+      final world = _World();
+      _seedLegacy(world);
+      final service = _gateOffFor(world);
+      await service.initialize();
+
+      await service.logout();
+
+      expect(
+        await service.openWebsiteSignOut(),
+        DecentWebsiteSignOut.notNeeded,
+      );
+      expect(world.browser.signOutUris, isEmpty);
     });
   });
 
@@ -3520,8 +3761,13 @@ void main() {
 
       expect(
         restarted.store.values[kDecentLegacyRetiredStoreKey],
-        kDecentLegacyRetirementPendingRecord,
+        '1',
+        reason:
+            'the start now reads the signed-out fallback record as a committed '
+            'install, so it promotes the guard instead of leaving it pending; '
+            'promotion still refuses Basic and completes the cleanup',
       );
+      expect(restarted.store.values['password'], isNull);
       expect(await restartedService.hasLinkedAccount(), isFalse);
       expect(await restartedService.isLoggedIn(), isFalse);
       expect(

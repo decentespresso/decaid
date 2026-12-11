@@ -1,6 +1,6 @@
 # #1360 Account OAuth2 — design
 
-Status: implementation landed behind a source gate; production activation is not authorized.
+Status: historical design record of the implementation as it was built behind the dormant source gate. The 2026-12-11 follow-up enabled that switch and recorded partial live verification; current status and its remaining limits are in `doc/Api.md` (Decent account authentication) and in `1360-account-oauth/shared-device-sign-out.md`.
 
 ## Structure
 
@@ -299,9 +299,16 @@ marker, which has only been exercised against mocked channels.
 
 ## Activation gate
 
+Historical: this section describes the dormant build that this design was
+written against. The switch it describes is enabled in the current candidate,
+so the previous credential form is no longer a shipped link flow; the
+outstanding prerequisites listed below are still open, and the current status
+is recorded in `doc/Api.md`.
+
 `DecentAccountService.oauthEnabled` is true only when an OAuth client and
-session provider are injected, so shipped builds keep the previous link flow
-until activation. Enabling it requires: authorized #1351 combined integration
+session provider are injected, so a build can stay on the previous link flow
+by not compositing them. Enabling it requires: authorized #1351 combined
+integration
 and review; confirmed mobile and desktop redirect registrations with refresh
 enabled; live authorized-account verification on Android, iOS/iPadOS, macOS,
 Windows and interactive Linux, including cancellation, port conflict, missing

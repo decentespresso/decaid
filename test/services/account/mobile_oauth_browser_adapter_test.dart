@@ -12,6 +12,7 @@ final Uri kAuthorization = Uri.parse(
 class _Validator implements OAuthCallbackValidator {
   const _Validator(this.expectedState);
 
+  @override
   final String expectedState;
 
   @override
@@ -45,6 +46,17 @@ class _Validator implements OAuthCallbackValidator {
   }
 }
 
+class _UnknownStateValidator implements OAuthCallbackValidator {
+  const _UnknownStateValidator();
+
+  @override
+  String? get expectedState => null;
+
+  @override
+  OAuthCallbackValidation validate(Uri callback) =>
+      const OAuthCallbackIgnored(OAuthCallbackRejection.missingState);
+}
+
 Uri callbackUri({String state = kState, String code = 'code-marker'}) => Uri(
   scheme: kDecentOAuthMobileRedirect.scheme,
   path: kDecentOAuthMobileRedirect.path,
@@ -64,6 +76,8 @@ class _Platform {
   final List<MethodCall> calls = <MethodCall>[];
   bool startResult = true;
   Object? startFailure;
+  bool signOutResult = true;
+  Object? signOutFailure;
   bool storeCommitResult = true;
   Object? storeCommitFailure;
 
@@ -79,6 +93,11 @@ class _Platform {
         return startResult;
       }
       if (call.method == 'close') return null;
+      if (call.method == 'signOut') {
+        final failure = signOutFailure;
+        if (failure != null) throw failure;
+        return signOutResult;
+      }
       return null;
     });
     _messenger.setMockMethodCallHandler(storeChannel, (call) async {
@@ -332,10 +351,12 @@ void main() {
     'refuses an authorization request without a transaction state',
     () async {
       await expectLater(
-        awaitCallback(
-          authorization: Uri.parse(
+        adapter.awaitCallback(
+          authorizationUri: Uri.parse(
             'https://decentespresso.com/support/oauth2/authorize?client_id=decaid',
           ),
+          validator: const _UnknownStateValidator(),
+          cancellation: cancellation,
         ),
         throwsA(oauthError(DecentOAuthErrorKind.adapterFailure)),
       );
@@ -426,5 +447,48 @@ void main() {
     platform.uninstall();
 
     expect(await const DecentOAuthSecureStore().commit(), isFalse);
+  });
+
+  test(
+    'a wrapped launch keeps the transaction state for the platform',
+    () async {
+      final wrapped = Uri.parse(
+        'https://decentespresso.com/support/login?reset=1&dest='
+        '%2Fsupport%2F%3Fdest%3D%252Fsupport%252Foauth2%252Fauthorize%253Fstate'
+        '%253D$kState',
+      );
+
+      final pending = awaitCallback(authorization: wrapped);
+      await pumpEventQueue();
+
+      expect(platform.argsOf('start'), <Object?, Object?>{
+        'attempt': 1,
+        'authorizationUri': wrapped.toString(),
+        'redirectUri': kDecentOAuthMobileRedirect.toString(),
+        'state': kState,
+      });
+
+      await platform.deliver(1, 'callback', callback: callbackUri().toString());
+      expect(await pending, callbackUri());
+    },
+  );
+
+  test('opens the website sign-out page in the platform browser', () async {
+    final page = Uri.parse('https://decentespresso.com/support/logout');
+
+    expect(await adapter.openSignOutPage(page), isTrue);
+    expect(platform.argsOf('signOut'), <Object?, Object?>{
+      'uri': page.toString(),
+    });
+  });
+
+  test('reports a platform that declined the sign-out page', () async {
+    final page = Uri.parse('https://decentespresso.com/support/logout');
+
+    platform.signOutResult = false;
+    expect(await adapter.openSignOutPage(page), isFalse);
+
+    platform.signOutFailure = PlatformException(code: 'BROWSER_UNAVAILABLE');
+    expect(await adapter.openSignOutPage(page), isFalse);
   });
 }

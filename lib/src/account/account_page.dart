@@ -26,6 +26,136 @@ class AccountPage extends StatefulWidget {
 }
 
 class _AccountPageState extends State<AccountPage> {
+  DecentWebsiteSignOut? _websiteSignOut;
+  bool _unlinkIncomplete = false;
+  bool _unlinkBusy = false;
+
+  Future<void> _unlink() async {
+    if (_unlinkBusy) return;
+    setState(() {
+      _unlinkBusy = true;
+      _unlinkIncomplete = false;
+      _websiteSignOut = null;
+    });
+    final uploadService = widget.appLogUploadService;
+    if (uploadService != null) await _disableLogUpload(uploadService);
+    var incomplete = false;
+    try {
+      await widget.accountService.logout();
+    } on Object {
+      incomplete = true;
+    }
+    final websiteSignOut = await widget.accountService.openWebsiteSignOut();
+    if (!mounted) return;
+    setState(() {
+      _unlinkBusy = false;
+      _unlinkIncomplete = incomplete;
+      _websiteSignOut = websiteSignOut;
+    });
+  }
+
+  Future<void> _disableLogUpload(AppLogUploadService service) async {
+    try {
+      await service.setEnabled(false);
+    } on Object {
+      return;
+    }
+  }
+
+  Future<void> _retryWebsiteSignOut() async {
+    if (_unlinkBusy) return;
+    setState(() => _unlinkBusy = true);
+    final websiteSignOut = await widget.accountService.openWebsiteSignOut();
+    if (!mounted) return;
+    setState(() {
+      _unlinkBusy = false;
+      _websiteSignOut = websiteSignOut;
+    });
+  }
+
+  Widget? _unlinkNotice(BuildContext context) {
+    final incomplete = _unlinkIncomplete;
+    final websiteSignOut = _websiteSignOut;
+    if (!incomplete && websiteSignOut == null) return null;
+    if (!incomplete && websiteSignOut == DecentWebsiteSignOut.notNeeded) {
+      return null;
+    }
+    final message = incomplete
+        ? 'Decaid could not confirm this account was removed from the device. '
+              'Try again before linking an account.'
+        : websiteSignOut == DecentWebsiteSignOut.opened
+        ? 'Account unlinked from Decaid. Sign out of the Decent website in the '
+              'browser Decaid opened, then return here. Decaid cannot confirm '
+              'the website sign-out.'
+        : 'Account unlinked from Decaid, but no browser opened the Decent '
+              'website sign-out page, so the website may still be signed in.';
+    return ShadCard(
+      key: const Key('account-unlink-notice'),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(message, style: Theme.of(context).textTheme.bodySmall),
+            if (incomplete) ...[
+              const SizedBox(height: 12),
+              ShadButton.outline(
+                key: const Key('account-unlink-retry'),
+                onPressed: _unlinkBusy ? null : _unlink,
+                child: const Text('Retry unlink'),
+              ),
+            ] else if (websiteSignOut == DecentWebsiteSignOut.unavailable) ...[
+              const SizedBox(height: 12),
+              ShadButton.outline(
+                key: const Key('account-website-sign-out'),
+                onPressed: _unlinkBusy ? null : _retryWebsiteSignOut,
+                child: const Text('Open sign-out page'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _retainedAccountCard(BuildContext context, String email) {
+    return ShadCard(
+      key: const Key('account-retained'),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Account needs signing in again',
+              style: Theme.of(context).textTheme.titleMedium
+                  ?.copyWith(fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 4),
+            Text(email, style: Theme.of(context).textTheme.bodySmall),
+            const SizedBox(height: 16),
+            ShadButton.destructive(
+              key: const Key('account-retained-unlink'),
+              onPressed: _unlinkBusy ? null : _unlink,
+              child: const Text('Unlink Account'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<({String? retainedEmail, bool linked})> _signedOutState({
+    required bool withLinked,
+  }) async {
+    final retained = await widget.accountService.retainedAccountEmail();
+    if (!withLinked) return (retainedEmail: retained, linked: false);
+    return (
+      retainedEmail: retained,
+      linked: await widget.accountService.hasLinkedAccount(),
+    );
+  }
+
   Widget _appLogUploadCard(AppLogUploadService service) {
     return ShadCard(
       child: Padding(
@@ -146,15 +276,8 @@ class _AccountPageState extends State<AccountPage> {
                                     ),
                                     const SizedBox(height: 16),
                                     ShadButton.destructive(
-                                      onPressed: () async {
-                                        final uploadService =
-                                            widget.appLogUploadService;
-                                        if (uploadService != null) {
-                                          await uploadService.setEnabled(false);
-                                        }
-                                        await widget.accountService.logout();
-                                        if (mounted) setState(() {});
-                                      },
+                                      key: const Key('account-unlink'),
+                                      onPressed: _unlinkBusy ? null : _unlink,
                                       child: const Text('Unlink Account'),
                                     ),
                                   ],
@@ -208,21 +331,26 @@ class _AccountPageState extends State<AccountPage> {
                   ),
                 ),
               );
+              final unlinkNotice = _unlinkNotice(context);
               final uploadService = widget.appLogUploadService;
-              if (uploadService == null) {
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [loginCard, ..._tokensCard()],
-                );
-              }
-              return FutureBuilder<bool>(
-                future: widget.accountService.hasLinkedAccount(),
-                builder: (context, linkedSnapshot) {
+              return FutureBuilder<({String? retainedEmail, bool linked})>(
+                future: _signedOutState(withLinked: uploadService != null),
+                builder: (context, snapshot) {
+                  final state = snapshot.data;
+                  final retainedEmail = state?.retainedEmail;
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      if (unlinkNotice != null) ...[
+                        unlinkNotice,
+                        const SizedBox(height: 16),
+                      ],
+                      if (retainedEmail != null) ...[
+                        _retainedAccountCard(context, retainedEmail),
+                        const SizedBox(height: 16),
+                      ],
                       loginCard,
-                      if (linkedSnapshot.data == true) ...[
+                      if (uploadService != null && state?.linked == true) ...[
                         const SizedBox(height: 16),
                         _appLogUploadCard(uploadService),
                       ],

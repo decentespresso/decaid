@@ -92,11 +92,16 @@ and are not forwarded across redirects. Session tokens, codes and PKCE
 verifiers are never sent to skins, plugins, local REST routes, backups, logs,
 diagnostics or telemetry.
 
-Production activation of this session is held off by a source-level gate that
-no dart-define or environment variable can flip, and the mobile scheme and
-desktop loopback redirect registrations are still pending. While the gate is
-off, builds link and authenticate with the legacy credential as before, so the
-proxy and every other authenticated consumer keep working without a session.
+Browser sign-in is this build's account link flow, enabled by a source-level
+switch that no dart-define, environment override or runtime setting can flip.
+The switch does not make the feature a published release: authorized live
+verification is recorded for one Android device (sign-in, unlink and the next
+fresh prompt), while the final mobile and desktop redirect registrations with
+refresh enabled, the authorized #1351 combined integration, per-platform live
+and secure-storage checks on iOS/iPadOS, macOS, Windows and interactive Linux,
+and independent review of the enabled candidate remain outstanding. Both
+registered redirects are local declarations until the server owner confirms
+them.
 
 Session management is not exposed locally. There is no REST or WebSocket route
 to read a token, start or complete a browser authorization, or revoke a

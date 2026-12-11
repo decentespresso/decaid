@@ -53,18 +53,18 @@ Linking a Decent account is optional. It enables machine serial verification,
 account proxy tokens and support feedback, and the app runs fully offline
 without it.
 
-Browser sign-in is behind a source-level activation gate that stays off until
-the maintainer records live server and platform verification (#1360). No
-setting, environment variable or build flag turns it on. While the gate is off,
-builds keep the previous email and password form and no browser flow is
-available.
+Decaid uses browser sign-in: the system browser opens the Decent authorization
+page, and the app receives an authorization code with PKCE on its registered
+callback. Your password is entered only in the browser and is never given to
+Decaid. Cancelling, closing the browser, missing browser installation or an
+occupied callback port leaves the app usable and can be retried. Signing in as
+a different account requires unlinking first.
 
-When the gate is on, Decaid uses browser sign-in: the system browser opens the
-Decent authorization page, and the app receives an authorization code with
-PKCE on its registered callback. Your password is entered only in the browser
-and is never given to Decaid. Cancelling, closing the browser, missing browser
-installation or an occupied callback port leaves the app usable and can be
-retried. Signing in as a different account requires unlinking first.
+Browser sign-in is enabled by a source-level switch in this build (#1360); no
+setting, environment variable or build flag changes it. Activation evidence is
+still partial: sign-in and website sign-out were verified on one Android
+device, while the remaining platforms, the final redirect registrations and
+independent review are outstanding.
 
 Accounts linked before this change keep working with their stored credential
 until you explicitly move them: the account page offers a browser sign-in

@@ -13,6 +13,8 @@ const String kDecentOAuthSessionStoreKey = 'decent_oauth_session';
 /// Versioned record of an install that has not been confirmed as committed.
 const String kDecentOAuthSessionStagedStoreKey = 'decent_oauth_session_staged';
 
+const String kDecentOAuthSignedOutStoreRecord = 'v1:signedOut';
+
 const int _envelopeVersion = 1;
 
 enum DecentOAuthSessionState {
@@ -124,7 +126,7 @@ class DecentOAuthSessionProvider {
   int? _rotatedRevision;
   bool _rotatedAfterRejection = false;
   bool _provesUncommittedInstall = false;
-  bool _quarantined = false;
+  _SessionMarker _marker = _SessionMarker.absent;
   bool _loaded = false;
   Future<DecentOAuthSessionSnapshot>? _inFlightLoad;
   DateTime? _unreachableUntil;
@@ -145,7 +147,8 @@ class DecentOAuthSessionProvider {
   /// stored session could neither be invalidated nor removed. A quarantined
   /// provider publishes no session authority, and its restart is expected to
   /// refuse the stored envelope as well.
-  bool get isQuarantined => _quarantined;
+  bool get isQuarantined =>
+      _marker == _SessionMarker.quarantine || _marker == _SessionMarker.unknown;
 
   DecentOAuthSessionState get _state {
     if (_reauthReason != null) {
@@ -198,12 +201,19 @@ class DecentOAuthSessionProvider {
   Future<DecentOAuthSessionSnapshot> _readStoredOnce() {
     final generation = _generation;
     return _withWriteLock(() async {
-      if (await _observeQuarantineLocked()) {
+      final marker = await _observeMarkerLocked();
+      if (marker != _SessionMarker.absent) {
         if (generation == _generation) {
-          _requireReauthentication(
-            DecentOAuthReauthenticationReason.unreadable,
-            persist: false,
-          );
+          if (marker == _SessionMarker.signedOut) {
+            await _discardStagedInstall();
+            _publishSignedOut();
+            _loaded = true;
+          } else {
+            _requireReauthentication(
+              DecentOAuthReauthenticationReason.unreadable,
+              persist: false,
+            );
+          }
         }
         return snapshot;
       }
@@ -277,7 +287,7 @@ class DecentOAuthSessionProvider {
       // The marker is observed before the first mutation. While it is present,
       // unknown or unreadable the stored envelope carries no authority, so its
       // rejected blob is never this install's rollback target.
-      final guarded = await _observeQuarantineLocked();
+      final guarded = await _observeMarkerLocked() != _SessionMarker.absent;
       _requireCurrent(generation);
       if (withdrawn()) throw _superseded();
       final previous = guarded ? null : await _recoverStagedInstall();
@@ -347,12 +357,14 @@ class DecentOAuthSessionProvider {
         'state': DecentOAuthSessionState.signedOut.name,
       });
       var durable = true;
+      var tombstoneStored = true;
       try {
         await _persist(tombstone);
       } on DecentOAuthSessionException {
         // A tombstone that cannot be written must still leave no usable
         // session; when the envelope cannot be removed either, the independent
         // quarantine marker is what keeps a later start from applying it.
+        tombstoneStored = false;
         durable = await _tryRemoveStoredEnvelope();
       }
       await _discardStagedInstall();
@@ -361,6 +373,16 @@ class DecentOAuthSessionProvider {
         await _quarantineOrFail(
           generation,
           'the signed-out account session could not be removed',
+        );
+      }
+      if (!await _recordSignedOutLocked(
+        generation,
+        tombstoneStored: tombstoneStored,
+      )) {
+        throw const DecentOAuthSessionException(
+          DecentOAuthSessionErrorKind.storageFailure,
+          'the account session was invalidated, but the requirement that the '
+          'next sign-in authenticates again could not be recorded',
         );
       }
     });
@@ -435,23 +457,26 @@ class DecentOAuthSessionProvider {
     );
   }
 
-  /// Reads the marker that quarantines the stored session. Callers hold the
-  /// write lock. True means a present, unknown or unreadable marker blocks
-  /// session authority.
-  Future<bool> _observeQuarantineLocked() async {
+  /// Reads the marker that guards the stored session. Callers hold the write
+  /// lock. Any marker other than absent blocks stored session authority.
+  Future<_SessionMarker> _observeMarkerLocked() async {
     final store = _quarantineStore;
-    if (store == null) return false;
-    if (_quarantined) return true;
+    if (store == null) return _SessionMarker.absent;
+    if (_marker != _SessionMarker.absent) return _marker;
     try {
       final stored = await store.read(key: kDecentOAuthQuarantineStoreKey);
-      if (stored == null) return false;
-      _quarantined = true;
-      return true;
+      if (stored == null) return _SessionMarker.absent;
+      _marker = switch (stored) {
+        kDecentOAuthQuarantineRecord => _SessionMarker.quarantine,
+        kDecentOAuthSignedOutStoreRecord => _SessionMarker.signedOut,
+        _ => _SessionMarker.unknown,
+      };
+      return _marker;
     } on Object {
       // An unreadable marker is treated as present: trusting its absence is
       // exactly the replay this marker exists to prevent.
-      _quarantined = true;
-      return true;
+      _marker = _SessionMarker.unknown;
+      return _marker;
     }
   }
 
@@ -474,7 +499,34 @@ class DecentOAuthSessionProvider {
     } on Object {
       return false;
     }
-    _quarantined = true;
+    _marker = _SessionMarker.quarantine;
+    return true;
+  }
+
+  Future<bool> _recordSignedOutLocked(
+    int generation, {
+    required bool tombstoneStored,
+  }) async {
+    final store = _quarantineStore;
+    final marker = await _observeMarkerLocked();
+    if (marker == _SessionMarker.signedOut) return true;
+    if (marker == _SessionMarker.unknown) return false;
+    if (marker == _SessionMarker.absent && tombstoneStored) return true;
+    if (store == null) return false;
+    if (generation != _generation) return true;
+    try {
+      await store.write(
+        key: kDecentOAuthQuarantineStoreKey,
+        value: kDecentOAuthSignedOutStoreRecord,
+      );
+      if (await store.read(key: kDecentOAuthQuarantineStoreKey) !=
+          kDecentOAuthSignedOutStoreRecord) {
+        return false;
+      }
+    } on Object {
+      return false;
+    }
+    _marker = _SessionMarker.signedOut;
     return true;
   }
 
@@ -484,7 +536,7 @@ class DecentOAuthSessionProvider {
   Future<bool> _releaseQuarantineLocked(int generation) async {
     final store = _quarantineStore;
     if (store == null) return true;
-    if (!await _observeQuarantineLocked()) return true;
+    if (await _observeMarkerLocked() == _SessionMarker.absent) return true;
     if (generation != _generation) return false;
     try {
       await store.delete(key: kDecentOAuthQuarantineStoreKey);
@@ -495,7 +547,7 @@ class DecentOAuthSessionProvider {
       return false;
     }
     if (generation != _generation) return false;
-    _quarantined = false;
+    _marker = _SessionMarker.absent;
     return true;
   }
 
@@ -677,6 +729,18 @@ class DecentOAuthSessionProvider {
     return true;
   }
 
+  void _publishSignedOut() {
+    _pair = null;
+    _identity = null;
+    _reauthReason = null;
+    _signedOut = true;
+    _rejectedRevision = -1;
+    _rotatedRevision = null;
+    _rotatedAfterRejection = false;
+    _provesUncommittedInstall = false;
+    _emit();
+  }
+
   void _applyStored(String? stored) {
     _provesUncommittedInstall = false;
     if (stored == null) {
@@ -728,14 +792,7 @@ class DecentOAuthSessionProvider {
           decoded,
         );
       case 'signedOut':
-        _pair = null;
-        _identity = null;
-        _reauthReason = null;
-        _signedOut = true;
-        _rejectedRevision = -1;
-        _rotatedRevision = null;
-        _rotatedAfterRejection = false;
-        _emit();
+        _publishSignedOut();
       case 'neverInstalled':
         _pair = null;
         _identity = null;
@@ -1250,3 +1307,5 @@ class _StagedInstall {
   final String? previous;
   final String candidate;
 }
+
+enum _SessionMarker { absent, quarantine, signedOut, unknown }

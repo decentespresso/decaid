@@ -332,7 +332,7 @@ A migrated account keeps a versioned JSON envelope (version `1`) in the same
 | `oauth_registered_machines` | Registered-machine cache bound to the verified `accountId` |
 | `oauth_identity_mappings` | Transport-id to serial mappings bound to the verified `accountId` |
 | `oauth_legacy_retired` | Marker: this account was linked through OAuth, so the legacy credential is never used again. `v1:pending` while an install is being committed; any other non-null value means retired |
-| `oauth_session_quarantine_v1` | Token-free marker (`v1:quarantined`) in the legacy store: the stored `oauth_session` could neither be invalidated nor removed, so no start may apply it |
+| `oauth_session_quarantine_v1` | Token-free marker in the legacy store: `v1:quarantined` when the stored `oauth_session` could neither be invalidated nor removed, `v1:signedOut` when a completed unlink recorded its fresh-authentication requirement there instead. Neither value carries a credential and neither grants authority |
 
 `oauth_legacy_retired` is read through the same legacy `CredentialStore` on
 every start, with the OAuth gate on or off. It is enforced as a four-state
@@ -425,9 +425,12 @@ envelope was physically removed.
 the legacy `CredentialStore` that bootstrap already created, injected into the
 provider by `composeDecentOAuthSession` from that exact instance, so the macOS
 encrypted fallback is never instantiated a second time. It carries no token,
-code or secret. Its value is a diagnostic; any stored value quarantines. The
-marker is written only after both primary operations failed, so an ordinary
-start, install, refresh or logout writes nothing extra.
+code or secret. Any stored value blocks session authority; the value only
+selects which token-free state a start reports, and never grants authority.
+`v1:quarantined` is written only after both primary operations of an
+invalidation failed, so an ordinary start, install, refresh or logout writes
+nothing extra. `v1:signedOut` is the sign-out fallback described below, written
+only when the tombstone is missing or an existing marker has to be superseded.
 
 `write` is followed by an exact read-back and `delete` by a verified absence,
 both inside the provider's write lock. An applied-but-unacknowledged marker
@@ -435,8 +438,9 @@ that the read-back can still see counts as present. A stale generation never
 writes, clears or replaces the marker, so a cleanup cannot erase a marker a
 later invalidation wrote.
 
-A start that reads a marker with any value, or that cannot read the legacy
-store at all, publishes `reauthenticationRequired` with reason `unreadable`
+A start that reads a marker with any value other than `v1:signedOut`, or that
+cannot read the legacy store at all, publishes `reauthenticationRequired` with
+reason `unreadable`
 before reading `oauth_session`: no session authority, no `neverInstalled`
 record, no staged recovery, no legacy downgrade and no request dispatch.
 Because `unreadable` is not a committed install, a pending retirement guard
@@ -543,11 +547,31 @@ macOS, Windows and Linux use the existing credential-store implementations.
 Tokens, codes and PKCE verifiers are never written to SharedPreferences, logs,
 backups or exports.
 
-Production activation is a separate gate: the source gate is off in shipped
-builds, and enabling it requires an authorized #1351 combined integration,
-live authorized-account verification on all five platforms, confirmed mobile
-and desktop redirect registrations with refresh enabled, secure-storage checks
-on each platform and independent review. Mocked tests are not live proof.
+Activation is a source-level build switch, enabled in this candidate. The
+verification that enabling it still requires remains open: an authorized #1351
+combined integration, live authorized-account verification on all five
+platforms, confirmed mobile and desktop redirect registrations with refresh
+enabled, secure-storage checks on each platform and independent review.
+Mocked tests are not live proof.
+
+### The sign-out fallback record
+
+`v1:signedOut` records a completed local unlink whose OAuth-store tombstone the
+store refused, so a later start still requires fresh website authentication even
+though the authoritative envelope is gone. A sign-out writes it only after its
+own durable effect is acknowledged: either the tombstone was written and read
+back, or the envelope was removed and its absence verified. A start that reads
+it publishes `signedOut` without applying `oauth_session`, discards any prepared
+record and dispatches nothing, and an acknowledged install clears it with the
+other token-free markers. A stored tombstone also replaces an existing
+`v1:quarantined` value, because the completed unlink outlives the invalidation
+that quarantine was protecting. Two limits are deliberate: a marker value this
+build does not understand is never overwritten, and a sign-out that can record
+the requirement in neither place throws the typed storage failure instead of
+reporting a durable unlink, even though the local invalidation stays in effect.
+The record uses the same key and the same legacy store, so it adds no new key,
+schema or dependency and inherits that store's Android native-commit
+requirement.
 
 ## Database Schema
 

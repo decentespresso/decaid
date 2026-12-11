@@ -1541,10 +1541,17 @@ void main() {
         final restarted = world.start();
         await restarted.load();
 
-        expect(restarted.snapshot.state, DecentOAuthSessionState.absent);
+        expect(restarted.snapshot.state, DecentOAuthSessionState.signedOut);
         expect(restarted.snapshot.hasSession, isFalse);
         expect(world.store.values[kDecentOAuthSessionStoreKey], isNull);
         expect(world.store.values[kDecentOAuthSessionStagedStoreKey], isNull);
+        expect(
+          world.quarantine.values[kDecentOAuthQuarantineStoreKey],
+          kDecentOAuthSignedOutStoreRecord,
+          reason:
+              'the sign-out requirement outlives the tombstone the store '
+              'refused to write',
+        );
         await expectLater(
           restarted.send(() => http.Request('GET', kAccountRequest)),
           throwsSessionError(DecentOAuthSessionErrorKind.notSignedIn),
@@ -2046,6 +2053,142 @@ void main() {
         );
         expect(world.requests, isEmpty);
         expect(world.tokenCalls, 0);
+      });
+    });
+
+    test('a refused tombstone whose removal was acknowledged still records '
+        'the sign-out for the next start', () {
+      return run(() async {
+        final provider = world.start();
+        await provider.install(session());
+        world.store.stateWriteSteps['signedOut'] = <String>['before'];
+
+        await provider.signOut(revokeRemotely: false);
+
+        expect(provider.snapshot.state, DecentOAuthSessionState.signedOut);
+        expect(provider.snapshot.hasSession, isFalse);
+        expect(provider.isQuarantined, isFalse);
+        expect(world.store.values[kDecentOAuthSessionStoreKey], isNull);
+        expect(
+          world.quarantine.values[quarantineKey],
+          kDecentOAuthSignedOutStoreRecord,
+        );
+
+        final restarted = world.start();
+        await restarted.load();
+        expect(restarted.snapshot.state, DecentOAuthSessionState.signedOut);
+        expect(restarted.snapshot.hasSession, isFalse);
+        expect(restarted.snapshot.provesUncommittedInstall, isFalse);
+        expect(await restarted.prepareUninstalledRecord(), isFalse);
+        await expectLater(
+          restarted.send(() => http.Request('GET', kAccountRequest)),
+          throwsSessionError(DecentOAuthSessionErrorKind.notSignedIn),
+        );
+        expect(world.requests, isEmpty);
+        expect(world.tokenCalls, 0);
+
+        await restarted.install(
+          session(accessToken: 'at-9', refreshToken: 'rt-9'),
+        );
+        expect(restarted.snapshot.state, DecentOAuthSessionState.active);
+        expect(
+          world.quarantine.values[quarantineKey],
+          isNull,
+          reason: 'an acknowledged successor install clears the record',
+        );
+        await restarted.send(() => http.Request('GET', kAccountRequest));
+        expect(world.toApi().single.headers['authorization'], 'Bearer at-9');
+
+        final afterInstall = world.start();
+        await afterInstall.load();
+        expect(afterInstall.snapshot.state, DecentOAuthSessionState.active);
+      });
+    });
+
+    test('a stored tombstone supersedes a quarantine marker so a later start '
+        'still requires fresh authentication', () {
+      return run(() async {
+        final provider = world.start();
+        await provider.install(session());
+        world.quarantine.values[quarantineKey] = kDecentOAuthQuarantineRecord;
+
+        await provider.signOut(revokeRemotely: false);
+
+        expect(provider.snapshot.state, DecentOAuthSessionState.signedOut);
+        expect(provider.isQuarantined, isFalse);
+        expect(
+          world.store.values[kDecentOAuthSessionStoreKey],
+          contains('signedOut'),
+        );
+        expect(
+          world.quarantine.values[quarantineKey],
+          kDecentOAuthSignedOutStoreRecord,
+        );
+
+        final restarted = world.start();
+        await restarted.load();
+        expect(restarted.snapshot.state, DecentOAuthSessionState.signedOut);
+        expect(restarted.snapshot.hasSession, isFalse);
+      });
+    });
+
+    test('a sign-out that cannot record the fresh-authentication requirement '
+        'reports the storage failure instead of a durable unlink', () {
+      return run(() async {
+        final provider = world.start();
+        await provider.install(session());
+        world.store.stateWriteSteps['signedOut'] = <String>['before'];
+        world.quarantine.writeError = StateError('keychain locked');
+
+        await expectLater(
+          provider.signOut(revokeRemotely: false),
+          throwsSessionError(DecentOAuthSessionErrorKind.storageFailure),
+        );
+
+        expect(provider.snapshot.state, DecentOAuthSessionState.signedOut);
+        expect(provider.snapshot.hasSession, isFalse);
+        expect(world.store.values[kDecentOAuthSessionStoreKey], isNull);
+        expect(world.quarantine.values, isEmpty);
+
+        final restarted = world.start();
+        await restarted.load();
+        expect(restarted.snapshot.state, DecentOAuthSessionState.absent);
+        expect(restarted.snapshot.hasSession, isFalse);
+        await expectLater(
+          restarted.send(() => http.Request('GET', kAccountRequest)),
+          throwsSessionError(DecentOAuthSessionErrorKind.notSignedIn),
+        );
+        expect(world.requests, isEmpty);
+      });
+    });
+
+    test('a sign-out never downgrades a marker this build does not '
+        'understand', () {
+      return run(() async {
+        final provider = world.start();
+        await provider.install(session());
+        world.quarantine.values[quarantineKey] = 'v9:future';
+
+        await expectLater(
+          provider.signOut(revokeRemotely: false),
+          throwsSessionError(DecentOAuthSessionErrorKind.storageFailure),
+        );
+
+        expect(world.quarantine.values[quarantineKey], 'v9:future');
+        expect(provider.isQuarantined, isTrue);
+        expect(provider.snapshot.state, DecentOAuthSessionState.signedOut);
+        expect(
+          world.store.values[kDecentOAuthSessionStoreKey],
+          contains('signedOut'),
+        );
+
+        final restarted = world.start();
+        await restarted.load();
+        expect(
+          restarted.snapshot.state,
+          DecentOAuthSessionState.reauthenticationRequired,
+        );
+        expect(restarted.snapshot.hasSession, isFalse);
       });
     });
 

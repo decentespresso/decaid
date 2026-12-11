@@ -18,6 +18,7 @@ object DecentOAuthBrowser {
     private const val RESULT_METHOD = "oauthResult"
     private const val REGISTERED_SCHEME = "com.decentespresso.decaid"
     private const val REGISTERED_PATH = "/oauth2redirect"
+    private const val WEBSITE_SIGN_OUT_URL = "https://decentespresso.com/support/logout"
 
     private class Attempt(val id: Int, val state: String, val redirect: Uri)
 
@@ -29,6 +30,7 @@ object DecentOAuthBrowser {
         browserChannel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "start" -> result.success(start(activity, call.arguments))
+                "signOut" -> result.success(signOut(activity, call.arguments))
                 "close" -> {
                     close(attemptId(call.arguments))
                     result.success(null)
@@ -84,6 +86,22 @@ object DecentOAuthBrowser {
         }
     }
 
+    private fun signOut(activity: Activity, arguments: Any?): Boolean {
+        val args = arguments as? Map<*, *> ?: return false
+        val uri = (args["uri"] as? String)?.let(Uri::parse) ?: return false
+        if (!isWebsiteSignOut(uri)) return false
+        val tabs = CustomTabsIntent.Builder()
+            .setShowTitle(true)
+            .setShareState(CustomTabsIntent.SHARE_STATE_OFF)
+            .build()
+        return try {
+            tabs.launchUrl(activity, uri)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun close(id: Int?) {
         val attempt = pending ?: return
         if (id != null && id != attempt.id) return
@@ -112,13 +130,29 @@ object DecentOAuthBrowser {
             uri.path == REGISTERED_PATH &&
             uri.authority == null &&
             uri.fragment == null
+
+    private fun isWebsiteSignOut(uri: Uri): Boolean =
+        uri.toString() == WEBSITE_SIGN_OUT_URL
 }
 
 class DecentOAuthCallbackActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        DecentOAuthBrowser.deliver(intent)
-        finish()
+        try {
+            if (DecentOAuthBrowser.deliver(intent)) returnToHost()
+        } finally {
+            finish()
+        }
+    }
+
+    private fun returnToHost() {
+        val host = Intent(this, MainActivity::class.java)
+        host.addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+        )
+        startActivity(host)
     }
 }
 
