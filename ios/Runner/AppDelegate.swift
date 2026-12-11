@@ -1,3 +1,4 @@
+import AuthenticationServices
 import Flutter
 import UIKit
 
@@ -24,6 +25,162 @@ import UIKit
   }
 }
 
+final class DecentOAuthBrowser: NSObject, ASWebAuthenticationPresentationContextProviding {
+  private static let registeredScheme = "com.decentespresso.decaid"
+  private static let registeredPath = "/oauth2redirect"
+
+  private final class Attempt {
+    let id: Int
+    let state: String
+    let session: ASWebAuthenticationSession
+
+    init(id: Int, state: String, session: ASWebAuthenticationSession) {
+      self.id = id
+      self.state = state
+      self.session = session
+    }
+  }
+
+  private let browserChannel: FlutterMethodChannel
+  private let storeChannel: FlutterMethodChannel
+  private var attempt: Attempt?
+
+  init(messenger: FlutterBinaryMessenger) {
+    browserChannel = FlutterMethodChannel(
+      name: "com.decentespresso.decaid/oauth_browser",
+      binaryMessenger: messenger
+    )
+    storeChannel = FlutterMethodChannel(
+      name: "com.decentespresso.decaid/oauth_store",
+      binaryMessenger: messenger
+    )
+    super.init()
+    browserChannel.setMethodCallHandler { [weak self] call, result in
+      guard let self = self else {
+        result(FlutterError(code: "browser_unavailable", message: nil, details: nil))
+        return
+      }
+      switch call.method {
+      case "start":
+        result(self.start(call.arguments))
+      case "close":
+        self.close(attemptID: Self.attemptID(call.arguments))
+        result(nil)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+    storeChannel.setMethodCallHandler { call, result in
+      guard call.method == "commit" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      result(true)
+    }
+  }
+
+  private static func attemptID(_ arguments: Any?) -> Int? {
+    guard let arguments = arguments as? [String: Any] else { return nil }
+    return arguments["attempt"] as? Int
+  }
+
+  private func start(_ arguments: Any?) -> Bool {
+    guard let arguments = arguments as? [String: Any],
+      let id = arguments["attempt"] as? Int,
+      id > 0,
+      let authorization = (arguments["authorizationUri"] as? String)
+        .flatMap(URL.init(string:)),
+      authorization.scheme?.lowercased() == "https",
+      let redirect = (arguments["redirectUri"] as? String).flatMap(URL.init(string:)),
+      redirect.scheme == Self.registeredScheme,
+      redirect.path == Self.registeredPath,
+      redirect.host == nil,
+      redirect.query == nil,
+      let state = arguments["state"] as? String,
+      !state.isEmpty
+    else {
+      return false
+    }
+    close(attemptID: nil)
+    let session = ASWebAuthenticationSession(
+      url: authorization,
+      callbackURLScheme: Self.registeredScheme
+    ) { [weak self] callback, error in
+      self?.finish(attemptID: id, callback: callback, error: error)
+    }
+    session.presentationContextProvider = self
+    attempt = Attempt(id: id, state: state, session: session)
+    guard session.start() else {
+      attempt = nil
+      return false
+    }
+    return true
+  }
+
+  private func finish(attemptID id: Int, callback: URL?, error: Error?) {
+    guard let current = attempt, current.id == id else { return }
+    attempt = nil
+    let failure = error as NSError?
+    if failure?.domain == ASWebAuthenticationSessionErrorDomain,
+      failure?.code == ASWebAuthenticationSessionError.canceledLogin.rawValue
+    {
+      send(id, status: "cancelled", callback: nil)
+      return
+    }
+    if failure != nil {
+      send(id, status: "failed", callback: nil)
+      return
+    }
+    guard let callback = callback else {
+      send(id, status: "cancelled", callback: nil)
+      return
+    }
+    guard let components = URLComponents(url: callback, resolvingAgainstBaseURL: false),
+      components.scheme == Self.registeredScheme,
+      components.path == Self.registeredPath,
+      components.host == nil,
+      components.fragment == nil,
+      let state = (components.queryItems ?? []).filter({ $0.name == "state" }).first?.value,
+      state == current.state
+    else {
+      send(id, status: "rejected", callback: nil)
+      return
+    }
+    send(id, status: "callback", callback: callback.absoluteString)
+  }
+
+  private func close(attemptID id: Int?) {
+    guard let current = attempt else { return }
+    if let id = id, id != current.id { return }
+    attempt = nil
+    current.session.cancel()
+  }
+
+  private func send(_ id: Int, status: String, callback: String?) {
+    var payload: [String: Any] = ["attempt": id, "status": status]
+    if let callback = callback {
+      payload["callback"] = callback
+    }
+    browserChannel.invokeMethod("oauthResult", arguments: payload)
+  }
+
+  func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    if let window = scenes.flatMap({ $0.windows }).first(where: { $0.isKeyWindow }) {
+      return window
+    }
+    for scene in scenes {
+      if let window = scene.windows.first {
+        return window
+      }
+    }
+    if let scene = scenes.first {
+      return UIWindow(windowScene: scene)
+    }
+    return ASPresentationAnchor()
+  }
+}
+
 /// Defers the generated plugin registrant until Dart asks for normal startup.
 ///
 /// Only the app-owned recovery channels attach at engine creation, so a blocked
@@ -35,8 +192,11 @@ final class PluginAdmission {
   private static var admittedEngines = Set<ObjectIdentifier>()
 
   private let registry: FlutterPluginRegistry
+  private let registrar: FlutterPluginRegistrar
+  private var oauthBrowser: DecentOAuthBrowser?
 
-  private init(registry: FlutterPluginRegistry) {
+  private init(registrar: FlutterPluginRegistrar, registry: FlutterPluginRegistry) {
+    self.registrar = registrar
     self.registry = registry
   }
 
@@ -44,7 +204,7 @@ final class PluginAdmission {
     with registrar: FlutterPluginRegistrar,
     registry: FlutterPluginRegistry
   ) {
-    let admission = PluginAdmission(registry: registry)
+    let admission = PluginAdmission(registrar: registrar, registry: registry)
     let channel = FlutterMethodChannel(
       name: "com.reaprime/recovery_plugins",
       binaryMessenger: registrar.messenger()
@@ -69,6 +229,7 @@ final class PluginAdmission {
     let engine = ObjectIdentifier(registry as AnyObject)
     guard !Self.admittedEngines.contains(engine) else { return }
     GeneratedPluginRegistrant.register(with: registry)
+    oauthBrowser = DecentOAuthBrowser(messenger: registrar.messenger())
     Self.admittedEngines.insert(engine)
   }
 }

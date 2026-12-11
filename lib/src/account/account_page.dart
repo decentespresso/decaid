@@ -35,6 +35,43 @@ class _AccountPageState extends State<AccountPage> {
     );
   }
 
+  Widget _migrationCard(BuildContext context) {
+    return ShadCard(
+      key: const Key('account-migration-card'),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Browser sign-in',
+              style: Theme.of(context).textTheme.titleMedium
+                  ?.copyWith(fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Move this account to browser sign-in. Signing in for the same '
+              'account keeps your registered machines. Until then your '
+              'existing session keeps working.',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurface
+                    .withValues(alpha: 0.7),
+              ),
+            ),
+            const SizedBox(height: 16),
+            DecentLoginForm(
+              key: const Key('account-migration-form'),
+              accountService: widget.accountService,
+              onSuccess: () {
+                if (mounted) setState(() {});
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   List<Widget> _tokensCard() {
     final controller = widget.tokensController;
     if (controller == null) return const [];
@@ -66,64 +103,76 @@ class _AccountPageState extends State<AccountPage> {
                 return FutureBuilder<String?>(
                   future: widget.accountService.getEmail(),
                   builder: (context, emailSnap) {
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        ShadCard(
-                          child: Padding(
-                            padding: const EdgeInsets.all(16),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
+                    return FutureBuilder<bool>(
+                      future: widget.accountService.legacyAccountMigratable(),
+                      builder: (context, migratableSnap) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            ShadCard(
+                              child: Padding(
+                                padding: const EdgeInsets.all(16),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    const Icon(Icons.account_circle, size: 40),
-                                    const SizedBox(width: 12),
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
-                                            'Logged In',
-                                            style: Theme.of(context)
-                                                .textTheme
-                                                .titleMedium,
+                                    Row(
+                                      children: [
+                                        const Icon(
+                                          Icons.account_circle,
+                                          size: 40,
+                                        ),
+                                        const SizedBox(width: 12),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                'Logged In',
+                                                style: Theme.of(context)
+                                                    .textTheme
+                                                    .titleMedium,
+                                              ),
+                                              Text(
+                                                emailSnap.data ?? '',
+                                                style: Theme.of(context)
+                                                    .textTheme
+                                                    .bodySmall,
+                                              ),
+                                            ],
                                           ),
-                                          Text(
-                                            emailSnap.data ?? '',
-                                            style: Theme.of(context)
-                                                .textTheme
-                                                .bodySmall,
-                                          ),
-                                        ],
-                                      ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 16),
+                                    ShadButton.destructive(
+                                      onPressed: () async {
+                                        final uploadService =
+                                            widget.appLogUploadService;
+                                        if (uploadService != null) {
+                                          await uploadService.setEnabled(false);
+                                        }
+                                        await widget.accountService.logout();
+                                        if (mounted) setState(() {});
+                                      },
+                                      child: const Text('Unlink Account'),
                                     ),
                                   ],
                                 ),
-                                const SizedBox(height: 16),
-                                ShadButton.destructive(
-                                  onPressed: () async {
-                                    final uploadService =
-                                        widget.appLogUploadService;
-                                    if (uploadService != null) {
-                                      await uploadService.setEnabled(false);
-                                    }
-                                    await widget.accountService.logout();
-                                    if (mounted) setState(() {});
-                                  },
-                                  child: const Text('Unlink Account'),
-                                ),
-                              ],
+                              ),
                             ),
-                          ),
-                        ),
-                        if (widget.appLogUploadService != null) ...[
-                          const SizedBox(height: 16),
-                          _appLogUploadCard(widget.appLogUploadService!),
-                        ],
-                        ..._tokensCard(),
-                      ],
+                            if (migratableSnap.data == true) ...[
+                              const SizedBox(height: 16),
+                              _migrationCard(context),
+                            ],
+                            if (widget.appLogUploadService != null) ...[
+                              const SizedBox(height: 16),
+                              _appLogUploadCard(widget.appLogUploadService!),
+                            ],
+                            ..._tokensCard(),
+                          ],
+                        );
+                      },
                     );
                   },
                 );

@@ -43,7 +43,36 @@ complexity of machine communication and device connectivity.
 - **Presence-based auto-sleep** with configurable timeouts and scheduled wake times
 - **Plugin system** for extensibility
 - **WebUI support** with multiple skins
+- **Optional Decent account linking** through browser sign-in (no password
+  entered in Decaid); the machine works fully offline and without an account
 - **Cross-platform** support (Android, macOS, Linux, Windows, iOS)
+
+## Decent Account
+
+Linking a Decent account is optional. It enables machine serial verification,
+account proxy tokens and support feedback, and the app runs fully offline
+without it.
+
+Browser sign-in is behind a source-level activation gate that stays off until
+the maintainer records live server and platform verification (#1360). No
+setting, environment variable or build flag turns it on. While the gate is off,
+builds keep the previous email and password form and no browser flow is
+available.
+
+When the gate is on, Decaid uses browser sign-in: the system browser opens the
+Decent authorization page, and the app receives an authorization code with
+PKCE on its registered callback. Your password is entered only in the browser
+and is never given to Decaid. Cancelling, closing the browser, missing browser
+installation or an occupied callback port leaves the app usable and can be
+retried. Signing in as a different account requires unlinking first.
+
+Accounts linked before this change keep working with their stored credential
+until you explicitly move them: the account page offers a browser sign-in
+button for that move, keeps registered machines only for the same verified
+account, and removes the old credential after the migration succeeds. A
+cancelled or failed migration changes nothing. Once an account has moved to
+browser sign-in, the old credential is never used again and cannot be restored
+by turning the gate off.
 
 ## API Documentation
 
