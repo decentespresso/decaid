@@ -28,6 +28,7 @@ import UIKit
 final class DecentOAuthBrowser: NSObject, ASWebAuthenticationPresentationContextProviding {
   private static let registeredScheme = "com.decentespresso.decaid"
   private static let registeredPath = "/oauth2redirect"
+  private static let websiteSignOutURL = "https://decentespresso.com/support/logout"
 
   private final class Attempt {
     let id: Int
@@ -44,6 +45,8 @@ final class DecentOAuthBrowser: NSObject, ASWebAuthenticationPresentationContext
   private let browserChannel: FlutterMethodChannel
   private let storeChannel: FlutterMethodChannel
   private var attempt: Attempt?
+  private var signOutSession: ASWebAuthenticationSession?
+  private var signOutGeneration = 0
 
   init(messenger: FlutterBinaryMessenger) {
     browserChannel = FlutterMethodChannel(
@@ -63,6 +66,8 @@ final class DecentOAuthBrowser: NSObject, ASWebAuthenticationPresentationContext
       switch call.method {
       case "start":
         result(self.start(call.arguments))
+      case "signOut":
+        result(self.signOut(call.arguments))
       case "close":
         self.close(attemptID: Self.attemptID(call.arguments))
         result(nil)
@@ -102,6 +107,7 @@ final class DecentOAuthBrowser: NSObject, ASWebAuthenticationPresentationContext
       return false
     }
     close(attemptID: nil)
+    cancelSignOut()
     let session = ASWebAuthenticationSession(
       url: authorization,
       callbackURLScheme: Self.registeredScheme
@@ -154,6 +160,38 @@ final class DecentOAuthBrowser: NSObject, ASWebAuthenticationPresentationContext
     if let id = id, id != current.id { return }
     attempt = nil
     current.session.cancel()
+  }
+
+  private func cancelSignOut() {
+    signOutGeneration += 1
+    signOutSession?.cancel()
+    signOutSession = nil
+  }
+
+  private func signOut(_ arguments: Any?) -> Bool {
+    guard let arguments = arguments as? [String: Any],
+      let uri = (arguments["uri"] as? String).flatMap(URL.init(string:)),
+      uri.absoluteString == Self.websiteSignOutURL
+    else {
+      return false
+    }
+    cancelSignOut()
+    let generation = signOutGeneration
+    let session = ASWebAuthenticationSession(
+      url: uri,
+      callbackURLScheme: Self.registeredScheme
+    ) { [weak self] _, _ in
+      guard let self = self, self.signOutGeneration == generation else { return }
+      self.signOutSession = nil
+    }
+    session.presentationContextProvider = self
+    session.prefersEphemeralWebBrowserSession = false
+    signOutSession = session
+    guard session.start() else {
+      signOutSession = nil
+      return false
+    }
+    return true
   }
 
   private func send(_ id: Int, status: String, callback: String?) {

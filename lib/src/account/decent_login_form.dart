@@ -123,10 +123,15 @@ class _DecentLoginFormState extends State<DecentLoginForm> {
             ShadButton(
               onPressed: _loading ? null : _login,
               child: _loading
-                  ? const SizedBox(
+                  ? SizedBox(
                       width: 16,
                       height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: ShadTheme.of(context)
+                            .colorScheme
+                            .primaryForeground,
+                      ),
                     )
                   : const Text('Login'),
             ),
@@ -184,10 +189,15 @@ class _DecentLoginFormState extends State<DecentLoginForm> {
               key: const Key('decent-oauth-sign-in'),
               onPressed: _loading ? null : _signInWithDecent,
               child: _loading
-                  ? const SizedBox(
+                  ? SizedBox(
                       width: 16,
                       height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: ShadTheme.of(context)
+                            .colorScheme
+                            .primaryForeground,
+                      ),
                     )
                   : const Text('Sign in with Decent'),
             ),

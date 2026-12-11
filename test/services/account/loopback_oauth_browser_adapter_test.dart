@@ -100,6 +100,7 @@ class _Launcher {
 class _Validator implements OAuthCallbackValidator {
   const _Validator(this.expectedState);
 
+  @override
   final String expectedState;
 
   @override
@@ -494,4 +495,21 @@ void main() {
       await expectPortFree();
     },
   );
+
+  test('opens the website sign-out page in the external browser', () async {
+    final page = Uri.parse('https://decentespresso.com/support/logout');
+
+    expect(await adapter.openSignOutPage(page), isTrue);
+    expect(launcher.launched.single, page);
+  });
+
+  test('reports a launcher that refused the sign-out page', () async {
+    final page = Uri.parse('https://decentespresso.com/support/logout');
+
+    launcher.result = false;
+    expect(await adapter.openSignOutPage(page), isFalse);
+
+    launcher.failure = StateError('no browser');
+    expect(await adapter.openSignOutPage(page), isFalse);
+  });
 }

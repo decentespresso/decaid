@@ -7307,8 +7307,9 @@ paths:
         an OAuth session is active and the legacy Basic credential for an
         account not yet migrated. The `Bearer` token the caller presents is
         Decaid's own local `account:proxy` token: a different credential that
-        the proxy neither forwards nor returns. Production OAuth activation
-        remains off, so shipped builds attach the legacy credential.
+        the proxy neither forwards nor returns. This build enables the OAuth
+        session, so a migrated account attaches its session Bearer; an account
+        not yet migrated still attaches the legacy Basic credential.
 
 
         The runtime route is a catch-all under `/api/v1/account/proxy/`, but
@@ -7367,8 +7368,9 @@ paths:
         an OAuth session is active and the legacy Basic credential for an
         account not yet migrated; the caller's `Bearer` token is Decaid's own
         local `account:proxy:write` token, which the proxy neither forwards nor
-        returns. Production OAuth activation remains off, so shipped builds
-        attach the legacy credential.
+        returns. This build enables the OAuth session, so a migrated account
+        attaches its session Bearer; an account not yet migrated still attaches
+        the legacy Basic credential.
 
 
         Requires `Authorization: Bearer <token>` scoped

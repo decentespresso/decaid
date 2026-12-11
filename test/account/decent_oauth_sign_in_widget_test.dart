@@ -8,6 +8,7 @@ import 'package:reaprime/src/account/account_page.dart';
 import 'package:reaprime/src/account/decent_login_form.dart';
 import 'package:reaprime/src/services/account/decent_account_service.dart';
 import 'package:reaprime/src/services/account/decent_oauth_client.dart';
+import 'package:reaprime/src/theme/theme.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
 class _FakeCredentialStore implements CredentialStore {
@@ -85,6 +86,8 @@ class _FakeAccountService extends DecentAccountService {
   @override
   Future<bool> login(String email, String password) async {
     loginCalls++;
+    final pending = gate;
+    if (pending != null) await pending.future;
     return true;
   }
 
@@ -103,7 +106,12 @@ class _FakeAccountService extends DecentAccountService {
   }
 }
 
-Widget _app(Widget child) => ShadApp(home: Scaffold(body: child));
+Widget _app(Widget child, {ThemeMode themeMode = ThemeMode.system}) => ShadApp(
+  theme: buildDecentTheme(),
+  darkTheme: buildDecentTheme(brightness: Brightness.dark),
+  themeMode: themeMode,
+  home: Scaffold(body: child),
+);
 
 Future<void> _pumpForm(
   WidgetTester tester,
@@ -112,6 +120,7 @@ Future<void> _pumpForm(
   VoidCallback? onSuccess,
   VoidCallback? onLoginEnd,
   bool Function()? onLoginStart,
+  ThemeMode themeMode = ThemeMode.system,
 }) {
   return tester.pumpWidget(
     _app(
@@ -123,6 +132,7 @@ Future<void> _pumpForm(
         onLoginStart: onLoginStart,
         onLoginEnd: onLoginEnd,
       ),
+      themeMode: themeMode,
     ),
   );
 }
@@ -161,6 +171,39 @@ void main() {
     expect(service.signInCalls, 1);
     expect(service.loginCalls, 0);
   });
+
+  for (final oauth in [true, false]) {
+    for (final themeMode in [ThemeMode.light, ThemeMode.dark]) {
+      testWidgets(
+        '${oauth ? 'OAuth' : 'Legacy'} progress contrasts with the primary button in ${themeMode.name} mode',
+        (tester) async {
+          final service = _FakeAccountService(enabled: oauth)
+            ..gate = Completer<void>();
+          await _pumpForm(tester, service, themeMode: themeMode);
+          await tester.pump();
+
+          await tester.tap(find.text(oauth ? 'Sign in with Decent' : 'Login'));
+          await tester.pump();
+
+          final indicator = find.byType(CircularProgressIndicator);
+          final theme = ShadTheme.of(tester.element(indicator));
+          expect(
+            theme.brightness,
+            themeMode == ThemeMode.dark ? Brightness.dark : Brightness.light,
+          );
+          final colors = theme.colorScheme;
+          expect(
+            tester.widget<CircularProgressIndicator>(indicator).color,
+            colors.primaryForeground,
+          );
+          expect(colors.primaryForeground, isNot(colors.primary));
+
+          service.gate!.complete();
+          await tester.pumpWidget(_app(const SizedBox()));
+        },
+      );
+    }
+  }
 
   testWidgets('a retired legacy account is never offered a password form', (
     tester,

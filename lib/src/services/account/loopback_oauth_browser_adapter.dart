@@ -10,7 +10,8 @@ typedef OAuthBrowserLauncher = Future<bool> Function(Uri authorizationUri);
 Future<bool> launchInExternalBrowser(Uri authorizationUri) =>
     launchUrl(authorizationUri, mode: LaunchMode.externalApplication);
 
-class LoopbackOAuthBrowserAdapter implements OAuthBrowserAdapter {
+class LoopbackOAuthBrowserAdapter
+    implements OAuthBrowserAdapter, OAuthWebsiteSignOutLauncher {
   LoopbackOAuthBrowserAdapter({
     required Uri redirectUri,
     OAuthBrowserLauncher? launcher,
@@ -83,6 +84,9 @@ class LoopbackOAuthBrowserAdapter implements OAuthBrowserAdapter {
     if (attempt == null) return;
     await _close(attempt);
   }
+
+  @override
+  Future<bool> openSignOutPage(Uri uri) => _openBrowser(uri);
 
   Future<HttpServer> _bind() async {
     try {

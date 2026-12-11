@@ -63,6 +63,8 @@ enum DecentLegacySignInAvailability {
   unverified,
 }
 
+enum DecentWebsiteSignOut { notNeeded, opened, unavailable }
+
 /// How this process authenticates against the account API right now.
 enum _AccountAuth { legacy, oauth, none }
 
@@ -863,6 +865,30 @@ class DecentAccountService {
     if (failure != null) throw failure;
   }
 
+  Future<DecentWebsiteSignOut> openWebsiteSignOut() async {
+    final client = _oauthClient;
+    if (client == null) return DecentWebsiteSignOut.notNeeded;
+    return await client.openWebsiteSignOut()
+        ? DecentWebsiteSignOut.opened
+        : DecentWebsiteSignOut.unavailable;
+  }
+
+  Future<String?> retainedAccountEmail() async {
+    final session = _oauth;
+    if (session == null) return null;
+    try {
+      await session.load();
+    } catch (e, st) {
+      _log.warning('Failed to load the stored account session', e, st);
+      return null;
+    }
+    final snapshot = session.snapshot;
+    if (snapshot.state != DecentOAuthSessionState.reauthenticationRequired) {
+      return null;
+    }
+    return snapshot.identity?.email;
+  }
+
   Future<bool> hasLinkedAccount() async {
     final generation = _authGeneration;
     await _ensureLegacyRetirementKnown();
@@ -1626,7 +1652,10 @@ class DecentAccountService {
 
     final DecentOAuthSession authorized;
     try {
-      authorized = await client.authorize();
+      authorized = await client.authorize(
+        freshAuthentication:
+            _oauthSnapshot?.state == DecentOAuthSessionState.signedOut,
+      );
     } on DecentOAuthException catch (error) {
       if (error.kind == DecentOAuthErrorKind.cancelled) {
         return DecentSignInOutcome.cancelled;

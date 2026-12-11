@@ -16,7 +16,8 @@ final Uri kDecentOAuthMobileRedirect = Uri.parse(
   'com.decentespresso.decaid:/oauth2redirect',
 );
 
-class MobileOAuthBrowserAdapter implements OAuthBrowserAdapter {
+class MobileOAuthBrowserAdapter
+    implements OAuthBrowserAdapter, OAuthWebsiteSignOutLauncher {
   MobileOAuthBrowserAdapter({required Uri redirectUri, MethodChannel? channel})
     : _redirectUri = _checkedRedirectUri(redirectUri),
       _channel =
@@ -38,7 +39,8 @@ class MobileOAuthBrowserAdapter implements OAuthBrowserAdapter {
   }) async {
     await close();
     if (cancellation.isCancelled) return null;
-    final state = authorizationUri.queryParameters['state'];
+    final state =
+        validator.expectedState ?? authorizationUri.queryParameters['state'];
     if (state == null || state.isEmpty) {
       throw const DecentOAuthException(
         DecentOAuthErrorKind.adapterFailure,
@@ -79,6 +81,18 @@ class MobileOAuthBrowserAdapter implements OAuthBrowserAdapter {
     final rejected = attempt.rejected;
     if (rejected != null) throw rejected;
     return callback;
+  }
+
+  @override
+  Future<bool> openSignOutPage(Uri uri) async {
+    try {
+      return await _channel.invokeMethod<bool>('signOut', <String, Object?>{
+            'uri': uri.toString(),
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
   }
 
   @override

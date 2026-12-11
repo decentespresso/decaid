@@ -532,12 +532,11 @@ void main(List<String> args) async {
   );
 }
 
-/// Source-level activation gate of the production OAuth account session.
+/// Build-time gate of the production OAuth account session.
 ///
-/// #1360 keeps production OAuth login off until the maintainer records the
-/// live server and platform evidence. There is deliberately no dart-define,
-/// environment variable or runtime override that can flip it.
-const bool decentOAuthActivationEnabled = false;
+/// There is deliberately no dart-define, environment variable or runtime
+/// override that can flip it.
+const bool decentOAuthActivationEnabled = true;
 
 const String decentCanonicalBaseUrl = 'https://decentespresso.com';
 
@@ -568,7 +567,8 @@ typedef DecentOAuthComposition = ({
 /// Builds the interactive OAuth client and shared session provider.
 ///
 /// Returns null, without touching a platform browser, keychain or keystore,
-/// while [decentOAuthActivationEnabled] is false.
+/// for the development identity and while [decentOAuthActivationEnabled] is
+/// false.
 ///
 /// [quarantineStore] is the exact legacy credential store that bootstrap
 /// created, so the token-free session quarantine lives in storage independent
@@ -577,6 +577,7 @@ Future<DecentOAuthComposition?> composeDecentOAuthSession({
   required bool developmentIdentity,
   CredentialStore? quarantineStore,
 }) async {
+  if (developmentIdentity) return null;
   if (!decentOAuthActivationEnabled) return null;
   final store = await createOAuthCredentialStore(
     developmentIdentity: developmentIdentity,
@@ -585,7 +586,7 @@ Future<DecentOAuthComposition?> composeDecentOAuthSession({
   final redirectUri = mobile
       ? kDecentOAuthMobileRedirect
       : decentOAuthLoopbackRedirect;
-  final browserAdapter = mobile
+  final OAuthBrowserAdapter browserAdapter = mobile
       ? MobileOAuthBrowserAdapter(redirectUri: redirectUri)
       : LoopbackOAuthBrowserAdapter(redirectUri: redirectUri);
   final client = DecentOAuthClient(

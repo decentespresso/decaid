@@ -12,6 +12,8 @@ const Duration kDecentOAuthRequestTimeout = Duration(seconds: 30);
 
 const Duration kDecentOAuthAdapterCloseTimeout = Duration(seconds: 5);
 
+const Duration kDecentOAuthSignOutLaunchTimeout = Duration(seconds: 5);
+
 enum DecentOAuthErrorKind {
   cancelled,
   superseded,
@@ -143,6 +145,8 @@ final class OAuthCallbackFailed extends OAuthCallbackValidation {
 
 abstract class OAuthCallbackValidator {
   OAuthCallbackValidation validate(Uri callback);
+
+  String? get expectedState => null;
 }
 
 abstract class OAuthBrowserAdapter {
@@ -155,6 +159,10 @@ abstract class OAuthBrowserAdapter {
   Future<void> close();
 }
 
+abstract interface class OAuthWebsiteSignOutLauncher {
+  Future<bool> openSignOutPage(Uri uri);
+}
+
 class DecentOAuthClient {
   DecentOAuthClient({
     required this._httpClient,
@@ -163,6 +171,7 @@ class DecentOAuthClient {
     this._authorizeTimeout = kDecentOAuthAuthorizeTimeout,
     this._requestTimeout = kDecentOAuthRequestTimeout,
     this._adapterCloseTimeout = kDecentOAuthAdapterCloseTimeout,
+    this._signOutLaunchTimeout = kDecentOAuthSignOutLaunchTimeout,
   }) : _redirectUri = _checkedRedirectUri(redirectUri);
 
   static const String _originHost = 'decentespresso.com';
@@ -172,6 +181,9 @@ class DecentOAuthClient {
   static const String _apiPathPrefix = '/support/api/';
   static const String _accountPath = '/support/api/account';
   static const String _logoutPath = '/support/api/logout';
+  static const String _loginPath = '/support/login';
+  static const String _supportPath = '/support/';
+  static const String _websiteSignOutPath = '/support/logout';
   static final Uri _origin = Uri(scheme: 'https', host: _originHost);
   static final RegExp _tokenPattern = RegExp(r'^[\x21-\x7E]{1,4096}$');
 
@@ -181,6 +193,7 @@ class DecentOAuthClient {
   final Duration _authorizeTimeout;
   final Duration _requestTimeout;
   final Duration _adapterCloseTimeout;
+  final Duration _signOutLaunchTimeout;
   final Random _random = Random.secure();
 
   _PendingAuthorization? _pending;
@@ -188,7 +201,7 @@ class DecentOAuthClient {
 
   Uri get redirectUri => _redirectUri;
 
-  Future<DecentOAuthSession> authorize() {
+  Future<DecentOAuthSession> authorize({bool freshAuthentication = false}) {
     final previous = _pending;
     if (previous != null) {
       _fail(
@@ -199,7 +212,7 @@ class DecentOAuthClient {
         ),
       );
     }
-    final transaction = _newTransaction();
+    final transaction = _newTransaction(freshAuthentication);
     _pending = transaction;
     unawaited(_run(transaction));
     return transaction.completer.future;
@@ -286,13 +299,27 @@ class DecentOAuthClient {
     return _send(request);
   }
 
-  _PendingAuthorization _newTransaction() {
+  Future<bool> openWebsiteSignOut() async {
+    final adapter = _browserAdapter;
+    if (adapter is! OAuthWebsiteSignOutLauncher) return false;
+    final launcher = adapter as OAuthWebsiteSignOutLauncher;
+    try {
+      return await launcher
+          .openSignOutPage(_endpoint(_websiteSignOutPath))
+          .timeout(_signOutLaunchTimeout);
+    } on Object {
+      return false;
+    }
+  }
+
+  _PendingAuthorization _newTransaction(bool freshAuthentication) {
     final state = _randomUrlSafeToken();
     final verifier = _randomUrlSafeToken();
     return _PendingAuthorization(
       state: state,
       codeVerifier: verifier,
       codeChallenge: _s256(verifier),
+      freshAuthentication: freshAuthentication,
       validator: _CallbackValidator(
         redirectUri: _redirectUri,
         expectedState: state,
@@ -669,17 +696,37 @@ class DecentOAuthClient {
       transaction.completer.isCompleted ||
       !identical(_pending, transaction);
 
-  Uri _authorizationUri(_PendingAuthorization transaction) =>
-      _endpoint(_authorizePath).replace(
-        queryParameters: <String, String>{
-          'response_type': 'code',
-          'client_id': _clientId,
-          'redirect_uri': _redirectUri.toString(),
-          'code_challenge': transaction.codeChallenge,
-          'code_challenge_method': 'S256',
-          'state': transaction.state,
-        },
-      );
+  Uri _authorizationUri(_PendingAuthorization transaction) {
+    final parameters = <String, String>{
+      'response_type': 'code',
+      'client_id': _clientId,
+      'redirect_uri': _redirectUri.toString(),
+      'code_challenge': transaction.codeChallenge,
+      'code_challenge_method': 'S256',
+      'state': transaction.state,
+    };
+    if (!transaction.freshAuthentication) {
+      return _endpoint(_authorizePath).replace(queryParameters: parameters);
+    }
+    return _freshAuthenticationUri(parameters);
+  }
+
+  static Uri _freshAuthenticationUri(Map<String, String> parameters) {
+    final authorization = Uri(
+      path: _authorizePath,
+      queryParameters: parameters,
+    );
+    final destination = Uri(
+      path: _supportPath,
+      queryParameters: <String, String>{'dest': authorization.toString()},
+    );
+    return _endpoint(_loginPath).replace(
+      queryParameters: <String, String>{
+        'reset': '1',
+        'dest': destination.toString(),
+      },
+    );
+  }
 
   static Uri _endpoint(String path) =>
       Uri(scheme: _origin.scheme, host: _origin.host, path: path);
@@ -805,12 +852,14 @@ class _PendingAuthorization {
     required this.state,
     required this.codeVerifier,
     required this.codeChallenge,
+    required this.freshAuthentication,
     required this.validator,
   });
 
   final String state;
   final String codeVerifier;
   final String codeChallenge;
+  final bool freshAuthentication;
   final OAuthCallbackValidator validator;
   final OAuthCancellation cancellation = OAuthCancellation();
   final Completer<DecentOAuthSession> completer =
@@ -829,6 +878,7 @@ class _CallbackValidator implements OAuthCallbackValidator {
   });
 
   final Uri redirectUri;
+  @override
   final String expectedState;
 
   @override
