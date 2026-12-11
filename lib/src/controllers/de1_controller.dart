@@ -950,8 +950,7 @@ class De1Controller {
     }
 
     if (action.targetState == MachineState.idle) {
-      _guardedStartEpoch++;
-      await device.requestState(MachineState.idle);
+      await requestMachineState(MachineState.idle);
       return true;
     }
 
