@@ -29,12 +29,23 @@ class _AccountPageState extends State<AccountPage> {
   DecentWebsiteSignOut? _websiteSignOut;
   bool _unlinkIncomplete = false;
   bool _unlinkBusy = false;
+  bool _unlinked = false;
+
+  void _onLinked() {
+    if (!mounted) return;
+    setState(() {
+      _unlinked = false;
+      _unlinkIncomplete = false;
+      _websiteSignOut = null;
+    });
+  }
 
   Future<void> _unlink() async {
     if (_unlinkBusy) return;
     setState(() {
       _unlinkBusy = true;
       _unlinkIncomplete = false;
+      _unlinked = false;
       _websiteSignOut = null;
     });
     final uploadService = widget.appLogUploadService;
@@ -45,12 +56,11 @@ class _AccountPageState extends State<AccountPage> {
     } on Object {
       incomplete = true;
     }
-    final websiteSignOut = await widget.accountService.openWebsiteSignOut();
     if (!mounted) return;
     setState(() {
       _unlinkBusy = false;
       _unlinkIncomplete = incomplete;
-      _websiteSignOut = websiteSignOut;
+      _unlinked = !incomplete;
     });
   }
 
@@ -62,8 +72,8 @@ class _AccountPageState extends State<AccountPage> {
     }
   }
 
-  Future<void> _retryWebsiteSignOut() async {
-    if (_unlinkBusy) return;
+  Future<void> _openWebsiteSignOut() async {
+    if (_unlinkBusy || !_unlinked) return;
     setState(() => _unlinkBusy = true);
     final websiteSignOut = await widget.accountService.openWebsiteSignOut();
     if (!mounted) return;
@@ -76,10 +86,7 @@ class _AccountPageState extends State<AccountPage> {
   Widget? _unlinkNotice(BuildContext context) {
     final incomplete = _unlinkIncomplete;
     final websiteSignOut = _websiteSignOut;
-    if (!incomplete && websiteSignOut == null) return null;
-    if (!incomplete && websiteSignOut == DecentWebsiteSignOut.notNeeded) {
-      return null;
-    }
+    if (!incomplete && !_unlinked) return null;
     final message = incomplete
         ? 'Decaid could not confirm this account was removed from the device. '
               'Try again before linking an account.'
@@ -87,8 +94,14 @@ class _AccountPageState extends State<AccountPage> {
         ? 'Account unlinked from Decaid. Sign out of the Decent website in the '
               'browser Decaid opened, then return here. Decaid cannot confirm '
               'the website sign-out.'
-        : 'Account unlinked from Decaid, but no browser opened the Decent '
-              'website sign-out page, so the website may still be signed in.';
+        : websiteSignOut == DecentWebsiteSignOut.unavailable
+        ? 'Account unlinked from Decaid, but no browser opened the Decent '
+              'website sign-out page, so the website may still be signed in.'
+        : widget.accountService.oauthEnabled
+        ? 'Account unlinked from Decaid. Your Decent website session has not '
+              'been changed. You can sign out of the website separately. '
+              'Your next Decaid sign-in will require fresh authentication.'
+        : 'Account unlinked from Decaid.';
     return ShadCard(
       key: const Key('account-unlink-notice'),
       child: Padding(
@@ -104,12 +117,12 @@ class _AccountPageState extends State<AccountPage> {
                 onPressed: _unlinkBusy ? null : _unlink,
                 child: const Text('Retry unlink'),
               ),
-            ] else if (websiteSignOut == DecentWebsiteSignOut.unavailable) ...[
+            ] else if (widget.accountService.oauthEnabled) ...[
               const SizedBox(height: 12),
               ShadButton.outline(
                 key: const Key('account-website-sign-out'),
-                onPressed: _unlinkBusy ? null : _retryWebsiteSignOut,
-                child: const Text('Open sign-out page'),
+                onPressed: _unlinkBusy ? null : _openWebsiteSignOut,
+                child: const Text('Sign out of Decent website'),
               ),
             ],
           ],
@@ -192,9 +205,7 @@ class _AccountPageState extends State<AccountPage> {
             DecentLoginForm(
               key: const Key('account-migration-form'),
               accountService: widget.accountService,
-              onSuccess: () {
-                if (mounted) setState(() {});
-              },
+              onSuccess: _onLinked,
             ),
           ],
         ),
@@ -323,7 +334,8 @@ class _AccountPageState extends State<AccountPage> {
                       const SizedBox(height: 16),
                       DecentLoginForm(
                         accountService: widget.accountService,
-                        onSuccess: () => setState(() {}),
+                        onSuccess: _onLinked,
+                        onLoginStart: () => !_unlinkBusy && !_unlinkIncomplete,
                         secondaryLabel: 'Cancel',
                         onSecondary: () => Navigator.of(context).pop(),
                       ),

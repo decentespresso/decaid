@@ -4,10 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart' as http_testing;
+import 'package:logging/logging.dart';
 import 'package:reaprime/src/account/account_page.dart';
 import 'package:reaprime/src/account/decent_login_form.dart';
 import 'package:reaprime/src/services/account/decent_account_service.dart';
 import 'package:reaprime/src/services/account/decent_oauth_client.dart';
+import 'package:reaprime/src/services/account/decent_oauth_session_provider.dart';
 import 'package:reaprime/src/theme/theme.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
@@ -303,6 +305,49 @@ void main() {
     expect(service.cancelCalls, 1);
     service.gate!.complete();
   });
+
+  for (final kind in DecentOAuthSessionErrorKind.values) {
+    testWidgets('session ${kind.name} reports a safe diagnostic', (
+      tester,
+    ) async {
+      const sensitiveDetail = 'access_token=secret-token&code=secret-code';
+      final service = _FakeAccountService(enabled: true)
+        ..failure = DecentOAuthSessionException(kind, sensitiveDetail);
+      final records = <LogRecord>[];
+      final subscription = Logger.root.onRecord.listen(records.add);
+      addTearDown(subscription.cancel);
+      var successes = 0;
+      await _pumpForm(tester, service, onSuccess: () => successes++);
+
+      await tester.tap(find.text('Sign in with Decent'));
+      await tester.pump();
+
+      final expectedMessage = switch (kind) {
+        DecentOAuthSessionErrorKind.storageFailure => 'Decaid could not securely save your sign-in. Check the app installation.',
+        DecentOAuthSessionErrorKind.superseded =>
+          'Sign-in was cancelled. Try again.',
+        _ => 'Sign-in could not be completed. Try again.',
+      };
+      expect(find.text(expectedMessage), findsOneWidget);
+      expect(find.textContaining(sensitiveDetail), findsNothing);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(successes, 0);
+      final diagnostics = records.where(
+        (record) => record.loggerName == 'DecentLoginForm',
+      );
+      expect(diagnostics, hasLength(1));
+      expect(
+        diagnostics.single.message,
+        'Decent sign-in failed (session.${kind.name})',
+      );
+      expect(diagnostics.single.error, isNull);
+      expect(diagnostics.single.stackTrace, isNull);
+      expect(
+        records.map((record) => record.toString()).join(),
+        isNot(contains(sensitiveDetail)),
+      );
+    });
+  }
 
   testWidgets('missing browser is recoverable and retry succeeds', (
     tester,

@@ -1,5 +1,14 @@
 # Shared-device sign-out for Decent account linking
 
+## Subsequent decision
+
+The maintainer superseded the mandatory immediate website logout described below:
+Unlink now leaves the website session alone and offers website logout separately
+after local unlink succeeds. The durable fresh-authentication requirement on the
+next link remains. See `account-unlink-and-migration-nudge.md` in this directory.
+The remainder records the original decision and its historical verification;
+it is not the current immediate-logout UX contract.
+
 Status: implemented and archived. Android runtime evidence was recorded on
 2026-12-11; the other platforms remain unverified, as listed below.
 

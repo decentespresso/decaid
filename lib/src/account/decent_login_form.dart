@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:logging/logging.dart';
 import 'package:reaprime/src/services/account/decent_account_service.dart';
 import 'package:reaprime/src/services/account/decent_oauth_client.dart';
+import 'package:reaprime/src/services/account/decent_oauth_session_provider.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
 class DecentLoginForm extends StatefulWidget {
@@ -244,6 +245,15 @@ class _DecentLoginFormState extends State<DecentLoginForm> {
     } on DecentOAuthException catch (e) {
       _log.warning('Decent sign-in failed (${e.kind.name})');
       failure = _oauthErrorMessage(e.kind);
+    } on DecentOAuthSessionException catch (e) {
+      _log.warning('Decent sign-in failed (session.${e.kind.name})');
+      failure = switch (e.kind) {
+        DecentOAuthSessionErrorKind.storageFailure => 'Decaid could not securely save your sign-in. Check the app installation.',
+        DecentOAuthSessionErrorKind.superseded => _oauthErrorMessage(
+          DecentOAuthErrorKind.superseded,
+        ),
+        _ => _oauthErrorMessage(null),
+      };
     } on Object catch (e) {
       _log.warning('Decent sign-in failed (${e.runtimeType})');
       failure = _oauthErrorMessage(null);

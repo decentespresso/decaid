@@ -121,7 +121,22 @@ class _FakeService extends DecentAccountService {
   Completer<void>? logoutGate;
   int logoutCalls = 0;
   int websiteSignOutCalls = 0;
+  int signInCalls = 0;
+  Completer<DecentWebsiteSignOut>? websiteGate;
   DecentWebsiteSignOut websiteSignOut = DecentWebsiteSignOut.opened;
+
+  @override
+  bool get oauthEnabled => true;
+
+  @override
+  Future<DecentSignInOutcome> signInWithDecent({
+    bool switchAccount = false,
+  }) async {
+    signInCalls++;
+    signedIn = true;
+    retainedEmail = null;
+    return DecentSignInOutcome.signedIn;
+  }
 
   @override
   Future<bool> isLoggedIn() async => signedIn;
@@ -154,7 +169,7 @@ class _FakeService extends DecentAccountService {
   @override
   Future<DecentWebsiteSignOut> openWebsiteSignOut() async {
     websiteSignOutCalls++;
-    return websiteSignOut;
+    return websiteGate?.future ?? websiteSignOut;
   }
 }
 
@@ -181,7 +196,7 @@ Widget _page(DecentAccountService service, {AppLogUploadService? upload}) =>
     );
 
 void main() {
-  testWidgets('unlink states that the website sign-out is unconfirmed', (
+  testWidgets('unlink leaves website logout as a separate explicit action', (
     tester,
   ) async {
     final world = buildLinkedService();
@@ -196,6 +211,15 @@ void main() {
 
     expect(find.text('Link Your Account'), findsOneWidget);
     expect(find.byKey(const Key('account-unlink-notice')), findsOneWidget);
+    expect(world.browser.signOutUris, isEmpty);
+    expect(
+      find.textContaining('website session has not been changed'),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byKey(const Key('account-website-sign-out')));
+    await tester.pumpAndSettle();
+
     expect(
       find.textContaining('Decaid cannot confirm the website sign-out'),
       findsOneWidget,
@@ -205,7 +229,7 @@ void main() {
       'https://decentespresso.com/support/logout',
     );
     expect(find.byKey(const Key('account-unlink-retry')), findsNothing);
-    expect(find.byKey(const Key('account-website-sign-out')), findsNothing);
+    expect(find.byKey(const Key('account-website-sign-out')), findsOneWidget);
   });
 
   testWidgets('unlink keeps the account unlinked when no browser opens', (
@@ -223,6 +247,12 @@ void main() {
 
     expect(find.text('Link Your Account'), findsOneWidget);
     expect(find.textContaining('Account unlinked from Decaid'), findsOneWidget);
+    expect(await world.service.hasLinkedAccount(), isFalse);
+    expect(world.browser.signOutUris, isEmpty);
+
+    await tester.tap(find.byKey(const Key('account-website-sign-out')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('no browser opened'), findsOneWidget);
     expect(await world.service.hasLinkedAccount(), isFalse);
 
     world.browser.signOutResult = true;
@@ -251,6 +281,13 @@ void main() {
       findsOneWidget,
     );
 
+    expect(service.websiteSignOutCalls, 0);
+    expect(find.byKey(const Key('account-website-sign-out')), findsNothing);
+
+    await tester.tap(find.text('Sign in with Decent'));
+    await tester.pumpAndSettle();
+    expect(service.signInCalls, 0);
+
     service.logoutFailure = null;
     await tester.tap(find.byKey(const Key('account-unlink-retry')));
     await tester.pumpAndSettle();
@@ -277,8 +314,49 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(service.logoutCalls, 1);
-    expect(service.websiteSignOutCalls, 1);
+    expect(service.websiteSignOutCalls, 0);
   });
+
+  testWidgets('leaving during unlink never launches website logout', (
+    tester,
+  ) async {
+    final service = _FakeService()..logoutGate = Completer<void>();
+    await tester.pumpWidget(_page(service));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('account-unlink')));
+    await tester.pump();
+    await tester.pumpWidget(const ShadApp(home: SizedBox()));
+    service.logoutGate!.complete();
+    await tester.pumpAndSettle();
+    expect(service.websiteSignOutCalls, 0);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'an optional website launch blocks duplicate launch and concurrent sign-in',
+    (tester) async {
+      final service = _FakeService()
+        ..websiteGate = Completer<DecentWebsiteSignOut>();
+      await tester.pumpWidget(_page(service));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('account-unlink')));
+      await tester.pumpAndSettle();
+      final websiteButton = find.byKey(const Key('account-website-sign-out'));
+      await tester.tap(websiteButton);
+      await tester.pumpAndSettle();
+      await tester.tap(websiteButton);
+      await tester.tap(find.text('Sign in with Decent'));
+      await tester.pumpAndSettle();
+      expect(service.websiteSignOutCalls, 1);
+      expect(service.signInCalls, 0);
+      service.websiteGate!.complete(DecentWebsiteSignOut.opened);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Sign in with Decent'));
+      await tester.pumpAndSettle();
+      expect(service.signInCalls, 1);
+      expect(find.byKey(const Key('account-unlink-notice')), findsNothing);
+    },
+  );
 
   testWidgets('a failed log upload disable still unlinks', (tester) async {
     final service = _FakeService();
@@ -310,6 +388,25 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(service.logoutCalls, 1);
-    expect(service.websiteSignOutCalls, 1);
+    expect(service.websiteSignOutCalls, 0);
+  });
+
+  testWidgets('a successful relink clears the optional website logout action', (
+    tester,
+  ) async {
+    final service = _FakeService();
+    await tester.pumpWidget(_page(service));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('account-unlink')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('account-website-sign-out')), findsOneWidget);
+
+    await tester.tap(find.text('Sign in with Decent'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Logged In'), findsOneWidget);
+    expect(find.byKey(const Key('account-unlink-notice')), findsNothing);
+    expect(find.byKey(const Key('account-website-sign-out')), findsNothing);
+    expect(service.websiteSignOutCalls, 0);
   });
 }
