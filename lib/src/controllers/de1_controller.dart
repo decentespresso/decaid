@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:clock/clock.dart';
@@ -109,6 +110,7 @@ class De1Controller {
   }
 
   static const Duration _stopIntentWindow = Duration(seconds: 5);
+  static const int _maxSteamDurationSeconds = 255;
   ShotDecisionReason? _pendingStopIntent;
   DateTime? _pendingStopIntentAt;
 
@@ -660,7 +662,10 @@ class De1Controller {
   Future<int> extendSteamDuration(int seconds) {
     return runDeviceWrite((device) async {
       final settings = await _readShotSettings(device);
-      final duration = settings.targetSteamDuration + seconds;
+      final duration = math.min(
+        settings.targetSteamDuration + seconds,
+        _maxSteamDurationSeconds,
+      );
       await device.updateShotSettings(
         settings.copyWith(targetSteamDuration: duration),
       );

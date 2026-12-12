@@ -327,6 +327,7 @@ class De1appImporter {
           final updatedSteam = baseWorkflow.steamSettings.copyWith(
             targetTemperature: settings.steamTemperature,
             duration: settings.steamDuration,
+            flow: settings.steamFlow,
           );
           final updatedWater = baseWorkflow.hotWaterData.copyWith(
             targetTemperature: settings.hotWaterTemperature,

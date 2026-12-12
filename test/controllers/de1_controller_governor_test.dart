@@ -225,6 +225,17 @@ void main() {
     },
   );
 
+  for (final (current, expected) in [(250, 255), (245, 255), (255, 255)]) {
+    test('steam extension from $current caps at $expected seconds', () async {
+      machine.emitShotSettings(
+        _shotSettings().copyWith(targetSteamDuration: current),
+      );
+
+      expect(await controller.extendSteamDuration(10), expected);
+      expect(machine.writtenShotSettings?.targetSteamDuration, expected);
+    });
+  }
+
   test(
     'coalesces pending rinse writes and applies only the final value',
     () async {
