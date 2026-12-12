@@ -274,8 +274,9 @@ the message or action marks a notice unread. Restored notices say "Awaiting
 confirmation" and disable actions until the current generation republishes them.
 
 At most five notices per plugin and twenty plugin notices overall fit in the
-center. The host reserves a separate app-update entry. Capacity rejection does
-not evict existing notices. Omit the ID when dismissing to remove only the calling
+center. The host reserves two separate entries, one per source, for app updates
+and account migration. These do not consume plugin capacity. Capacity rejection
+does not evict existing notices. Omit the ID when dismissing to remove only the calling
 plugin's notices. Shutdown and reload retain messages but retire action bindings;
 explicit unload, disable, uninstall, removal of the notification permission,
 programmatic resolution remove the relevant messages. Startup also removes

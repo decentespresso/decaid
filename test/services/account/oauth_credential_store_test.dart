@@ -21,7 +21,7 @@ import 'package:reaprime/src/services/account/decent_account_service.dart'
 import 'package:reaprime/src/services/account/decent_oauth_client.dart';
 import 'package:reaprime/src/services/account/decent_oauth_session_provider.dart';
 import 'package:reaprime/src/services/account/development_identity.dart';
-import 'package:reaprime/src/services/account/encrypted_credential_store.dart';
+import 'package:reaprime/src/services/account/lazy_credential_store.dart';
 import 'package:reaprime/src/services/account/mobile_oauth_browser_adapter.dart'
     show
         DecentLegacySecureStore,
@@ -30,6 +30,8 @@ import 'package:reaprime/src/services/account/mobile_oauth_browser_adapter.dart'
         kDecentOAuthStoreNamespace;
 import 'package:reaprime/src/services/github_credentials.dart'
     show GithubCredentialProvider;
+
+import '../../helpers/macos_credential_environment.dart';
 
 const String _storageChannelName =
     'plugins.it_nomads.com/flutter_secure_storage';
@@ -53,8 +55,9 @@ void main() {
 
   late _SecurePlatform platform;
 
-  setUp(() {
+  setUp(() async {
     platform = _SecurePlatform();
+    if (Platform.isMacOS) await setUpMacOSCredentialEnvironment();
   });
 
   tearDown(() {
@@ -471,21 +474,17 @@ void main() {
           legacy.substring(legacy.indexOf('durableMarker')),
           contains('return SecureCredentialStore();'),
         );
-        expect(
-          factory,
-          contains(
-            'Future<CredentialStore> _createProductionOAuthCredentialStore() '
-            'async =>\n    OAuthCredentialStore();',
-          ),
-        );
+        expect(factory, contains('return OAuthCredentialStore();'));
       },
     );
   });
 
-  test('the OAuth factory never selects the encrypted file fallback', () async {
+  test('the OAuth factory uses isolated encrypted storage on macOS', () async {
+    final expectedStore = Platform.isMacOS
+        ? isA<LazyCredentialStore>()
+        : isA<OAuthCredentialStore>();
     final production = await createOAuthCredentialStore();
-    expect(production, isA<OAuthCredentialStore>());
-    expect(production, isNot(isA<EncryptedCredentialStore>()));
+    expect(production, expectedStore);
 
     final development = await createOAuthCredentialStore(
       developmentIdentity: true,
@@ -493,7 +492,7 @@ void main() {
     if (developmentIdentityEnabled) {
       expect(development, isA<InMemoryCredentialStore>());
     } else {
-      expect(development, isA<OAuthCredentialStore>());
+      expect(development, expectedStore);
     }
 
     final injected = InMemoryCredentialStore();
@@ -624,7 +623,9 @@ void main() {
       platform.storageCalls.map(
         (call) => (call.arguments as Map)['key'] as String,
       ),
-      [kDecentOAuthSessionStagedStoreKey, kDecentOAuthSessionStoreKey],
+      Platform.isMacOS
+          ? <String>[]
+          : [kDecentOAuthSessionStagedStoreKey, kDecentOAuthSessionStoreKey],
     );
     expect(platform.commitCalls, isEmpty);
     expect(platform.legacyCommitCalls, isEmpty);

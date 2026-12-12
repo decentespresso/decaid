@@ -157,7 +157,17 @@ The center serializes writes and updates visible state only after a successful
 save. Failed writes retain the previous state and expose a storage error. Invalid
 or unknown snapshots block mutations and preserve the raw stored value; there is
 no destructive reset fallback. Limits remain five notices per plugin and twenty
-plugin notices overall, plus one reserved host-update notice.
+plugin notices overall, plus two reserved host notices with distinct sources:
+app updates and account migration. The version1 shape is unchanged and previous
+snapshots remain readable; older builds limited to one host notice cannot load
+a snapshot containing both and preserve it with an error instead of overwriting
+it.
+
+`AccountMigrationNotifications` rechecks the existing legacy-migration and
+signed-in predicates on account authority changes. It owns one stable host key,
+uses the existing account-page action and preserves the center's read state
+across restart. Migration or unlink removes only that source. It persists no
+credentials, identity details, dismissal flag or timer, and never opens a browser.
 
 Shutdown/reload preserves the snapshot. Explicit unload, disable, uninstall,
 notification-permission removal and source resolution remove
@@ -323,12 +333,32 @@ libsecret.
 
 ## OAuth Account Session (issue #1360)
 
-A migrated account keeps a versioned JSON envelope (version `1`) in the same
-`CredentialStore`:
+A migrated account keeps a versioned JSON envelope (version `1`) in its
+isolated OAuth `CredentialStore`; legacy retirement markers and account-bound
+caches remain in the legacy store.
+
+macOS selects `MacOSOAuthCredentialStore` lazily through the production factory.
+It reuses AES-256-GCM `EncryptedCredentialStore` in strict mode and the private,
+mode-0600, flushed/atomic file writer shared with GitHub PAT storage. The file is
+`decaid_account_oauth_v1.dat` in Application Support; its key is SHA-256 of the
+system GUID, bundle identifier and fixed OAuth purpose. A missing GUID is an
+unavailable store, never a shared fallback key. Lazy construction keeps store
+initialization errors within the session provider's unavailable-account handling.
+It does not read or overwrite `secure_storage_v1.dat` or
+`github_pat_secure_storage_v1.dat`.
+
+The maintainer explicitly chose this backend for unsigned macOS builds instead
+of Keychain provisioning. This revises the earlier Keychain-only macOS contract:
+it is not an OS-protected secret key, machine identifiers are not secrets, and OS
+backups may include the encrypted file. The file is not part of Decaid data
+exports or support packages. Existing macOS Keychain OAuth sessions are not
+migrated or deleted; linking again creates the new session. Android, iOS,
+Windows and Linux retain their existing storage. See the rationale in
+`doc/plans/archive/1360-account-oauth/macos-encrypted-session.md`.
 
 | Key | Content |
 |---|---|
-| `oauth_session` | Envelope: access token, refresh token, server-derived expiry, verified identity (`accountId`, optional email), state. A token-free `neverInstalled` state records that no session was ever installed |
+| `decent_oauth_session` | Envelope: access token, refresh token, server-derived expiry, verified identity (`accountId`, optional email), state. A token-free `neverInstalled` state records that no session was ever installed |
 | `oauth_registered_machines` | Registered-machine cache bound to the verified `accountId` |
 | `oauth_identity_mappings` | Transport-id to serial mappings bound to the verified `accountId` |
 | `oauth_legacy_retired` | Marker: this account was linked through OAuth, so the legacy credential is never used again. `v1:pending` while an install is being committed; any other non-null value means retired |

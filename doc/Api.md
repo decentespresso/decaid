@@ -89,19 +89,30 @@ token, refreshed proactively and on a coordinated 401; an account not yet
 migrated keeps using its stored legacy credential until an explicit and
 successful migration. Credentials are restricted to the approved HTTPS origin
 and are not forwarded across redirects. Session tokens, codes and PKCE
-verifiers are never sent to skins, plugins, local REST routes, backups, logs,
-diagnostics or telemetry.
+verifiers are never sent to skins, plugins, local REST routes, Decaid data
+exports, logs, diagnostics or telemetry.
+
+On macOS, OAuth uses an isolated AES-GCM encrypted file,
+`decaid_account_oauth_v1.dat`, in Application Support, following the existing
+macOS credential-storage approach. Its machine- and purpose-separated key and
+mode-0600 atomic writes keep it separate from legacy credentials and GitHub
+PATs; no Keychain capability or signing profile is required. This is not
+Keychain-equivalent protection: machine identifiers are not secrets, and OS
+backups may contain the encrypted file. Previous macOS Keychain OAuth sessions
+must be linked again; those Keychain items are neither imported nor deleted.
+Other platforms retain their existing OAuth storage. If session persistence
+fails, the UI reports that Decaid could not securely save the sign-in; logs
+contain only the session error category, not credentials or exception payloads.
 
 Browser sign-in is this build's account link flow, enabled by a source-level
 switch that no dart-define, environment override or runtime setting can flip.
-The switch does not make the feature a published release: authorized live
-verification is recorded for one Android device (sign-in, unlink and the next
-fresh prompt), while the final mobile and desktop redirect registrations with
-refresh enabled, the authorized #1351 combined integration, per-platform live
-and secure-storage checks on iOS/iPadOS, macOS, Windows and interactive Linux,
-and independent review of the enabled candidate remain outstanding. Both
-registered redirects are local declarations until the server owner confirms
-them.
+The switch does not make the feature a published release. Earlier candidates
+have operator-observed Android sign-in, unlink and a fresh prompt, and macOS
+legacy-account migration, website logout and passkey sign-in. These observations
+do not verify later UI changes, every platform, refresh-enabled redirect
+registrations or the #1351 combined integration. Candidate-specific verification
+and independent review remain required; local redirect declarations alone do
+not prove server registration.
 
 Session management is not exposed locally. There is no REST or WebSocket route
 to read a token, start or complete a browser authorization, or revoke a
@@ -111,6 +122,20 @@ reauthentication are native UI actions; unlink clears local state even while
 offline and never depends on a server reply. Verified feedback and app-log
 sharing re-check the live account identity immediately before dispatch, so an
 unlinked, superseded or switched account cannot inherit the previous identity.
+
+Unlink does not automatically open a browser or change the website session.
+After successful unlink, the account page offers **Sign out of Decent website**
+as a separate, optional action. It opens the site's logout page; Decaid cannot
+confirm the browser's cookie state. A failed unlink offers retry instead. The
+next Decaid link still requires fresh authentication through the existing website
+reset/login flow, so leaving the website signed in at unlink does not permit
+silent reuse of that session on the next link.
+
+Existing signed-in password-based accounts receive one native notification with
+an **Update sign-in** action opening the account page's migration card. The
+notification never starts authentication itself. Reading it preserves read
+status across restarts; migration or unlink removes it. OAuth accounts and
+accounts that are not signed in do not receive the nudge.
 
 ---
 

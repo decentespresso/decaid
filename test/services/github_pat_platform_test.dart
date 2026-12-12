@@ -108,7 +108,10 @@ void main() {
   });
 
   test('PAT file creation uses an absolute same-directory mktemp template', () {
-    final source = File('lib/src/services/github_credential_store.dart')
+    final github = File('lib/src/services/github_credential_store.dart')
+        .readAsStringSync();
+    expect(github, contains('blob: PrivateFileBlobStore('));
+    final source = File('lib/src/services/account/private_file_blob_store.dart')
         .readAsStringSync();
     final mktemp = source.indexOf("Process.run('/usr/bin/mktemp'");
     final write = source.indexOf('writeAsBytes(bytes');
@@ -118,7 +121,7 @@ void main() {
     expect(
       normalized,
       contains(
-        "final template = p.join( directory, '.github_pat_secure_storage_v1.XXXXXX', );",
+        r"final template = p.join( directory, '.${p.basenameWithoutExtension(path)}.XXXXXX', );",
       ),
     );
     expect(source, contains("Process.run('/usr/bin/mktemp', [template])"));

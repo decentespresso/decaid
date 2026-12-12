@@ -32,14 +32,14 @@ class NotificationCenter extends ValueNotifier<List<NativeNotification>> {
             ),
           )
           .toList();
+      final hosts = notices
+          .where((notice) => notice.namespace == NotificationNamespace.host)
+          .toList();
       if (notices.map((notice) => notice.key).toSet().length !=
               notices.length ||
-          notices
-                  .where(
-                    (notice) => notice.namespace == NotificationNamespace.host,
-                  )
-                  .length >
-              1 ||
+          hosts.length > _hostCapacity ||
+          hosts.map((notice) => notice.sourceId).toSet().length !=
+              hosts.length ||
           notices
                   .where(
                     (notice) =>
@@ -75,6 +75,7 @@ class NotificationCenter extends ValueNotifier<List<NativeNotification>> {
   }
 
   static const storageKey = 'private.notificationCenter.v1';
+  static const _hostCapacity = 2;
   static Future<bool> _persist(
     SharedPreferences? preferences,
     String snapshot,
@@ -151,7 +152,7 @@ class NotificationCenter extends ValueNotifier<List<NativeNotification>> {
         (notice) => notice.namespace == incoming.namespace,
       );
       if ((incoming.namespace == NotificationNamespace.host &&
-              namespace.isNotEmpty) ||
+              namespace.length >= _hostCapacity) ||
           (incoming.namespace == NotificationNamespace.plugin &&
               (namespace.length >= 20 ||
                   namespace

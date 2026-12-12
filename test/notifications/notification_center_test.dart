@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/notifications/notification_center.dart';
@@ -224,7 +225,7 @@ void main() {
   });
 
   test(
-    'plugin saturation reserves the host entry and recovers after removal',
+    'plugin saturation reserves both host entries and recovers after removal',
     () async {
       for (var source = 0; source < 4; source++) {
         for (var id = 0; id < 5; id++) {
@@ -238,12 +239,77 @@ void main() {
       await center.publish(
         notice(source: 'updates', namespace: NotificationNamespace.host),
       );
-      expect(center.value, hasLength(21));
+      await center.publish(
+        notice(
+          source: 'account-migration',
+          namespace: NotificationNamespace.host,
+        ),
+      );
+      expect(center.value, hasLength(22));
       await center.removeSource(NotificationNamespace.plugin, '0');
       await center.publish(notice(source: 'fifth'));
-      expect(center.value, hasLength(17));
+      expect(center.value, hasLength(18));
     },
   );
+
+  test(
+    'two host sources coexist and restore without consuming plugin capacity',
+    () async {
+      await center.publish(
+        notice(source: 'app-update', namespace: NotificationNamespace.host),
+      );
+      await center.publish(
+        notice(
+          source: 'account-migration',
+          namespace: NotificationNamespace.host,
+        ),
+      );
+      await center.markRead(center.value);
+      await expectLater(
+        center.publish(
+          notice(source: 'third-host', namespace: NotificationNamespace.host),
+        ),
+        throwsA(isA<NotificationCapacityException>()),
+      );
+      final restored = NotificationCenter(preferences: preferences);
+      addTearDown(restored.dispose);
+      expect(restored.error, isNull);
+      expect(restored.value.map((entry) => entry.sourceId), [
+        'app-update',
+        'account-migration',
+      ]);
+      expect(restored.unreadCount, 0);
+      await restored.publish(
+        notice(
+          source: 'app-update',
+          id: 'new-version',
+          namespace: NotificationNamespace.host,
+        ),
+      );
+      expect(restored.value, hasLength(2));
+      expect(restored.value.last.sourceId, 'account-migration');
+    },
+  );
+
+  test('restoring multiple notices from one host source preserves the rejected snapshot', () async {
+    final raw = jsonEncode({
+      'version': 1,
+      'notices': [
+        for (final id in ['one', 'two'])
+          notice(
+            source: 'app-update',
+            id: id,
+            namespace: NotificationNamespace.host,
+          ).withState(revision: 1).toJson(),
+      ],
+    });
+    await preferences.setString(NotificationCenter.storageKey, raw);
+    final restored = NotificationCenter(preferences: preferences);
+    addTearDown(restored.dispose);
+    expect(restored.error, isNotNull);
+    expect(restored.value, isEmpty);
+    expect(preferences.getString(NotificationCenter.storageKey), raw);
+  });
 
   test('host and plugin IDs cannot collide', () async {
     await center.publish(notice(source: 'updates'));
