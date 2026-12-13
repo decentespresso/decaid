@@ -122,6 +122,26 @@ three prefixes and legacy conversion for `CINCO`. Record the advertised
 name prefix, discovered service, firmware, host and build SHA on hardware
 before claiming connectivity.
 
+**Observed before #1442.** A Lunar and a Pearl on Android 12, firmware not
+recorded, with the status-gated driver that shipped in 0.9.5. These notes
+describe the scales, not the frame-scaled path, and do not verify #1442:
+
+- Both offer only grams and ounces in their unit menu. The unit is set in the
+  power-on menu (hold power until `SEt`), so it cannot change while the scale
+  is connected.
+- In both units, each sent a status with its unit before its first weight,
+  0.5 to 0.8 s before the connection completed, so that driver withheld no
+  weight on these two scales.
+- The Pearl reports ounces in 0.005 oz steps (0.14 g), so its ounce weights
+  carry three decimal places.
+- The Pearl keeps advertising while in its settings menu but does not answer
+  initialization there. The watch connects and initialization fails, with
+  growing backoff, until the menu is closed. The Lunar stops advertising in
+  its menu.
+- The Lunar's `Sleep` menu setting (5 minutes on the test unit) switches it off
+  after that long without a weight change, even while connected. Android
+  reports the link loss at once.
+
 ## AtomHeart Eclair
 
 - Service: `B905EAEA-2E63-0E04-7582-7913F10D8F81`
