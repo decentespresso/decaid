@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:logging/logging.dart';
@@ -48,74 +50,6 @@ class De1appImporter {
     @visibleForTesting this._parseV2Shot = ShotV2JsonParser.parse,
   });
 
-  Future<List<_ParsedCandidate>> _parseShotSource(
-    _ShotSource source,
-    List<ImportError> errors,
-  ) async {
-    final v2File = source.v2;
-    final legacyFile = source.legacy;
-
-    ParsedShot? v2Shot;
-    if (v2File != null) {
-      try {
-        final json =
-            jsonDecode(await v2File.readAsString()) as Map<String, dynamic>;
-        v2Shot = _parseV2Shot(json);
-      } catch (e, st) {
-        final filename = v2File.uri.pathSegments.last;
-        _log.warning('Failed to parse shot file $filename', e, st);
-        if (legacyFile == null) {
-          errors.add(
-            ImportError(
-              filename: filename,
-              reason: 'Parse error',
-              details: e.toString(),
-            ),
-          );
-          return const [];
-        }
-      }
-    }
-
-    ParsedShot? legacyShot;
-    if (legacyFile != null) {
-      try {
-        final content = await legacyFile.readAsString();
-        legacyShot = TclShotParser.parse(content, metadataOnly: v2Shot != null);
-        if (v2Shot != null && legacyShot.shot.id != v2Shot.shot.id) {
-          legacyShot = TclShotParser.parse(content);
-        }
-      } catch (e, st) {
-        final filename = legacyFile.uri.pathSegments.last;
-        _log.warning('Failed to parse shot file $filename', e, st);
-        if (v2Shot == null) {
-          errors.add(
-            ImportError(
-              filename: filename,
-              reason: 'Parse error',
-              details: e.toString(),
-            ),
-          );
-          return const [];
-        }
-      }
-    }
-
-    if (v2Shot == null) {
-      return legacyShot == null
-          ? const []
-          : [_ParsedCandidate(legacyShot, fromV2: false)];
-    }
-    if (legacyShot == null) return [_ParsedCandidate(v2Shot, fromV2: true)];
-    if (legacyShot.shot.id != v2Shot.shot.id) {
-      return [
-        _ParsedCandidate(v2Shot, fromV2: true),
-        _ParsedCandidate(legacyShot, fromV2: false),
-      ];
-    }
-    return [_ParsedCandidate(v2Shot.fillGapsFrom(legacyShot), fromV2: true)];
-  }
-
   Future<ImportResult> import(
     ScanResult scanResult, {
     void Function(ImportProgress)? onProgress,
@@ -137,8 +71,30 @@ class De1appImporter {
       legacy: Directory('${scanResult.sourcePath}/history'),
     );
 
-    for (var i = 0; i < shotSources.length; i++) {
-      for (final candidate in await _parseShotSource(shotSources[i], errors)) {
+    final chunks = _chunked(shotSources);
+    final parseV2 = _parseV2Shot;
+    final workers = _parseWorkers;
+    final window = <Future<_ParsedChunk>>[
+      for (var i = 0; i < min(workers, chunks.length); i++)
+        _parseOnWorker(chunks[i], parseV2),
+    ];
+    var parsedSources = 0;
+    for (var i = 0; i < chunks.length; i++) {
+      final chunk = await window[i];
+      final nextChunk = i + workers;
+      if (nextChunk < chunks.length) {
+        window.add(_parseOnWorker(chunks[nextChunk], parseV2));
+      }
+
+      for (final entry in chunk.logs) {
+        _log.warning(
+          entry.message,
+          entry.error,
+          StackTrace.fromString(entry.stackTrace),
+        );
+      }
+      errors.addAll(chunk.errors);
+      for (final candidate in chunk.candidates) {
         final id = candidate.parsed.shot.id;
         final existing = candidates[id];
         candidates[id] = existing == null
@@ -146,9 +102,10 @@ class De1appImporter {
             : _mergeCandidates(existing, candidate);
       }
 
+      parsedSources += chunks[i].length;
       onProgress?.call(
         ImportProgress(
-          current: i + 1,
+          current: parsedSources,
           total: shotSources.length,
           phase: 'shots',
         ),
@@ -391,6 +348,119 @@ class _ShotSource {
   final File? v2;
   final File? legacy;
   const _ShotSource({this.v2, this.legacy});
+}
+
+const _chunkSize = 50;
+
+int get _parseWorkers => (Platform.numberOfProcessors - 1).clamp(1, 4);
+
+List<List<_ShotSource>> _chunked(List<_ShotSource> sources) => [
+  for (var i = 0; i < sources.length; i += _chunkSize)
+    sources.sublist(i, min(i + _chunkSize, sources.length)),
+];
+
+class _ParseLog {
+  final String message;
+  final String error;
+  final String stackTrace;
+  const _ParseLog(this.message, this.error, this.stackTrace);
+}
+
+class _ParsedChunk {
+  final List<_ParsedCandidate> candidates;
+  final List<ImportError> errors;
+  final List<_ParseLog> logs;
+  const _ParsedChunk(this.candidates, this.errors, this.logs);
+}
+
+Future<_ParsedChunk> _parseOnWorker(
+  List<_ShotSource> sources,
+  ParsedShot Function(Map<String, dynamic>) parseV2,
+) => Isolate.run(
+  () => _parseChunk(sources, parseV2),
+  debugName: 'de1app shot parse',
+);
+
+_ParsedChunk _parseChunk(
+  List<_ShotSource> sources,
+  ParsedShot Function(Map<String, dynamic>) parseV2,
+) {
+  final candidates = <_ParsedCandidate>[];
+  final errors = <ImportError>[];
+  final logs = <_ParseLog>[];
+  for (final source in sources) {
+    candidates.addAll(_parseShotSource(source, parseV2, errors, logs));
+  }
+  return _ParsedChunk(candidates, errors, logs);
+}
+
+List<_ParsedCandidate> _parseShotSource(
+  _ShotSource source,
+  ParsedShot Function(Map<String, dynamic>) parseV2,
+  List<ImportError> errors,
+  List<_ParseLog> logs,
+) {
+  final v2File = source.v2;
+  final legacyFile = source.legacy;
+
+  void recordFailure(
+    File file,
+    Object e,
+    StackTrace st, {
+    required bool fatal,
+  }) {
+    final filename = file.uri.pathSegments.last;
+    logs.add(_ParseLog('Failed to parse shot file $filename', '$e', '$st'));
+    if (fatal) {
+      errors.add(
+        ImportError(
+          filename: filename,
+          reason: 'Parse error',
+          details: e.toString(),
+        ),
+      );
+    }
+  }
+
+  ParsedShot? v2Shot;
+  if (v2File != null) {
+    try {
+      final json =
+          jsonDecode(v2File.readAsStringSync()) as Map<String, dynamic>;
+      v2Shot = parseV2(json);
+    } catch (e, st) {
+      recordFailure(v2File, e, st, fatal: legacyFile == null);
+      if (legacyFile == null) return const [];
+    }
+  }
+
+  ParsedShot? legacyShot;
+  if (legacyFile != null) {
+    try {
+      final content = legacyFile.readAsStringSync();
+      legacyShot = TclShotParser.parse(content, metadataOnly: v2Shot != null);
+      if (v2Shot != null && legacyShot.shot.id != v2Shot.shot.id) {
+        legacyShot = TclShotParser.parse(content);
+      }
+    } catch (e, st) {
+      recordFailure(legacyFile, e, st, fatal: v2Shot == null);
+      if (v2Shot == null) return const [];
+    }
+  }
+
+  if (v2Shot == null) {
+    return legacyShot == null
+        ? const []
+        : [_ParsedCandidate(legacyShot, fromV2: false)];
+  }
+  if (legacyShot == null) return [_ParsedCandidate(v2Shot, fromV2: true)];
+  if (legacyShot.shot.id != v2Shot.shot.id) {
+    return [
+      _ParsedCandidate(v2Shot, fromV2: true),
+      _ParsedCandidate(legacyShot, fromV2: false),
+    ];
+  }
+  return [_ParsedCandidate(v2Shot.fillGapsFrom(legacyShot), fromV2: true)];
 }
 
 _ParsedCandidate _mergeCandidates(_ParsedCandidate a, _ParsedCandidate b) {

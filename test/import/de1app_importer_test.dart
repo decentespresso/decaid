@@ -24,6 +24,14 @@ import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:reaprime/src/settings/scale_power_mode.dart';
 
 import '../helpers/mock_settings_service.dart';
+import 'helpers/synthetic_de1app_history.dart';
+
+var _onCallerIsolate = false;
+
+ParsedShot _parseOnlyOffCallerIsolate(Map<String, dynamic> json) {
+  if (_onCallerIsolate) throw StateError('parsed on the calling isolate');
+  return ShotV2JsonParser.parse(json);
+}
 
 class FakeStorageService implements StorageService {
   final shots = <String, ShotRecord>{};
@@ -1204,6 +1212,89 @@ void main() {
         expect(profileEvents, isNotEmpty);
         expect(profileEvents.last.current, equals(2));
         expect(profileEvents.last.total, equals(2));
+      });
+    });
+
+    group('parses shot files off the calling isolate', () {
+      test('runs the v2 parser on a worker isolate', () async {
+        _onCallerIsolate = true;
+        addTearDown(() => _onCallerIsolate = false);
+        final storage = FakeStorageService();
+
+        final result =
+            await makeImporter(
+              storage: storage,
+              parseV2Shot: _parseOnlyOffCallerIsolate,
+            ).import(
+              const ScanResult(
+                shotCount: 2,
+                profileCount: 0,
+                hasDyeGrinders: false,
+                hasSettings: false,
+                sourcePath: _fixturesPath,
+                shotSource: 'both',
+              ),
+            );
+
+        expect(result.errors, isEmpty);
+        expect(result.shotsImported, 2);
+        expect(storage.shots.keys, contains('de1app-1710510622'));
+      });
+
+      test('reports a worker parse failure per file', () async {
+        final directory = await Directory.systemTemp.createTemp('de1app_bad');
+        addTearDown(() => directory.delete(recursive: true));
+        await Directory('${directory.path}/history_v2').create();
+        await File('${directory.path}/history_v2/20240101T000000.json')
+            .writeAsString('{not json');
+
+        final result = await makeImporter().import(
+          ScanResult(
+            shotCount: 1,
+            profileCount: 0,
+            hasDyeGrinders: false,
+            hasSettings: false,
+            sourcePath: directory.path,
+            shotSource: 'history_v2',
+          ),
+        );
+
+        expect(result.shotsImported, 0);
+        expect(result.errors, hasLength(1));
+        expect(result.errors.single.filename, '20240101T000000.json');
+        expect(result.errors.single.reason, 'Parse error');
+      });
+
+      test('reports monotonic progress across many shots', () async {
+        final directory = await Directory.systemTemp.createTemp('de1app_many');
+        addTearDown(() => directory.delete(recursive: true));
+        await writeSyntheticHistory(directory, shotCount: 120, sampleCount: 10);
+        final storage = FakeStorageService();
+        final progress = <ImportProgress>[];
+
+        final result = await makeImporter(storage: storage).import(
+          ScanResult(
+            shotCount: 120,
+            profileCount: 0,
+            hasDyeGrinders: false,
+            hasSettings: false,
+            sourcePath: directory.path,
+            shotSource: 'both',
+          ),
+          onProgress: progress.add,
+        );
+
+        expect(result.errors, isEmpty);
+        expect(result.shotsImported, 120);
+        expect(storage.shots, hasLength(120));
+        for (final phase in ['shots', 'storing shots']) {
+          final events = progress.where((e) => e.phase == phase).toList();
+          expect(events, isNotEmpty, reason: phase);
+          final currents = events.map((e) => e.current).toList();
+          expect(currents, orderedEquals([...currents]..sort()), reason: phase);
+          expect(events.last.current, 120, reason: phase);
+          expect(events.every((e) => e.total == 120), isTrue, reason: phase);
+        }
       });
     });
 
