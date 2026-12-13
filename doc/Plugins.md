@@ -213,7 +213,10 @@ function createPlugin(host) {
 The `host` object provides these methods:
 
 ### `host.log(message)`
-Log messages to the Flutter app's logger. Requires `log`.
+Log messages to the Flutter app's logger. Requires `log`. Messages are recorded
+at FINEST as `[JS:<plugin-id>] <message>`, below the default FINE log level, so
+they are dropped unless the log level is set to FINEST (the **Advanced** page,
+or `logLevel` in `/api/v1/settings`).
 
 ### `host.emit(eventName, payload)`
 Emit events to the Flutter app. Requires `emit`.
