@@ -596,6 +596,9 @@ jobs:
 
   flutter-aggregate:
     name: Analyze / test
+    permissions:
+      actions: read
+      contents: read
     needs: [contribution-policy, flutter, flutter-manifest, flutter-shard]
     if: always()
     runs-on: ubuntu-latest
@@ -605,6 +608,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Download all same-run manifest producer artifacts
         if: always()
@@ -624,13 +628,35 @@ jobs:
           path: build/receipts
           merge-multiple: false
 
-      - name: Enforce complete Flutter aggregate
+      - name: Read private workflow jobs
+        if: github.event.repository.private
         env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all&per_page=100" |
+            jq -se '
+              .[0].total_count as $total
+              | select(length > 0 and length <= 10)
+              | select(all(.[]; .total_count == $total and (.jobs | type) == "array"))
+              | {total_count: $total, jobs: [.[].jobs[]]}
+              | select((.jobs | length) == $total)
+            ' > "$RUNNER_TEMP/flutter-jobs.json"
+
+      - name: Enforce complete Flutter aggregate
+        shell: bash
+        env:
+          PRIVATE_REPOSITORY: ${{ github.event.repository.private }}
           CONTRIBUTION_RESULT: ${{ needs.contribution-policy.result }}
           STATIC_RESULT: ${{ needs.flutter.result }}
           MANIFEST_RESULT: ${{ needs.flutter-manifest.result }}
           SHARD_RESULT: ${{ needs.flutter-shard.result }}
         run: |
+          if [[ "$PRIVATE_REPOSITORY" == true ]]; then
+            jobs=(--jobs-file "$RUNNER_TEMP/flutter-jobs.json")
+          else
+            jobs=(--jobs-url "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all")
+          fi
           python3 tool/ci/flutter_test_shards.py aggregate \
             --receipts build/receipts \
             --shards 6 \
@@ -640,7 +666,7 @@ jobs:
             --status "shard-matrix=$SHARD_RESULT" \
             --manifest build/aggregate-manifest \
             --root "$GITHUB_WORKSPACE" \
-            --jobs-url "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all" \
+            "${jobs[@]}" \
             --event "$GITHUB_EVENT_PATH" \
             --workflow-sha "$GITHUB_WORKFLOW_SHA"
 
