@@ -144,7 +144,7 @@ jobs:
 
   build-macos:
     needs: release-metadata
-    runs-on: macos-latest
+    runs-on: xcode-27
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -622,7 +622,7 @@ jobs:
 
   build-ios:
     needs: release-metadata
-    runs-on: macos-latest
+    runs-on: xcode-27
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -630,7 +630,7 @@ jobs:
           fetch-depth: 0
 
       - name: Select latest Xcode
-        run: xcodes select 26.3
+        run: xcodes select 27.2
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -929,7 +929,7 @@ jobs:
     name: Publish Sparkle appcast
     needs: [create-release]
     if: github.event_name == 'push'
-    runs-on: macos-latest
+    runs-on: xcode-27
     permissions:
       contents: write
     steps:
