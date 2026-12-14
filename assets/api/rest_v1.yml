@@ -4765,6 +4765,11 @@ paths:
                   description: >
                     Added permissions the caller approves when replacing an
                     installed plugin. Needs an `extensions:manage` credential.
+                clearAllSettings:
+                  type: boolean
+                  description: >
+                    Explicitly discard all settings when the installed manifest cannot be read.
+                    Requires an extensions:manage credential. Cannot be combined with keepSecureSettings true.
                 keepSecureSettings:
                   type: boolean
                   description: >
@@ -5049,6 +5054,11 @@ paths:
                   description: >
                     Added permissions the caller approves when replacing an
                     installed plugin. Needs an `extensions:manage` credential.
+                clearAllSettings:
+                  type: boolean
+                  description: >
+                    Explicitly discard all settings when the installed manifest cannot be read.
+                    Requires an extensions:manage credential. Cannot be combined with keepSecureSettings true.
                 keepSecureSettings:
                   type: boolean
                   description: >
@@ -5171,6 +5181,11 @@ paths:
                   description: >
                     Added permissions the caller approves when replacing an
                     installed plugin. Needs an `extensions:manage` credential.
+                clearAllSettings:
+                  type: boolean
+                  description: >
+                    Explicitly discard all settings when the installed manifest cannot be read.
+                    Requires an extensions:manage credential. Cannot be combined with keepSecureSettings true.
                 keepSecureSettings:
                   type: boolean
                   description: >
@@ -10349,6 +10364,11 @@ components:
           type: string
         loaded:
           type: boolean
+        clearedSettingKeys:
+          type: array
+          items:
+            type: string
+          description: Sorted names of settings removed at replacement, never values. Empty if none were removed.
         secureSettingsCleared:
           type: boolean
           description: >
@@ -10375,12 +10395,15 @@ components:
             Permissions the replacement adds, plus `driver:<id>` for each
             device driver that is new or whose type or BLE matcher changed;
             resend with these in approvePermissions to approve them
+        clearAllSettingsRequired:
+          type: boolean
+          description: The installed manifest is unreadable. Repair it or explicitly approve clearing all settings instead of choosing whether to keep passwords.
         secureSettingsChoiceRequired:
           type: boolean
           description: >
             True when the replacement would hand the plugin's stored secure
-            settings to new code; an approval has to send keepSecureSettings
-            true or false
+            settings to new code; send keepSecureSettings true or false unless
+            clearAllSettingsRequired is true.
         credentialRequired:
           type: boolean
           description: >

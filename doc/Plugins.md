@@ -2349,7 +2349,10 @@ same code and same-code version bumps stay frictionless, and a first install of
 an id is never reviewed. Secure settings that a removed plugin left behind are
 cleared before a first install of the same id loads. A plugin whose directory
 is still there but whose manifest can no longer be read is not a removed one:
-reinstalling it while it holds secure settings needs the keep/clear choice.
+repair the manifest or explicitly choose **Replace and clear all settings**.
+This removes ordinary settings as well as passwords. A credentialed REST client
+must send `"clearAllSettings": true` when the conflict reports
+`"clearAllSettingsRequired": true`. A password-only choice cannot approve this.
 
 Otherwise somebody allowed to decide has to:
 
@@ -2377,7 +2380,10 @@ cleared or installed.
 Keeping hands over the secrets the new manifest still declares as secure
 settings of a matching type. One it no longer declares, or whose type no longer
 fits, cannot be handed over: the swap deletes it and reports that like a clear
-(`"secureSettingsCleared": true` on REST). A replacement that would delete a
+(`"secureSettingsCleared": true` on REST). After a successful replacement the
+app lists the removed setting names and REST returns them in
+`clearedSettingKeys` (an empty array if none). Neither includes the values.
+A replacement that would delete a
 secret without an explicit keep/clear choice, for example one saved after a
 review that found nothing to ask about, is refused before anything changes. A
 plaintext secret stored by an older version counts like any other secret, also

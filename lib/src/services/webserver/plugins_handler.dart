@@ -151,14 +151,15 @@ final class PluginsHandler {
       final manifest = await pluginSourceService.approvePendingUpdate(
         id,
         keepSecureSettings: approval.keepSecureSettings,
-        onSecureSettingsCleared: () => approval.clearedSecureSettings = true,
+        onSecureSettingsCleared: approval.clearedSettingKeys.addAll,
       );
       return jsonOk({
         'message': 'Plugin updated',
         'id': id,
         'version': manifest.version,
         'loaded': pluginService.isPluginLoaded(id),
-        'secureSettingsCleared': approval.clearedSecureSettings,
+        'secureSettingsCleared': approval.clearedSettingKeys.isNotEmpty,
+        'clearedSettingKeys': approval.clearedSettingKeys,
       });
     } on PluginApprovalRequiredException catch (e) {
       return jsonConflict({'error': e.message});
@@ -306,7 +307,8 @@ final class PluginsHandler {
         'id': manifest.id,
         'version': manifest.version,
         'loaded': pluginService.isPluginLoaded(manifest.id),
-        'secureSettingsCleared': approval.clearedSecureSettings,
+        'secureSettingsCleared': approval.clearedSettingKeys.isNotEmpty,
+        'clearedSettingKeys': approval.clearedSettingKeys,
       });
     } on PluginDowngradeException catch (e) {
       return jsonConflict({'error': e.message});
@@ -432,7 +434,8 @@ final class PluginsHandler {
         'id': id,
         'version': manifest.version,
         'loaded': pluginService.isPluginLoaded(id),
-        'secureSettingsCleared': approval.clearedSecureSettings,
+        'secureSettingsCleared': approval.clearedSettingKeys.isNotEmpty,
+        'clearedSettingKeys': approval.clearedSettingKeys,
       });
     } on PluginDowngradeException catch (e) {
       return jsonConflict({'error': e.message});
@@ -647,26 +650,39 @@ final class _ReplacementApproval {
        approvedPermissions = acceptsPermissions
            ? _permissionNames(json['approvePermissions'])
            : const {},
-       keepSecureSettings = _flag(json['keepSecureSettings']);
+       clearAllSettings =
+           _flag(json['clearAllSettings'], 'clearAllSettings') ?? false,
+       keepSecureSettings = _flag(
+         json['keepSecureSettings'],
+         'keepSecureSettings',
+       );
 
   final bool credential;
   final Set<String> approvedPermissions;
   final bool? keepSecureSettings;
+  final bool clearAllSettings;
 
   /// How a user approves this request natively; a source write has no way.
   final String? nativeAlternative;
 
   /// Set when the approved replacement deleted stored secure settings.
-  bool clearedSecureSettings = false;
+  final clearedSettingKeys = <String>[];
 
   Response? get refusal {
+    if (clearAllSettings && keepSecureSettings == true) {
+      return jsonBadRequest({
+        'error': 'Cannot keep secure settings while clearing all settings',
+      });
+    }
     if (credential ||
-        (approvedPermissions.isEmpty && keepSecureSettings == null)) {
+        (approvedPermissions.isEmpty &&
+            keepSecureSettings == null &&
+            !clearAllSettings)) {
       return null;
     }
     return jsonForbidden({
       'error':
-          'approvePermissions and keepSecureSettings need an '
+          'approvePermissions, clearAllSettings and keepSecureSettings need an '
           'extensions:manage credential',
     });
   }
@@ -676,7 +692,8 @@ final class _ReplacementApproval {
     return PluginReplacementDecision(
       approvedPermissions: approvedPermissions,
       keepSecureSettings: keepSecureSettings,
-      onSecureSettingsCleared: () => clearedSecureSettings = true,
+      clearAllSettings: clearAllSettings,
+      onSecureSettingsCleared: clearedSettingKeys.addAll,
     );
   }
 
@@ -691,6 +708,7 @@ final class _ReplacementApproval {
     'id': e.replacement.candidate.id,
     'addedPermissions': e.replacement.addedPermissions,
     'secureSettingsChoiceRequired': e.replacement.handsOverSecureSettings,
+    if (e.replacement.requiresSettingsReset) 'clearAllSettingsRequired': true,
     'credentialRequired': !credential,
   });
 
@@ -704,10 +722,10 @@ final class _ReplacementApproval {
     return value.cast<String>().toSet();
   }
 
-  static bool? _flag(Object? value) {
+  static bool? _flag(Object? value, String name) {
     if (value == null) return null;
     if (value is! bool) {
-      throw const FormatException('keepSecureSettings must be a boolean');
+      throw FormatException('$name must be a boolean');
     }
     return value;
   }

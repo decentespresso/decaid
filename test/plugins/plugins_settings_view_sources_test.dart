@@ -136,10 +136,11 @@ class _FakeSourceService extends PluginSourceService {
   Future<PluginManifest> approvePendingUpdate(
     String pluginId, {
     bool? keepSecureSettings,
-    void Function()? onSecureSettingsCleared,
+    void Function(List<String>)? onSecureSettingsCleared,
   }) async {
     approvals++;
     keptSecureSettings.add(keepSecureSettings);
+    if (keepSecureSettings == true) onSecureSettingsCleared?.call(['oldToken']);
     if (approvalError != null) throw approvalError!;
     return PluginManifest(
       id: pluginId,
@@ -810,6 +811,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(service.keptSecureSettings, [false, true]);
+    expect(find.textContaining('Removed settings: oldToken'), findsOneWidget);
   });
 
   testWidgets('a pending update changed during review is not approved', (

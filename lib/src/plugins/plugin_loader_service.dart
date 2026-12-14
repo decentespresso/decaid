@@ -95,17 +95,16 @@ class PluginSourceChangedException implements UserFacingException {
 
 enum PluginLoaderLifecycle { active, disposing, disposed }
 
-/// What a replacement does with the plugin's secrets. [legacyKeys] are the
-/// candidate's secure keys whose plaintext values in the ordinary settings
-/// count as secrets: those of a plugin whose installed manifest is unknown.
+/// What a replacement does with the plugin's secrets.
 typedef _SecureSettingsPlan = ({
   bool? keep,
   PluginReplacement? replacement,
   PluginReplacementDecision? decision,
-  Set<String> legacyKeys,
+  Set<String>? legacyKeys,
 });
 
 typedef _PersistedSettings = ({
+  List<String> removed,
   Map<String, dynamic> ordinary,
   Map<String, dynamic> secure,
 });
@@ -395,11 +394,13 @@ class PluginLoaderService {
               File('${package.root.path}/plugin.js').readAsStringSync();
       final hadGrant = _prefs.getBool(_machineControlKey(pluginId)) ?? false;
 
+      if (backupDir.existsSync()) {
+        throw PluginPackageException('Backup path is occupied for $pluginId');
+      }
       if (wasLoaded) {
         await _unloadPlugin(pluginId, preserveNotifications: true);
       }
 
-      if (backupDir.existsSync()) backupDir.deleteSync(recursive: true);
       final hadPrevious = pluginDir.existsSync();
       if (hadPrevious) pluginDir.renameSync(backupDir.path);
 
@@ -463,7 +464,14 @@ class PluginLoaderService {
         rethrow;
       }
 
-      if (backupDir.existsSync()) backupDir.deleteSync(recursive: true);
+      if (hadPrevious && backupDir.existsSync()) {
+        backupDir.deleteSync(recursive: true);
+      }
+      if (settingsSnapshot.removed.isNotEmpty) {
+        secureSettings.decision?.onSecureSettingsCleared?.call(
+          settingsSnapshot.removed,
+        );
+      }
       _log.info('Plugin installed: $pluginId (${manifest.version})');
       return manifest;
     });
@@ -609,6 +617,11 @@ class PluginLoaderService {
         rethrow;
       }
 
+      if (settingsSnapshot.removed.isNotEmpty) {
+        secureSettings.decision?.onSecureSettingsCleared?.call(
+          settingsSnapshot.removed,
+        );
+      }
       _log.info('Plugin source updated: $pluginId (${manifest.version})');
       return manifest;
     });
@@ -691,11 +704,14 @@ class PluginLoaderService {
     required bool sourceChanged,
     required PluginReplacementApprover? approve,
   }) async {
-    final legacyKeys = installed == null
+    final unknown = installed == null && installedPresent;
+    final legacyKeys = unknown
+        ? null
+        : installed == null
         ? _secureSettingKeys(candidate)
         : const <String>{};
     final held = await _heldSecureSettings(candidate.id, installed, legacyKeys);
-    if (installed == null && (held.isEmpty || !installedPresent)) {
+    if (installed == null && !installedPresent) {
       if (held.isNotEmpty) {
         _log.warning(
           'Clearing secure settings left behind by a removed ${candidate.id}',
@@ -718,6 +734,7 @@ class PluginLoaderService {
       sourceChanged: sourceChanged,
       holdsSecureSettings: held.isNotEmpty,
       dropsSecureSettings: !_keepsSecureSettings(candidate, held),
+      requiresSettingsReset: unknown,
     );
     final changesPrincipal = replacement.codeChanged || sourceChanged;
     if (!replacement.needsReview) {
@@ -746,7 +763,7 @@ class PluginLoaderService {
         legacyKeys: legacyKeys,
       );
     }
-    final keep = decision.keepSecureSettings;
+    final keep = unknown ? false : decision.keepSecureSettings;
     if (keep == null &&
         (await _heldSecureSettings(
           candidate.id,
@@ -882,7 +899,7 @@ class PluginLoaderService {
           ? legacyId.substring(1)
           : legacyId;
       if (!isSafePathComponent(pluginId) ||
-          (pluginId == legacyId && _manifestIdOnDisk(dir) != pluginId)) {
+          _manifestIdOnDisk(dir) != pluginId) {
         continue;
       }
       try {
@@ -962,7 +979,8 @@ class PluginLoaderService {
     final legacyKeys = secureSettings.legacyKeys;
     final present = {
       for (final entry in ordinary.entries)
-        if (legacyKeys.contains(entry.key)) entry.key: entry.value,
+        if (legacyKeys == null || legacyKeys.contains(entry.key))
+          entry.key: entry.value,
       ...secure,
     };
     final keep = secureSettings.keep;
@@ -978,20 +996,22 @@ class PluginLoaderService {
         ),
       );
     }
-    final snapshot = (ordinary: ordinary, secure: secure);
+    final removed = present.keys.where((key) => !kept.containsKey(key)).toList()
+      ..sort();
+    final snapshot = (ordinary: ordinary, secure: secure, removed: removed);
     if (changesPrincipal) await _accountConsentStore?.forget('plugin:$id');
-    if (deletes) {
-      await _writeSecureSettings(id, kept);
-      final remaining = {
-        for (final entry in ordinary.entries)
-          if (!legacyKeys.contains(entry.key)) entry.key: entry.value,
-      };
-      if (remaining.length != ordinary.length) {
-        await _writeOrdinarySettings(id, remaining);
-      }
-      secureSettings.decision?.onSecureSettingsCleared?.call();
-    }
     try {
+      if (deletes) {
+        await _writeSecureSettings(id, kept);
+        final remaining = {
+          for (final entry in ordinary.entries)
+            if (legacyKeys != null && !legacyKeys.contains(entry.key))
+              entry.key: entry.value,
+        };
+        if (remaining.length != ordinary.length) {
+          await _writeOrdinarySettings(id, remaining);
+        }
+      }
       await install();
     } catch (_) {
       await _writeOrdinarySettings(id, ordinary);
@@ -1261,12 +1281,13 @@ class PluginLoaderService {
   Future<Map<String, dynamic>> _heldSecureSettings(
     String pluginId,
     PluginManifest? manifest, [
-    Set<String> legacyKeys = const {},
+    Set<String>? legacyKeys = const {},
   ]) => _withPluginSettingsLock(pluginId, () async {
     if (manifest != null) await _storedSettings(manifest);
     return {
       for (final entry in _readOrdinarySettings(pluginId).entries)
-        if (legacyKeys.contains(entry.key)) entry.key: entry.value,
+        if (legacyKeys == null || legacyKeys.contains(entry.key))
+          entry.key: entry.value,
       ...await _readSecureSettings(pluginId),
     };
   });

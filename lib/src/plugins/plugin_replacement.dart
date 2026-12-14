@@ -13,6 +13,7 @@ final class PluginReplacement {
     required this.sourceChanged,
     required this.holdsSecureSettings,
     this.dropsSecureSettings = false,
+    this.requiresSettingsReset = false,
   });
 
   final PluginManifest installed;
@@ -27,6 +28,7 @@ final class PluginReplacement {
   /// same type, a secret the installed plugin holds, so loading it would
   /// delete that secret.
   final bool dropsSecureSettings;
+  final bool requiresSettingsReset;
 
   /// Stored secure settings that only an explicit keep/clear choice may hand
   /// to the candidate or delete.
@@ -35,7 +37,9 @@ final class PluginReplacement {
       (codeChanged || sourceChanged || dropsSecureSettings);
 
   bool get needsReview =>
-      addedPermissions.isNotEmpty || handsOverSecureSettings;
+      requiresSettingsReset ||
+      addedPermissions.isNotEmpty ||
+      handsOverSecureSettings;
 
   PluginReplacement holdingSecureSettings({bool? drops}) => PluginReplacement(
     installed: installed,
@@ -45,6 +49,7 @@ final class PluginReplacement {
     sourceChanged: sourceChanged,
     holdsSecureSettings: true,
     dropsSecureSettings: drops ?? dropsSecureSettings,
+    requiresSettingsReset: requiresSettingsReset,
   );
 }
 
@@ -52,19 +57,23 @@ final class PluginReplacementDecision {
   const PluginReplacementDecision({
     this.approvedPermissions = const {},
     this.keepSecureSettings,
+    this.clearAllSettings = false,
     this.onSecureSettingsCleared,
   });
 
   final Set<String> approvedPermissions;
   final bool? keepSecureSettings;
+  final bool clearAllSettings;
 
   /// Called when the replacement this decision approved deleted stored
   /// secure settings.
-  final void Function()? onSecureSettingsCleared;
+  final void Function(List<String>)? onSecureSettingsCleared;
 
   bool approves(PluginReplacement replacement) =>
       replacement.addedPermissions.every(approvedPermissions.contains) &&
-      (!replacement.handsOverSecureSettings || keepSecureSettings != null);
+      (replacement.requiresSettingsReset
+          ? clearAllSettings && keepSecureSettings != true
+          : !replacement.handsOverSecureSettings || keepSecureSettings != null);
 }
 
 typedef PluginReplacementApprover =
@@ -84,7 +93,9 @@ class PluginReplacementApprovalRequiredException
     final reasons = [
       if (added.isNotEmpty)
         'adds permissions that need approval: ${added.join(', ')}',
-      if (replacement.handsOverSecureSettings)
+      if (replacement.requiresSettingsReset)
+        'requires a readable installed manifest or explicit approval to clear all settings (clearAllSettings: true)'
+      else if (replacement.handsOverSecureSettings)
         replacement.codeChanged || replacement.sourceChanged
             ? 'gives new code its stored passwords and tokens, so approval has '
                   'to choose whether to keep or clear them'
