@@ -36,9 +36,10 @@ servers:
       429 for per-client limits or 503 for global limits with Retry-After: 1.
       A browser upgrade whose `Origin` is not the device's own origin (the
       live skin page port, the API port or the API docs port on a loopback or
-      current local numeric address) is refused with 403 on every channel, as
-      is a browser upgrade whose raw `Host` is not loopback or a current
-      device address or that carries `Forwarded` or `X-Forwarded-*` headers. Upgrades without an `Origin` header (native clients) are not
+      current local numeric address, or a name explicitly listed in
+      `allowedHostNames` matching the request host) is refused with 403 on
+      every channel, as is a browser upgrade with an inadmissible `Host`
+      or one that carries `Forwarded` or `X-Forwarded-*` headers. Upgrades without an `Origin` header (native clients) are not
       affected.
     variables:
       tablet-ip:
