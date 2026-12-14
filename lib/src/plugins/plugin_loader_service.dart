@@ -376,7 +376,10 @@ class PluginLoaderService {
 
       final backupDir = _backupDirectory(pluginId);
       final previousManifest = _availablePluginsCache[pluginId];
-      final installed = previousManifest ?? _manifestOnDisk(pluginDir);
+      final installed = _manifestOnDisk(pluginDir);
+      if (replacing != null && installed == null) {
+        throw const PluginManualRecoveryRequiredException();
+      }
       final secureSettings = await _reviewReplacement(
         installed: installed,
         installedPresent: pluginDir.existsSync(),
@@ -531,7 +534,7 @@ class PluginLoaderService {
       final previousSource = _readText(sourceFile);
       final previousProvenance = _readText(provenanceFile);
       final secureSettings = await _reviewReplacement(
-        installed: previousManifest ?? _manifestOnDisk(pluginDir),
+        installed: _manifestOnDisk(pluginDir),
         installedPresent: directoryExisted,
         candidate: manifest,
         installedCode: previousSource,
@@ -727,9 +730,7 @@ class PluginLoaderService {
     final replacement = PluginReplacement(
       installed: installed ?? candidate,
       candidate: candidate,
-      addedPermissions: installed == null
-          ? const []
-          : addedPluginPermissions(installed, candidate),
+      addedPermissions: addedPluginPermissions(installed, candidate),
       codeChanged: installed == null || installedCode != candidateCode,
       sourceChanged: sourceChanged,
       holdsSecureSettings: held.isNotEmpty,
@@ -947,10 +948,16 @@ class PluginLoaderService {
     }
   }
 
+  bool requiresManualRecovery(String pluginId) {
+    if (!_initialized || !isSafePathComponent(pluginId)) return false;
+    final dir = Directory('${_pluginsDir.path}/$pluginId');
+    return dir.existsSync() && _manifestOnDisk(dir) == null;
+  }
+
   PluginManifest? _manifestOnDisk(Directory pluginDir) {
-    final text = _readText(File('${pluginDir.path}/manifest.json'));
-    if (text == null) return null;
     try {
+      final text = _readText(File('${pluginDir.path}/manifest.json'));
+      if (text == null) return null;
       return PluginManifest.fromJson(jsonDecode(text) as Map<String, dynamic>);
     } catch (_) {
       return null;

@@ -2260,6 +2260,12 @@ When the pending update has `handsOverSecureSettings`, the approval has to say
 `"keepSecureSettings": true` or `false`; without either it gets `409` with
 `"secureSettingsChoiceRequired": true` and the update keeps waiting.
 
+Managed updates cannot reset all settings. If the installed manifest cannot be
+read, repair it or use **Install plugin** in Plugins to reinstall manually.
+Review the permissions and choose **Replace and clear all settings** only if
+you accept losing ordinary settings and passwords. The approval endpoint
+returns `409` for manual recovery and does not accept a reset request.
+
 The scheduled check (the one that runs while automatic update checks are on)
 also skips plugins installed from a GitHub branch: a branch has no release to
 review, so a branch install only moves on a manual check.
@@ -2353,6 +2359,8 @@ repair the manifest or explicitly choose **Replace and clear all settings**.
 This removes ordinary settings as well as passwords. A credentialed REST client
 must send `"clearAllSettings": true` when the conflict reports
 `"clearAllSettingsRequired": true`. A password-only choice cannot approve this.
+Without a readable manifest, every requested permission and driver grant
+needs approval. The reset alone does not grant any of them.
 
 Otherwise somebody allowed to decide has to:
 

@@ -81,6 +81,15 @@ typedef PluginReplacementApprover =
       PluginReplacement replacement,
     );
 
+final class PluginManualRecoveryRequiredException
+    implements UserFacingException {
+  const PluginManualRecoveryRequiredException();
+
+  @override
+  String get message =>
+      'Managed updates cannot reset settings. Repair the installed manifest or reinstall manually from Plugins and explicitly choose to clear all settings.';
+}
+
 class PluginReplacementApprovalRequiredException
     implements UserFacingException {
   PluginReplacementApprovalRequiredException(this.replacement);
@@ -112,15 +121,16 @@ class PluginReplacementApprovalRequiredException
 const pluginDriverGrantPrefix = 'driver:';
 
 List<String> addedPluginPermissions(
-  PluginManifest installed,
+  PluginManifest? installed,
   PluginManifest candidate,
 ) {
   final installedDrivers = {
-    for (final driver in installed.drivers) driver.id: _driverGrant(driver),
+    if (installed != null)
+      for (final driver in installed.drivers) driver.id: _driverGrant(driver),
   };
   return [
     ...candidate.permissions
-        .difference(installed.permissions)
+        .difference(installed?.permissions ?? const <PluginPermissions>{})
         .map((permission) => permission.wireName),
     for (final driver in candidate.drivers)
       if (installedDrivers[driver.id] != _driverGrant(driver))

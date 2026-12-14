@@ -390,6 +390,9 @@ class PluginSourceService {
     PluginManifest installed,
     PluginSource source,
   ) async {
+    if (_loader.requiresManualRecovery(installed.id)) {
+      throw const PluginManualRecoveryRequiredException();
+    }
     final now = DateTime.now();
 
     if (source.kind == PluginSourceKind.githubRelease) {
@@ -539,6 +542,9 @@ class PluginSourceService {
     final source = sourceFor(pluginId);
     final pending = source?.pendingUpdate;
     final installed = _loader.getPluginManifest(pluginId);
+    if (_loader.requiresManualRecovery(pluginId)) {
+      throw const PluginManualRecoveryRequiredException();
+    }
     if (source == null || pending == null || installed == null) {
       throw PluginApprovalRequiredException(
         'Plugin $pluginId has no update awaiting approval',

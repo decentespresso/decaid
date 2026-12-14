@@ -335,6 +335,13 @@ function createPlugin() {
           expect(response.body['clearAllSettingsRequired'], isTrue);
           expect(prefs.getString('plugin.settings.$id'), contains('legacy'));
         }
+        final pending = await send(
+          'POST',
+          '/api/v1/plugins/$id/update/approve',
+          bearer: true,
+        );
+        expect(pending.status, 409);
+        expect(pending.body['error'], contains('reinstall'));
         final reset = {...body, 'clearAllSettings': true};
         expect((await send('PUT', path, body: reset)).status, 403);
         expect(
@@ -346,7 +353,19 @@ function createPlugin() {
           )).status,
           400,
         );
-        final result = await send('PUT', path, body: reset, bearer: true);
+        final unapproved = await send('PUT', path, body: reset, bearer: true);
+        expect(unapproved.status, 409);
+        expect(unapproved.body['addedPermissions'], ['emit']);
+        expect(prefs.getString('plugin.settings.$id'), contains('legacy'));
+        final result = await send(
+          'PUT',
+          path,
+          body: {
+            ...reset,
+            'approvePermissions': ['emit'],
+          },
+          bearer: true,
+        );
         expect(result.status, 200, reason: result.body.toString());
         expect(result.body['clearedSettingKeys'], ['token']);
         expect(jsonEncode(result.body), isNot(contains('legacy')));
@@ -606,6 +625,52 @@ function createPlugin() {
         isTrue,
       );
     }
+
+    test('managed approval refuses a reset instead of treating it as a password choice', () async {
+      await pendingUpdateOfConfiguredPlugin();
+      final response = await send(
+        'POST',
+        path,
+        bearer: true,
+        body: {'clearAllSettings': true, 'keepSecureSettings': false},
+        package: archive(version: '1.1.0', marker: 'replacement'),
+        tag: 'v1.1.0',
+      );
+      expect(response.status, 400);
+      expect(response.body['error'], contains('reinstall'));
+      expect(installedCode(), pluginJs('original'));
+      expect(await tokenIsSet(), isTrue);
+      expect(sources.sourceFor(id)?.pendingUpdate?.version, '1.1.0');
+    });
+
+    test('an unreadable manifest blocks managed approval even with a cached plugin', () async {
+      await pendingUpdateOfConfiguredPlugin();
+      File('${tempDir.path}/plugins/$id/manifest.json').writeAsStringSync('{');
+      final response = await send(
+        'POST',
+        path,
+        bearer: true,
+        body: {'keepSecureSettings': false},
+        package: archive(version: '1.1.0', marker: 'replacement'),
+        tag: 'v1.1.0',
+      );
+      expect(response.status, 409);
+      expect(response.body['error'], contains('reinstall'));
+      expect(response.body, isNot(contains('clearAllSettingsRequired')));
+      expect(installedCode(), pluginJs('original'));
+      expect(await tokenIsSet(), isTrue);
+      expect(sources.sourceFor(id)?.pendingUpdate?.version, '1.1.0');
+      final direct = await send(
+        'PUT',
+        '/api/v1/plugins/$id/source',
+        bearer: true,
+        body: sourceWrite(extra: {'keepSecureSettings': false}),
+      );
+      expect(direct.status, 409);
+      expect(direct.body['clearAllSettingsRequired'], isTrue);
+      expect(direct.body['secureSettingsChoiceRequired'], isFalse);
+      expect(await tokenIsSet(), isTrue);
+    });
 
     test('without a credential approval is refused with 403', () async {
       await pendingUpdateOfConfiguredPlugin();

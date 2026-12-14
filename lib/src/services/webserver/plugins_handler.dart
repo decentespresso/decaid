@@ -123,6 +123,11 @@ final class PluginsHandler {
 
   Future<Response> _handleApproveUpdate(Request request, String id) async {
     if (pluginService.getPluginManifest(id) == null) {
+      if (pluginService.requiresManualRecovery(id)) {
+        return jsonConflict({
+          'error': const PluginManualRecoveryRequiredException().message,
+        });
+      }
       return jsonNotFound({'error': 'Plugin not found: $id'});
     }
     final _ReplacementApproval approval;
@@ -146,6 +151,11 @@ final class PluginsHandler {
     final refusal =
         approval.refusal ?? await _unattendedApprovalRefusal(id, approval);
     if (refusal != null) return refusal;
+    if (approval.clearAllSettings) {
+      return jsonBadRequest({
+        'error': const PluginManualRecoveryRequiredException().message,
+      });
+    }
 
     try {
       final manifest = await pluginSourceService.approvePendingUpdate(
@@ -161,6 +171,8 @@ final class PluginsHandler {
         'secureSettingsCleared': approval.clearedSettingKeys.isNotEmpty,
         'clearedSettingKeys': approval.clearedSettingKeys,
       });
+    } on PluginManualRecoveryRequiredException catch (e) {
+      return jsonConflict({'error': e.message});
     } on PluginApprovalRequiredException catch (e) {
       return jsonConflict({'error': e.message});
     } on PluginSourceChangedException catch (e) {
@@ -707,7 +719,9 @@ final class _ReplacementApproval {
               '${nativeAlternative == null ? '' : ', or $nativeAlternative'}',
     'id': e.replacement.candidate.id,
     'addedPermissions': e.replacement.addedPermissions,
-    'secureSettingsChoiceRequired': e.replacement.handsOverSecureSettings,
+    'secureSettingsChoiceRequired':
+        !e.replacement.requiresSettingsReset &&
+        e.replacement.handsOverSecureSettings,
     if (e.replacement.requiresSettingsReset) 'clearAllSettingsRequired': true,
     'credentialRequired': !credential,
   });

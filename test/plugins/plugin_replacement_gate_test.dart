@@ -1070,6 +1070,7 @@ function createPlugin(host) {
         await loader.installPluginPackage(
           package(marker: 'fixed'),
           approveReplacement: (_) => PluginReplacementDecision(
+            approvedPermissions: const {'emit'},
             clearAllSettings: true,
             onSecureSettingsCleared: removed.addAll,
           ),
