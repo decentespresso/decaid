@@ -10,6 +10,7 @@ import 'plugin_test_helpers.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(useEmptyAssetBundle);
 
   group('PluginLoaderService source updates', () {
     late Directory tempDir;
@@ -61,6 +62,7 @@ function createPlugin() {
           );
       service = PluginLoaderService(kvStore: FakeKeyValueStoreService());
       await service.initialize();
+      expect(service.availablePlugins, isEmpty);
     });
 
     tearDown(() async {

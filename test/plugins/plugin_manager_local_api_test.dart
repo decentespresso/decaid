@@ -12,6 +12,7 @@ import 'plugin_test_helpers.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(useEmptyAssetBundle);
 
   late ExtensionManagementHarness harness;
   var seq = 0;
