@@ -669,9 +669,10 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
 
     await _runInstall(
       context,
-      () => _installReviewedUpdate(
+      (removed) => _installReviewedUpdate(
         plugin.id,
         pending,
+        removed: removed,
         keepSecureSettings: pending.handsOverSecureSettings
             ? keepSecureSettings
             : null,
@@ -723,6 +724,7 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
     String pluginId,
     PluginPendingUpdate reviewed, {
     required bool? keepSecureSettings,
+    required List<String> removed,
   }) {
     final current = _sourceService.sourceFor(pluginId)?.pendingUpdate;
     if (current == null ||
@@ -741,6 +743,7 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
     return _sourceService.approvePendingUpdate(
       pluginId,
       keepSecureSettings: keepSecureSettings,
+      onSecureSettingsCleared: removed.addAll,
     );
   }
 
@@ -813,14 +816,14 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
 
     await _runInstall(
       context,
-      () => release
+      (removed) => release
           ? _sourceService.installFromGitHubRelease(
               repo,
               assetName: detail.isEmpty ? null : detail,
               approveExtensionManagement: (candidate) =>
                   _approveExtensionManagement(context, candidate),
               approveReplacement: (replacement) =>
-                  _approveReplacement(context, replacement),
+                  _approveReplacement(context, replacement, removed),
             )
           : _sourceService.installFromGitHubBranch(
               repo,
@@ -828,7 +831,7 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
               approveExtensionManagement: (candidate) =>
                   _approveExtensionManagement(context, candidate),
               approveReplacement: (replacement) =>
-                  _approveReplacement(context, replacement),
+                  _approveReplacement(context, replacement, removed),
             ),
       successMessage: 'Plugin installed',
     );
@@ -844,12 +847,12 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
 
     await _runInstall(
       context,
-      () => _sourceService.installFromZip(
+      (removed) => _sourceService.installFromZip(
         path,
         approveExtensionManagement: (candidate) =>
             _approveExtensionManagement(context, candidate),
         approveReplacement: (replacement) =>
-            _approveReplacement(context, replacement),
+            _approveReplacement(context, replacement, removed),
       ),
       successMessage: 'Plugin installed',
     );
@@ -857,7 +860,7 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
 
   Future<void> _runInstall(
     BuildContext context,
-    Future<PluginManifest> Function() install, {
+    Future<PluginManifest> Function(List<String>) install, {
     required String successMessage,
     String action = 'install the plugin',
     Future<void> Function()? retry,
@@ -866,9 +869,14 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
     setState(() => _isInstalling = true);
     ScaffoldMessenger.of(context).clearSnackBars();
     try {
-      final manifest = await install();
+      final removed = <String>[];
+      final manifest = await install(removed);
       if (context.mounted) {
-        _showSnackBar(context, '$successMessage: ${manifest.name}');
+        _showInstallResult(
+          context,
+          '$successMessage: ${manifest.name}',
+          removed,
+        );
       }
     } on PluginInstallDeclinedException {
       return;
@@ -953,16 +961,17 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
         }
       }
 
+      final removed = <String>[];
       await _sourceService.installFromFolder(
         tempDir.path,
         approveExtensionManagement: (candidate) =>
             _approveExtensionManagement(context, candidate),
         approveReplacement: (replacement) =>
-            _approveReplacement(context, replacement),
+            _approveReplacement(context, replacement, removed),
       );
 
       if (context.mounted) {
-        _showSnackBar(context, 'Plugin installed successfully');
+        _showInstallResult(context, 'Plugin installed successfully', removed);
       }
       _refreshPlugins();
     } on PluginInstallDeclinedException {
@@ -1010,9 +1019,35 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
     return approved == true;
   }
 
+  void _showInstallResult(
+    BuildContext context,
+    String message,
+    List<String> removed,
+  ) {
+    if (removed.isEmpty) {
+      _showSnackBar(context, message);
+      return;
+    }
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(message),
+        scrollable: true,
+        content: Text('Removed settings: ${removed.join(', ')}'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<PluginReplacementDecision> _approveReplacement(
     BuildContext context,
     PluginReplacement replacement,
+    List<String> removed,
   ) async {
     final installed = replacement.installed;
     final candidate = replacement.candidate;
@@ -1041,13 +1076,21 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                     const SizedBox(height: 8),
                     ...added.map((p) => Text('• $p')),
                   ],
-                  if (choosesSecureSettings) const _SecureSettingsChoiceNote(),
+                  if (replacement.requiresSettingsReset)
+                    const Text(
+                      'The installed manifest cannot be read. Repair it or clear all settings, including passwords, to replace this plugin.',
+                    )
+                  else if (choosesSecureSettings)
+                    const _SecureSettingsChoiceNote(),
                 ],
               ),
               actions: _replacementActions(
                 context,
-                approve: 'Replace',
-                choosesSecureSettings: choosesSecureSettings,
+                approve: replacement.requiresSettingsReset
+                    ? 'Replace and clear all settings'
+                    : 'Replace',
+                choosesSecureSettings:
+                    choosesSecureSettings && !replacement.requiresSettingsReset,
               ),
             ),
           )
@@ -1057,6 +1100,8 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
     }
     return PluginReplacementDecision(
       approvedPermissions: added.toSet(),
+      clearAllSettings: replacement.requiresSettingsReset,
+      onSecureSettingsCleared: removed.addAll,
       keepSecureSettings: choosesSecureSettings ? keepSecureSettings : null,
     );
   }

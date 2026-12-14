@@ -330,8 +330,13 @@ modes:
   the same way.
   Ordinary settings are kept. A manifest that keeps `plugin.js` but no longer
   declares a stored secret as a secure setting of the same type needs the same
-  choice, and so does a reinstall over a plugin whose manifest can no longer be
-  read.
+  choice. Successful responses include `clearedSettingKeys`, the sorted names
+  of removed settings, never their values. An empty array means none were removed.
+  If the installed manifest is unreadable, a `409` reports
+  `"clearAllSettingsRequired": true`. Repair the manifest or explicitly approve
+  deleting **all** settings, including ordinary ones, with an `extensions:manage`
+  credential and `"clearAllSettings": true`. A password-only choice is insufficient.
+  Combining a reset with `"keepSecureSettings": true` returns `400`.
 - `approvePermissions` or `keepSecureSettings` sent without a credential is
   refused with `403`.
 - `POST /api/v1/plugins/:id/update/approve` approves the recorded

@@ -929,18 +929,17 @@ function createPlugin(host) {
           ),
         ),
       );
-      expect(store.values, isNotEmpty);
-
-      final loaded = await nextLoad(() async {
-        await loader.installPluginPackage(
-          package(marker: 'fixed'),
-          approveReplacement: (_) =>
-              const PluginReplacementDecision(keepSecureSettings: true),
+      for (final keep in [true, false]) {
+        await expectLater(
+          loader.installPluginPackage(
+            package(marker: 'fixed'),
+            approveReplacement: (_) =>
+                PluginReplacementDecision(keepSecureSettings: keep),
+          ),
+          throwsA(isA<PluginReplacementApprovalRequiredException>()),
         );
-        await loader.enablePlugin(id);
-      });
-      expect(loaded['marker'], 'fixed');
-      expect(loaded['settings'], containsPair('token', 's3cret'));
+      }
+      expect(store.values, isNotEmpty);
     });
 
     test('the decision hears only of secrets the cutover deleted', () async {
@@ -964,7 +963,7 @@ function createPlugin(host) {
             return PluginReplacementDecision(
               approvedPermissions: replacement.addedPermissions.toSet(),
               keepSecureSettings: false,
-              onSecureSettingsCleared: () => wasCleared = true,
+              onSecureSettingsCleared: (_) => wasCleared = true,
             );
           },
         );
@@ -984,7 +983,7 @@ function createPlugin(host) {
         'type': 'number',
         'secure': true,
       };
-      var cleared = false;
+      final removed = <String>[];
 
       await loader.updatePluginSource(
         id,
@@ -992,11 +991,11 @@ function createPlugin(host) {
         pluginJs: pluginJs(),
         approveReplacement: (_) => PluginReplacementDecision(
           keepSecureSettings: true,
-          onSecureSettingsCleared: () => cleared = true,
+          onSecureSettingsCleared: removed.addAll,
         ),
       );
 
-      expect(cleared, isTrue);
+      expect(removed, ['token']);
       expect(await loader.hasStoredSecureSettings(id), isFalse);
       expect((await loader.pluginSettings(id))['name'], 'kept');
     });
@@ -1066,22 +1065,25 @@ function createPlugin(host) {
       );
       expect(prefs.getString('plugin.settings.$id'), contains('legacy'));
 
-      var cleared = false;
+      final removed = <String>[];
       final loaded = await nextLoad(() async {
         await loader.installPluginPackage(
           package(marker: 'fixed'),
           approveReplacement: (_) => PluginReplacementDecision(
-            keepSecureSettings: false,
-            onSecureSettingsCleared: () => cleared = true,
+            clearAllSettings: true,
+            onSecureSettingsCleared: removed.addAll,
           ),
         );
         await loader.enablePlugin(id);
       });
-      expect(cleared, isTrue);
+      expect(removed, ['name', 'token']);
       expect(loaded['marker'], 'fixed');
       expect(loaded['settings'], isNot(contains('token')));
-      expect(loaded['settings'], containsPair('name', 'n'));
-      expect(prefs.getString('plugin.settings.$id'), isNot(contains('legacy')));
+      expect(loaded['settings'], isNot(containsPair('name', 'n')));
+      expect(
+        prefs.getString('plugin.settings.$id') ?? '',
+        isNot(contains('legacy')),
+      );
     });
 
     test('a failed replacement restores a secret saved before its cutover, '
@@ -1161,6 +1163,20 @@ function createPlugin(host) {
       expect(Directory(pluginsPath('.$id.previous')).existsSync(), isFalse);
     });
 
+    test('install leaves a backup-shaped sibling intact', () async {
+      await loader.installPluginPackage(package());
+      const sibling = '.$id.previous';
+      writePlugin(pluginsPath(sibling), sibling, marker: 'sibling');
+      await expectLater(
+        loader.installPluginPackage(package(marker: 'next')),
+        throwsA(isA<PluginPackageException>()),
+      );
+      expect(
+        File('${pluginsPath(sibling)}/plugin.js').readAsStringSync(),
+        contains('// sibling'),
+      );
+    });
+
     test('a backup name is not a plugin id', () async {
       const backup = '.$id.previous';
       Directory(pluginsPath(backup)).createSync(recursive: true);
@@ -1187,6 +1203,9 @@ function createPlugin(host) {
         ('.gone.reaplugin.previous', 'gone.reaplugin', 'old'),
         ('old.reaplugin.previous', 'old.reaplugin', 'old'),
         ('own.reaplugin.previous', 'own.reaplugin.previous', 'own'),
+        ('.real.previous', '.real.previous', 'standalone'),
+        ('peer', 'peer', 'installed'),
+        ('.peer.previous', '.peer.previous', 'sibling'),
       ]) {
         writePlugin(pluginsPath(dir), manifestId, marker: marker);
       }
@@ -1198,6 +1217,8 @@ function createPlugin(host) {
           .listSync()
           .map((e) => e.path.split('/').last)
           .toSet();
+      expect(names, containsAll(['.real.previous', '.peer.previous']));
+      expect(names, isNot(contains('real')));
       expect(names, isNot(contains('.kept.reaplugin.previous')));
       expect(names, isNot(contains('lost.reaplugin.previous')));
       expect(names, isNot(contains('.gone.reaplugin.previous')));

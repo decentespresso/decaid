@@ -309,6 +309,54 @@ function createPlugin() {
       expect(await tokenIsSet(), isTrue);
     });
 
+    test(
+      'an unreadable manifest needs separate approval to reset all settings',
+      () async {
+        final dir = Directory('${tempDir.path}/plugins/$id')
+          ..createSync(recursive: true);
+        File('${dir.path}/manifest.json').writeAsStringSync('{');
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(
+          'plugin.settings.$id',
+          jsonEncode({'token': 'legacy'}),
+        );
+        final body = sourceWrite();
+        (body['manifest'] as Map)['settings'] = {
+          'token': {'type': 'string'},
+        };
+        for (final choice in [null, true, false]) {
+          final response = await send(
+            'PUT',
+            path,
+            body: {...body, 'keepSecureSettings': choice},
+            bearer: true,
+          );
+          expect(response.status, 409);
+          expect(response.body['clearAllSettingsRequired'], isTrue);
+          expect(prefs.getString('plugin.settings.$id'), contains('legacy'));
+        }
+        final reset = {...body, 'clearAllSettings': true};
+        expect((await send('PUT', path, body: reset)).status, 403);
+        expect(
+          (await send(
+            'PUT',
+            path,
+            body: {...reset, 'keepSecureSettings': true},
+            bearer: true,
+          )).status,
+          400,
+        );
+        final result = await send('PUT', path, body: reset, bearer: true);
+        expect(result.status, 200, reason: result.body.toString());
+        expect(result.body['clearedSettingKeys'], ['token']);
+        expect(jsonEncode(result.body), isNot(contains('legacy')));
+        expect(
+          prefs.getString('plugin.settings.$id') ?? '',
+          isNot(contains('legacy')),
+        );
+      },
+    );
+
     test('a credential must choose to keep or clear the secrets', () async {
       await installConfigured();
 
@@ -330,6 +378,7 @@ function createPlugin() {
       );
       expect(cleared.status, 200);
       expect(cleared.body['secureSettingsCleared'], isTrue);
+      expect(cleared.body['clearedSettingKeys'], ['token']);
       expect(await tokenIsSet(), isFalse);
 
       await configure();
