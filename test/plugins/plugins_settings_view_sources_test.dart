@@ -100,6 +100,8 @@ class _FakeSourceService extends PluginSourceService {
   Object? approvalError;
   int installCalls = 0;
   Object? installError;
+  PluginReplacement? replacement;
+  PluginReplacementDecision? decision;
   String? installedRepo;
   String? installedAsset;
 
@@ -113,6 +115,9 @@ class _FakeSourceService extends PluginSourceService {
   }) async {
     installCalls++;
     if (installError != null) throw installError!;
+    if (replacement != null) {
+      decision = await approveReplacement!(replacement!);
+    }
     installedRepo = repo;
     installedAsset = assetName;
     return manifest();
@@ -324,6 +329,39 @@ void main() {
     expect(find.textContaining('FileSystemException'), findsNothing);
     expect(find.text('Sourced plugin'), findsOneWidget);
   });
+
+  testWidgets(
+    'manual recovery requires explicit reset, not a password choice',
+    (tester) async {
+      final service = _FakeSourceService(_FakeLoader(const []))
+        ..replacement = PluginReplacement(
+          installed: manifest(),
+          candidate: manifest(),
+          addedPermissions: const [],
+          codeChanged: true,
+          sourceChanged: false,
+          holdsSecureSettings: true,
+          requiresSettingsReset: true,
+        );
+      await pumpView(tester, sourceService: service);
+      await tester.tap(find.byTooltip('Plugin actions'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Install plugin'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('GitHub Release'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, 'acme/plugin');
+      await tester.tap(find.text('Install'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('keep-secure-settings')), findsNothing);
+      expect(find.byKey(const Key('clear-secure-settings')), findsNothing);
+      expect(service.decision, isNull);
+      await tester.tap(find.text('Replace and clear all settings'));
+      await tester.pumpAndSettle();
+      expect(service.decision?.clearAllSettings, isTrue);
+      expect(service.decision?.keepSecureSettings, isNull);
+    },
+  );
 
   testWidgets('offline plugin installation retries with the original options', (
     tester,
@@ -813,6 +851,33 @@ void main() {
     expect(service.keptSecureSettings, [false, true]);
     expect(find.textContaining('Removed settings: oldToken'), findsOneWidget);
   });
+
+  testWidgets(
+    'managed recovery directs users to manual reinstall without retry',
+    (tester) async {
+      final service = _FakeSourceService(
+        _FakeLoader(const []),
+        source: PluginSource(
+          kind: PluginSourceKind.githubRelease,
+          repo: 'acme/plugin',
+          installedAt: DateTime(2026),
+          pendingUpdate: PluginPendingUpdate(
+            version: '1.1.0',
+            addedPermissions: const ['api'],
+            detectedAt: DateTime(2026),
+          ),
+        ),
+      )..approvalError = const PluginManualRecoveryRequiredException();
+      await pumpView(tester, sourceService: service, plugins: [manifest()]);
+      await tester.tap(find.text('Review'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Approve and update'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('reinstall'), findsOneWidget);
+      expect(find.text('Retry'), findsNothing);
+      expect(find.text('Replace and clear all settings'), findsNothing);
+    },
+  );
 
   testWidgets('a pending update changed during review is not approved', (
     tester,

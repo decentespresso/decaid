@@ -336,14 +336,19 @@ modes:
   `"clearAllSettingsRequired": true`. Repair the manifest or explicitly approve
   deleting **all** settings, including ordinary ones, with an `extensions:manage`
   credential and `"clearAllSettings": true`. A password-only choice is insufficient.
-  Combining a reset with `"keepSecureSettings": true` returns `400`.
+  Also list every requested permission and driver grant in `approvePermissions`
+  because the previous grants cannot be verified. Combining a reset with
+  `"keepSecureSettings": true` returns `400`.
 - `approvePermissions` or `keepSecureSettings` sent without a credential is
   refused with `403`.
 - `POST /api/v1/plugins/:id/update/approve` approves the recorded
   `pendingUpdate` and takes a `{"keepSecureSettings": true}` or `false` body,
   which an update with `handsOverSecureSettings` requires (`409` without it).
   Without a credential it is refused with `403` when the update adds
-  permissions or the plugin has stored secure settings. If the plugin was
+  permissions or the plugin has stored secure settings. Managed approval cannot
+  clear all settings. A credentialed request for that reset gets `400`; an
+  unreadable manifest requires manual recovery (`409`). Repair the manifest
+  or reinstall directly with the approvals described above. If the plugin was
   reinstalled, source-written or removed while the update was being fetched,
   it gets `409` and nothing is installed.
 - Update checks never decide on their own: an update that adds permissions or

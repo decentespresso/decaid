@@ -142,6 +142,8 @@ void main() {
       await pumpSecurityPage(tester);
       final field = find.byKey(const Key('allowedHostNames'));
       final save = find.text('Save host names');
+      expect(find.textContaining('trusts browser pages'), findsOneWidget);
+      expect(find.textContaining('same host name'), findsOneWidget);
 
       await tester.enterText(field, 'not a/name');
       await tester.ensureVisible(save);

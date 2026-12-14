@@ -683,6 +683,35 @@ function createPlugin() {
       expect(report.results.single.status, RemoteUpdateStatus.updated);
     });
 
+    test('managed checks and approval require manual recovery for an unreadable manifest', () async {
+      await withGitHub(() => service.installFromGitHubRelease('acme/plugin'));
+      await loader.savePluginSettings(id, {'token': 'stored'});
+      final update = archive(version: '1.1.0', marker: 'replacement');
+      await withGitHub(
+        () => service.checkForPluginUpdates(),
+        tag: 'v1.1.0',
+        package: update,
+      );
+      File('${tempDir.path}/plugins/$id/manifest.json').writeAsStringSync('{');
+      final report = await withGitHub(
+        () => service.checkForPluginUpdates(automatic: true),
+        tag: 'v1.1.0',
+        package: update,
+      );
+      expect(report.results.single.status, RemoteUpdateStatus.failed);
+      expect(
+        report.results.single.error,
+        isA<PluginManualRecoveryRequiredException>(),
+      );
+      await expectLater(
+        service.approvePendingUpdate(id, keepSecureSettings: false),
+        throwsA(isA<PluginManualRecoveryRequiredException>()),
+      );
+      expect(installedCode(), contains('// original'));
+      expect(await tokenIsSet(), isTrue);
+      expect(service.sourceFor(id)?.pendingUpdate?.version, '1.1.0');
+    });
+
     test('secrets saved after detection make approval ask again', () async {
       await withGitHub(() => service.installFromGitHubRelease('acme/plugin'));
       final update = archive(

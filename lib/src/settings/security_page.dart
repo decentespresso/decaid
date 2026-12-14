@@ -261,6 +261,7 @@ class _SecurityPageState extends State<SecurityPage> {
             'The API and skins answer the device IP address, localhost, '
             '.local names and this device\'s own name. Add other names here, '
             'for example a router DNS name or a reverse proxy upstream name. '
+            'Adding a name also trusts browser pages on the device’s skin, API and docs ports to call the API using the same host name. '
             'Only add names that you control.',
           ),
           TextField(

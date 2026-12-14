@@ -890,19 +890,21 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                 ? UserFacingFormatException(e.message)
                 : e,
             action: action,
-            onRetry: () {
-              if (!mounted || !context.mounted) return;
-              if (retry != null) {
-                retry();
-              } else {
-                _runInstall(
-                  context,
-                  install,
-                  successMessage: successMessage,
-                  action: action,
-                );
-              }
-            },
+            onRetry: e is PluginManualRecoveryRequiredException
+                ? null
+                : () {
+                    if (!mounted || !context.mounted) return;
+                    if (retry != null) {
+                      retry();
+                    } else {
+                      _runInstall(
+                        context,
+                        install,
+                        successMessage: successMessage,
+                        action: action,
+                      );
+                    }
+                  },
           ),
         );
       }
@@ -1102,7 +1104,10 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
       approvedPermissions: added.toSet(),
       clearAllSettings: replacement.requiresSettingsReset,
       onSecureSettingsCleared: removed.addAll,
-      keepSecureSettings: choosesSecureSettings ? keepSecureSettings : null,
+      keepSecureSettings:
+          choosesSecureSettings && !replacement.requiresSettingsReset
+          ? keepSecureSettings
+          : null,
     );
   }
 

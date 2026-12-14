@@ -5333,6 +5333,11 @@ paths:
         clears them before it loads. Without that choice it is refused with
         409 (secureSettingsChoiceRequired) and the update keeps waiting with the
         installed code and secrets untouched.
+        Managed updates never reset all settings. An unreadable installed
+        manifest requires manual recovery (409): repair the manifest or
+        reinstall directly with explicit approval to clear all settings and
+        approval of each requested permission. Do not retry approval with
+        clearAllSettings set to true (400).
         When the update adds permissions or the plugin has stored secure
         settings, approval needs an `extensions:manage` credential in both
         modes (or the native Plugins screen); without one it is refused with
@@ -5373,7 +5378,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/PluginInstallResult'
         "400":
-          description: The candidate package is invalid
+          description: The candidate package is invalid or the request asks to reset all settings
           content:
             application/json:
               schema:
@@ -5412,7 +5417,8 @@ paths:
             the approved one, the plugin was reinstalled, source-written or
             removed while the update was being fetched (nothing is installed),
             or the update reaches stored secure settings and the request made
-            no keepSecureSettings choice
+            no keepSecureSettings choice, or the installed manifest cannot be
+            read and manual recovery is needed
           content:
             application/json:
               schema:
@@ -10398,7 +10404,11 @@ components:
             resend with these in approvePermissions to approve them
         clearAllSettingsRequired:
           type: boolean
-          description: The installed manifest is unreadable. Repair it or explicitly approve clearing all settings instead of choosing whether to keep passwords.
+          description: >
+            Direct replacement only. Repair the unreadable installed manifest
+            or approve clearing all settings and list every requested permission
+            and driver grant in approvePermissions. A password-only choice
+            cannot authorize this reset.
         secureSettingsChoiceRequired:
           type: boolean
           description: >
