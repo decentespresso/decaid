@@ -229,6 +229,33 @@ void main() {
     },
   );
 
+  for (final mode in ['version', 'code', 'source']) {
+    test('bundled $mode change applies machine grant identity', () async {
+      assets[manifestAsset] = manifest('1.0.4', 'Bundled');
+      assets[scriptAsset] = '// bundled';
+      final dir = Directory('${tempDir.path}/plugins/$id')
+        ..createSync(recursive: true);
+      File('${dir.path}/manifest.json')
+          .writeAsStringSync(manifest('1.0.3', 'Installed'));
+      File('${dir.path}/plugin.js')
+          .writeAsStringSync(mode == 'code' ? '// old' : '// bundled');
+      if (mode == 'source') {
+        File('${dir.path}/.rea_source.json').writeAsStringSync(
+          jsonEncode({
+            'kind': 'local_source',
+            'installedAt': DateTime(2026).toIso8601String(),
+          }),
+        );
+      }
+      SharedPreferences.setMockInitialValues({
+        'plugin.machineControl.$id': true,
+      });
+      await service.initialize();
+      expect(service.getPluginManifest(id)?.version, '1.0.4');
+      expect(service.machineControlGranted(id), mode == 'version');
+    });
+  }
+
   for (final provenance in ['local_source', 'github_release']) {
     test(
       'a bundled upgrade over source-written code '

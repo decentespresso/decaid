@@ -300,6 +300,7 @@ function createPlugin(host) {
 
     test('a failed replacement restores the cleared secrets', () async {
       await installConfigured();
+      await loader.setMachineControlGrant(id, true);
 
       await expectLater(
         loader.updatePluginSource(
@@ -313,6 +314,7 @@ function createPlugin(host) {
       );
 
       expect(loader.getPluginManifest(id)?.version, '1.0.0');
+      expect(loader.machineControlGranted(id), isTrue);
       expect((await loader.pluginSettings(id))['token'], {'isSet': true});
     });
 
@@ -379,8 +381,118 @@ function createPlugin(host) {
       expect(loaded['settings'], isNot(contains('token')));
     });
 
+    test(
+      'a grant cannot be carried across a settings cutover by a stale approval',
+      () async {
+        final store = _MemoryCredentialStore();
+        await loader.dispose();
+        loader = PluginLoaderService(
+          kvStore: FakeKeyValueStoreService(),
+          credentialStore: store,
+        );
+        await loader.initialize();
+        await installConfigured();
+        await loader.setMachineControlGrant(id, true);
+        final reading = Completer<void>();
+        final replacing = loader.installPluginPackage(
+          package(version: '1.1.0', marker: 'next'),
+          approveReplacement: (_) {
+            reading.complete(store.pauseRead());
+            return const PluginReplacementDecision(keepSecureSettings: false);
+          },
+        );
+        await reading.future;
+        final grantBeforeSwap = loader.machineControlGranted(id);
+        final stale = expectLater(
+          loader.setMachineControlGrant(id, true),
+          throwsA(isA<StateError>()),
+        );
+        store.resumeRead();
+        await replacing;
+        await stale;
+        expect(grantBeforeSwap, isTrue);
+        expect(loader.machineControlGranted(id), isFalse);
+        expect(store.values, isEmpty);
+      },
+    );
+
+    test(
+      'a revocation requested during rollback wins over the saved grant',
+      () async {
+        final store = _MemoryCredentialStore();
+        await loader.dispose();
+        loader = PluginLoaderService(
+          kvStore: FakeKeyValueStoreService(),
+          credentialStore: store,
+        );
+        await loader.initialize();
+        await installConfigured();
+        await loader.setMachineControlGrant(id, true);
+        final clearing = store.pauseNextDelete();
+        final failed = expectLater(
+          loader.updatePluginSource(
+            id,
+            manifestJson: manifestJson(version: '1.0.1'),
+            pluginJs: pluginJs(throwOnLoad: true),
+            approveReplacement: (_) =>
+                const PluginReplacementDecision(keepSecureSettings: false),
+          ),
+          throwsA(anything),
+        );
+        await clearing;
+        final duringSwap = loader.machineControlGranted(id);
+        final revoke = loader.setMachineControlGrant(id, false);
+        store.resumeDelete();
+        await failed;
+        await revoke;
+        expect(duringSwap, isFalse);
+        expect(loader.machineControlGranted(id), isFalse);
+        expect(installedCode(), pluginJs());
+        expect((await loader.pluginSettings(id))['token'], {'isSet': true});
+      },
+    );
+
+    test('failed package reload restores the grant and settings together across restart', () async {
+      final store = _MemoryCredentialStore();
+      await loader.dispose();
+      PluginLoaderService fresh() => PluginLoaderService(
+        kvStore: FakeKeyValueStoreService(),
+        credentialStore: store,
+      );
+      loader = fresh();
+      await loader.initialize();
+      await installConfigured();
+      await loader.setMachineControlGrant(id, true);
+      final broken = package(version: '1.1.0');
+      File('${broken.path}/plugin.js')
+          .writeAsStringSync(pluginJs(throwOnLoad: true));
+      final removed = <String>[];
+      await expectLater(
+        loader.installPluginPackage(
+          broken,
+          sourceChanged: true,
+          approveReplacement: (_) => PluginReplacementDecision(
+            keepSecureSettings: false,
+            onSecureSettingsCleared: removed.addAll,
+          ),
+        ),
+        throwsA(anything),
+      );
+      expect(removed, isEmpty);
+      expect(loader.isPluginLoaded(id), isTrue);
+      expect(loader.machineControlGranted(id), isTrue);
+      await loader.dispose();
+      loader = fresh();
+      await loader.initialize();
+      expect(loader.getPluginManifest(id)?.version, '1.0.0');
+      expect(installedCode(), pluginJs());
+      expect(loader.machineControlGranted(id), isTrue);
+      expect((await loader.pluginSettings(id))['token'], {'isSet': true});
+    });
+
     test('the same code from another source is a new principal', () async {
       await installConfigured();
+      await loader.setMachineControlGrant(id, true);
       PluginReplacement? reviewed;
 
       final loaded = await nextLoad(
@@ -396,6 +508,7 @@ function createPlugin(host) {
 
       expect(reviewed?.codeChanged, isFalse);
       expect(reviewed?.sourceChanged, isTrue);
+      expect(loader.machineControlGranted(id), isFalse);
       expect(loaded['settings'], isNot(contains('token')));
     });
 

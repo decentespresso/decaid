@@ -104,6 +104,7 @@ typedef _SecureSettingsPlan = ({
 });
 
 typedef _PersistedSettings = ({
+  bool machineControl,
   List<String> removed,
   Map<String, dynamic> ordinary,
   Map<String, dynamic> secure,
@@ -372,7 +373,10 @@ class PluginLoaderService {
       }
       final changesSource =
           sourceChanged ||
-          (source != null && (installedSource?.changedBy(source) ?? true));
+          (source != null
+              ? installedSource?.changedBy(source) ?? true
+              : File('${pluginDir.path}/$pluginSourceMetadataFileName')
+                    .existsSync());
 
       final backupDir = _backupDirectory(pluginId);
       final previousManifest = _availablePluginsCache[pluginId];
@@ -390,12 +394,6 @@ class PluginLoaderService {
         approve: approveReplacement,
       );
       final wasLoaded = isPluginLoaded(pluginId);
-      final installedScript = File('${pluginDir.path}/plugin.js');
-      final codeChanged =
-          !installedScript.existsSync() ||
-          installedScript.readAsStringSync() !=
-              File('${package.root.path}/plugin.js').readAsStringSync();
-      final hadGrant = _prefs.getBool(_machineControlKey(pluginId)) ?? false;
 
       if (backupDir.existsSync()) {
         throw PluginPackageException('Backup path is occupied for $pluginId');
@@ -409,11 +407,10 @@ class PluginLoaderService {
 
       _PersistedSettings? settingsSnapshot;
       try {
-        // New code never inherits the grant the user gave the old code.
-        if (codeChanged) await _prefs.remove(_machineControlKey(pluginId));
-        settingsSnapshot = await _cutOver(
+        await _cutOver(
           manifest,
           secureSettings: secureSettings,
+          capture: (snapshot) => settingsSnapshot = snapshot,
           changesPrincipal: changesSource || installed == null,
           install: () async {
             pluginDir.createSync(recursive: true);
@@ -434,18 +431,12 @@ class PluginLoaderService {
         await _reconcileNotificationPermission(manifest);
       } catch (e) {
         _log.warning('Rolling back failed install of plugin $pluginId', e);
+        if (pluginDir.existsSync()) pluginDir.deleteSync(recursive: true);
+        if (hadPrevious) backupDir.renameSync(pluginDir.path);
         // Restore settings before the previous version reloads: the reload
         // re-reads reconciled settings under the settings lock.
-        if (settingsSnapshot != null) {
-          await _restorePersistedSettings(pluginId, settingsSnapshot);
-        }
-        if (pluginDir.existsSync()) pluginDir.deleteSync(recursive: true);
+        await _restorePersistedSettings(pluginId, settingsSnapshot);
         if (hadPrevious) {
-          backupDir.renameSync(pluginDir.path);
-          // The old code is back, and with it the grant the user gave it.
-          if (hadGrant) {
-            await _prefs.setBool(_machineControlKey(pluginId), true);
-          }
           if (previousManifest == null) {
             _availablePluginsCache.remove(pluginId);
           } else {
@@ -470,10 +461,9 @@ class PluginLoaderService {
       if (hadPrevious && backupDir.existsSync()) {
         backupDir.deleteSync(recursive: true);
       }
-      if (settingsSnapshot.removed.isNotEmpty) {
-        secureSettings.decision?.onSecureSettingsCleared?.call(
-          settingsSnapshot.removed,
-        );
+      final removed = settingsSnapshot!.removed;
+      if (removed.isNotEmpty) {
+        secureSettings.decision?.onSecureSettingsCleared?.call(removed);
       }
       _log.info('Plugin installed: $pluginId (${manifest.version})');
       return manifest;
@@ -539,11 +529,12 @@ class PluginLoaderService {
         candidate: manifest,
         installedCode: previousSource,
         candidateCode: pluginJs,
-        sourceChanged: false,
+        sourceChanged:
+            previousProvenance != null &&
+            _sourceOnDisk(pluginDir)?.kind != PluginSourceKind.localSource,
         approve: approveReplacement,
       );
       final wasLoaded = isPluginLoaded(pluginId);
-      final hadGrant = _prefs.getBool(_machineControlKey(pluginId)) ?? false;
 
       pluginDir.createSync(recursive: true);
       final stagedManifest = File('${manifestFile.path}$_stagingSuffix');
@@ -566,13 +557,10 @@ class PluginLoaderService {
 
       _PersistedSettings? settingsSnapshot;
       try {
-        // New code never inherits the grant the user gave the old code.
-        if (previousSource != pluginJs) {
-          await _prefs.remove(_machineControlKey(pluginId));
-        }
-        settingsSnapshot = await _cutOver(
+        await _cutOver(
           manifest,
           secureSettings: secureSettings,
+          capture: (snapshot) => settingsSnapshot = snapshot,
           changesPrincipal: true,
           install: () async {
             _writeProvenance(
@@ -596,19 +584,11 @@ class PluginLoaderService {
         _log.warning('Rolling back failed update of plugin $pluginId', e);
         _deleteQuietly(stagedManifest);
         _deleteQuietly(stagedSource);
-        // Restore settings before the previous version reloads: the reload
-        // re-reads reconciled settings under the settings lock.
-        if (settingsSnapshot != null) {
-          await _restorePersistedSettings(pluginId, settingsSnapshot);
-        }
         if (directoryExisted) {
           _writeOrDelete(provenanceFile, previousProvenance);
         }
-        // The old code comes back, and with it the grant the user gave it.
-        if (hadGrant && directoryExisted && previousSource != null) {
-          await _prefs.setBool(_machineControlKey(pluginId), true);
-        }
         await _restorePluginSource(
+          settingsSnapshot: settingsSnapshot,
           pluginId: pluginId,
           pluginDir: pluginDir,
           directoryExisted: directoryExisted,
@@ -620,10 +600,9 @@ class PluginLoaderService {
         rethrow;
       }
 
-      if (settingsSnapshot.removed.isNotEmpty) {
-        secureSettings.decision?.onSecureSettingsCleared?.call(
-          settingsSnapshot.removed,
-        );
+      final removed = settingsSnapshot!.removed;
+      if (removed.isNotEmpty) {
+        secureSettings.decision?.onSecureSettingsCleared?.call(removed);
       }
       _log.info('Plugin source updated: $pluginId (${manifest.version})');
       return manifest;
@@ -631,6 +610,7 @@ class PluginLoaderService {
   }
 
   Future<void> _restorePluginSource({
+    required _PersistedSettings? settingsSnapshot,
     required String pluginId,
     required Directory pluginDir,
     required bool directoryExisted,
@@ -642,6 +622,7 @@ class PluginLoaderService {
     if (!directoryExisted) {
       if (pluginDir.existsSync()) pluginDir.deleteSync(recursive: true);
       _availablePluginsCache.remove(pluginId);
+      await _restorePersistedSettings(pluginId, settingsSnapshot);
       return;
     }
 
@@ -650,6 +631,7 @@ class PluginLoaderService {
       previousManifestSource,
     );
     _writeOrDelete(File('${pluginDir.path}/plugin.js'), previousSource);
+    await _restorePersistedSettings(pluginId, settingsSnapshot);
 
     if (previousManifest == null) {
       _availablePluginsCache.remove(pluginId);
@@ -964,7 +946,7 @@ class PluginLoaderService {
     }
   }
 
-  /// Swaps in [manifest] under the settings lock and returns the settings it
+  /// Swaps in [manifest] under the settings lock and captures the settings it
   /// found there, for a rollback if the new code then fails to load. A
   /// replacement that [changesPrincipal] - new code from another source -
   /// loses the plugin's remembered account consent.
@@ -974,8 +956,9 @@ class PluginLoaderService {
   /// matching type and deletes the rest here, so the decision hears of every
   /// deletion. A replacement that would delete one without an explicit
   /// keep/clear choice is refused.
-  Future<_PersistedSettings> _cutOver(
+  Future<void> _cutOver(
     PluginManifest manifest, {
+    required void Function(_PersistedSettings) capture,
     required _SecureSettingsPlan secureSettings,
     required bool changesPrincipal,
     required Future<void> Function() install,
@@ -1005,28 +988,35 @@ class PluginLoaderService {
     }
     final removed = present.keys.where((key) => !kept.containsKey(key)).toList()
       ..sort();
-    final snapshot = (ordinary: ordinary, secure: secure, removed: removed);
     if (changesPrincipal) await _accountConsentStore?.forget('plugin:$id');
-    try {
-      if (deletes) {
-        await _writeSecureSettings(id, kept);
-        final remaining = {
-          for (final entry in ordinary.entries)
-            if (legacyKeys != null && !legacyKeys.contains(entry.key))
-              entry.key: entry.value,
-        };
-        if (remaining.length != ordinary.length) {
-          await _writeOrdinarySettings(id, remaining);
-        }
-      }
-      await install();
-    } catch (_) {
-      await _writeOrdinarySettings(id, ordinary);
-      await _writeSecureSettings(id, secure);
-      rethrow;
+    final replacement = secureSettings.replacement;
+    final granted = machineControlGranted(id);
+    capture((
+      ordinary: ordinary,
+      secure: secure,
+      removed: removed,
+      machineControl:
+          granted && replacement != null && !replacement.requiresSettingsReset,
+    ));
+    if (granted &&
+        (replacement == null ||
+            replacement.codeChanged ||
+            replacement.sourceChanged)) {
+      await _prefs.remove(_machineControlKey(id));
     }
+    if (deletes) {
+      await _writeSecureSettings(id, kept);
+      final remaining = {
+        for (final entry in ordinary.entries)
+          if (legacyKeys != null && !legacyKeys.contains(entry.key))
+            entry.key: entry.value,
+      };
+      if (remaining.length != ordinary.length) {
+        await _writeOrdinarySettings(id, remaining);
+      }
+    }
+    await install();
     _availablePluginsCache[id] = manifest;
-    return snapshot;
   });
 
   static String? _readText(File file) =>
@@ -1538,25 +1528,38 @@ class PluginLoaderService {
   /// Records the user's machine-control decision for [pluginId]. Only the
   /// native Plugins screen grants; the REST route only revokes, and plugins
   /// cannot call either.
-  Future<void> setMachineControlGrant(String pluginId, bool granted) async {
-    _ensureActive();
-    if (!_availablePluginsCache.containsKey(pluginId)) {
-      throw Exception('Plugin not found: $pluginId');
-    }
-    if (granted) {
-      await _prefs.setBool(_machineControlKey(pluginId), true);
-      await pluginManager.notifications.removeSource(
-        NotificationNamespace.plugin,
-        pluginId,
-        machineControlNoticeId,
-      );
-    } else {
-      await _prefs.remove(_machineControlKey(pluginId));
-    }
-    _log.info(
-      'Machine control ${granted ? 'granted to' : 'revoked from'} $pluginId',
+  Future<void> setMachineControlGrant(
+    String pluginId,
+    bool granted,
+  ) => _withLifecycleAdmission(() {
+    final reviewed = _availablePluginsCache[pluginId];
+    return _withPluginMutationLock(
+      pluginId,
+      () => _withPluginSettingsLock(pluginId, () async {
+        _ensureActive();
+        final installed = _availablePluginsCache[pluginId];
+        if (installed == null) {
+          throw Exception('Plugin not found: $pluginId');
+        }
+        if (granted) {
+          if (!identical(reviewed, installed)) {
+            throw StateError('Plugin changed. Review machine control again.');
+          }
+          await _prefs.setBool(_machineControlKey(pluginId), true);
+          await pluginManager.notifications.removeSource(
+            NotificationNamespace.plugin,
+            pluginId,
+            machineControlNoticeId,
+          );
+        } else {
+          await _prefs.remove(_machineControlKey(pluginId));
+        }
+        _log.info(
+          'Machine control ${granted ? 'granted to' : 'revoked from'} $pluginId',
+        );
+      }),
     );
-  }
+  });
 
   String _loadFailureKey(String pluginId) =>
       'plugin.watchdog.loadFailures.$pluginId';
@@ -1795,10 +1798,14 @@ class PluginLoaderService {
 
   Future<void> _restorePersistedSettings(
     String pluginId,
-    _PersistedSettings settings,
+    _PersistedSettings? settings,
   ) => _withPluginSettingsLock(pluginId, () async {
+    if (settings == null) return;
     await _writeOrdinarySettings(pluginId, settings.ordinary);
     await _writeSecureSettings(pluginId, settings.secure);
+    if (settings.machineControl) {
+      await _prefs.setBool(_machineControlKey(pluginId), true);
+    }
   });
 
   Future<void> _deleteSecureSettings(String pluginId) async {
@@ -1843,6 +1850,7 @@ class PluginLoaderService {
         final isNewPlugin = !destDir.existsSync() || destDir.listSync().isEmpty;
 
         if (isNewPlugin) {
+          await _prefs.remove(_machineControlKey(pluginName));
           destDir.createSync(recursive: true);
 
           final manifestAsset = await rootBundle.loadString(
@@ -1884,13 +1892,29 @@ class PluginLoaderService {
           );
           continue;
         }
-        File('${destDir.path}/manifest.json').writeAsStringSync(manifestAsset);
-
         final pluginAsset = await rootBundle.loadString(
           '$pluginPath/plugin.js',
         );
-        File('${destDir.path}/plugin.js').writeAsStringSync(pluginAsset);
-        _forgetLocalProvenance(destDir);
+        await _withPluginSettingsLock(pluginName, () async {
+          final recorded = _sourceOnDisk(destDir);
+          final changesSource = recorded == null
+              ? File('${destDir.path}/$pluginSourceMetadataFileName')
+                    .existsSync()
+              : recorded.changedBy(
+                  PluginSource(
+                    kind: PluginSourceKind.githubRelease,
+                    repo: bundledPluginRepos[pluginName],
+                    installedAt: recorded.installedAt,
+                  ),
+                );
+          if (changesSource ||
+              existingScriptFile.readAsStringSync() != pluginAsset) {
+            await _prefs.remove(_machineControlKey(pluginName));
+          }
+          existingManifestFile.writeAsStringSync(manifestAsset);
+          existingScriptFile.writeAsStringSync(pluginAsset);
+          _forgetLocalProvenance(destDir);
+        });
 
         _log.fine('Updated bundled plugin: $pluginName');
       } catch (e) {
