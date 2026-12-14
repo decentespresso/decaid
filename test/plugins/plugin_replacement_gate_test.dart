@@ -63,6 +63,7 @@ class _MemoryCredentialStore implements CredentialStore {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(useEmptyAssetBundle);
 
   const id = 'secret.reaplugin';
   late Directory tempDir;

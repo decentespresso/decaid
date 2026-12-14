@@ -251,6 +251,18 @@ extension ProbeOutcomeReading on ProbeOutcome {
   String get errorMessage => (this['rejected'] as Map)['message'].toString();
 }
 
+void expectPluginManagementRefused(ProbeOutcome outcome, {String? reason}) {
+  expect(outcome.status, 403, reason: reason ?? '$outcome');
+  expect(outcome.jsonBody, {
+    'error': allOf(
+      contains('cannot manage plugins or skins through fetch'),
+      contains('Use host.localApi instead'),
+      contains('manage.extensions'),
+    ),
+    'code': 'plugin_management_forbidden',
+  }, reason: reason);
+}
+
 class ExtensionManagementHarness {
   final Directory tempDir;
   final PluginLoaderService loader;

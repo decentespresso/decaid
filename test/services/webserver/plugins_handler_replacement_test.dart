@@ -28,6 +28,7 @@ class _Grant implements ExtensionManagementGrant {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(useEmptyAssetBundle);
 
   const id = 'secret.reaplugin';
   late Directory tempDir;

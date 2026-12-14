@@ -1,8 +1,16 @@
 import 'dart:io';
 
 import 'package:flutter_js/flutter_js.dart';
+import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
 import 'package:reaprime/src/services/storage/kv_store_service.dart';
+
+void useEmptyAssetBundle() {
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  messenger.setMockMessageHandler('flutter/assets', (_) async => null);
+  addTearDown(() => messenger.setMockMessageHandler('flutter/assets', null));
+}
 
 class FakeKeyValueStoreService implements KeyValueStoreService {
   @override

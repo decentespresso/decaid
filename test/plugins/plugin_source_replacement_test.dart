@@ -35,6 +35,7 @@ class _MemoryCredentialStore implements CredentialStore {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(useEmptyAssetBundle);
 
   const id = 'managed.reaplugin';
   late Directory tempDir;
@@ -146,9 +147,7 @@ function createPlugin() {
         );
     loader = PluginLoaderService(kvStore: FakeKeyValueStoreService());
     await loader.initialize();
-    for (final plugin in loader.availablePlugins) {
-      await loader.removePlugin(plugin.id);
-    }
+    expect(loader.availablePlugins, isEmpty);
     service = PluginSourceService(loader);
   });
 
@@ -877,9 +876,7 @@ function createPlugin() {
         accountConsentStore: consent,
       );
       await loader.initialize();
-      for (final plugin in loader.availablePlugins) {
-        await loader.removePlugin(plugin.id);
-      }
+      expect(loader.availablePlugins, isEmpty);
       service = PluginSourceService(loader);
     });
 
