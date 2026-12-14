@@ -283,6 +283,42 @@ function createPlugin() {
       expect(await tokenIsSet(), isTrue);
     });
 
+    for (final keep in [true, false]) {
+      test(
+        'identical code from another repository clears machine control (keep settings: $keep)',
+        () async {
+          await installConfiguredRelease();
+          await loader.setMachineControlGrant(id, true);
+          final before = installedCode();
+          final removed = <String>[];
+
+          await withGitHub(
+            () => service.installFromGitHubRelease(
+              'other/plugin',
+              approveReplacement: (replacement) {
+                expect(replacement.codeChanged, isFalse);
+                expect(replacement.sourceChanged, isTrue);
+                return PluginReplacementDecision(
+                  keepSecureSettings: keep,
+                  onSecureSettingsCleared: removed.addAll,
+                );
+              },
+            ),
+          );
+
+          expect(installedCode(), before);
+          expect(service.sourceFor(id)?.repo, 'other/plugin');
+          expect(await tokenIsSet(), keep);
+          expect(removed, keep ? isEmpty : ['token']);
+          expect(loader.machineControlGranted(id), isFalse);
+          await loader.dispose();
+          loader = PluginLoaderService(kvStore: FakeKeyValueStoreService());
+          await loader.initialize();
+          expect(loader.machineControlGranted(id), isFalse);
+        },
+      );
+    }
+
     test('the same code from another repository is a new principal', () async {
       await installConfiguredRelease();
       PluginReplacement? reviewed;
@@ -402,6 +438,33 @@ function createPlugin() {
       );
       return (report: report, repoRequests: repoRequests);
     }
+
+    test('a managed to local write clears the grant, a local version bump keeps it', () async {
+      await installConfiguredRelease();
+      final code = installedCode();
+      await loader.setMachineControlGrant(id, true);
+      await loader.updatePluginSource(
+        id,
+        manifestJson: manifestJson('1.0.1'),
+        pluginJs: code,
+        approveReplacement: (change) {
+          expect(change.sourceChanged, isTrue);
+          expect(change.codeChanged, isFalse);
+          return const PluginReplacementDecision(keepSecureSettings: true);
+        },
+      );
+      expect(service.sourceFor(id)?.kind, PluginSourceKind.localSource);
+      expect(loader.machineControlGranted(id), isFalse);
+      expect(await tokenIsSet(), isTrue);
+      await loader.setMachineControlGrant(id, true);
+      await loader.updatePluginSource(
+        id,
+        manifestJson: manifestJson('1.0.2'),
+        pluginJs: code,
+      );
+      expect(loader.machineControlGranted(id), isTrue);
+      expect(await tokenIsSet(), isTrue);
+    });
 
     test('a source write makes the plugin local and untracked', () async {
       await installConfiguredRelease();
@@ -564,6 +627,7 @@ function createPlugin() {
     test('a failed source write keeps the GitHub provenance', () async {
       await installConfiguredRelease();
       await loader.enablePlugin(id);
+      await loader.setMachineControlGrant(id, true);
 
       await expectLater(
         loader.updatePluginSource(
@@ -580,12 +644,14 @@ function createPlugin() {
       expect(source.kind, PluginSourceKind.githubRelease);
       expect(source.repo, 'acme/plugin');
       expect(await tokenIsSet(), isTrue);
+      expect(loader.machineControlGranted(id), isTrue);
     });
 
     test('a local ZIP over a GitHub install is untracked too', () async {
       await installConfiguredRelease();
+      await loader.setMachineControlGrant(id, true);
       final zip = File('${tempDir.path}/local.zip')
-        ..writeAsBytesSync(archive(version: '1.0.1', marker: 'zip'));
+        ..writeAsBytesSync(archive(version: '1.0.1'));
 
       await service.installFromZip(
         zip.path,
@@ -594,6 +660,7 @@ function createPlugin() {
       );
 
       expect(service.sourceFor(id)?.kind, PluginSourceKind.localZip);
+      expect(loader.machineControlGranted(id), isFalse);
       final check = await countedCheck();
       expect(check.report.results, isEmpty);
       expect(check.repoRequests, 0);
@@ -823,8 +890,24 @@ function createPlugin() {
       await consent.write(consentKey, AccountConsentDecision.allowed);
     }
 
+    test(
+      'a version and commit change on the same branch keeps machine control',
+      () async {
+        await installBranch('dev');
+        await loader.setMachineControlGrant(id, true);
+        await withGitHub(
+          () => service.checkForPluginUpdates(),
+          commit: 'commit-2',
+          package: archive(version: '1.0.1'),
+        );
+        expect(service.sourceFor(id)?.commit, 'commit-2');
+        expect(loader.machineControlGranted(id), isTrue);
+      },
+    );
+
     test('an update of the installed branch is the same source', () async {
       await installBranch('dev');
+      await loader.setMachineControlGrant(id, true);
 
       final report = await withGitHub(
         () => service.checkForPluginUpdates(),
@@ -834,6 +917,7 @@ function createPlugin() {
 
       expect(report.results.single.status, RemoteUpdateStatus.updated);
       expect(installedCode(), contains('// update'));
+      expect(loader.machineControlGranted(id), isFalse);
       expect(service.sourceFor(id)?.branch, 'dev');
       expect(service.sourceFor(id)?.commit, 'commit-2');
       expect(await consent.read(consentKey), AccountConsentDecision.allowed);
@@ -841,6 +925,7 @@ function createPlugin() {
 
     test('another branch of the same repository is a new source', () async {
       await installBranch('main');
+      await loader.setMachineControlGrant(id, true);
 
       await withGitHub(
         () => service.installFromGitHubBranch('acme/plugin', branch: 'dev'),
@@ -848,6 +933,7 @@ function createPlugin() {
       );
 
       expect(service.sourceFor(id)?.branch, 'dev');
+      expect(loader.machineControlGranted(id), isFalse);
       expect(await consent.read(consentKey), isNull);
     });
 
@@ -878,8 +964,10 @@ function createPlugin() {
     test('a branch install over a release is a new source', () async {
       await withGitHub(() => service.installFromGitHubRelease('acme/plugin'));
       await consent.write(consentKey, AccountConsentDecision.allowed);
+      await loader.setMachineControlGrant(id, true);
 
       await withGitHub(() => service.installFromGitHubBranch('acme/plugin'));
+      expect(loader.machineControlGranted(id), isFalse);
 
       expect(service.sourceFor(id)?.kind, PluginSourceKind.githubBranch);
       expect(await consent.read(consentKey), isNull);

@@ -19,6 +19,9 @@ import 'package:reaprime/src/util/remote_update_exception.dart';
 import 'package:reaprime/src/util/remote_update_report.dart';
 import 'package:reaprime/src/webui_support/webui_zip_support.dart';
 
+export 'package:reaprime/src/plugins/plugin_source.dart'
+    show bundledPluginRepos;
+
 class PluginApprovalRequiredException implements Exception {
   final String message;
   PluginApprovalRequiredException(this.message);
@@ -40,15 +43,6 @@ typedef ExtensionManagementApproval = Future<bool> Function(
 );
 
 final _releaseTagPattern = RegExp(r'^v?\d+\.\d+\.\d+$');
-
-/// GitHub repositories the bundled plugins are published from. A bundled copy
-/// is the app-owned floor; this table lets an installed copy keep receiving
-/// releases from its canonical repo.
-const bundledPluginRepos = <String, String>{
-  'dye2.reaplugin': 'decentespresso/dye2',
-  'shot-upload.reaplugin': 'decentespresso/shot-upload',
-  'dcamp.reaplugin': 'decentespresso/decaid-dcamp-plugin',
-};
 
 class PluginSourceService {
   static const metadataFileName = pluginSourceMetadataFileName;

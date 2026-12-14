@@ -948,14 +948,19 @@ plugin is refused, the fix is that one step on the tablet.
 - The host checks the grant of the plugin whose realm sent the request (see
   [Plugin isolation](#plugin-isolation)); nothing in the request names the
   plugin, so one plugin cannot use another plugin's grant.
-- The grant is stored per plugin id and survives restarts. It is cleared when
-  the plugin is removed, and whenever its `plugin.js` changes, by a source write
-  or a package install or update; an update that keeps the same `plugin.js`
-  keeps the grant. New code asks again. An install or update that fails and
-  rolls back to the previous code keeps the grant that code had. The grant
-  follows the text of `plugin.js` only: a plugin that evaluates code it loads
-  from its settings, its storage or the network keeps the grant when that code
-  changes.
+- The grant survives restarts and version-only updates. Removal, a change to
+  `plugin.js`, or a change of installation source clears it. For GitHub installs
+  the source is the repository, release versus branch, and the branch name.
+  A new tag or commit alone does not change it. Installing identical code from
+  another repository or writing local source over a managed install requires
+  fresh native approval. Repeated local source writes with unchanged code keep
+  the grant. A ZIP or folder snapshot has no verifiable origin, so installing
+  one over an existing plugin requires fresh approval.
+- The grant changes with the settings swap, independently of whether passwords
+  are kept or cleared. A refused replacement leaves the grant alone. Successful
+  rollback restores the previous grant with the previous code, source and
+  settings. A later revocation still applies. The host compares `plugin.js`,
+  not code the plugin might evaluate from settings, storage or the network.
 - A granted plugin's own HTTP endpoints (`/api/v1/plugins/<id>/<endpoint>`)
   answer any client, other plugins' `fetch` included. An endpoint that writes
   machine routes on the caller's behalf passes its grant on to whoever calls

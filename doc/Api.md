@@ -280,6 +280,13 @@ protection is ON. The account proxy keeps its own scopes in both modes.
 
 ### Replacing an installed plugin
 
+The `machineControl` grant is independent of permission and secure-setting
+approval. Removing the plugin or changing its `plugin.js` **or installation
+source** clears the grant, even when the new code is identical or the user
+keeps passwords. A version-only update from the same source retains it.
+A successful rollback restores the previous grant. Only native Settings
+can grant it again. See [Machine control grant](Plugins.md#machine-control-grant).
+
 `PUT /api/v1/plugins/:id/source`, `POST /api/v1/plugins/install/github-release`
 and `POST /api/v1/plugins/install/github-branch` can target a plugin that is
 already installed: the source write by its path id, the GitHub installs when the

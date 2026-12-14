@@ -4508,8 +4508,13 @@ paths:
         the API. Firmware routes and the raw machine socket stay refused for
         every plugin (`machine_control_forbidden`). The grant is checked for
         the plugin whose realm sent the request. It is stored per plugin id
-        and cleared when the plugin is removed or its plugin.js changes (source
-        write, install or update). Plugins cannot call this route: a plugin
+        and cleared on removal or a change to either plugin.js or the installation
+        source, independently of the secure settings decision. The same script
+        from another repository, another branch, a switch between release and
+        branch, or a local write over a managed install requires fresh native
+        approval. Version-only updates from the same source retain the grant.
+        Successful rollback restores the previous grant.
+        Plugins cannot call this route: a plugin
         `fetch` to it on the host answers 403 `machine_control_forbidden`
         and `host.localApi` refuses it. Nor can a page a plugin serves: a
         request whose `Origin` is the API origin itself (only plugin
@@ -10295,8 +10300,9 @@ components:
           type: boolean
           description: >
             Whether the user allowed this plugin to write the host's machine
-            control routes. Approved only in native Settings on the device;
-            see PUT /api/v1/plugins/{id}/machine-control.
+            control routes. Approved only in native Settings on the device.
+            Cleared on removal, script change or installation source change,
+            even when secure settings are kept. See PUT /api/v1/plugins/{id}/machine-control.
         pendingUpdate:
           allOf:
             - $ref: '#/components/schemas/PluginPendingUpdate'

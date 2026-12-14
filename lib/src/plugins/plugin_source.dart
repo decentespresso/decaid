@@ -1,5 +1,14 @@
 const pluginSourceMetadataFileName = '.rea_source.json';
 
+/// GitHub repositories the bundled plugins are published from. A bundled copy
+/// is the app-owned floor; this table lets an installed copy keep receiving
+/// releases from its canonical repo.
+const bundledPluginRepos = <String, String>{
+  'dye2.reaplugin': 'decentespresso/dye2',
+  'shot-upload.reaplugin': 'decentespresso/shot-upload',
+  'dcamp.reaplugin': 'decentespresso/decaid-dcamp-plugin',
+};
+
 enum PluginSourceKind {
   githubRelease('github_release'),
   githubBranch('github_branch'),
