@@ -100,7 +100,7 @@ jobs:
 
   build-macos:
     if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'macos'
-    runs-on: macos-latest
+    runs-on: xcode-27
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -359,7 +359,7 @@ jobs:
 
   build-ios:
     if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'ios'
-    runs-on: macos-latest
+    runs-on: xcode-27
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -371,7 +371,7 @@ jobs:
         run: echo "short_sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
       - name: Select latest Xcode
-        run: xcodes select 26.3
+        run: xcodes select 27.2
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2

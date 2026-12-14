@@ -245,7 +245,7 @@ copies `Decaid.app` **from the mount** into a fresh runner temp directory, and r
   storage-path lines.
 
 Zero serial ports passes; a missing library or symbol, a refused native plugin admission or a failed
-enumeration fails the job. The hosted `macos-latest` runner's arm64 host is the only architecture the
+enumeration fails the job. The hosted `xcode-27` runner's arm64 host is the only architecture the
 gate runs (the log records `host architecture: arm64`); there is no Intel or Rosetta run of a released
 artifact. The gate and its deterministic failure paths are tested in
 `tool/ci/test_release_macos_smoke.py`, but no signed, notarized artifact has been observed yet: that
