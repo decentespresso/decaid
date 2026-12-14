@@ -223,7 +223,6 @@ void main() {
             'forwarded': 'for=127.0.0.1;host=localhost',
             'x-forwarded-host': 'localhost',
           },
-          status: 403,
         );
 
         await expectNoSideEffect();

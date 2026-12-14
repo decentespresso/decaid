@@ -108,4 +108,3 @@ preserve when changing this:
 - **Test seam.** `debugPrepareRealm` runs in a new realm after the host bootstrap and before
   the lock, where tests stub `__timerSet`, `__fetchFor` or `fetch`; `jsRealmOf(pluginId)`
   returns a plugin's runtime for assertions.
-
