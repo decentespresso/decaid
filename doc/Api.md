@@ -423,8 +423,8 @@ including routes added later and plugin-defined routes:
   when its numeric `Host` is not loopback or an address currently assigned to
   the device, and when it carries `Forwarded` or any `X-Forwarded-*` header,
   because those would otherwise replace the host the check sees. A host name
-  admitted by the rule above passes; a name that resolves to the device is
-  still never a trusted *origin* (see the table below).
+  admitted by the rule above passes. For a DNS origin, the name must also
+  be explicitly listed in `allowedHostNames` and match the request host.
 - **Cross-site requests without an `Origin`.** Browsers omit `Origin` on
   navigations, link prefetches and `<img>`/`<script>` loads. They send
   `Sec-Fetch-Site` only to a potentially trustworthy URL, which for this API
@@ -560,9 +560,9 @@ a `POST` form that takes the same query parameters:
   name or the device's own host name (a router DNS record, a hosts file entry,
   a reverse proxy that passes its upstream name as `Host`) gets `403` until the
   name is added to `allowedHostNames`.
-- **Browsers: open the device by numeric address or `localhost`.** A page
-  opened under a DNS name is not one of the device's origins, so its API calls
-  are refused. The skin entry point (port 3000) and inactive skin alias ports
+- **Browsers:** use a numeric address, `localhost`, or an explicitly listed
+  name on both the live skin and API ports. Implicit admission of a `.local`
+  name alone does not grant origin trust. The skin entry point (port 3000) and inactive skin alias ports
   redirect an admitted name that resolves to the device to a numeric device
   address: the address the name resolves to on the device, and when the device
   holds several addresses of the client's family (Wi-Fi and Ethernet, IPv6
@@ -606,7 +606,7 @@ What counts as the device's own origin:
 
 | Trusted | Rejected |
 |---|---|
-| Scheme `http`, host `localhost`, `127.0.0.1`, `::1`, or a numeric address currently assigned to a local network interface that is also the address in the request's `Host`, and a port equal to the live skin page port, the actual API listener port or the built-in API docs viewer port while its listener is bound | `Origin: null`, an empty value, `https` or any other scheme, a hostname such as `decaid.local`, another device's address, another of this device's addresses than the one the request was sent to, `user@host`, a path, query or fragment, a comma or a space in the value |
+| Scheme `http`, host `localhost`, `127.0.0.1`, `::1`, a current device address matching the request's `Host`, or a name in `allowedHostNames` matching that host, and a port equal to the live skin page port, the actual API listener port or the built-in API docs viewer port while its listener is bound | `Origin: null`, an empty value, `https` or any other scheme, an unlisted DNS name such as `decaid.local`,  another device's address, another of this device's addresses than the one the request was sent to, `user@host`, a path, query or fragment, a comma or a space in the value |
 
 A numeric origin must name the address the request itself was sent to. A
 device that holds several addresses (Wi-Fi and Ethernet, a VPN, a second
@@ -642,9 +642,8 @@ device (DNS rebinding) is not enough.
 
 #### Opening a built-in page through a name
 
-A name is still not authority, but a browser that reached a built-in page through
-one would otherwise keep a page it may not use: the page loads, and every
-management request it makes is then refused. So the two first-party pages Decaid
+A browser reaching a built-in page through an implicitly admitted name
+could otherwise load a page whose API calls are refused. The two first-party pages Decaid
 serves are canonicalised once, at the page entry, before any handler, plugin or
 body work:
 
@@ -1402,7 +1401,8 @@ most 32 names of dot-separated DNS labels; they are stored lower-case without a
 trailing dot, and an IP address or any other value is a `400`. A change needs an
 `extensions:manage` token in protected mode and, like every write, is refused
 from a foreign browser origin. The same list is editable under Settings >
-Security > Allowed host names.
+Security > Allowed host names. Only list names you control: pages on these
+names at trusted ports can call the API using the same name.
 
 Android session-only USB IDs are usable for the current attachment but are not durable device identities. Writing one to `preferredMachineId` leaves the existing preference unchanged. For `preferredScaleId`, a currently discovered, protocol-identified serial-less USB Half Decent Scale is saved as the durable family selector `usb-hds:any`; unsupported or absent session-only scale IDs return `400`. Clients may also save `usb-hds:any` directly without a connected scale. `null` still clears either preference.
 

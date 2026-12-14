@@ -77,7 +77,8 @@ info:
 
     A device origin is scheme `http` on localhost, 127.0.0.1, ::1 or a
     numeric address currently assigned to a local network interface that is
-    also the address in the request's `Host`, on the live skin page port, the
+    also the address in the request's `Host`, or an explicitly listed
+    `allowedHostNames` name matching that host, on the live skin page port, the
     actual API listener port, or the built-in API docs viewer port while its
     listener is bound. A literal loopback host is
     trusted only from a request whose TCP socket peer is loopback or one of
@@ -9389,7 +9390,7 @@ components:
           type: boolean
           nullable: true
         allowedHostNames:
-          description: 'Extra DNS names the API and skin servers answer besides numeric addresses, localhost, .local names and the device''s own host name. Stored lower-case without a trailing dot; an IP address or any other value is a 400. A change is gated only while extension management protection is ON, and then requires a bearer token scoped extensions:manage.'
+          description: 'Extra DNS names the API and skin servers answer besides numeric addresses, localhost, .local names and the device''s own host name. Listed names are also trusted browser origins on device page ports when the request host matches. Stored lower-case without a trailing dot; an IP address or any other value is a 400. A change is gated only while extension management protection is ON, and then requires a bearer token scoped extensions:manage.'
           type: array
           maxItems: 32
           items:

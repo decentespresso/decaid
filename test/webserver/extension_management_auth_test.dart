@@ -1081,6 +1081,47 @@ void main() {
     });
 
     test(
+      'trusts an admitted host name when the origin matches the Host',
+      () async {
+        final origins = ExtensionManagementBrowserOrigins(
+          apiListenerPort: () => 8080,
+          pagePorts: () => {25707},
+          deviceAddresses: () async => {'192.168.12.64'},
+          allowedHostNames: () => {'decaid.home'},
+        );
+
+        expect(
+          await origins.classify(
+            'http://decaid.home:25707',
+            requestHost: 'decaid.home',
+          ),
+          BrowserOriginVerdict.trusted,
+        );
+        expect(
+          await origins.classify(
+            'http://decaid.home:25707',
+            requestHost: '192.168.12.64',
+          ),
+          BrowserOriginVerdict.untrusted,
+        );
+        expect(
+          await origins.classify(
+            'http://other.home:25707',
+            requestHost: 'other.home',
+          ),
+          BrowserOriginVerdict.untrusted,
+        );
+        expect(
+          await origins.classify(
+            'http://decaid.local:25707',
+            requestHost: 'decaid.local',
+          ),
+          BrowserOriginVerdict.untrusted,
+        );
+      },
+    );
+
+    test(
       'reads the live listener ports and addresses on every request',
       () async {
         var api = 8080;

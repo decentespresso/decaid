@@ -4888,10 +4888,10 @@ During development with skin on `localhost:3000` and gateway on `192.168.1.100:8
   `Origin` header, as in
   [Connect to Gateway During Development](#3-connect-to-gateway-during-development),
   or install the build on the device and test it there
-- Open skins by the device's numeric address or `localhost`; a page opened
-  through a DNS or mDNS name is not a device origin, so its API calls are
-  refused (the port 3000 entry redirects `.local` and allow-listed names to the
-  numeric address). The API and skin ports answer only numeric addresses,
+- Open skins by the device's numeric address, `localhost`, or a DNS name
+  explicitly listed in `allowedHostNames`. Use the same name for API calls.
+  Implicit admission of a `.local` name alone does not grant origin trust.
+  The API and skin ports answer only numeric addresses,
   `localhost`, `.local` names, the device's own host name and the names in the
   `allowedHostNames` setting; any other `Host` gets `403`
 - Build API URLs from the page's own `location.hostname`: a page on `localhost`

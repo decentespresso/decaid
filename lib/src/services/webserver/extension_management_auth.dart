@@ -104,18 +104,18 @@ final class ExtensionManagementBrowserOrigins {
     final listenerPort = apiListenerPort();
     final trustedPorts = {...pagePorts(), ?listenerPort};
     if (!trustedPorts.contains(uri.port)) return BrowserOriginVerdict.untrusted;
-    final host = _hostKey(uri.host);
+    final host = _originHostKey(uri.host);
     if (host == null) return BrowserOriginVerdict.untrusted;
     if (_loopbackHostKeys.contains(host)) {
       return _classifyLoopbackOrigin(origin, connectionInfo);
     }
-    if (requestHost != null && _hostKey(requestHost) != host) {
+    if (requestHost != null && _originHostKey(requestHost) != host) {
       return BrowserOriginVerdict.untrusted;
     }
     final Set<String> addresses;
     try {
       addresses = {
-        for (final address in await deviceAddresses()) ?_hostKey(address),
+        for (final address in await deviceAddresses()) ?_originHostKey(address),
       };
     } catch (error, stackTrace) {
       _log.warning(
@@ -125,9 +125,12 @@ final class ExtensionManagementBrowserOrigins {
       );
       return BrowserOriginVerdict.untrusted;
     }
-    return addresses.contains(host)
-        ? BrowserOriginVerdict.trusted
-        : BrowserOriginVerdict.untrusted;
+    if (addresses.contains(host)) return BrowserOriginVerdict.trusted;
+    if (requestHost != null &&
+        allowedHostNames().any((name) => normalizeHostName(name) == host)) {
+      return BrowserOriginVerdict.trusted;
+    }
+    return BrowserOriginVerdict.untrusted;
   }
 
   Future<BrowserOriginVerdict> _classifyLoopbackOrigin(
@@ -200,6 +203,9 @@ final class ExtensionManagementBrowserOrigins {
   static final Set<String> _loopbackHostKeys = {
     for (final host in loopbackHosts) ?_hostKey(host),
   };
+
+  static String? _originHostKey(String host) =>
+      _hostKey(host) ?? normalizeHostName(host);
 
   static String? _hostKey(String host) {
     final bare = host.startsWith('[') && host.endsWith(']')
