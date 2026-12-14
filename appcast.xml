@@ -6,6 +6,24 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Decaid</title>
         <item>
+            <title>0.9.5</title>
+            <pubDate>Mon, 14 Dec 2026 20:26:40 +0000</pubDate>
+            <sparkle:version>3551</sparkle:version>
+            <sparkle:shortVersionString>0.9.5</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+            <description sparkle:format="markdown"><![CDATA[## What's Changed
+* docs(skills): record gate budget and edit anchors in decent-dev by @tadelv in https://github.com/decentespresso/decaid/pull/1387
+* fix(scale): convert Acaia ounce and kilogram weights to grams by @zshenker in https://github.com/decentespresso/decaid/pull/1338
+* feat(account): migrate Decent sign-in to OAuth2 + PKCE by @tadelv in https://github.com/decentespresso/decaid/pull/1386
+* Decaid 0.9.5: plugin isolation, permission lifecycle and browser security by @tadelv in https://github.com/decentespresso/decaid/pull/1399
+
+
+**Full Changelog**: https://github.com/decentespresso/decaid/compare/v0.9.4...v0.9.5
+
+]]></description>
+            <enclosure url="https://github.com/decentespresso/decaid/releases/download/v0.9.5/decaid-macos-v0.9.5.zip" length="75949287" type="application/octet-stream" sparkle:edSignature="XBKhTMlFWaRbHIKMkUTiXob4lK+CkljacQSVktLdMBNjgaXvmVwumIpjdabUtyxfOave/teE/egVbIIF27joDQ=="/>
+        </item>
+        <item>
             <title>0.9.4</title>
             <pubDate>Fri, 11 Dec 2026 07:17:52 +0000</pubDate>
             <sparkle:version>3467</sparkle:version>
@@ -1086,6 +1104,6 @@ See `doc/RELEASE.md` for install and verification instructions.
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: hbeUIjGCH473sqSiSiqc5v7HzaMCoVBiKNVo4edScJaFJzwvLVmgYjfva96xrepToIs8XRkgeEh/EesdMGGvBA==
-length: 101149
+edSignature: tcC2rLFqJOQJXoBadZSvz5mZjP+NkbKRUKYQE4BlCBFrID9ZQlvH3oXTgkd6CQ4RaLTU8XXvhfkqWUN0e/gZAA==
+length: 102472
 -->
