@@ -353,7 +353,13 @@ void main() {
       final checkedBefore = harness.sourceService
           .sourceFor(pluginId)
           ?.lastChecked;
-      await Future<void>.delayed(const Duration(milliseconds: 150));
+      final marker = await harness.externalRequestFrom(
+        host,
+        'GET',
+        fixtureMarker,
+      );
+      expect(marker.status, 200, reason: marker.body);
+      expect(marker.body, 'marker');
       expect(
         gitHub.requests.length,
         pollsBefore,
@@ -373,6 +379,11 @@ void main() {
       );
       expect(skins.status, 200, reason: skins.body);
       expect(harness.skins.mutations, ['checkForSkinUpdates']);
+      expect(gitHub.requests.length, pollsBefore);
+      expect(
+        harness.sourceService.sourceFor(pluginId)?.lastChecked,
+        checkedBefore,
+      );
 
       final plugins = await harness.externalRequestFrom(
         host,

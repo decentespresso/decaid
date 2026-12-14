@@ -33,6 +33,8 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('PluginSourceService', () {
+    setUp(useEmptyAssetBundle);
+
     late Directory tempDir;
     late PluginLoaderService loader;
     late PluginSourceService service;
@@ -149,9 +151,7 @@ function createPlugin() {
           );
       loader = PluginLoaderService(kvStore: FakeKeyValueStoreService());
       await loader.initialize();
-      for (final plugin in loader.availablePlugins) {
-        await loader.removePlugin(plugin.id);
-      }
+      expect(loader.availablePlugins, isEmpty);
       service = PluginSourceService(loader);
     });
 
