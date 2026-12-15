@@ -74,8 +74,9 @@ redesign the permission system.
 
 Use a separate OS user or disposable VM for GUI first-run testing. On macOS,
 changing `HOME` alone does not isolate platform preferences. Never clear a
-customer's settings to simulate first run. On Linux, use fresh XDG directories
-in addition to an isolated desktop/keyring session:
+customer's settings to simulate first run. [Prepare the bundled assets](../README.md#development-build)
+before running Flutter directly. On Linux, use fresh XDG directories in addition to an
+isolated desktop/keyring session:
 
 ```sh
 XDG_CONFIG_HOME=/absolute/persona/config \

@@ -13,7 +13,7 @@ import urllib.request
 from pathlib import Path
 
 
-PLUGIN_IDS = ("dye2.reaplugin", "shot-upload.reaplugin", "dcamp.reaplugin")
+PLUGIN_IDS = ("dye2.reaplugin", "shot-upload.reaplugin", "dcamp.reaplugin", "auto-flow-cal.reaplugin")
 HEX_SHA256 = set("0123456789abcdef")
 
 

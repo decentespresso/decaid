@@ -32,4 +32,16 @@ void main() {
       isFalse,
     );
   });
+
+  test(
+    'auto flow calibration bundled 2.1.1 upgrades only an older install',
+    () async {
+      final manifest = await bundledManifest('auto-flow-cal.reaplugin');
+
+      expect(manifest.version, '2.1.1');
+      expect(shouldReplaceBundledPlugin(manifest.version, '2.1.0'), isTrue);
+      expect(shouldReplaceBundledPlugin(manifest.version, '2.1.1'), isFalse);
+      expect(shouldReplaceBundledPlugin(manifest.version, '2.2.0'), isFalse);
+    },
+  );
 }

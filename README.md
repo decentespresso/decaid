@@ -208,6 +208,7 @@ In-depth guides and API references are available in the [`doc/`](doc/) directory
 
 - **Flutter SDK**: 3.47.9 (project/CI development version)
 - **Dart SDK**: `^3.13.0` (from `pubspec.yaml`)
+- **Build tools**: Python 3.8+ and `curl` for the pinned Auto Flow Calibration bundle
 - **Platform-specific tools**:
   - Android: Android Studio / SDK
   - macOS / iOS: Xcode with Swift Package Manager (CocoaPods and Ruby/CocoaPods setup are not required)
@@ -222,10 +223,10 @@ The project includes a build script that injects version information from Git:
 ./flutter_with_commit.sh run
 ```
 
-For standard Flutter builds:
+If you run Flutter directly, prepare the [other bundled plugins](doc/Plugins.md#external-first-party-plugins) and fetch the pinned Auto Flow Calibration bundle before launching:
 
 ```bash
-flutter run
+python3 scripts/fetch_auto_flow_cal_plugin.py && flutter run
 ```
 
 ### Linux ARM64 (Docker/Colima)

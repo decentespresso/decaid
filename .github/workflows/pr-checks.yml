@@ -282,6 +282,7 @@ jobs:
           ./scripts/fetch_dye2_plugin.sh
           ./scripts/fetch_shot_upload_plugin.sh
           ./scripts/fetch_dcamp_plugin.sh
+          python3 scripts/fetch_auto_flow_cal_plugin.py
           python3 tool/ci/flutter_ci_provenance.py verify \
             --manifest build/test-results/flutter-manifest.json \
             --root "$GITHUB_WORKSPACE" \
@@ -431,6 +432,7 @@ jobs:
           ./scripts/fetch_dye2_plugin.sh
           ./scripts/fetch_shot_upload_plugin.sh
           ./scripts/fetch_dcamp_plugin.sh
+          python3 scripts/fetch_auto_flow_cal_plugin.py
           mkdir -p build/test-results
           python3 tool/ci/flutter_test_shards.py manifest \
             --root "$GITHUB_WORKSPACE" \
@@ -501,6 +503,7 @@ jobs:
           ./scripts/fetch_dye2_plugin.sh
           ./scripts/fetch_shot_upload_plugin.sh
           ./scripts/fetch_dcamp_plugin.sh
+          python3 scripts/fetch_auto_flow_cal_plugin.py
           python3 tool/ci/flutter_ci_provenance.py verify \
             --manifest build/test-results/flutter-manifest.json \
             --root "$GITHUB_WORKSPACE" \
@@ -704,6 +707,7 @@ jobs:
           ./scripts/fetch_dye2_plugin.sh
           ./scripts/fetch_shot_upload_plugin.sh
           ./scripts/fetch_dcamp_plugin.sh
+          python3 scripts/fetch_auto_flow_cal_plugin.py
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -783,6 +787,7 @@ jobs:
           ./scripts/fetch_dye2_plugin.sh
           ./scripts/fetch_shot_upload_plugin.sh
           ./scripts/fetch_dcamp_plugin.sh
+          python3 scripts/fetch_auto_flow_cal_plugin.py
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -837,6 +842,7 @@ jobs:
           python3 tool/ci/summarize_flutter_tests_test.py
           python3 tool/ci/flutter_test_shards_test.py
           python3 tool/ci/flutter_ci_provenance_test.py
+          python3 tool/ci/fetch_auto_flow_cal_plugin_test.py
           python3 tool/ci/check_native_serial_tests_test.py
           python3 scripts/test_release_dye2.py
           python3 tool/ci/check_pr_evidence_test.py

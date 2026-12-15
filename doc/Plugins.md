@@ -2094,7 +2094,7 @@ it in Decaid UI.
 
 ## External First-Party Plugins
 
-DYE2 ships from [decentespresso/dye2](https://github.com/decentespresso/dye2), the Decent shot upload plugin ships from [decentespresso/shot-upload](https://github.com/decentespresso/shot-upload), and the dcamp community plugin ships from [decentespresso/decaid-dcamp-plugin](https://github.com/decentespresso/decaid-dcamp-plugin). Each repository publishes a `.reaplugin` directory as a release ZIP. CI and local setup run `scripts/fetch_dye2_plugin.sh`, `scripts/fetch_shot_upload_plugin.sh`, and `scripts/fetch_dcamp_plugin.sh` to download releases, verify their manifest contracts, and unpack them into `assets/plugins/`. DYE2 is not pinned: `scripts/fetch_dye2_plugin.sh` resolves the latest `decentespresso/dye2` release at build time, so a DYE2 fix ships without a Decaid PR and DYE2 code is reviewed in its own repository. Release builds resolve that tag once in `release-metadata` and pass it as `DYE2_VERSION` to every platform job, including reruns of failed jobs. Outside releases, the fetch script still resolves the latest tag unless `DYE2_VERSION=vX.Y.Z` selects a specific release. The shot upload and dcamp plugins are still pinned by version and checksum; bump those in a normal PR when their repositories publish a new release.
+DYE2 ships from [decentespresso/dye2](https://github.com/decentespresso/dye2), the Decent shot upload plugin ships from [decentespresso/shot-upload](https://github.com/decentespresso/shot-upload), the dcamp community plugin ships from [decentespresso/decaid-dcamp-plugin](https://github.com/decentespresso/decaid-dcamp-plugin), and the Auto Flow Calibration plugin ships from [tadelv/decaid-de1-autocal-plugin](https://github.com/tadelv/decaid-de1-autocal-plugin). Each repository publishes a `.reaplugin` directory as a release ZIP. CI and local setup run `scripts/fetch_dye2_plugin.sh`, `scripts/fetch_shot_upload_plugin.sh`, `scripts/fetch_dcamp_plugin.sh`, and `python3 scripts/fetch_auto_flow_cal_plugin.py` to download releases, verify their manifest contracts, and unpack them into `assets/plugins/`. The Auto Flow Calibration fetch is pinned to release `v2.1.1`, verifies the tracked archive SHA-256, accepts only the reviewed archive layout (`manifest.json` and `plugin.js`), manifest id/version/API version and permission set, and promotes only a fully staged copy into `assets/plugins/auto-flow-cal.reaplugin/`. It is also invoked by `./flutter_with_commit.sh` for local builds and runs. DYE2 is not pinned: `scripts/fetch_dye2_plugin.sh` resolves the latest `decentespresso/dye2` release at build time, so a DYE2 fix ships without a Decaid PR and DYE2 code is reviewed in its own repository. Release builds resolve that tag once in `release-metadata` and pass it as `DYE2_VERSION` to every platform job, including reruns of failed jobs. Outside releases, the fetch script still resolves the latest tag unless `DYE2_VERSION=vX.Y.Z` selects a specific release. The shot upload, dcamp, and Auto Flow Calibration plugins are still pinned by version and checksum; bump those in a normal PR when their repositories publish a new release.
 
 ## Distribution and Updates
 
@@ -2231,18 +2231,21 @@ floor: a newer bundled version replaces an older installed copy, an equal or
 older one does not.
 
 Bundled plugins published from a GitHub repo also take part in normal update
-checks. `bundledPluginRepos` in `plugin_source_service.dart` maps DYE2, shot
-upload, and dcamp to their canonical repositories. The first update check or visit to the
+checks. `bundledPluginRepos` in `plugin_source.dart` maps DYE2, shot upload,
+dcamp, and Auto Flow Calibration to their canonical repositories. The first update check or visit to the
 Plugins screen seeds `.rea_source.json` as a `github_release` source tagged with
 the installed manifest version. Existing installs from before source tracking
-are seeded the same way, so both plugins start receiving releases without a
-reinstall. The seeder also realigns the recorded tag when a newer bundled copy
+are seeded the same way, so they start receiving releases without a reinstall. The seeder also realigns the recorded tag when a newer bundled copy
 has been laid down, and never touches metadata that points somewhere else, so a
 plugin the user pointed at a fork or branch keeps that source.
 
 No asset name is recorded for a bundled seed because release asset names include
 the version. The installer picks the release's single `.zip`, and a release with
-several zip assets asks for an explicit choice.
+several zip assets asks for an explicit choice. The pinned Auto Flow Calibration
+bundle ships `assets/plugins/auto-flow-cal.reaplugin/` with its calibration
+`Enabled` setting defaulting to `false`; it is discovered and auto-loaded through
+the same bundled-plugin lifecycle as the other external bundles. To use it, grant
+**Allow machine control** in the native Plugins screen and turn on **Enable flow calibration** separately.
 
 ### Permission escalation
 

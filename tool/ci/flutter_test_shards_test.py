@@ -130,7 +130,7 @@ class FlutterTestShardsTest(unittest.TestCase):
             files = [f"test/{name}_test.dart" for name in "abcdef"]
             for path in files:
                 (root / path).write_text("", encoding="utf-8")
-            for plugin_id, version in (("dye2.reaplugin", "1.2.3"), ("shot-upload.reaplugin", "0.2.4"), ("dcamp.reaplugin", "0.1.2")):
+            for plugin_id, version in (("dye2.reaplugin", "1.2.3"), ("shot-upload.reaplugin", "0.2.4"), ("dcamp.reaplugin", "0.1.2"), ("auto-flow-cal.reaplugin", "2.1.1")):
                 plugin = root / "assets/plugins" / plugin_id
                 plugin.mkdir(parents=True)
                 (plugin / "manifest.json").write_text(json.dumps({"id": plugin_id, "version": version}), encoding="utf-8")
@@ -138,6 +138,10 @@ class FlutterTestShardsTest(unittest.TestCase):
             manifest = flutter_ci_provenance.attach_manifest_provenance(
                 flutter_test_shards.build_manifest(files, {}, 6, self.source_sha),
                 root, self.source_sha, "workflow", "c" * 40, 42, 1, "b" * 40)
+            self.assertIn(
+                "auto-flow-cal.reaplugin",
+                manifest["provenance"]["dependencies"],
+            )
             statuses = {name: "success" for name in ("contribution-policy", "manifest", "static", "shard-matrix")}
             valid_static = flutter_ci_provenance.build_receipt(manifest, "static", True, root=root)
             valid_receipts = [valid_static]
@@ -364,7 +368,7 @@ class FlutterTestShardsTest(unittest.TestCase):
             files = [f"test/{name}_test.dart" for name in "abcdef"]
             for path in files:
                 (root / path).write_text("", encoding="utf-8")
-            for plugin_id, version in (("dye2.reaplugin", "1.2.3"), ("shot-upload.reaplugin", "0.2.4"), ("dcamp.reaplugin", "0.1.2")):
+            for plugin_id, version in (("dye2.reaplugin", "1.2.3"), ("shot-upload.reaplugin", "0.2.4"), ("dcamp.reaplugin", "0.1.2"), ("auto-flow-cal.reaplugin", "2.1.1")):
                 plugin = root / "assets/plugins" / plugin_id
                 plugin.mkdir(parents=True)
                 (plugin / "manifest.json").write_text(json.dumps({"id": plugin_id, "version": version}), encoding="utf-8")
