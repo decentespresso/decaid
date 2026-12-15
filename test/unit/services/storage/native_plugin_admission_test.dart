@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:reaprime/src/services/account/mobile_oauth_browser_adapter.dart';
 import 'package:reaprime/src/services/storage/native_plugin_admission.dart';
 
 const _activityPath =
@@ -541,15 +542,69 @@ void main() {
       ]) {
         expect(File(path).existsSync(), isTrue, reason: path);
       }
-      expect(
-        _occurrences(iosDelegate, 'FlutterMethodChannel('),
-        3,
-        reason:
-            'exactly three channels exist before admission: security-scoped '
-            'access, process identity and plugin admission',
+      final bootstrap = _swiftFunctionBody(
+        iosDelegate,
+        'didInitializeImplicitFlutterEngine',
       );
+      final admission = _swiftFunctionBody(iosDelegate, 'admitPlugins');
+
+      expect(
+        bootstrap,
+        isNot(contains('FlutterMethodChannel(')),
+        reason:
+            'the engine callback attaches only app-owned plugin classes, never '
+            'a channel of its own',
+      );
+      for (final name in <String>[
+        'com.reaprime/security_scoped',
+        'com.reaprime/recovery_identity',
+        nativePluginAdmissionChannelName,
+      ]) {
+        expect(_occurrences(iosDelegate, '"$name"'), 1, reason: name);
+      }
       expect(iosDelegate, contains('SecurityScopedFilePlugin'));
       expect(iosDelegate, contains('RecoveryProcessIdentityPlugin'));
+      expect(
+        admission,
+        isNot(contains('FlutterMethodChannel(')),
+        reason:
+            'admission reaches the generated registrant, it does not attach a '
+            'channel of its own beyond the plugin classes',
+      );
+      expect(
+        _occurrences(iosDelegate, 'FlutterMethodChannel('),
+        5,
+        reason:
+            'three app-owned channels attach before admission; the two OAuth '
+            'channels exist only because admission constructs their owner',
+      );
+      for (final name in const <String>[
+        kDecentOAuthBrowserChannelName,
+        kDecentOAuthStoreChannelName,
+      ]) {
+        expect(_occurrences(iosDelegate, '"$name"'), 1, reason: name);
+        expect(bootstrap, isNot(contains(name)), reason: name);
+      }
+      final registrant = admission.indexOf(
+        'GeneratedPluginRegistrant.register(with:',
+      );
+      final oauth = admission.indexOf('DecentOAuthBrowser(messenger:');
+      final mark = admission.indexOf('admittedEngines.insert(');
+
+      expect(registrant, greaterThanOrEqualTo(0));
+      expect(
+        oauth,
+        greaterThan(registrant),
+        reason:
+            'the OAuth channels belong to an engine that already reached the '
+            'generated registrant',
+      );
+      expect(mark, greaterThan(oauth));
+      expect(
+        _occurrences(iosDelegate, 'DecentOAuthBrowser('),
+        1,
+        reason: 'one OAuth owner, constructed by admission only',
+      );
     });
 
     test('no other Apple runner source registers plugins', () {

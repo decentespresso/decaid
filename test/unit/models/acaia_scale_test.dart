@@ -3,6 +3,8 @@ import 'dart:typed_data';
 
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:logging/logging.dart';
+import 'package:reaprime/src/controllers/scale_controller.dart';
 import 'package:reaprime/src/models/device/device.dart';
 import 'package:reaprime/src/models/device/impl/acaia/acaia_scale.dart';
 import 'package:reaprime/src/models/device/scale.dart';
@@ -82,11 +84,13 @@ class _AcaiaTransport extends BLETransport {
     required this.services,
     this.emitWeightDuringInit = true,
     this.initializationFrame = _realWeightFrame,
+    this.settingsReply = _realSettingsFrame,
   });
 
   final List<String> services;
   final bool emitWeightDuringInit;
   final List<int> initializationFrame;
+  List<int>? settingsReply;
   ConnectionState _state = ConnectionState.discovered;
   final StreamController<ConnectionState> _stateController =
       StreamController<ConnectionState>.broadcast();
@@ -158,6 +162,10 @@ class _AcaiaTransport extends BLETransport {
       _initWeightSent = true;
       scheduleMicrotask(() => emit(initializationFrame));
     }
+    final reply = settingsReply;
+    if (reply != null && data[2] == 0x06) {
+      scheduleMicrotask(() => emit(reply));
+    }
     await writeBehavior?.call(data);
   }
 
@@ -170,13 +178,18 @@ class _AcaiaTransport extends BLETransport {
   Future<void> dispose() async => _stateController.close();
 }
 
+const _ipsServices = ['00001820-0000-1000-8000-00805f9b34fb'];
+const _pyxisServices = ['49535343-fe7d-4ae5-8fa9-9fafd205e455'];
+
 _AcaiaTransport _ips({
   bool emitWeightDuringInit = true,
   List<int> initializationFrame = _realWeightFrame,
+  List<int>? settingsReply = _realSettingsFrame,
 }) => _AcaiaTransport(
-  services: const ['00001820-0000-1000-8000-00805f9b34fb'],
+  services: _ipsServices,
   emitWeightDuringInit: emitWeightDuringInit,
   initializationFrame: initializationFrame,
+  settingsReply: settingsReply,
 );
 
 const _zeroTimings = AcaiaTimings(
@@ -241,7 +254,9 @@ void main() {
   test(
     'real multi-record direct frame completes initialization once',
     () async {
-      final transport = _ips(initializationFrame: _realWeightFrame);
+      final transport = _ips(
+        initializationFrame: [..._realSettingsFrame, ..._realWeightFrame],
+      );
       final scale = AcaiaScale(transport: transport, timings: _zeroTimings);
       final snapshots = <ScaleSnapshot>[];
       final subscription = scale.currentSnapshot.listen(snapshots.add);
@@ -273,7 +288,9 @@ void main() {
 
   test('minimal direct weight uses the declared protocol length', () async {
     final frame = _minimalWeightFrame();
-    final transport = _ips(initializationFrame: frame);
+    final transport = _ips(
+      initializationFrame: [..._realSettingsFrame, ...frame],
+    );
     final scale = AcaiaScale(transport: transport, timings: _zeroTimings);
     final snapshots = <ScaleSnapshot>[];
     final subscription = scale.currentSnapshot.listen(snapshots.add);
@@ -291,7 +308,9 @@ void main() {
 
   test('heartbeat-wrapped weight completes initialization', () async {
     final frame = _heartbeatWeightFrame();
-    final transport = _ips(initializationFrame: frame);
+    final transport = _ips(
+      initializationFrame: [..._realSettingsFrame, ...frame],
+    );
     final scale = AcaiaScale(transport: transport, timings: _zeroTimings);
     final snapshots = <ScaleSnapshot>[];
     final subscription = scale.currentSnapshot.listen(snapshots.add);
@@ -837,5 +856,402 @@ void main() {
     expect(transport.writes.where((write) => write[2] == 0x04), hasLength(3));
     await scale.disconnect();
     await transport.dispose();
+  });
+
+  group('weight units', () {
+    const ouncesWeightBody = <int>[0x7F, 0x00, 0x00, 0x00, 0x02, 0x00];
+    const kilogramsWeightBody = <int>[0x24, 0x00, 0x00, 0x00, 0x03, 0x00];
+    final settingsRequest = [0xEF, 0xDD, 0x06, ...List<int>.filled(18, 0)];
+
+    List<int> statusFrame(int unit) => _frame(0x08, [0x5D, unit, 0x02]);
+
+    List<List<int>> settingsRequests(_AcaiaTransport transport) =>
+        transport.writes.where((write) => write[2] == 0x06).toList();
+
+    Future<List<ScaleSnapshot>> weightsAfter(
+      _AcaiaTransport transport,
+      AcaiaScale scale,
+      List<List<int>> frames,
+    ) async {
+      final snapshots = <ScaleSnapshot>[];
+      final subscription = scale.currentSnapshot.listen(snapshots.add);
+      for (final frame in frames) {
+        transport.emit(frame);
+      }
+      await pumpEventQueue();
+      await subscription.cancel();
+      return snapshots;
+    }
+
+    test('ounce weights are converted to grams', () async {
+      final (scale, transport) = await _connected();
+      final snapshots = await weightsAfter(transport, scale, [
+        statusFrame(5),
+        _eventFrame(5, ouncesWeightBody),
+      ]);
+      expect(snapshots.last.weight, closeTo(36.0, 0.01));
+      await scale.disconnect();
+      await transport.dispose();
+    });
+
+    test('kilogram weights are converted to grams', () async {
+      final (scale, transport) = await _connected();
+      final snapshots = await weightsAfter(transport, scale, [
+        statusFrame(1),
+        _eventFrame(5, kilogramsWeightBody),
+      ]);
+      expect(snapshots.last.weight, closeTo(36.0, 0.0001));
+      await scale.disconnect();
+      await transport.dispose();
+    });
+
+    test('gram weights are unchanged by a real grams status', () async {
+      final (scale, transport) = await _connected();
+      expect(_realSettingsFrame[5], 0x02);
+      final snapshots = await weightsAfter(transport, scale, [
+        _realSettingsFrame,
+        _minimalWeightFrame(),
+      ]);
+      expect(snapshots.last.weight, closeTo(175.9, 0.0001));
+      await scale.disconnect();
+      await transport.dispose();
+    });
+
+    test('the unit high bit is masked', () async {
+      final (scale, transport) = await _connected();
+      final snapshots = await weightsAfter(transport, scale, [
+        statusFrame(0x85),
+        _eventFrame(5, ouncesWeightBody),
+      ]);
+      expect(snapshots.last.weight, closeTo(36.0, 0.01));
+      await scale.disconnect();
+      await transport.dispose();
+    });
+
+    test('an unknown unit keeps the last known unit', () async {
+      final (scale, transport) = await _connected();
+      final snapshots = await weightsAfter(transport, scale, [
+        statusFrame(5),
+        statusFrame(0),
+        _eventFrame(5, ouncesWeightBody),
+      ]);
+      expect(snapshots.last.weight, closeTo(36.0, 0.01));
+      await scale.disconnect();
+      await transport.dispose();
+    });
+
+    test('weight is withheld until a recognised unit arrives', () async {
+      for (final services in [_ipsServices, _pyxisServices]) {
+        final transport = _AcaiaTransport(
+          services: services,
+          settingsReply: null,
+        );
+        final scale = AcaiaScale(transport: transport, timings: _zeroTimings);
+        final snapshots = <ScaleSnapshot>[];
+        final subscription = scale.currentSnapshot.listen(snapshots.add);
+
+        await scale.onConnect();
+        expect(await scale.connectionState.first, ConnectionState.connected);
+        expect(settingsRequests(transport), [settingsRequest]);
+        transport.emit(_eventFrame(5, ouncesWeightBody));
+        await pumpEventQueue();
+        expect(snapshots, isEmpty);
+
+        transport.emit(statusFrame(5));
+        transport.emit(_eventFrame(5, ouncesWeightBody));
+        await pumpEventQueue();
+        expect(snapshots.map((snapshot) => snapshot.weight), [
+          closeTo(36.0, 0.01),
+        ]);
+
+        await subscription.cancel();
+        await scale.disconnect();
+        await transport.dispose();
+      }
+    });
+
+    test(
+      'an unknown initial unit still requests settings and withholds weight',
+      () async {
+        for (final services in [_ipsServices, _pyxisServices]) {
+          final transport = _AcaiaTransport(
+            services: services,
+            initializationFrame: [...statusFrame(0), ..._realWeightFrame],
+            settingsReply: null,
+          );
+          final scale = AcaiaScale(transport: transport, timings: _zeroTimings);
+
+          await scale.onConnect();
+
+          expect(settingsRequests(transport), [settingsRequest]);
+          final snapshots = await weightsAfter(transport, scale, [
+            _minimalWeightFrame(),
+          ]);
+          expect(snapshots, isEmpty);
+          await scale.disconnect();
+          await transport.dispose();
+        }
+      },
+    );
+
+    test('a malformed status leaves the unit unknown', () async {
+      final transport = _ips(settingsReply: _frame(0x08, [0x5D]));
+      final scale = AcaiaScale(transport: transport, timings: _zeroTimings);
+      await scale.onConnect();
+
+      expect(
+        await weightsAfter(transport, scale, [_minimalWeightFrame()]),
+        isEmpty,
+      );
+      final snapshots = await weightsAfter(transport, scale, [
+        statusFrame(2),
+        _minimalWeightFrame(),
+      ]);
+      expect(snapshots.map((snapshot) => snapshot.weight), [175.9]);
+      await scale.disconnect();
+      await transport.dispose();
+    });
+
+    test(
+      'settings are requested on every heartbeat until a recognised unit',
+      () {
+        for (final services in [_ipsServices, _pyxisServices]) {
+          fakeAsync((async) {
+            final transport = _AcaiaTransport(
+              services: services,
+              settingsReply: null,
+            );
+            final scale = AcaiaScale(transport: transport);
+            scale.onConnect();
+
+            final requestsAt = <int>[];
+            for (var second = 1; second <= 8; second++) {
+              async.elapse(const Duration(seconds: 1));
+              transport.emit(_minimalWeightFrame());
+              requestsAt.add(settingsRequests(transport).length);
+            }
+            expect(requestsAt[1], 1);
+            expect(requestsAt.last, 3);
+
+            transport.emit(statusFrame(0));
+            async.elapse(const Duration(seconds: 3));
+            transport.emit(_minimalWeightFrame());
+            expect(settingsRequests(transport), hasLength(4));
+
+            transport.emit(statusFrame(2));
+            for (var second = 1; second <= 9; second++) {
+              async.elapse(const Duration(seconds: 1));
+              transport.emit(_minimalWeightFrame());
+            }
+            expect(settingsRequests(transport), hasLength(4));
+            expect(transport.disconnectCalls, 0);
+
+            scale.disconnect();
+            async.flushMicrotasks();
+            transport.dispose();
+          });
+        }
+      },
+    );
+
+    test('failed settings requests are retried on the next heartbeat', () {
+      for (final error in <Object>[
+        const DeviceNotConnectedException.scale(),
+        StateError('transport'),
+      ]) {
+        fakeAsync((async) {
+          final uncaught = <Object>[];
+          runZonedGuarded(() {
+            final transport = _ips(settingsReply: null);
+            transport.writeBehavior = (data) async {
+              if (data[2] == 0x06) throw error;
+            };
+            final scale = AcaiaScale(transport: transport);
+            final snapshots = <ScaleSnapshot>[];
+            scale.currentSnapshot.listen(snapshots.add);
+            scale.onConnect();
+            async.elapse(const Duration(seconds: 1));
+            expect(settingsRequests(transport), hasLength(1));
+
+            async.elapse(const Duration(seconds: 3));
+            expect(settingsRequests(transport), hasLength(2));
+
+            transport.writeBehavior = null;
+            transport.settingsReply = statusFrame(5);
+            async.elapse(const Duration(seconds: 3));
+            expect(settingsRequests(transport), hasLength(3));
+            transport.emit(_eventFrame(5, ouncesWeightBody));
+            async.flushMicrotasks();
+
+            expect(snapshots.map((snapshot) => snapshot.weight), [
+              closeTo(36.0, 0.01),
+            ]);
+            scale.disconnect();
+            async.flushMicrotasks();
+            transport.dispose();
+          }, (error, stack) => uncaught.add(error));
+          expect(uncaught, isEmpty);
+        });
+      }
+    });
+
+    test('no reply withholds weight, warns once and stays connected', () {
+      fakeAsync((async) {
+        final warnings = <LogRecord>[];
+        final logSubscription = Logger.root.onRecord
+            .where((record) => record.level >= Level.WARNING)
+            .listen(warnings.add);
+        final transport = _ips(settingsReply: null);
+        final scale = AcaiaScale(transport: transport);
+        final snapshots = <ScaleSnapshot>[];
+        final states = <ConnectionState>[];
+        scale.currentSnapshot.listen(snapshots.add);
+        scale.connectionState.listen(states.add);
+        scale.onConnect();
+
+        for (var second = 1; second <= 9; second++) {
+          async.elapse(const Duration(seconds: 1));
+          transport.emit(_minimalWeightFrame());
+        }
+        expect(warnings, isEmpty);
+        for (var second = 1; second <= 21; second++) {
+          async.elapse(const Duration(seconds: 1));
+          transport.emit(_minimalWeightFrame());
+        }
+
+        expect(snapshots, isEmpty);
+        expect(warnings.map((record) => record.message), [
+          startsWith('Acaia weight withheld: unit unknown'),
+        ]);
+        expect(states.last, ConnectionState.connected);
+        expect(transport.disconnectCalls, 0);
+        logSubscription.cancel();
+        scale.disconnect();
+        async.flushMicrotasks();
+        transport.dispose();
+      });
+    });
+
+    test('a delayed reply converts the first published weight', () {
+      fakeAsync((async) {
+        final warnings = <LogRecord>[];
+        final logSubscription = Logger.root.onRecord
+            .where((record) => record.level >= Level.WARNING)
+            .listen(warnings.add);
+        final transport = _ips(settingsReply: null);
+        final scale = AcaiaScale(transport: transport);
+        final snapshots = <ScaleSnapshot>[];
+        scale.currentSnapshot.listen(snapshots.add);
+        scale.onConnect();
+
+        for (var second = 1; second <= 5; second++) {
+          async.elapse(const Duration(seconds: 1));
+          transport.emit(_eventFrame(5, ouncesWeightBody));
+        }
+        expect(snapshots, isEmpty);
+        transport.settingsReply = statusFrame(5);
+        for (var second = 1; second <= 7; second++) {
+          async.elapse(const Duration(seconds: 1));
+          transport.emit(_eventFrame(5, ouncesWeightBody));
+        }
+
+        expect(snapshots, isNotEmpty);
+        expect(snapshots.first.weight, closeTo(36.0, 0.01));
+        expect(warnings, isEmpty);
+        logSubscription.cancel();
+        scale.disconnect();
+        async.flushMicrotasks();
+        transport.dispose();
+      });
+    });
+
+    test(
+      'the scale controller receives no weight before the unit is known',
+      () async {
+        final transport = _ips(settingsReply: null);
+        final scale = AcaiaScale(transport: transport, timings: _zeroTimings);
+        final controller = ScaleController();
+        final weights = <double>[];
+        final subscription = controller.weightSnapshot.listen(
+          (snapshot) => weights.add(snapshot.weight),
+        );
+
+        await controller.connectToScale(scale);
+        for (var frame = 0; frame < 3; frame++) {
+          transport.emit(_eventFrame(5, ouncesWeightBody));
+        }
+        await pumpEventQueue();
+        expect(weights, isEmpty);
+
+        transport.emit(statusFrame(5));
+        transport.emit(_eventFrame(5, ouncesWeightBody));
+        await pumpEventQueue();
+        expect(weights, [closeTo(36.0, 0.01)]);
+
+        await subscription.cancel();
+        controller.dispose();
+        await scale.disconnect();
+        await transport.dispose();
+      },
+    );
+
+    test('negative ounce and kilogram weights keep their sign', () async {
+      for (final (unit, body) in [
+        (5, ouncesWeightBody),
+        (1, kilogramsWeightBody),
+      ]) {
+        final (scale, transport) = await _connected();
+        final snapshots = await weightsAfter(transport, scale, [
+          statusFrame(unit),
+          _eventFrame(5, [...body.sublist(0, 5), 0x02]),
+        ]);
+        expect(snapshots.map((snapshot) => snapshot.weight), [
+          closeTo(-36.0, 0.01),
+        ]);
+        await scale.disconnect();
+        await transport.dispose();
+      }
+    });
+
+    test(
+      'no settings request when status arrives during initialization',
+      () async {
+        final transport = _ips(
+          initializationFrame: [..._realSettingsFrame, ..._realWeightFrame],
+        );
+        final scale = AcaiaScale(transport: transport, timings: _zeroTimings);
+        await scale.onConnect();
+        expect(transport.writes.where((write) => write[2] == 0x06), isEmpty);
+        await scale.disconnect();
+        await transport.dispose();
+      },
+    );
+
+    test('a reconnect withholds weight until the unit is reported', () async {
+      final (scale, transport) = await _connected();
+      await weightsAfter(transport, scale, [statusFrame(5)]);
+      await scale.disconnect();
+      transport.writes.clear();
+      transport._initWeightSent = false;
+      transport.settingsReply = null;
+
+      await scale.onConnect();
+      expect(
+        await weightsAfter(transport, scale, [
+          _eventFrame(5, ouncesWeightBody),
+        ]),
+        isEmpty,
+      );
+      expect(settingsRequests(transport), hasLength(1));
+      final snapshots = await weightsAfter(transport, scale, [
+        statusFrame(5),
+        _eventFrame(5, ouncesWeightBody),
+      ]);
+      expect(snapshots.map((snapshot) => snapshot.weight), [
+        closeTo(36.0, 0.01),
+      ]);
+      await scale.disconnect();
+      await transport.dispose();
+    });
   });
 }

@@ -1,10 +1,12 @@
 import 'dart:convert';
 import 'dart:io' show gzip;
 
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:http/http.dart' as http;
 import 'package:logging/logging.dart';
-import 'package:reaprime/src/services/account/decent_account_service.dart'
-    show CredentialStore;
+import 'package:reaprime/src/services/account/decent_account_service.dart';
+import 'package:reaprime/src/services/account/decent_oauth_session_provider.dart'
+    show DecentOAuthSessionErrorKind, DecentOAuthSessionException;
 
 typedef RequireAccountConsent = Future<bool> Function(String callerId);
 
@@ -48,9 +50,39 @@ class DecentProxyResponse {
   String get body => utf8.decode(bodyBytes);
 }
 
+/// One account-proxy request whose path, query and body were already validated.
+class _OutboundRequest {
+  _OutboundRequest({
+    required this.method,
+    required this.uri,
+    required this.bodyBytes,
+    required this.hasBody,
+    required this.contentType,
+    required this.contentEncoding,
+  });
+
+  final String method;
+  final Uri uri;
+  final List<int> bodyBytes;
+  final bool hasBody;
+  final String? contentType;
+  final String? contentEncoding;
+
+  http.BaseRequest build() {
+    final request = http.Request(method, uri)..followRedirects = false;
+    final type = contentType;
+    if (type != null) request.headers['content-type'] = type;
+    final encoding = contentEncoding;
+    if (encoding != null) request.headers['content-encoding'] = encoding;
+    if (hasBody) request.bodyBytes = bodyBytes;
+    return request;
+  }
+}
+
 class DecentProxyService {
   final http.Client _httpClient;
-  final CredentialStore _store;
+  final CredentialStore? _store;
+  final DecentAccountService? _accountService;
   final RequireAccountConsent _requireConsent;
   final String baseUrl;
   final void Function()? onAuthFailure;
@@ -60,6 +92,25 @@ class DecentProxyService {
   final Set<String> allowedPrefixes;
 
   final Logger _log = Logger('DecentProxy');
+
+  static const Set<String> _supportedMethods = {'GET', 'POST', 'PUT'};
+
+  /// Session-management routes are never proxied: they authenticate or revoke
+  /// credentials, which belongs to the account service alone.
+  static const Set<String> _blockedPaths = {
+    'support/api/logout',
+    'support/api/login',
+    'support/api/login_test',
+  };
+
+  static const List<String> _blockedPathPrefixes = [
+    'support/api/logout/',
+    'support/api/login/',
+    'support/oauth2/',
+    'support/api/oauth2/',
+  ];
+
+  static final Uri _approvedOrigin = Uri.parse('https://decentespresso.com');
 
   static const _strippedResponseHeaders = {
     'set-cookie',
@@ -71,18 +122,31 @@ class DecentProxyService {
     'proxy-authenticate',
     'content-length',
     'content-encoding',
+    'location',
   };
 
+  /// [accountService] is the production path: every request is authenticated by
+  /// the account service, which uses Bearer for an OAuth session and Basic for
+  /// a legacy credential. [credentialStore] is the explicit legacy/injected
+  /// path kept for callers that own the credential directly.
   DecentProxyService({
     required this._httpClient,
-    required CredentialStore credentialStore,
+    CredentialStore? credentialStore,
+    DecentAccountService? accountService,
     required this._requireConsent,
-    this.baseUrl = 'https://decentespresso.com',
+    String baseUrl = 'https://decentespresso.com',
     this.allowedPrefixes = const {'support/api/'},
     this.onAuthFailure,
     this.isAuthKnownInvalid,
     this.authenticationGeneration,
-  }) : _store = credentialStore;
+  }) : _store = credentialStore,
+       _accountService = accountService,
+       baseUrl = _checkedBaseUrl(baseUrl),
+       assert(
+         (credentialStore == null) != (accountService == null),
+         'exactly one of credentialStore or accountService authenticates the '
+         'proxy',
+       );
 
   Future<DecentProxyResponse> proxy({
     required String callerId,
@@ -96,103 +160,46 @@ class DecentProxyService {
     bool gzipBody = false,
   }) async {
     final normalizedMethod = method.toUpperCase();
-    if (normalizedMethod != 'GET' &&
-        normalizedMethod != 'POST' &&
-        normalizedMethod != 'PUT') {
+    if (!_supportedMethods.contains(normalizedMethod)) {
       throw UnsupportedError('Unsupported proxy method: $method');
     }
 
     final normalizedPath = _canonicalProxyPath(path);
-    if (!_isAllowed(normalizedPath)) {
+    if (!_isAllowed(normalizedPath) || _isBlockedPath(normalizedPath)) {
       _log.warning(
         'caller=$callerId $normalizedMethod /$normalizedPath -> forbidden path',
       );
       throw DecentProxyForbiddenPathException(normalizedPath);
     }
 
-    if (await _credentials() == null) {
-      throw DecentAccountNotLinkedException();
-    }
-
-    if (await isAuthKnownInvalid?.call() ?? false) {
-      _log.warning(
-        'caller=$callerId $normalizedMethod /$normalizedPath -> blocked, credentials known-invalid',
-      );
-      throw DecentAccountAuthInvalidException();
-    }
-
-    if (!await _requireConsent(callerId)) {
-      _log.warning('caller=$callerId -> account consent denied');
-      throw DecentProxyConsentDeniedException();
-    }
-
-    final generation = authenticationGeneration?.call();
-    final credentials = await _credentials();
-    if (generation != authenticationGeneration?.call()) {
-      throw StateError('Decent account changed while reading credentials');
-    }
-    if (credentials == null) throw DecentAccountNotLinkedException();
-    if (await isAuthKnownInvalid?.call() ?? false) {
-      throw DecentAccountAuthInvalidException();
-    }
-    if (generation != authenticationGeneration?.call()) {
-      throw StateError('Decent account changed while checking authentication');
-    }
-
-    final uri = _buildUri(
-      normalizedPath,
+    final outbound = _outbound(
+      method: normalizedMethod,
+      normalizedPath: normalizedPath,
       rawQuery: rawQuery,
-      queryParameters: (query == null || query.isEmpty) ? null : query,
+      query: query,
+      bodyBytes: bodyBytes,
+      body: body,
+      contentType: contentType,
+      gzipBody: gzipBody,
     );
-    if (!_isFinalUriAllowed(uri)) {
+    if (!_isFinalUriAllowed(outbound.uri)) {
       _log.warning(
-        'caller=$callerId $normalizedMethod ${uri.path} -> forbidden final path',
+        'caller=$callerId $normalizedMethod ${outbound.uri.path} -> forbidden final path',
       );
       throw DecentProxyForbiddenPathException(normalizedPath);
     }
 
-    final basic = base64Encode(
-      utf8.encode('${credentials.email}:${credentials.password}'),
-    );
-    final outbound = http.Request(normalizedMethod, uri)
-      ..headers['authorization'] = 'Basic $basic';
-    if (contentType != null && contentType.isNotEmpty) {
-      outbound.headers['content-type'] = contentType;
-    }
-    if (bodyBytes != null) {
-      outbound.bodyBytes = bodyBytes;
-    } else if (body != null) {
-      outbound.bodyBytes = utf8.encode(body);
-    }
-
-    if (gzipBody && outbound.bodyBytes.length >= 1024) {
-      final compressed = gzip.encode(outbound.bodyBytes);
-      if (compressed.length < outbound.bodyBytes.length) {
-        outbound.bodyBytes = compressed;
-        outbound.headers['content-encoding'] = 'gzip';
-      }
-    }
-
-    final response = await _httpClient.send(outbound);
-    final responseBody = await response.stream.toBytes();
-
-    if (response.statusCode == 401 &&
-        onAuthFailure != null &&
-        generation == authenticationGeneration?.call()) {
-      try {
-        final currentCredentials = await _credentials();
-        if (currentCredentials == credentials &&
-            generation == authenticationGeneration?.call()) {
-          onAuthFailure?.call();
-        }
-      } catch (error, stackTrace) {
-        _log.warning(
-          'Could not revalidate account after proxy HTTP 401',
-          error,
-          stackTrace,
-        );
-      }
-    }
+    final account = _accountService;
+    final response = account != null
+        ? await _sendThroughAccount(
+            account: account,
+            callerId: callerId,
+            outbound: outbound,
+          )
+        : await _sendWithStoredCredential(
+            callerId: callerId,
+            outbound: outbound,
+          );
 
     _log.info(
       'caller=$callerId $normalizedMethod /$normalizedPath -> ${response.statusCode}',
@@ -201,15 +208,8 @@ class DecentProxyService {
     return DecentProxyResponse(
       statusCode: response.statusCode,
       headers: _relayHeaders(response.headers),
-      bodyBytes: responseBody,
+      bodyBytes: response.bodyBytes,
     );
-  }
-
-  Future<({String email, String password})?> _credentials() async {
-    final email = await _store.read(key: 'email');
-    final password = await _store.read(key: 'password');
-    if (email == null || password == null) return null;
-    return (email: email.trim(), password: password.trim());
   }
 
   Future<DecentProxyResponse> proxyGet({
@@ -273,6 +273,185 @@ class DecentProxyService {
     );
   }
 
+  /// Authenticates one request through the account service.
+  ///
+  /// The local checks keep their order and outcome: not linked, then known
+  /// invalid, then consent. The account generation captured before consent
+  /// fences a sign-out or account switch that lands while the consent prompt is
+  /// outstanding, and no request is ever replayed.
+  Future<DecentProxyResponse> _sendThroughAccount({
+    required DecentAccountService account,
+    required String callerId,
+    required _OutboundRequest outbound,
+  }) async {
+    final generation = account.authenticationGeneration;
+    if (!await account.hasLinkedAccount()) {
+      _log.warning(
+        'caller=$callerId ${outbound.method} /${outbound.uri.path} -> blocked, no account linked',
+      );
+      throw DecentAccountNotLinkedException();
+    }
+    if (await account.isAuthKnownInvalid()) {
+      _log.warning(
+        'caller=$callerId ${outbound.method} /${outbound.uri.path} -> blocked, credentials known-invalid',
+      );
+      throw DecentAccountAuthInvalidException();
+    }
+    if (!await _requireConsent(callerId)) {
+      _log.warning('caller=$callerId -> account consent denied');
+      throw DecentProxyConsentDeniedException();
+    }
+    if (generation != account.authenticationGeneration) {
+      if (!await account.hasLinkedAccount()) {
+        throw DecentAccountNotLinkedException();
+      }
+      throw DecentAccountAuthInvalidException();
+    }
+
+    final http.Response response;
+    try {
+      response = await account.sendAccountRequest(
+        outbound.build,
+        stillAllowed: () => generation == account.authenticationGeneration,
+      );
+    } on DecentOAuthSessionException catch (error) {
+      throw _mappedSessionError(error);
+    }
+    return _relayed(response);
+  }
+
+  Object _mappedSessionError(DecentOAuthSessionException error) {
+    switch (error.kind) {
+      case DecentOAuthSessionErrorKind.notSignedIn:
+        return DecentAccountNotLinkedException();
+      case DecentOAuthSessionErrorKind.reauthenticationRequired:
+        return DecentAccountAuthInvalidException();
+      case DecentOAuthSessionErrorKind.renewalUnavailable:
+      case DecentOAuthSessionErrorKind.storageFailure:
+      case DecentOAuthSessionErrorKind.superseded:
+        return StateError(
+          'the account session is not usable for this request '
+          '(${error.kind.name})',
+        );
+    }
+  }
+
+  /// Legacy/injected path: the proxy owns the email/password credential.
+  Future<DecentProxyResponse> _sendWithStoredCredential({
+    required String callerId,
+    required _OutboundRequest outbound,
+  }) async {
+    if (await _credentials() == null) {
+      throw DecentAccountNotLinkedException();
+    }
+
+    if (await isAuthKnownInvalid?.call() ?? false) {
+      _log.warning(
+        'caller=$callerId ${outbound.method} /${outbound.uri.path} -> blocked, credentials known-invalid',
+      );
+      throw DecentAccountAuthInvalidException();
+    }
+
+    if (!await _requireConsent(callerId)) {
+      _log.warning('caller=$callerId -> account consent denied');
+      throw DecentProxyConsentDeniedException();
+    }
+
+    final generation = authenticationGeneration?.call();
+    final credentials = await _credentials();
+    if (generation != authenticationGeneration?.call()) {
+      throw StateError('Decent account changed while reading credentials');
+    }
+    if (credentials == null) throw DecentAccountNotLinkedException();
+    if (await isAuthKnownInvalid?.call() ?? false) {
+      throw DecentAccountAuthInvalidException();
+    }
+    if (generation != authenticationGeneration?.call()) {
+      throw StateError('Decent account changed while checking authentication');
+    }
+
+    final basic = base64Encode(
+      utf8.encode('${credentials.email}:${credentials.password}'),
+    );
+    final request = outbound.build()..headers['authorization'] = 'Basic $basic';
+
+    final streamed = await _httpClient.send(request);
+    final response = await http.Response.fromStream(streamed);
+
+    if (response.statusCode == 401 &&
+        onAuthFailure != null &&
+        generation == authenticationGeneration?.call()) {
+      try {
+        final currentCredentials = await _credentials();
+        if (currentCredentials == credentials &&
+            generation == authenticationGeneration?.call()) {
+          onAuthFailure?.call();
+        }
+      } catch (error, stackTrace) {
+        _log.warning(
+          'Could not revalidate account after proxy HTTP 401',
+          error,
+          stackTrace,
+        );
+      }
+    }
+
+    return _relayed(response);
+  }
+
+  DecentProxyResponse _relayed(http.Response response) => DecentProxyResponse(
+    statusCode: response.statusCode,
+    headers: response.headers,
+    bodyBytes: response.bodyBytes,
+  );
+
+  Future<({String email, String password})?> _credentials() async {
+    final store = _store;
+    if (store == null) return null;
+    final email = await store.read(key: 'email');
+    final password = await store.read(key: 'password');
+    if (email == null || password == null) return null;
+    return (email: email.trim(), password: password.trim());
+  }
+
+  _OutboundRequest _outbound({
+    required String method,
+    required String normalizedPath,
+    String? rawQuery,
+    Map<String, String>? query,
+    List<int>? bodyBytes,
+    String? body,
+    String? contentType,
+    required bool gzipBody,
+  }) {
+    final uri = _buildUri(
+      normalizedPath,
+      rawQuery: rawQuery,
+      queryParameters: (query == null || query.isEmpty) ? null : query,
+    );
+    final plainBytes =
+        bodyBytes ?? (body == null ? const <int>[] : utf8.encode(body));
+    var outgoingBytes = plainBytes;
+    String? contentEncoding;
+    if (gzipBody && plainBytes.length >= 1024) {
+      final compressed = gzip.encode(plainBytes);
+      if (compressed.length < plainBytes.length) {
+        outgoingBytes = compressed;
+        contentEncoding = 'gzip';
+      }
+    }
+    return _OutboundRequest(
+      method: method,
+      uri: uri,
+      bodyBytes: outgoingBytes,
+      hasBody: bodyBytes != null || body != null || contentEncoding != null,
+      contentType: (contentType == null || contentType.isEmpty)
+          ? null
+          : contentType,
+      contentEncoding: contentEncoding,
+    );
+  }
+
   String _canonicalProxyPath(String path) {
     var p = path.trim();
     while (p.startsWith('/')) {
@@ -332,6 +511,10 @@ class DecentProxyService {
     return allowedPrefixes.any((prefix) => normalizedPath.startsWith(prefix));
   }
 
+  bool _isBlockedPath(String normalizedPath) =>
+      _blockedPaths.contains(normalizedPath) ||
+      _blockedPathPrefixes.any(normalizedPath.startsWith);
+
   bool _isFinalUriAllowed(Uri uri) {
     final base = Uri.parse(baseUrl);
     final basePath = base.path.endsWith('/') ? base.path : '${base.path}/';
@@ -348,5 +531,34 @@ class DecentProxyService {
       }
     });
     return out;
+  }
+
+  /// A fixture origin is legitimate for synthetic local tests and development
+  /// builds; a release build may only reach the approved HTTPS origin.
+  static String _checkedBaseUrl(String value) {
+    final uri = Uri.tryParse(value);
+    if (uri == null ||
+        !uri.hasAuthority ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasQuery ||
+        uri.hasFragment) {
+      throw ArgumentError.value(value, 'baseUrl', 'must be a plain origin');
+    }
+    if (uri.scheme != 'https' && uri.scheme != 'http') {
+      throw ArgumentError.value(value, 'baseUrl', 'must be http or https');
+    }
+    if (kReleaseMode &&
+        (uri.scheme != _approvedOrigin.scheme ||
+            uri.host.toLowerCase() != _approvedOrigin.host ||
+            uri.port != _approvedOrigin.port ||
+            (uri.path.isNotEmpty && uri.path != '/'))) {
+      throw ArgumentError.value(
+        value,
+        'baseUrl',
+        'a release build may only use the approved account origin',
+      );
+    }
+    return value;
   }
 }

@@ -38,6 +38,7 @@ import 'package:reaprime/src/services/firmware/firmware_online_preview.dart';
 import 'package:reaprime/src/services/firmware/firmware_package.dart';
 import 'package:reaprime/src/services/firmware/firmware_release_manifest.dart';
 import 'package:reaprime/src/services/firmware/firmware_release_source.dart';
+import 'package:reaprime/src/services/webserver/extension_management_auth.dart';
 import 'package:reaprime/src/services/webserver/firmware_handler.dart';
 import 'package:reaprime/src/services/webserver_service.dart';
 import 'package:rxdart/rxdart.dart';
@@ -614,7 +615,14 @@ final class _SimulatedProcess {
         onlineActivation: activation,
       ).addRoutes(app);
       composition.server = await shelf_io.serve(
-        buildWebServerHandler(app.call),
+        buildWebServerHandler(
+          app.call,
+          browserOrigins: ExtensionManagementBrowserOrigins(
+            apiListenerPort: () => composition.server!.port,
+            pagePorts: () => const {},
+            deviceAddresses: () async => const {'127.0.0.1'},
+          ),
+        ),
         InternetAddress.loopbackIPv4,
         0,
       );
@@ -1023,7 +1031,12 @@ void main() {
     'serves the firmware routes behind the default request middleware',
     () async {
       await _withJourney((host, process) async {
-        const origin = 'http://synthetic-ui.test';
+        final refused = await process.check(origin: 'http://synthetic-ui.test');
+        expect(refused.statusCode, 403, reason: refused.text);
+        expect(refused.header('access-control-allow-origin'), isNull);
+        expect(host.github.requests, isEmpty);
+
+        final origin = process._url('/').origin;
         final checked = await process.check(origin: origin);
         expect(checked.statusCode, 200, reason: checked.text);
         expect(checked['status'], 'available', reason: checked.text);

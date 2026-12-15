@@ -40,6 +40,11 @@ Done means: format idempotent on the files you touched, analyze clean, suite gre
 formatting churn in the diff, and the numbers quoted in your report. A focused run is evidence for a
 mid-change check, not for completion.
 
+On this repo the full suite is roughly four minutes for about 10,600 tests (measured 2026-12-11). Budget
+**one candidate-bound full run per candidate**: between passes a writer runs `flutter analyze` plus the
+tests for the files it touched, and the full suite runs against the frozen candidate that review will
+read. A lane that runs it after every small edit spends hours on suites that cannot change.
+
 ### Formatting policy
 
 CI enforces formatting. The `Dart format check` step in `.github/workflows/pr-checks.yml` runs
@@ -55,6 +60,13 @@ workflow pins. So:
 - Local and CI SDKs drift independently. A newer local formatter reflows code CI would leave alone, and
   an older one leaves code CI would reflow; either way the failure is not your change. Check out the
   pinned SDK instead of reformatting files to match your local one.
+
+### Anchors
+
+`edit` matches exact text, and these files repeat blocks, so anchors fail often: on 2026-12-11, 61 of
+340 tool errors were `edit` failures (33 anchor not found, 12 overlapping batch, 6 non-unique). Give each
+`oldText` enough surrounding context to be unique, keep batched edits in one call disjoint, and on
+failure re-read the region instead of re-guessing the text.
 
 ## Worktrees
 

@@ -27,6 +27,9 @@ final class PluginsHandler {
         final source = pluginSourceService.sourceFor(manifest.id);
         json['source'] = source == null ? null : _sourceJson(source);
         json['pendingUpdate'] = source?.pendingUpdate?.toJson();
+        json['machineControl'] = pluginService.machineControlGranted(
+          manifest.id,
+        );
         list.add(json);
       }
       return jsonOk(list);
@@ -71,6 +74,8 @@ final class PluginsHandler {
 
     app.put('/api/v1/plugins/<id>/source', _handlePluginSourceWrite);
 
+    app.put('/api/v1/plugins/<id>/machine-control', _handleMachineControlGrant);
+
     app.post('/api/v1/plugins/<id>/enable', (Request request, String id) async {
       try {
         if (pluginService.getPluginManifest(id) == null) {
@@ -98,35 +103,7 @@ final class PluginsHandler {
       }
     });
 
-    app.post('/api/v1/plugins/<id>/update/approve', (
-      Request request,
-      String id,
-    ) async {
-      if (pluginService.getPluginManifest(id) == null) {
-        return jsonNotFound({'error': 'Plugin not found: $id'});
-      }
-      try {
-        final manifest = await pluginSourceService.approvePendingUpdate(id);
-        return jsonOk({
-          'message': 'Plugin updated',
-          'id': id,
-          'version': manifest.version,
-          'loaded': pluginService.isPluginLoaded(id),
-        });
-      } on PluginApprovalRequiredException catch (e) {
-        return jsonConflict({'error': e.message});
-      } on FormatException catch (e, st) {
-        _log.warning('Invalid plugin update', e, st);
-        return jsonBadRequest({
-          'error': remoteErrorMessage(e, action: 'update the plugin'),
-        });
-      } catch (e, st) {
-        _log.warning('Failed to approve update of plugin $id', e, st);
-        return jsonError({
-          'error': remoteErrorMessage(e, action: 'update the plugin'),
-        });
-      }
-    });
+    app.post('/api/v1/plugins/<id>/update/approve', _handleApproveUpdate);
 
     app.delete('/api/v1/plugins/<id>', (Request request, String id) async {
       try {
@@ -142,6 +119,96 @@ final class PluginsHandler {
 
     app.get('/ws/v1/plugins/<id>/<endpoint>', _handlePluginSocketEndpoint);
     app.all('/api/v1/plugins/<id>/<endpoint>', _handlePluginApiEndpoint);
+  }
+
+  Future<Response> _handleApproveUpdate(Request request, String id) async {
+    if (pluginService.getPluginManifest(id) == null) {
+      if (pluginService.requiresManualRecovery(id)) {
+        return jsonConflict({
+          'error': const PluginManualRecoveryRequiredException().message,
+        });
+      }
+      return jsonNotFound({'error': 'Plugin not found: $id'});
+    }
+    final _ReplacementApproval approval;
+    try {
+      final body = await readBoundedRequestBodyString(
+        request,
+        maxBytes: smallRequestBodyBytes,
+        timeout: smallRequestBodyTimeout,
+      );
+      approval = _ReplacementApproval(
+        request,
+        body.trim().isEmpty ? const {} : _jsonObject(body),
+        acceptsPermissions: false,
+        nativeAlternative: 'approve it in the app\'s Plugins screen',
+      );
+    } on RequestBodyReadException {
+      rethrow;
+    } on FormatException catch (e) {
+      return jsonBadRequest({'error': e.message});
+    }
+    final refusal =
+        approval.refusal ?? await _unattendedApprovalRefusal(id, approval);
+    if (refusal != null) return refusal;
+    if (approval.clearAllSettings) {
+      return jsonBadRequest({
+        'error': const PluginManualRecoveryRequiredException().message,
+      });
+    }
+
+    try {
+      final manifest = await pluginSourceService.approvePendingUpdate(
+        id,
+        keepSecureSettings: approval.keepSecureSettings,
+        onSecureSettingsCleared: approval.clearedSettingKeys.addAll,
+      );
+      return jsonOk({
+        'message': 'Plugin updated',
+        'id': id,
+        'version': manifest.version,
+        'loaded': pluginService.isPluginLoaded(id),
+        'secureSettingsCleared': approval.clearedSettingKeys.isNotEmpty,
+        'clearedSettingKeys': approval.clearedSettingKeys,
+      });
+    } on PluginManualRecoveryRequiredException catch (e) {
+      return jsonConflict({'error': e.message});
+    } on PluginApprovalRequiredException catch (e) {
+      return jsonConflict({'error': e.message});
+    } on PluginSourceChangedException catch (e) {
+      return jsonConflict({'error': e.message});
+    } on PluginReplacementApprovalRequiredException catch (e) {
+      return approval.conflict(e);
+    } on FormatException catch (e, st) {
+      _log.warning('Invalid plugin update', e, st);
+      return jsonBadRequest({
+        'error': remoteErrorMessage(e, action: 'update the plugin'),
+      });
+    } catch (e, st) {
+      _log.warning('Failed to approve update of plugin $id', e, st);
+      return jsonError({
+        'error': remoteErrorMessage(e, action: 'update the plugin'),
+      });
+    }
+  }
+
+  Future<Response?> _unattendedApprovalRefusal(
+    String id,
+    _ReplacementApproval approval,
+  ) async {
+    if (approval.credential) return null;
+    final pending = pluginSourceService.sourceFor(id)?.pendingUpdate;
+    if (pending == null) return null;
+    if (pending.addedPermissions.isEmpty &&
+        !await pluginService.hasStoredSecureSettings(id)) {
+      return null;
+    }
+    return jsonForbidden({
+      'error':
+          'Approving an update that adds permissions or reaches stored '
+          'secure settings needs the native Plugins screen or an '
+          'extensions:manage credential',
+    });
   }
 
   Map<String, dynamic> _sourceJson(PluginSource source) {
@@ -180,10 +247,13 @@ final class PluginsHandler {
     }
 
     return _install(
-      () => pluginSourceService.installFromGitHubRelease(
+      request,
+      json,
+      (approval) => pluginSourceService.installFromGitHubRelease(
         repo,
         assetName: assetName as String?,
         includePrerelease: (includePrerelease as bool?) ?? false,
+        approveReplacement: approval.decide,
       ),
     );
   }
@@ -214,24 +284,48 @@ final class PluginsHandler {
     }
 
     return _install(
-      () => pluginSourceService.installFromGitHubBranch(
+      request,
+      json,
+      (approval) => pluginSourceService.installFromGitHubBranch(
         repo,
         branch: (branch as String?) ?? 'main',
+        approveReplacement: approval.decide,
       ),
     );
   }
 
-  Future<Response> _install(Future<PluginManifest> Function() install) async {
+  Future<Response> _install(
+    Request request,
+    Map<String, dynamic> json,
+    Future<PluginManifest> Function(_ReplacementApproval approval) install,
+  ) async {
+    final _ReplacementApproval approval;
     try {
-      final manifest = await install();
+      approval = _ReplacementApproval(
+        request,
+        json,
+        nativeAlternative: 'install it from the app\'s Plugins screen',
+      );
+    } on FormatException catch (e) {
+      return jsonBadRequest({'error': e.message});
+    }
+    final refusal = approval.refusal;
+    if (refusal != null) return refusal;
+
+    try {
+      final manifest = await install(approval);
       return jsonOk({
         'message': 'Plugin installed',
         'id': manifest.id,
         'version': manifest.version,
         'loaded': pluginService.isPluginLoaded(manifest.id),
+        'secureSettingsCleared': approval.clearedSettingKeys.isNotEmpty,
+        'clearedSettingKeys': approval.clearedSettingKeys,
       });
     } on PluginDowngradeException catch (e) {
       return jsonConflict({'error': e.message});
+    } on PluginReplacementApprovalRequiredException catch (e) {
+      return approval.conflict(e);
     } on FormatException catch (e, st) {
       _log.warning('Invalid plugin installation', e, st);
       return jsonBadRequest({
@@ -243,6 +337,68 @@ final class PluginsHandler {
         'error': remoteErrorMessage(e, action: 'install the plugin'),
       });
     }
+  }
+
+  Future<Response> _handleMachineControlGrant(
+    Request request,
+    String id,
+  ) async {
+    if (_fromPluginPage(request)) {
+      return jsonForbidden({
+        'error':
+            'A plugin page cannot change machine-control grants; the user '
+            'changes them on the device: Plugins on the Decaid dashboard, '
+            'the plugin\'s card, "Allow machine control"',
+        'code': 'machine_control_forbidden',
+      });
+    }
+    final Object? json;
+    try {
+      json = jsonDecode(
+        await readBoundedRequestBodyString(
+          request,
+          maxBytes: smallRequestBodyBytes,
+          timeout: smallRequestBodyTimeout,
+        ),
+      );
+    } on RequestBodyReadException {
+      rethrow;
+    } catch (e) {
+      return jsonBadRequest({'error': 'Invalid JSON body: $e'});
+    }
+    final granted = json is Map ? json['granted'] : null;
+    if (granted is! bool) {
+      return jsonBadRequest({'error': 'granted must be a boolean'});
+    }
+    if (granted) {
+      return jsonForbidden({
+        'error':
+            'Machine control is approved only on the device: Plugins on the '
+            'Decaid dashboard, the plugin\'s card, "Allow machine control". '
+            'This route can only revoke it.',
+        'code': 'machine_control_forbidden',
+      });
+    }
+    if (pluginService.getPluginManifest(id) == null) {
+      return jsonNotFound({'error': 'Plugin not found: $id'});
+    }
+    await pluginService.setMachineControlGrant(id, granted);
+    return jsonOk({'id': id, 'machineControl': granted});
+  }
+
+  /// Whether [request] comes from a page served on the API origin, which
+  /// only plugin endpoints serve, or names a plugin page as its referrer.
+  static bool _fromPluginPage(Request request) {
+    final origin = request.headers['origin'];
+    final originUri = origin == null ? null : Uri.tryParse(origin);
+    if (originUri != null &&
+        originUri.hasAuthority &&
+        originUri.port == request.requestedUri.port) {
+      return true;
+    }
+    final referer = Uri.tryParse(request.headers['referer'] ?? '');
+    return referer != null &&
+        referer.path.toLowerCase().startsWith('/api/v1/plugins/');
   }
 
   Future<Response> _handlePluginSourceWrite(Request request, String id) async {
@@ -269,21 +425,34 @@ final class PluginsHandler {
     if (pluginJs is! String || pluginJs.isEmpty) {
       return jsonBadRequest({'error': 'plugin source is required'});
     }
+    final _ReplacementApproval approval;
+    try {
+      approval = _ReplacementApproval(request, json);
+    } on FormatException catch (e) {
+      return jsonBadRequest({'error': e.message});
+    }
+    final refusal = approval.refusal;
+    if (refusal != null) return refusal;
 
     try {
       final manifest = await pluginService.updatePluginSource(
         id,
         manifestJson: manifestJson,
         pluginJs: pluginJs,
+        approveReplacement: approval.decide,
       );
       return jsonOk({
         'message': 'Plugin source updated',
         'id': id,
         'version': manifest.version,
         'loaded': pluginService.isPluginLoaded(id),
+        'secureSettingsCleared': approval.clearedSettingKeys.isNotEmpty,
+        'clearedSettingKeys': approval.clearedSettingKeys,
       });
     } on PluginDowngradeException catch (e) {
       return jsonConflict({'error': e.message});
+    } on PluginReplacementApprovalRequiredException catch (e) {
+      return approval.conflict(e);
     } on FormatException catch (e) {
       return jsonBadRequest({'error': e.message});
     } catch (e) {
@@ -472,5 +641,106 @@ final class PluginsHandler {
       }
       return jsonOk(await pluginService.pluginSettings(id));
     });
+  }
+}
+
+Map<String, dynamic> _jsonObject(String body) {
+  final decoded = jsonDecode(body);
+  if (decoded is! Map<String, dynamic>) {
+    throw const FormatException('Request body must be a JSON object');
+  }
+  return decoded;
+}
+
+final class _ReplacementApproval {
+  _ReplacementApproval(
+    Request request,
+    Map<String, dynamic> json, {
+    bool acceptsPermissions = true,
+    this.nativeAlternative,
+  }) : credential = holdsExtensionManagementCredential(request),
+       approvedPermissions = acceptsPermissions
+           ? _permissionNames(json['approvePermissions'])
+           : const {},
+       clearAllSettings =
+           _flag(json['clearAllSettings'], 'clearAllSettings') ?? false,
+       keepSecureSettings = _flag(
+         json['keepSecureSettings'],
+         'keepSecureSettings',
+       );
+
+  final bool credential;
+  final Set<String> approvedPermissions;
+  final bool? keepSecureSettings;
+  final bool clearAllSettings;
+
+  /// How a user approves this request natively; a source write has no way.
+  final String? nativeAlternative;
+
+  /// Set when the approved replacement deleted stored secure settings.
+  final clearedSettingKeys = <String>[];
+
+  Response? get refusal {
+    if (clearAllSettings && keepSecureSettings == true) {
+      return jsonBadRequest({
+        'error': 'Cannot keep secure settings while clearing all settings',
+      });
+    }
+    if (credential ||
+        (approvedPermissions.isEmpty &&
+            keepSecureSettings == null &&
+            !clearAllSettings)) {
+      return null;
+    }
+    return jsonForbidden({
+      'error':
+          'approvePermissions, clearAllSettings and keepSecureSettings need an '
+          'extensions:manage credential',
+    });
+  }
+
+  PluginReplacementDecision? decide(PluginReplacement replacement) {
+    if (!credential) return null;
+    return PluginReplacementDecision(
+      approvedPermissions: approvedPermissions,
+      keepSecureSettings: keepSecureSettings,
+      clearAllSettings: clearAllSettings,
+      onSecureSettingsCleared: clearedSettingKeys.addAll,
+    );
+  }
+
+  Response conflict(
+    PluginReplacementApprovalRequiredException e,
+  ) => jsonConflict({
+    'error': credential
+        ? '${e.message}. Nothing was changed'
+        : '${e.message}. Nothing was changed; retry with an '
+              'extensions:manage credential'
+              '${nativeAlternative == null ? '' : ', or $nativeAlternative'}',
+    'id': e.replacement.candidate.id,
+    'addedPermissions': e.replacement.addedPermissions,
+    'secureSettingsChoiceRequired':
+        !e.replacement.requiresSettingsReset &&
+        e.replacement.handsOverSecureSettings,
+    if (e.replacement.requiresSettingsReset) 'clearAllSettingsRequired': true,
+    'credentialRequired': !credential,
+  });
+
+  static Set<String> _permissionNames(Object? value) {
+    if (value == null) return const {};
+    if (value is! List || value.any((name) => name is! String)) {
+      throw const FormatException(
+        'approvePermissions must be an array of permission names',
+      );
+    }
+    return value.cast<String>().toSet();
+  }
+
+  static bool? _flag(Object? value, String name) {
+    if (value == null) return null;
+    if (value is! bool) {
+      throw FormatException('$name must be a boolean');
+    }
+    return value;
   }
 }

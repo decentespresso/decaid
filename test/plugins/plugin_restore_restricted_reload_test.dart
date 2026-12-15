@@ -229,13 +229,14 @@ void main() {
       final scoped = await scopedFuture;
       expect(scoped, 'connected');
       expect(manager.liveTransportCount, greaterThan(0));
-      manager.js.evaluate('globalThis.releaseDelayed();');
-      while (manager.js.executePendingJob() > 0) {}
+      final js = manager.jsRealmOf('restricted.connect.plugin');
+      js.evaluate('globalThis.releaseDelayed();');
+      while (js.executePendingJob() > 0) {}
       expect(await ambientFuture, contains('Restore-triggered'));
       expect(await fetchFuture, contains('restore-triggered'));
       expect(manager.liveTransportCount, 1);
-      manager.js.evaluate('globalThis.releaseConnect();');
-      while (manager.js.executePendingJob() > 0) {}
+      js.evaluate('globalThis.releaseConnect();');
+      while (js.executePendingJob() > 0) {}
       await connecting;
       await sensor.disconnect();
       await manager.unloadPlugin('restricted.connect.plugin');

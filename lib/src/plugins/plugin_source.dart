@@ -1,8 +1,20 @@
+const pluginSourceMetadataFileName = '.rea_source.json';
+
+/// GitHub repositories the bundled plugins are published from. A bundled copy
+/// is the app-owned floor; this table lets an installed copy keep receiving
+/// releases from its canonical repo.
+const bundledPluginRepos = <String, String>{
+  'dye2.reaplugin': 'decentespresso/dye2',
+  'shot-upload.reaplugin': 'decentespresso/shot-upload',
+  'dcamp.reaplugin': 'decentespresso/decaid-dcamp-plugin',
+};
+
 enum PluginSourceKind {
   githubRelease('github_release'),
   githubBranch('github_branch'),
   localZip('local_zip'),
-  localFolder('local_folder');
+  localFolder('local_folder'),
+  localSource('local_source');
 
   final String wireName;
 
@@ -25,6 +37,7 @@ class PluginPendingUpdate {
   final String? releaseTag;
   final String? commit;
   final List<String> addedPermissions;
+  final bool handsOverSecureSettings;
   final DateTime detectedAt;
 
   const PluginPendingUpdate({
@@ -32,6 +45,7 @@ class PluginPendingUpdate {
     this.releaseTag,
     this.commit,
     required this.addedPermissions,
+    this.handsOverSecureSettings = false,
     required this.detectedAt,
   });
 
@@ -42,6 +56,8 @@ class PluginPendingUpdate {
       commit: json['commit'] as String?,
       addedPermissions: ((json['addedPermissions'] as List?) ?? [])
           .cast<String>(),
+      handsOverSecureSettings:
+          json['handsOverSecureSettings'] as bool? ?? false,
       detectedAt: DateTime.parse(json['detectedAt'] as String),
     );
   }
@@ -51,6 +67,7 @@ class PluginPendingUpdate {
     'releaseTag': releaseTag,
     'commit': commit,
     'addedPermissions': addedPermissions,
+    'handsOverSecureSettings': handsOverSecureSettings,
     'detectedAt': detectedAt.toIso8601String(),
   };
 }
@@ -107,6 +124,36 @@ class PluginSource {
           : null,
     );
   }
+
+  /// Who the code comes from: the install kind, the repository and, for a
+  /// branch install, the branch. Updates keep it; moving to another
+  /// repository, branch or kind changes it. Null when no repository is named.
+  String? get origin {
+    final repo = this.repo;
+    if (!kind.isManaged || repo == null) return null;
+    final branch = kind == PluginSourceKind.githubBranch
+        ? ':${this.branch ?? 'main'}'
+        : '';
+    return '${kind.wireName}:${repo.toLowerCase()}$branch';
+  }
+
+  /// Whether installing from [candidate] over code recorded as [this] changes
+  /// where the code comes from. Code of unknown origin always does.
+  bool changedBy(PluginSource candidate) {
+    final installed = origin;
+    return installed == null || installed != candidate.origin;
+  }
+
+  /// Whether [other] records the same install as this one, ignoring what
+  /// update checks add to it (last check, last error, pending update).
+  bool sameInstallAs(PluginSource other) =>
+      kind == other.kind &&
+      origin == other.origin &&
+      commit == other.commit &&
+      releaseTag == other.releaseTag &&
+      assetName == other.assetName &&
+      includePrerelease == other.includePrerelease &&
+      installedAt == other.installedAt;
 
   Map<String, dynamic> toJson() => {
     'kind': kind.wireName,

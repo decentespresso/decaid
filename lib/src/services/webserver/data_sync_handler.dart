@@ -36,7 +36,6 @@ class _LocalExportException implements Exception {
 class DataSyncHandler {
   static const _skippedPushMessage =
       'Push was not attempted because pull did not complete.';
-  static const _settingsSection = 'settings';
 
   final DataExportHandler _exportHandler;
   final http.Client _httpClient;
@@ -148,15 +147,12 @@ class DataSyncHandler {
     final sections = sectionsResult.sections;
     final expectedSections = sections ?? _exportHandler.sectionKeys;
 
-    final pullsSettings =
-        (mode == SyncMode.pull || mode == SyncMode.twoWay) &&
-        (sections == null || sections.contains(_settingsSection));
-    if (pullsSettings) {
-      final originRefusal = requireTrustedBrowserOrigin(
+    if (mode == SyncMode.push || mode == SyncMode.twoWay) {
+      final denial = await requireExtensionManagement(
         request,
-        action: 'POST /api/v1/data/sync settings pull',
+        action: 'POST /api/v1/data/sync push',
       );
-      if (originRefusal != null) return originRefusal;
+      if (denial != null) return denial;
     }
 
     final authorizationRevalidator =

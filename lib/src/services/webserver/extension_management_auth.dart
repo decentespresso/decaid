@@ -7,21 +7,31 @@ import 'package:shelf_router/shelf_router.dart';
 
 import 'package:reaprime/src/services/account/proxy_token_service.dart';
 import 'package:reaprime/src/services/webserver/proxy_auth_middleware.dart';
+import 'package:reaprime/src/services/webserver/request_host.dart';
+
+/// Remedies sent with the protected-mode refusals, so a caller can tell which
+/// setting or credential fixes the request.
+const missingTokenRemedy =
+    'Protected mode is on (Settings > Security on the device). Send '
+    '"Authorization: Bearer <token>" with an extensions:manage token created '
+    'under Settings > Security > API tokens ("Manage plugins and skins"), or '
+    'turn protected mode off there';
+
+const invalidTokenRemedy =
+    'The token is unknown or was revoked. Create a new extensions:manage token '
+    'under Settings > Security > API tokens ("Manage plugins and skins") on the '
+    'device';
+
+const unscopedTokenRemedy =
+    'This token lacks the extensions:manage scope. Create one with "Manage '
+    'plugins and skins" under Settings > Security > API tokens on the device, '
+    'or turn protected mode off there';
 
 const extensionManagementGrantContextKey = 'decaid.extensionManagementGrant';
-
-const untrustedBrowserOriginError =
-    'Extension management is not allowed from this browser origin';
 
 const _authorizationContextKey = 'decaid.extensionManagementAuthorization';
 const extensionManagementRevalidatorContextKey =
     'decaid.extensionManagementRevalidator';
-
-const _browserOriginContextKey = 'decaid.browserOriginVerdict';
-
-const _originRefusalContextKey = 'decaid.browserOriginRefusal';
-
-const _shelfConnectionInfoContextKey = 'shelf.io.connection_info';
 
 final _log = Logger('ExtensionManagement');
 
@@ -48,17 +58,35 @@ final class ExtensionManagementBrowserOrigins {
     required this.apiListenerPort,
     required this.pagePorts,
     required this.deviceAddresses,
+    this.allowedHostNames = _noAllowedHostNames,
   });
 
   final int? Function() apiListenerPort;
   final Set<int> Function() pagePorts;
   final Future<Set<String>> Function() deviceAddresses;
 
+  /// Normalized DNS names, besides numeric, loopback and `.local` hosts, that
+  /// the API answers (see [isAdmittedHost]).
+  final Set<String> Function() allowedHostNames;
+
+  static Set<String> _noAllowedHostNames() => const {};
+
   static const loopbackHosts = {'localhost', '127.0.0.1', '::1'};
+
+  ExtensionManagementBrowserOrigins snapshot() {
+    Future<Set<String>>? addresses;
+    return ExtensionManagementBrowserOrigins(
+      apiListenerPort: apiListenerPort,
+      pagePorts: pagePorts,
+      deviceAddresses: () => addresses ??= deviceAddresses(),
+      allowedHostNames: allowedHostNames,
+    );
+  }
 
   Future<BrowserOriginVerdict> classify(
     String? origin, {
     Object? connectionInfo,
+    String? requestHost,
   }) async {
     if (origin == null) return BrowserOriginVerdict.originless;
     if (origin.isEmpty || origin.contains(',') || origin.contains(' ')) {
@@ -76,15 +104,18 @@ final class ExtensionManagementBrowserOrigins {
     final listenerPort = apiListenerPort();
     final trustedPorts = {...pagePorts(), ?listenerPort};
     if (!trustedPorts.contains(uri.port)) return BrowserOriginVerdict.untrusted;
-    final host = _hostKey(uri.host);
+    final host = _originHostKey(uri.host);
     if (host == null) return BrowserOriginVerdict.untrusted;
     if (_loopbackHostKeys.contains(host)) {
       return _classifyLoopbackOrigin(origin, connectionInfo);
     }
+    if (requestHost != null && _originHostKey(requestHost) != host) {
+      return BrowserOriginVerdict.untrusted;
+    }
     final Set<String> addresses;
     try {
       addresses = {
-        for (final address in await deviceAddresses()) ?_hostKey(address),
+        for (final address in await deviceAddresses()) ?_originHostKey(address),
       };
     } catch (error, stackTrace) {
       _log.warning(
@@ -94,9 +125,12 @@ final class ExtensionManagementBrowserOrigins {
       );
       return BrowserOriginVerdict.untrusted;
     }
-    return addresses.contains(host)
-        ? BrowserOriginVerdict.trusted
-        : BrowserOriginVerdict.untrusted;
+    if (addresses.contains(host)) return BrowserOriginVerdict.trusted;
+    if (requestHost != null &&
+        allowedHostNames().any((name) => normalizeHostName(name) == host)) {
+      return BrowserOriginVerdict.trusted;
+    }
+    return BrowserOriginVerdict.untrusted;
   }
 
   Future<BrowserOriginVerdict> _classifyLoopbackOrigin(
@@ -132,6 +166,30 @@ final class ExtensionManagementBrowserOrigins {
         : BrowserOriginVerdict.untrusted;
   }
 
+  /// The `Host` rule for browser requests: a numeric host must be loopback or
+  /// a current device address; a name must pass [isAdmittedHost].
+  Future<bool> admitsBrowserHost(String host) async {
+    if (InternetAddress.tryParse(host) != null) return isDeviceHost(host);
+    return isAdmittedHost(host, allowedHostNames());
+  }
+
+  Future<bool> isDeviceHost(String host) async {
+    final key = _hostKey(host);
+    if (key == null) return false;
+    if (_loopbackHostKeys.contains(key)) return true;
+    try {
+      return {for (final address in await deviceAddresses()) ?_hostKey(address)}
+          .contains(key);
+    } catch (error, stackTrace) {
+      _log.warning(
+        'Could not enumerate the device addresses; refusing host $host',
+        error,
+        stackTrace,
+      );
+      return false;
+    }
+  }
+
   static InternetAddress? _socketPeer(Object? connectionInfo) {
     if (connectionInfo is! HttpConnectionInfo) return null;
     try {
@@ -145,6 +203,9 @@ final class ExtensionManagementBrowserOrigins {
   static final Set<String> _loopbackHostKeys = {
     for (final host in loopbackHosts) ?_hostKey(host),
   };
+
+  static String? _originHostKey(String host) =>
+      _hostKey(host) ?? normalizeHostName(host);
 
   static String? _hostKey(String host) {
     final bare = host.startsWith('[') && host.endsWith(']')
@@ -165,6 +226,7 @@ const extensionManagementRoutes = <ExtensionManagementRoute>[
   ExtensionManagementRoute('POST', '/api/v1/plugins/update'),
   ExtensionManagementRoute('POST', '/api/v1/plugins/<id>/settings'),
   ExtensionManagementRoute('PUT', '/api/v1/plugins/<id>/source'),
+  ExtensionManagementRoute('PUT', '/api/v1/plugins/<id>/machine-control'),
   ExtensionManagementRoute('POST', '/api/v1/plugins/<id>/enable'),
   ExtensionManagementRoute('POST', '/api/v1/plugins/<id>/disable'),
   ExtensionManagementRoute('POST', '/api/v1/plugins/<id>/update/approve'),
@@ -181,6 +243,33 @@ const extensionManagementRoutes = <ExtensionManagementRoute>[
   ExtensionManagementRoute('POST', '/api/v1/webui/server/start'),
   ExtensionManagementRoute('POST', '/api/v1/webui/server/stop'),
 ];
+
+const privilegedMachineRoutes = <ExtensionManagementRoute>[
+  ExtensionManagementRoute('GET', '/ws/v1/machine/raw'),
+  ExtensionManagementRoute('POST', '/api/v1/machine/firmware'),
+  ExtensionManagementRoute('POST', '/api/v1/machine/firmware/apply'),
+  ExtensionManagementRoute('DELETE', '/api/v1/machine/firmware'),
+  ExtensionManagementRoute('POST', '/api/v1/machine/calibration'),
+  ExtensionManagementRoute('PUT', '/api/v1/machine/calibration/<target>'),
+  ExtensionManagementRoute('PUT', '/api/v1/machine/scaleCalibration'),
+  ExtensionManagementRoute('POST', '/api/v1/machine/settings/advanced'),
+  ExtensionManagementRoute('DELETE', '/api/v1/machine/settings/reset'),
+];
+
+/// GET routes that change state. Their GET form is deprecated: a page on
+/// another site can fire it blind, with no browser headers at all (any link
+/// or `<img src>` on an HTTPS site, or one with `referrerpolicy="no-referrer"`).
+/// In protected mode a request to one of them that the browser rule did not
+/// admit as coming from one of the device's own pages needs an
+/// `extensions:manage` credential.
+/// Each has a POST form, as open as the device's other control routes.
+const sideEffectGetRoutes = <ExtensionManagementRoute>[
+  ExtensionManagementRoute('GET', '/api/v1/devices/scan'),
+];
+
+/// Set by the browser rule on a request it admitted as coming from one of the
+/// device's own pages.
+const admittedBrowserRequestContextKey = 'decaid.admittedBrowserRequest';
 
 const extensionManagementReadRoutes = <ExtensionManagementRoute>[
   ExtensionManagementRoute('GET', '/api/v1/plugins'),
@@ -200,15 +289,6 @@ const extensionManagementSettingsKeys = {
   'defaultSkinId',
   'automaticUpdateCheck',
 };
-
-const extensionManagementBodySensitiveRoutes = <ExtensionManagementRoute>[
-  ExtensionManagementRoute('POST', '/api/v1/settings'),
-  ExtensionManagementRoute('POST', '/api/v1/data/import'),
-  ExtensionManagementRoute('POST', '/api/v1/data/sync'),
-  ExtensionManagementRoute('GET', '/api/v1/data/import/<id>'),
-  ExtensionManagementRoute('DELETE', '/api/v1/data/import/<id>'),
-  ExtensionManagementRoute('POST', '/api/v1/data/import/<id>/cancel'),
-];
 
 const extensionManagementConditionalRoutes = <ExtensionManagementRoute>[
   ExtensionManagementRoute('GET', '/api/v1/data/export'),
@@ -240,16 +320,12 @@ final class ExtensionManagementRevalidator {
     this._grant,
     this._tokens,
     this._bearer,
-    this._readRequirement, [
-    this._untrustedBrowserOrigin = false,
-  ]) : _presentedBearer = _bearer != null;
-
-  final bool _untrustedBrowserOrigin;
+    this._readRequirement,
+  ) : _presentedBearer = _bearer != null;
 
   void invalidate() => _invalidated = true;
 
   Future<Response?> denial() async {
-    if (_untrustedBrowserOrigin) return untrustedBrowserOriginRefusal();
     if (_invalidated) return _unauthorized('Authorization session has ended');
     final grant = _grant;
     if (grant != null) {
@@ -260,16 +336,18 @@ final class ExtensionManagementRevalidator {
     if (!await _resolveRequirement(_readRequirement)) return null;
     final caller = _bearer == null ? null : _tokens?.validate(_bearer);
     if (caller == null) {
-      return _unauthorized(
-        _presentedBearer
-            ? 'Invalid token'
-            : 'Missing or malformed bearer token',
-      );
+      return _presentedBearer
+          ? _unauthorized('Invalid token', invalidTokenRemedy)
+          : _unauthorized(
+              'Missing or malformed bearer token',
+              missingTokenRemedy,
+            );
     }
     if (!caller.scopes.contains(ProxyTokenService.scopeExtensionsManage)) {
       return _json(
         403,
         'Token is not scoped for ${ProxyTokenService.scopeExtensionsManage}',
+        unscopedTokenRemedy,
       );
     }
     return null;
@@ -300,7 +378,15 @@ final class ExtensionManagementAuthorization {
     return label == null ? caller.id : '${caller.id} ${jsonEncode(label)}';
   }
 
-  Future<Response?> denial() async {
+  bool get holdsCredential {
+    final grant = _grant;
+    if (grant != null) return grant.isActive;
+    return _caller?.scopes.contains(ProxyTokenService.scopeExtensionsManage) ??
+        false;
+  }
+
+  /// [alternative] names a way around the credential, put before the remedy.
+  Future<Response?> denial({String? alternative}) async {
     final grant = _grant;
     if (grant != null) {
       return grant.isActive
@@ -308,145 +394,26 @@ final class ExtensionManagementAuthorization {
           : _unauthorized('Plugin extension-management authority has ended');
     }
     if (!await _mode.requireAuthorization()) return null;
+    String remedy(String credential) =>
+        alternative == null ? credential : '$alternative. $credential';
     final caller = _caller;
     if (caller == null) {
-      return _unauthorized(
-        _presentedBearer
-            ? 'Invalid token'
-            : 'Missing or malformed bearer token',
-      );
+      return _presentedBearer
+          ? _unauthorized('Invalid token', remedy(invalidTokenRemedy))
+          : _unauthorized(
+              'Missing or malformed bearer token',
+              remedy(missingTokenRemedy),
+            );
     }
     if (!caller.scopes.contains(ProxyTokenService.scopeExtensionsManage)) {
       return _json(
         403,
         'Token is not scoped for ${ProxyTokenService.scopeExtensionsManage}',
+        remedy(unscopedTokenRemedy),
       );
     }
     return null;
   }
-}
-
-Middleware extensionManagementBrowserOriginMiddleware(
-  ExtensionManagementBrowserOrigins origins, {
-  List<ExtensionManagementRoute> routes = extensionManagementRoutes,
-  List<ExtensionManagementRoute> bodyRoutes =
-      extensionManagementBodySensitiveRoutes,
-}) {
-  final byMethod = ExtensionManagementRouteMatcher(routes);
-  final byBody = ExtensionManagementRouteMatcher([
-    ...bodyRoutes,
-    ...extensionManagementConditionalRoutes,
-  ]);
-  final guarded = [...routes, ...bodyRoutes];
-  final byRequestedMethod = ExtensionManagementRouteMatcher(guarded);
-  final byPreflight = ExtensionManagementRouteMatcher.paths(guarded);
-  return (Handler inner) {
-    return (Request request) async {
-      final origin = request.headers['origin'];
-      if (origin == null) {
-        return inner(
-          request.change(
-            context: {
-              _browserOriginContextKey: BrowserOriginVerdict.originless,
-            },
-          ),
-        );
-      }
-      final connectionInfo = request.context[_shelfConnectionInfoContextKey];
-      if (request.method == 'OPTIONS') {
-        if (!await _isManagementPreflight(
-          request,
-          byRequestedMethod,
-          byPreflight,
-        )) {
-          return inner(request);
-        }
-        final verdict = await origins.classify(
-          origin,
-          connectionInfo: connectionInfo,
-        );
-        if (verdict != BrowserOriginVerdict.untrusted) {
-          return inner(
-            request.change(context: {_browserOriginContextKey: verdict}),
-          );
-        }
-        _log.warning(
-          'OPTIONS /${request.url.path} refused (403) for an untrusted '
-          'browser origin',
-        );
-        return untrustedBrowserOriginRefusal();
-      }
-      if (await byMethod.matches(request)) {
-        final verdict = await origins.classify(
-          origin,
-          connectionInfo: connectionInfo,
-        );
-        if (verdict == BrowserOriginVerdict.untrusted) {
-          _log.warning(
-            '${request.method} /${request.url.path} refused (403) for an '
-            'untrusted browser origin',
-          );
-          return untrustedBrowserOriginRefusal();
-        }
-        return inner(
-          request.change(context: {_browserOriginContextKey: verdict}),
-        );
-      }
-      if (!await byBody.matches(request)) return inner(request);
-      final verdict = await origins.classify(
-        origin,
-        connectionInfo: connectionInfo,
-      );
-      final response = await inner(
-        request.change(context: {_browserOriginContextKey: verdict}),
-      );
-      if (!_isBrowserOriginRefusal(response)) return response;
-      return _withoutAffirmativeCors(response);
-    };
-  };
-}
-
-bool _isBrowserOriginRefusal(Response response) =>
-    response.context[_originRefusalContextKey] == true;
-
-final _httpMethodToken = RegExp(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$");
-
-Future<bool> _isManagementPreflight(
-  Request request,
-  ExtensionManagementRouteMatcher byMethod,
-  ExtensionManagementRouteMatcher byPath,
-) {
-  final requested = request.headers['access-control-request-method'];
-  if (requested == null || !_httpMethodToken.hasMatch(requested)) {
-    return byPath.matches(request);
-  }
-  return byMethod.matchesMethod(requested, request);
-}
-
-Response _withoutAffirmativeCors(Response response) {
-  final names = [
-    for (final name in response.headers.keys)
-      if (name.toLowerCase().startsWith('access-control-')) name,
-  ];
-  if (names.isEmpty) return response;
-  return response.change(headers: {for (final name in names) name: null});
-}
-
-Response untrustedBrowserOriginRefusal() => _json(
-  403,
-  untrustedBrowserOriginError,
-).change(context: {_originRefusalContextKey: true});
-
-bool isUntrustedBrowserOrigin(Request request) =>
-    request.context[_browserOriginContextKey] == BrowserOriginVerdict.untrusted;
-
-Response? requireTrustedBrowserOrigin(
-  Request request, {
-  required String action,
-}) {
-  if (!isUntrustedBrowserOrigin(request)) return null;
-  _log.warning('$action refused (403) for an untrusted browser origin');
-  return untrustedBrowserOriginRefusal();
 }
 
 Middleware extensionManagementAuthMiddleware(
@@ -454,7 +421,11 @@ Middleware extensionManagementAuthMiddleware(
   List<ExtensionManagementRoute> routes = extensionManagementRoutes,
   Future<bool> Function()? requireExtensionManagementAuthorization,
 }) {
-  final policy = ExtensionManagementRouteMatcher(routes);
+  final policy = ExtensionManagementRouteMatcher([
+    ...routes,
+    ...privilegedMachineRoutes,
+  ]);
+  final sideEffectGets = ExtensionManagementRouteMatcher(sideEffectGetRoutes);
   return (Handler inner) {
     return (Request request) async {
       final grant = request.context[extensionManagementGrantContextKey];
@@ -474,13 +445,19 @@ Middleware extensionManagementAuthMiddleware(
         tokens,
         bearer,
         requireExtensionManagementAuthorization,
-        isUntrustedBrowserOrigin(request),
       );
 
-      if (await policy.matches(request)) {
+      final privileged = await policy.matches(request);
+      if (privileged ||
+          (request.context[admittedBrowserRequestContextKey] != true &&
+              await sideEffectGets.matches(request))) {
         final refusal = await _authorize(
           authorization,
           '${request.method} /${request.url.path}',
+          alternative: privileged
+              ? null
+              : 'Send POST /${request.url.path} instead: the GET form is '
+                    'deprecated and the POST form needs no token',
         );
         if (refusal != null) return refusal;
       }
@@ -506,7 +483,10 @@ Future<Response?> requireExtensionManagement(
 }) async {
   final authorization = request.context[_authorizationContextKey];
   if (authorization is! ExtensionManagementAuthorization) {
-    return _unauthorized('Missing or malformed bearer token');
+    return _unauthorized(
+      'Missing or malformed bearer token',
+      missingTokenRemedy,
+    );
   }
   return _authorize(authorization, action);
 }
@@ -521,8 +501,6 @@ Future<Response?> requireLiveExtensionManagement(
   Request request, {
   required String action,
 }) async {
-  final originRefusal = requireTrustedBrowserOrigin(request, action: action);
-  if (originRefusal != null) return originRefusal;
   final revalidator = request.context[extensionManagementRevalidatorContextKey];
   if (revalidator is ExtensionManagementRevalidator) {
     final denial = await revalidator.denial();
@@ -543,11 +521,18 @@ Future<bool> mayManageExtensionsLive(Request request) async =>
     ) ==
     null;
 
+bool holdsExtensionManagementCredential(Request request) {
+  final authorization = request.context[_authorizationContextKey];
+  return authorization is ExtensionManagementAuthorization &&
+      authorization.holdsCredential;
+}
+
 Future<Response?> _authorize(
   ExtensionManagementAuthorization authorization,
-  String action,
-) async {
-  final denial = await authorization.denial();
+  String action, {
+  String? alternative,
+}) async {
+  final denial = await authorization.denial(alternative: alternative);
   if (denial == null) {
     _log.info('$action authorized for ${authorization.callerDescription}');
   } else {
@@ -590,42 +575,37 @@ Future<bool> _resolveRequirement(
 }
 
 final class ExtensionManagementRouteMatcher {
-  static final _matched = Response(204);
-  static final _unmatched = Response(204);
+  // Matching is decided by status code, not response identity: shelf_router
+  // serves an implicit HEAD through the GET handler and replaces the response
+  // to drop its body, so an identity check would let HEAD skip the gate.
+  static const _matchedStatus = 204;
 
-  final Router _router = Router(notFoundHandler: (_) => _unmatched);
+  final Router _router = Router(
+    notFoundHandler: (_) => Response.notFound(null),
+  );
 
   ExtensionManagementRouteMatcher(Iterable<ExtensionManagementRoute> routes) {
     for (final route in routes) {
-      _router.add(route.method, route.path, (Request _) => _matched);
-    }
-  }
-
-  ExtensionManagementRouteMatcher.paths(
-    Iterable<ExtensionManagementRoute> routes,
-  ) {
-    for (final route in routes) {
-      _router.all(route.path, (Request _) => _matched);
+      _router.add(
+        route.method,
+        route.path,
+        (Request _) => Response(_matchedStatus),
+      );
     }
   }
 
   Future<bool> matches(Request request) async =>
-      identical(await _router.call(request), _matched);
-
-  Future<bool> matchesMethod(String method, Request request) async => identical(
-    await _router.call(Request(method, request.requestedUri, url: request.url)),
-    _matched,
-  );
+      (await _router.call(request)).statusCode == _matchedStatus;
 }
 
-Response _unauthorized(String error) => Response(
+Response _unauthorized(String error, [String? remedy]) => Response(
   401,
-  body: jsonEncode({'error': error}),
+  body: jsonEncode({'error': error, 'remedy': ?remedy}),
   headers: {'content-type': 'application/json', 'www-authenticate': 'Bearer'},
 );
 
-Response _json(int status, String error) => Response(
+Response _json(int status, String error, String remedy) => Response(
   status,
-  body: jsonEncode({'error': error}),
+  body: jsonEncode({'error': error, 'remedy': remedy}),
   headers: {'content-type': 'application/json'},
 );

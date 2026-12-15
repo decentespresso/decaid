@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/services/account/proxy_token_service.dart';
 import 'package:reaprime/src/services/webserver/extension_management_auth.dart';
+import 'package:reaprime/src/services/webserver_service.dart';
 import 'package:shelf/shelf.dart';
 
 class _Grant implements ExtensionManagementGrant {
@@ -128,6 +129,7 @@ void main() {
       'POST /api/v1/plugins/update',
       'POST /api/v1/plugins/<id>/settings',
       'PUT /api/v1/plugins/<id>/source',
+      'PUT /api/v1/plugins/<id>/machine-control',
       'POST /api/v1/plugins/<id>/enable',
       'POST /api/v1/plugins/<id>/disable',
       'POST /api/v1/plugins/<id>/update/approve',
@@ -1079,6 +1081,47 @@ void main() {
     });
 
     test(
+      'trusts an admitted host name when the origin matches the Host',
+      () async {
+        final origins = ExtensionManagementBrowserOrigins(
+          apiListenerPort: () => 8080,
+          pagePorts: () => {25707},
+          deviceAddresses: () async => {'192.168.12.64'},
+          allowedHostNames: () => {'decaid.home'},
+        );
+
+        expect(
+          await origins.classify(
+            'http://decaid.home:25707',
+            requestHost: 'decaid.home',
+          ),
+          BrowserOriginVerdict.trusted,
+        );
+        expect(
+          await origins.classify(
+            'http://decaid.home:25707',
+            requestHost: '192.168.12.64',
+          ),
+          BrowserOriginVerdict.untrusted,
+        );
+        expect(
+          await origins.classify(
+            'http://other.home:25707',
+            requestHost: 'other.home',
+          ),
+          BrowserOriginVerdict.untrusted,
+        );
+        expect(
+          await origins.classify(
+            'http://decaid.local:25707',
+            requestHost: 'decaid.local',
+          ),
+          BrowserOriginVerdict.untrusted,
+        );
+      },
+    );
+
+    test(
       'reads the live listener ports and addresses on every request',
       () async {
         var api = 8080;
@@ -1262,14 +1305,12 @@ void main() {
     const trustedOrigin = 'http://localhost:25707';
     const untrustedOrigin = 'https://evil.example';
     const refusedError =
-        'Extension management is not allowed from this browser origin';
+        'This API does not accept requests from this browser origin';
 
     Handler guarded({bool protect = true, bool withGuard = true}) {
       var pipeline = const Pipeline();
       if (withGuard) {
-        pipeline = pipeline.addMiddleware(
-          extensionManagementBrowserOriginMiddleware(origins),
-        );
+        pipeline = pipeline.addMiddleware(browserAdmissionMiddleware(origins));
       }
       return pipeline
           .addMiddleware(
@@ -1529,7 +1570,7 @@ void main() {
     );
 
     test('an untrusted preflight for a read-only method on a shared path is '
-        'not a management mutation', () async {
+        'refused too', () async {
       for (final path in const [
         '/api/v1/plugins',
         '/api/v1/plugins/example.reaplugin/settings',
@@ -1548,14 +1589,13 @@ void main() {
             headers: {'access-control-request-method': method},
             through: guarded(protect: false),
           );
-          expect(response.statusCode, 200, reason: '$method $path');
-          expect(reached, hasLength(1), reason: '$method $path');
+          expect(response.statusCode, 403, reason: '$method $path');
+          expect(reached, isEmpty, reason: '$method $path');
         }
       }
     });
 
-    test('an untrusted preflight for an unlisted method keeps the general '
-        'path', () async {
+    test('an untrusted preflight for an unlisted method is refused', () async {
       for (final (method, path) in const [
         ('PATCH', '/api/v1/plugins/example.reaplugin/enable'),
         ('GET', '/api/v1/plugins/example.reaplugin/enable'),
@@ -1568,8 +1608,8 @@ void main() {
           origin: untrustedOrigin,
           headers: {'access-control-request-method': method},
         );
-        expect(response.statusCode, 200, reason: '$method $path');
-        expect(reached, hasLength(1), reason: '$method $path');
+        expect(response.statusCode, 403, reason: '$method $path');
+        expect(reached, isEmpty, reason: '$method $path');
       }
     });
 
@@ -1592,9 +1632,61 @@ void main() {
           );
           expect(response.statusCode, 200, reason: '$method $path');
           expect(reached, hasLength(1), reason: '$method $path');
+          expect(
+            reached.single.context[admittedBrowserRequestContextKey],
+            isNull,
+            reason: '$method $path',
+          );
+
+          reached.clear();
+          final actual = await request(
+            method,
+            path,
+            origin: untrustedOrigin,
+            through: guarded(protect: false),
+          );
+          expect(actual.statusCode, 403, reason: 'actual $method $path');
+          expect(await errorOf(actual), refusedError, reason: '$method $path');
+          expect(reached, isEmpty, reason: 'actual $method $path');
         }
       },
     );
+
+    test('a conditional-route preflight still gets no CORS grant and keeps the '
+        'Host rule', () async {
+      final withCors = const Pipeline()
+          .addMiddleware(browserAdmissionMiddleware(origins))
+          .addMiddleware(browserCorsMiddleware())
+          .addHandler((request) {
+            reached.add(request);
+            return Response.ok('inner');
+          });
+      reached.clear();
+      final preflight = await request(
+        'OPTIONS',
+        '/api/v1/store/ordinary/key',
+        origin: untrustedOrigin,
+        headers: {'access-control-request-method': 'POST'},
+        through: withCors,
+      );
+      expect(preflight.headers['access-control-allow-origin'], isNull);
+      expect(preflight.headers['access-control-allow-methods'], isNull);
+
+      reached.clear();
+      final foreignHost = await withCors(
+        Request(
+          'OPTIONS',
+          Uri.parse('http://evil.example/api/v1/store/ordinary/key'),
+          headers: const {
+            'host': 'evil.example',
+            'origin': untrustedOrigin,
+            'access-control-request-method': 'POST',
+          },
+        ),
+      );
+      expect(foreignHost.statusCode, 403);
+      expect(reached, isEmpty);
+    });
 
     test(
       'an untrusted preflight for a mutation on a shared path is refused',
@@ -1672,8 +1764,8 @@ void main() {
             path,
             origin: untrustedOrigin,
           );
-          expect(response.statusCode, 200, reason: path);
-          expect(reached, hasLength(1), reason: path);
+          expect(response.statusCode, 403, reason: path);
+          expect(reached, isEmpty, reason: path);
         }
       },
     );
@@ -1691,7 +1783,7 @@ void main() {
       expect(reached, isEmpty);
     });
 
-    test('an untrusted origin keeps unrelated routes reachable', () async {
+    test('an untrusted origin is refused on every route', () async {
       for (final (method, path) in [
         ('GET', '/api/v1/plugins'),
         ('POST', '/api/v1/settings'),
@@ -1706,60 +1798,10 @@ void main() {
           origin: untrustedOrigin,
           through: guarded(protect: false),
         );
-        expect(response.statusCode, 200, reason: '$method $path');
-        expect(reached, hasLength(1), reason: '$method $path');
+        expect(response.statusCode, 403, reason: '$method $path');
+        expect(reached, isEmpty, reason: '$method $path');
       }
     });
-
-    test(
-      'the handler check refuses only a recorded untrusted origin',
-      () async {
-        late Request seen;
-        final handler = const Pipeline()
-            .addMiddleware(extensionManagementBrowserOriginMiddleware(origins))
-            .addHandler((request) async {
-              seen = request;
-              return requireTrustedBrowserOrigin(request, action: 'test') ??
-                  Response.ok('inner');
-            });
-
-        await handler(
-          Request(
-            'POST',
-            Uri.parse('http://localhost/api/v1/settings'),
-            headers: const {'origin': untrustedOrigin},
-          ),
-        );
-        final refused = requireTrustedBrowserOrigin(seen, action: 'test');
-        expect(refused?.statusCode, 403);
-        expect(isUntrustedBrowserOrigin(seen), isTrue);
-
-        await handler(
-          Request(
-            'POST',
-            Uri.parse('http://localhost/api/v1/settings'),
-            headers: const {'origin': trustedOrigin},
-            context: {_connectionInfoKey: _loopbackPeer},
-          ),
-        );
-        expect(requireTrustedBrowserOrigin(seen, action: 'test'), isNull);
-        expect(isUntrustedBrowserOrigin(seen), isFalse);
-
-        await handler(
-          Request('POST', Uri.parse('http://localhost/api/v1/settings')),
-        );
-        expect(requireTrustedBrowserOrigin(seen, action: 'test'), isNull);
-        expect(isUntrustedBrowserOrigin(seen), isFalse);
-
-        final unguarded = Request(
-          'POST',
-          Uri.parse('http://localhost/api/v1/settings'),
-          headers: const {'origin': untrustedOrigin},
-        );
-        expect(requireTrustedBrowserOrigin(unguarded, action: 'test'), isNull);
-        expect(isUntrustedBrowserOrigin(unguarded), isFalse);
-      },
-    );
   });
 
   group('browser origin address reads', () {
@@ -1786,7 +1828,7 @@ void main() {
         );
 
     Handler guarded({bool protect = false}) => const Pipeline()
-        .addMiddleware(extensionManagementBrowserOriginMiddleware(origins()))
+        .addMiddleware(browserAdmissionMiddleware(origins()))
         .addMiddleware(
           extensionManagementAuthMiddleware(
             tokens,
@@ -1802,6 +1844,7 @@ void main() {
       String method,
       String path, {
       String? origin,
+      String host = 'localhost',
       Map<String, String> headers = const {},
       Object? connectionInfo = const _NoPeer(),
     }) async {
@@ -1811,8 +1854,8 @@ void main() {
       return guarded()(
         Request(
           method,
-          Uri.parse('http://localhost$path'),
-          headers: {'host': 'localhost', 'origin': ?origin, ...headers},
+          Uri.parse('http://$host$path'),
+          headers: {'host': host, 'origin': ?origin, ...headers},
           context: context,
         ),
       );
@@ -1841,8 +1884,7 @@ void main() {
       expect(reads, 0);
     });
 
-    test('unrelated, read-only and plugin traffic never reads device '
-        'addresses', () async {
+    test('each browser request reads device addresses at most once', () async {
       const origin = 'http://192.168.12.64:25707';
       for (final (method, path) in const [
         ('GET', '/api/v1/plugins'),
@@ -1854,29 +1896,35 @@ void main() {
         ('GET', '/api/v1/account/proxy/support/api/sn'),
       ]) {
         reached.clear();
-        final response = await send(method, path, origin: origin);
+        final response = await send(
+          method,
+          path,
+          host: '192.168.12.64:8080',
+          origin: origin,
+          headers: const {
+            'referer': 'http://192.168.12.64:25707/',
+            'sec-fetch-site': 'same-site',
+          },
+        );
         expect(response.statusCode, 200, reason: '$method $path');
         expect(reached, hasLength(1), reason: '$method $path');
       }
-      expect(reads, 0);
+      expect(reads, 7);
     });
 
     test(
-      'unrelated traffic completes while the address read is blocked',
+      'originless traffic completes while the address read is blocked',
       () async {
         barrier = Completer<void>();
         final mutation = send(
           'POST',
           '/api/v1/plugins/install',
+          host: '192.168.12.64:8080',
           origin: 'http://192.168.12.64:25707',
         );
         await readStarted.future;
 
-        final unrelated = await send(
-          'GET',
-          '/api/v1/machine/state/espresso',
-          origin: 'http://192.168.12.64:25707',
-        );
+        final unrelated = await send('GET', '/api/v1/machine/state/espresso');
         expect(unrelated.statusCode, 200);
         expect(reached, hasLength(1));
         expect(reads, 1);
@@ -1892,6 +1940,7 @@ void main() {
       final response = await send(
         'POST',
         '/api/v1/plugins/install',
+        host: '192.168.12.64:8080',
         origin: 'http://192.168.12.64:25707',
       );
 
@@ -1904,6 +1953,7 @@ void main() {
       final response = await send(
         'POST',
         '/api/v1/settings',
+        host: '192.168.12.64:8080',
         origin: 'http://192.168.12.64:25707',
       );
 
@@ -1915,6 +1965,7 @@ void main() {
       final response = await send(
         'OPTIONS',
         '/api/v1/plugins/install',
+        host: '192.168.12.64:8080',
         origin: 'http://192.168.12.64:25707',
         headers: const {'access-control-request-method': 'POST'},
       );
@@ -2007,15 +2058,16 @@ void main() {
       expect(reads, 1);
     });
 
-    test('an unrelated preflight never reads device addresses', () async {
+    test('a preflight reads device addresses once', () async {
       final response = await send(
         'OPTIONS',
         '/api/v1/machine/state/espresso',
+        host: '192.168.12.64:8080',
         origin: 'http://192.168.12.64:25707',
       );
 
       expect(response.statusCode, 200);
-      expect(reads, 0);
+      expect(reads, 1);
     });
 
     test('an untrusted port is refused without reading addresses', () async {

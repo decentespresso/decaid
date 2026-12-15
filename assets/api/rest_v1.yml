@@ -5,6 +5,16 @@ info:
   description: |
     This API provides endpoints to retrieve a list of Bluetooth devices, trigger a scan for new devices, manage DE1 espresso machine state and settings, and interact with a connected scale.
 
+    Decaid's outbound Decent account authentication is not part of this API and
+    adds no route here. A Decent account session is held in platform secure
+    storage and sent only as `Authorization: Bearer` (or the legacy Basic
+    credential for an account not yet migrated) to the approved HTTPS Decent
+    origin, never to this listener, a skin, a plugin, a redirect target, a log
+    or a diagnostic. The local `extensions:manage` bearer described below is a
+    separate credential for this API. Session start, callback handling and
+    revocation are native-only: no endpoint reads a token, starts a browser
+    authorization or issues an auth redirect.
+
     External sensor IDs are opaque URI path components: clients percent-encode
     them once and the host decodes them once at the sensor route boundary.
     Host-assigned UUID resource IDs retain their existing route contracts.
@@ -20,32 +30,65 @@ info:
     `extensions:manage` (or an approved plugin grant in process). Each such
     operation lists both security alternatives, the empty requirement and the
     `extensionsManage` scheme, so a client reads the credential as optional.
-    This setting covers extension management only; the rest of the API is
-    unchanged.
+    While the option is ON the same credential is also required for the
+    privileged machine routes (the raw machine WebSocket, firmware upload,
+    apply and cancel, calibration and scale calibration writes, advanced
+    machine settings and settings reset) and for a `push` or `two_way`
+    `POST /api/v1/data/sync`. The rest of the API is unchanged; general
+    authentication is tracked in #1135.
 
-    Extension management also refuses a request whose browser `Origin` is not
-    the device's own origin. That check applies in both modes, before any
-    handler work and regardless of any credential, and answers 403 with
-    `{"error":"Extension management is not allowed from this browser origin"}`.
-    It covers every plugin and skin management mutation, every import, a
-    settings body that changes the served skin, the extension update setting
-    or webUiPath, and a pull or two-way sync that includes the settings
-    section. A trusted origin is scheme `http` on localhost, 127.0.0.1, ::1 or
-    a numeric address currently assigned to a local network interface, on the
-    live skin page port, the actual API listener port, or the built-in API docs
-    viewer port while its listener is bound; anything else, including
-    `Origin: null`, `https`, a hostname and a retired port, is
-    refused. A literal loopback host is trusted only from a request whose TCP
-    socket peer is loopback or one of the device's current addresses; a peer
-    that is missing, unreadable or belongs to another machine is refused, so a
-    page on a second computer cannot borrow `localhost`. Untrusted preflights
-    are refused for these paths, including `POST /api/v1/settings`,
-    `/api/v1/data/import` and `/api/v1/data/sync`, before any body is read, so a
-    browser page on an untrusted origin cannot send a safe settings write or a
-    push sync as a JSON request even though the actual request would be
-    admitted. Requests without an `Origin` header are unaffected. Origin is not
-    authentication: a non-browser client can omit or forge it, so this
-    boundary covers browser pages only.
+    Every request, browser or not, is refused with 403 and
+    `{"error":"This device only answers its IP address, localhost, .local names and the host names in the allowedHostNames setting"}`
+    unless its raw `Host` header is a numeric address (other than `0.0.0.0`
+    or `::`), `localhost` or a `*.localhost` name, a `*.local` name, the
+    device's own host name or a name in the `allowedHostNames` setting.
+    Forwarding headers do not change the host this check sees.
+
+    Every route, in both modes, also applies one browser admission policy
+    before any handler runs. A request that carries `Origin`, `Referer` or
+    any `Sec-Fetch-*` header is a browser request:
+
+    - It is refused with 403 and
+      `{"error":"This API only answers browsers on the device address"}`
+      when its numeric `Host` is not loopback or an address currently
+      assigned to the device, or when it carries `Forwarded` or an
+      `X-Forwarded-*` header.
+    - With `Origin`, it is admitted only from one of the device's own origins;
+      any other origin, including `Origin: null`, is answered 403 with
+      `{"error":"This API does not accept requests from this browser origin"}`
+      for every method, preflights and WebSocket upgrades included, and
+      without `Access-Control-*` headers. CORS headers are sent only to the
+      device's own origins, and every response carries `Vary: Origin`.
+    - Without `Origin`, `Sec-Fetch-Site` decides: `none` and `same-origin`
+      are admitted, `same-site` (or a `Referer` without Fetch Metadata) only
+      with a `Referer` on a device origin, and `cross-site` or an unknown
+      value is refused with 403 and
+      `{"error":"This API does not accept browser requests started by another site"}`.
+      Browsers send `Sec-Fetch-*` only to loopback here; to a plain-HTTP LAN
+      address a navigation from an HTTPS site carries none of these headers
+      and is handled like a non-browser client.
+
+    Every one of these refusals, and the protected-mode 401 and 403, also
+    carries a `remedy` string that names the fix: the setting (Settings >
+    Security > Allowed host names, Settings > Security protected mode), the
+    header, or the credential (an `extensions:manage` bearer token from
+    Settings > Security > API tokens). Branch on the status and `error`; the
+    `remedy` text is for people and may be reworded.
+
+    A device origin is scheme `http` on localhost, 127.0.0.1, ::1 or a
+    numeric address currently assigned to a local network interface that is
+    also the address in the request's `Host`, or an explicitly listed
+    `allowedHostNames` name matching that host, on the live skin page port, the
+    actual API listener port, or the built-in API docs viewer port while its
+    listener is bound. A literal loopback host is
+    trusted only from a request whose TCP socket peer is loopback or one of
+    the device's current addresses, so a page on a second computer cannot
+    borrow `localhost`. Every response carries
+    `Content-Security-Policy: frame-ancestors` limited to `'self'` and the
+    device's own origins on the requested host, so only device pages can
+    frame API-origin pages. Requests without any of these headers (native apps,
+    Home Assistant, scripts) are unaffected. This is a browser boundary, not
+    authentication: a non-browser client can omit or forge these headers.
 
     A `GET` of a built-in page that arrives through a hostname is answered with
     302 to the same path on the numeric local endpoint: `/` and `/index.html`
@@ -191,7 +234,7 @@ paths:
             Remembered-devices feature unavailable (the registry controller is
             not wired). Not returned in normal operation.
   /api/v1/devices/scan:
-    get:
+    post:
       summary: Scan for Devices
       description: >
         Triggers a device scan. When connect=true (default), scans first and
@@ -208,7 +251,7 @@ paths:
         cleared, or when Decaid shuts down; the waiting request then completes
         without a scan.
       tags: [Devices]
-      parameters:
+      parameters: &deviceScanParameters
         - name: connect
           description: Whether to scan first and automatically connect missing preferred/discovered devices. Defaults to true.
           in: query
@@ -243,7 +286,7 @@ paths:
             type: boolean
             default: false
       responses:
-        "200":
+        "200": &deviceScanInventory
           description: >
             Device inventory after the scan, or immediately when a pending scan
             is dropped or quick=true is set, before any deferred scan runs.
@@ -253,6 +296,53 @@ paths:
                 type: array
                 items:
                   $ref: "#/components/schemas/DeviceInventory"
+        "500":
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    get:
+      summary: Scan for Devices (deprecated GET form)
+      deprecated: true
+      description: >
+        Deprecated: use POST /api/v1/devices/scan, which takes the same query
+        parameters and behaves the same. A page on another site can send this
+        GET blind, with no browser headers (a link or `<img>` on any HTTPS
+        site, or one with `referrerpolicy="no-referrer"`), so the GET form is a
+        side-effecting GET route. When protection is ON, this operation needs
+        `Authorization: Bearer <token>` scoped `extensions:manage` (see the
+        extensionsManage security scheme) unless the browser rule admitted the
+        request as coming from one of the device's own pages (an own `Origin`,
+        a `Referer` from an own origin, or `Sec-Fetch-Site` `none` or
+        `same-origin`). When protection is OFF (the default), it needs no
+        credential and can still be triggered blind.
+      tags: [Devices]
+      security:
+        - {}
+        - extensionsManage: []
+      parameters: *deviceScanParameters
+      responses:
+        "200": *deviceScanInventory
+        "401":
+          description: >-
+            When protection is ON, a request without an own-page browser
+            header has a missing, malformed, unknown or revoked bearer token;
+            no scan starts. Also sends `WWW-Authenticate: Bearer`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: >-
+            When protection is ON, the token is not scoped for
+            `extensions:manage`; no scan starts. A browser `Origin` or
+            cross-site request that is not the device's own is refused with
+            this status in both modes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "500":
           description: Internal Server Error
           content:
@@ -943,6 +1033,15 @@ paths:
         answers 409. Quick tare is deliberately not exposed here — use
         the integrated-scale tare path. Returns 404 when the connected
         machine is not a Bengle.
+
+        Privileged machine route: when protection is ON, this operation needs
+        `Authorization: Bearer <token>` scoped `extensions:manage` (see the
+        extensionsManage security scheme). When protection is OFF (the
+        default), it needs no credential. In both modes a browser request
+        from an origin that is not the device's own is refused with 403.
+      security:
+        - {}
+        - extensionsManage: []
       tags: [Machine]
       requestBody:
         required: true
@@ -951,6 +1050,25 @@ paths:
             schema:
               $ref: "#/components/schemas/ScaleCalibrationCommandRequest"
       responses:
+        "401":
+          description: >-
+            When protection is ON, the bearer token is missing, malformed,
+            unknown or revoked; the request is refused before any change.
+            Also sends `WWW-Authenticate: Bearer`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: >-
+            When protection is ON, the token is not scoped for
+            `extensions:manage`; the request is refused before any change.
+            A browser `Origin` that is not the device's own origin is refused
+            with this status in both modes, before any change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "202":
           description: Command accepted, returns the new state
           content:
@@ -1039,6 +1157,15 @@ paths:
         raw serial nor device ID is available, defaults are used and no retained entry is
         created. The connect-time
         detection read and firmware handoff remain separate from this override.
+
+        Privileged machine route: when protection is ON, this operation needs
+        `Authorization: Bearer <token>` scoped `extensions:manage` (see the
+        extensionsManage security scheme). When protection is OFF (the
+        default), it needs no credential. In both modes a browser request
+        from an origin that is not the device's own is refused with 403.
+      security:
+        - {}
+        - extensionsManage: []
       tags: [Machine]
       requestBody:
         required: true
@@ -1047,6 +1174,25 @@ paths:
             schema:
               $ref: "#/components/schemas/De1AdvancedSettingsRequest"
       responses:
+        "401":
+          description: >-
+            When protection is ON, the bearer token is missing, malformed,
+            unknown or revoked; the request is refused before any change.
+            Also sends `WWW-Authenticate: Bearer`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: >-
+            When protection is ON, the token is not scoped for
+            `extensions:manage`; the request is refused before any change.
+            A browser `Origin` that is not the device's own origin is refused
+            with this status in both modes, before any change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "202":
           description: Advanced settings update accepted (one grouped serialized device write)
         "400":
@@ -1070,8 +1216,36 @@ paths:
         never replayed, so reset does not restore a calibration override.
         Profile and workflow are not touched. A reset acknowledgement is not evidence
         of factory restoration.
+
+        Privileged machine route: when protection is ON, this operation needs
+        `Authorization: Bearer <token>` scoped `extensions:manage` (see the
+        extensionsManage security scheme). When protection is OFF (the
+        default), it needs no credential. In both modes a browser request
+        from an origin that is not the device's own is refused with 403.
+      security:
+        - {}
+        - extensionsManage: []
       tags: [Machine]
       responses:
+        "401":
+          description: >-
+            When protection is ON, the bearer token is missing, malformed,
+            unknown or revoked; the request is refused before any change.
+            Also sends `WWW-Authenticate: Bearer`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: >-
+            When protection is ON, the token is not scoped for
+            `extensions:manage`; the request is refused before any change.
+            A browser `Origin` that is not the device's own origin is refused
+            with this status in both modes, before any change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "202":
           description: Reset accepted (one grouped serialized device write)
         "503":
@@ -1108,6 +1282,15 @@ paths:
         written value across a DE1 power cycle is unverified and manual calibration may be needed
         after power loss. For DE1 sensor calibration (flow/pressure/temperature) see
         PUT /api/v1/machine/calibration/{target}.
+
+        Privileged machine route: when protection is ON, this operation needs
+        `Authorization: Bearer <token>` scoped `extensions:manage` (see the
+        extensionsManage security scheme). When protection is OFF (the
+        default), it needs no credential. In both modes a browser request
+        from an origin that is not the device's own is refused with 403.
+      security:
+        - {}
+        - extensionsManage: []
       tags: [Machine]
       requestBody:
         required: true
@@ -1116,6 +1299,25 @@ paths:
             schema:
               $ref: "#/components/schemas/De1CalibrationRequest"
       responses:
+        "401":
+          description: >-
+            When protection is ON, the bearer token is missing, malformed,
+            unknown or revoked; the request is refused before any change.
+            Also sends `WWW-Authenticate: Bearer`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: >-
+            When protection is ON, the token is not scoped for
+            `extensions:manage`; the request is refused before any change.
+            A browser `Origin` that is not the device's own origin is refused
+            with this status in both modes, before any change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "202":
           description: Calibration settings updated successfully
         "400":
@@ -1179,6 +1381,15 @@ paths:
         `measuredValue - de1ReportedValue`. To set an absolute value X, first
         read the current calibration C, then write
         `de1ReportedValue: C, measuredValue: X`.
+
+        Privileged machine route: when protection is ON, this operation needs
+        `Authorization: Bearer <token>` scoped `extensions:manage` (see the
+        extensionsManage security scheme). When protection is OFF (the
+        default), it needs no credential. In both modes a browser request
+        from an origin that is not the device's own is refused with 403.
+      security:
+        - {}
+        - extensionsManage: []
       tags: [Machine]
       parameters:
         - name: target
@@ -1193,6 +1404,25 @@ paths:
             schema:
               $ref: "#/components/schemas/De1SensorCalibrationWriteRequest"
       responses:
+        "401":
+          description: >-
+            When protection is ON, the bearer token is missing, malformed,
+            unknown or revoked; the request is refused before any change.
+            Also sends `WWW-Authenticate: Bearer`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: >-
+            When protection is ON, the token is not scoped for
+            `extensions:manage`; the request is refused before any change.
+            A browser `Origin` that is not the device's own origin is refused
+            with this status in both modes, before any change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "202":
           description: Calibration write acknowledged by the machine
         "400":
@@ -1290,6 +1520,15 @@ paths:
         intermediate percentage updates. The stream emits `erasing` when the
         operation starts and remains silent during verification until either
         `done` or `error`.
+
+        Privileged machine route: when protection is ON, this operation needs
+        `Authorization: Bearer <token>` scoped `extensions:manage` (see the
+        extensionsManage security scheme). When protection is OFF (the
+        default), it needs no credential. In both modes a browser request
+        from an origin that is not the device's own is refused with 403.
+      security:
+        - {}
+        - extensionsManage: []
       tags: [Machine]
       requestBody:
         required: true
@@ -1300,6 +1539,25 @@ paths:
               format: binary
               maxLength: 16777216
       responses:
+        "401":
+          description: >-
+            When protection is ON, the bearer token is missing, malformed,
+            unknown or revoked; the request is refused before any change.
+            Also sends `WWW-Authenticate: Bearer`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: >-
+            When protection is ON, the token is not scoped for
+            `extensions:manage`; the request is refused before any change.
+            A browser `Origin` that is not the device's own origin is refused
+            with this status in both modes, before any change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "200":
           description: NDJSON progress stream (see FirmwareProgressEvent)
           content:
@@ -1321,8 +1579,36 @@ paths:
       description: |
         Idempotent. Returns 202 with the resulting operation state.
         Safe to call when no update is in progress or no machine is connected.
+
+        Privileged machine route: when protection is ON, this operation needs
+        `Authorization: Bearer <token>` scoped `extensions:manage` (see the
+        extensionsManage security scheme). When protection is OFF (the
+        default), it needs no credential. In both modes a browser request
+        from an origin that is not the device's own is refused with 403.
+      security:
+        - {}
+        - extensionsManage: []
       tags: [Machine]
       responses:
+        "401":
+          description: >-
+            When protection is ON, the bearer token is missing, malformed,
+            unknown or revoked; the request is refused before any change.
+            Also sends `WWW-Authenticate: Bearer`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: >-
+            When protection is ON, the token is not scoped for
+            `extensions:manage`; the request is refused before any change.
+            A browser `Origin` that is not the device's own origin is refused
+            with this status in both modes, before any change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "202":
           description: Cancellation accepted/satisfied
           content:
@@ -1342,6 +1628,15 @@ paths:
         and must arrive within 10 seconds. Accepts optional `force: true` to
         bypass version-newer policy (never bypasses integrity or compatibility
         checks).
+
+        Privileged machine route: when protection is ON, this operation needs
+        `Authorization: Bearer <token>` scoped `extensions:manage` (see the
+        extensionsManage security scheme). When protection is OFF (the
+        default), it needs no credential. In both modes a browser request
+        from an origin that is not the device's own is refused with 403.
+      security:
+        - {}
+        - extensionsManage: []
       tags: [Machine]
       requestBody:
         required: true
@@ -1359,6 +1654,25 @@ paths:
                   default: false
                   description: Allow downgrade/reinstall (default false)
       responses:
+        "401":
+          description: >-
+            When protection is ON, the bearer token is missing, malformed,
+            unknown or revoked; the request is refused before any change.
+            Also sends `WWW-Authenticate: Bearer`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: >-
+            When protection is ON, the token is not scoped for
+            `extensions:manage`; the request is refused before any change.
+            A browser `Origin` that is not the device's own origin is refused
+            with this status in both modes, before any change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "200":
           description: NDJSON progress stream
           content:
@@ -2271,19 +2585,18 @@ paths:
         extension management protection is ON. That is a body containing
         `webUiPath`, setting `defaultSkinId` to a skin other than the
         current default, or setting `automaticUpdateCheck` to true while it
-        is off (automatic checks install plugin and skin updates). Such a
-        body then needs `Authorization: Bearer <token>` scoped
+        is off (automatic checks install plugin and skin updates), or
+        changing `allowedHostNames` (which widens the host names the
+        device answers). Such a body then needs `Authorization: Bearer <token>` scoped
         `extensions:manage` (see the extensionsManage security scheme) and
         is refused with 401 or 403 before any key is applied. When
         protection is OFF (the default), no token is needed, and in every
         mode a body whose values are already in effect, one that turns
         `automaticUpdateCheck` off, and one that changes only other keys needs
-        none either. Independent of the credential, a browser `Origin` that is
-        not the device's own origin is refused with 403 when the body makes one
-        of those changes, and a preflight for this operation from such an origin
-        is refused before the body exists, so a browser page on an untrusted
-        origin cannot send a safe body as a JSON request either; an actual
-        request from a non-browser client is applied as before. The native
+        none either. Independent of the credential, every request from a
+        browser `Origin` that is not the device's own origin is refused with
+        403 by the API-wide browser admission policy, whatever the body. The
+        native
         `Settings > Security` toggle itself is not writable through this route:
         an unknown key is ignored, and the same is true of an import or a sync.
       tags: [Decent Settings]
@@ -4178,6 +4491,110 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
+  /api/v1/plugins/{id}/machine-control:
+    put:
+      summary: Revoke a plugin's machine-control grant
+      description: >
+        Revokes the plugin's machine-control grant (`{"granted": false}`).
+        The grant itself is approved only in native Settings on the device
+        that runs Decaid (Plugins on the Decaid dashboard, the plugin's
+        card, "Allow machine control"); `{"granted": true}` answers 403
+        `machine_control_forbidden` in both modes, so no phone, browser or
+        other network client can grant it. Without the grant, a
+        plugin `fetch` that writes (any method but GET/HEAD) to the host's
+        own /api/v1/machine/* routes resolves with status 403 and
+        `{"error": ..., "code": "machine_control_not_granted"}`, and the host
+        posts a notice asking the user to allow it. With it, those writes reach
+        the API. Firmware routes and the raw machine socket stay refused for
+        every plugin (`machine_control_forbidden`). The grant is checked for
+        the plugin whose realm sent the request. It is stored per plugin id
+        and cleared on removal or a change to either plugin.js or the installation
+        source, independently of the secure settings decision. The same script
+        from another repository, another branch, a switch between release and
+        branch, or a local write over a managed install requires fresh native
+        approval. Version-only updates from the same source retain the grant.
+        Successful rollback restores the previous grant.
+        Plugins cannot call this route: a plugin
+        `fetch` to it on the host answers 403 `machine_control_forbidden`
+        and `host.localApi` refuses it. Nor can a page a plugin serves: a
+        request whose `Origin` is the API origin itself (only plugin
+        endpoints serve pages there) or whose `Referer` is a plugin page
+        (`/api/v1/plugins/...`) answers 403 `machine_control_forbidden` in
+        both modes. The current value is the `machineControl` field of GET
+        /api/v1/plugins.
+        When protection is ON, this operation needs `Authorization: Bearer
+        <token>` scoped `extensions:manage` (see the extensionsManage
+        security scheme). When protection is OFF (the default), it needs no
+        credential.
+      tags: [Plugins]
+      security:
+        - {}
+        - extensionsManage: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Plugin ID
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [granted]
+              properties:
+                granted:
+                  type: boolean
+      responses:
+        "200":
+          description: Grant revoked
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  machineControl:
+                    type: boolean
+        "400":
+          description: Invalid JSON body or `granted` is not a boolean
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: >-
+            When protection is ON, the bearer token is missing, malformed,
+            unknown or revoked; the request is refused before any change.
+            Also sends `WWW-Authenticate: Bearer`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: >-
+            When protection is ON, the token is not scoped for
+            `extensions:manage`; the request is refused before any change.
+            A browser `Origin` that is not the device's own origin is refused
+            with this status in both modes, before any change. In both modes,
+            a request from a page served on the API origin or with a plugin
+            page as its `Referer` is refused with `code`
+            `machine_control_forbidden`, and so is `{"granted": true}` from
+            any caller.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Plugin not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
   /api/v1/plugins/{id}/enable:
     post:
       summary: Enable a plugin
@@ -4295,9 +4712,28 @@ paths:
         and reloaded; if the new source fails to load, the previous manifest,
         source, and running plugin are restored and the request fails. An
         unloaded plugin stays unloaded and its source is not validated.
-        Settings and the auto-load preference are preserved. Overwriting a
-        bundled plugin is temporary: on the next app start the bundled copy wins
-        whenever its version is higher. This path shadows a plugin-declared
+        Ordinary settings and the auto-load preference are preserved.
+        Installing over an installed plugin goes through the replacement
+        review described in doc/Plugins.md: a manifest that adds permissions
+        is refused with 409 unless the request carries an `extensions:manage`
+        credential and lists every added permission in approvePermissions, and
+        new code (a different plugin.js, or a package from another source:
+        another repository or branch, or a release install replaced by a branch
+        install or the reverse)
+        for a plugin holding stored secure settings is refused with 409
+        (secureSettingsChoiceRequired) unless the request carries that
+        credential and sets keepSecureSettings: true hands the secrets to the
+        new code, false clears them before it loads (secureSettingsCleared is
+        then true). A refused replacement leaves the installed code and secrets
+        untouched. Without the credential nothing is approved, and
+        approvePermissions or keepSecureSettings is refused with 403.
+        An id that reaches an installed plugin's directory only through case
+        or Unicode folding, and a new id outside ASCII letters, digits, ".",
+        "_" and "-", is refused with 400.
+        Overwriting a bundled plugin is not undone by a restart: at the next
+        app start the bundled copy replaces it only if the bundled version is
+        higher, so an overwrite with an equal or higher version stays. This
+        path shadows a plugin-declared
         endpoint named "source", the same way /settings does.
         When protection is ON, this operation needs `Authorization: Bearer
         <token>` scoped `extensions:manage` (see the extensionsManage
@@ -4328,22 +4764,32 @@ paths:
                 plugin:
                   type: string
                   description: JavaScript source written to plugin.js
+                approvePermissions:
+                  type: array
+                  items:
+                    type: string
+                  description: >
+                    Added permissions the caller approves when replacing an
+                    installed plugin. Needs an `extensions:manage` credential.
+                clearAllSettings:
+                  type: boolean
+                  description: >
+                    Explicitly discard all settings when the installed manifest cannot be read.
+                    Requires an extensions:manage credential. Cannot be combined with keepSecureSettings true.
+                keepSecureSettings:
+                  type: boolean
+                  description: >
+                    Whether replacement code keeps (true) or clears (false) the
+                    plugin's stored secure settings. Required when the
+                    replacement hands them to new code. Needs an
+                    `extensions:manage` credential.
       responses:
         "200":
           description: Plugin source updated
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  message:
-                    type: string
-                  id:
-                    type: string
-                  version:
-                    type: string
-                  loaded:
-                    type: boolean
+                $ref: '#/components/schemas/PluginInstallResult'
         "400":
           description: >
             Invalid JSON body, missing manifest or plugin source, invalid
@@ -4369,22 +4815,24 @@ paths:
             When protection is ON, the token is not scoped for
             `extensions:manage`; the request is refused before any change.
             A browser `Origin` that is not the device's own origin is refused
-            with this status in both modes, before any change.
+            with this status in both modes, before any change. Also returned
+            when approvePermissions or keepSecureSettings is sent without an
+            `extensions:manage` credential.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "409":
           description: >
-            The submitted version is lower than the installed version; remove
-            the plugin before installing an older version
+            The submitted version is lower than the installed version (remove
+            the plugin before installing an older version), or the replacement
+            adds permissions the request did not approve or reaches stored
+            secure settings without a keepSecureSettings choice; nothing was
+            changed
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  error:
-                    type: string
+                $ref: "#/components/schemas/PluginReplacementConflict"
         "500":
           description: >
             The plugin could not be written, or the new source failed to load
@@ -4563,6 +5011,23 @@ paths:
         Malformed downloaded data and package manifests return HTTP 400 with
         plain-language validation errors, without parser diagnostics or source snippets.
         This includes missing or incorrectly typed release fields and asset entries.
+        Installing over an installed plugin goes through the replacement
+        review described in doc/Plugins.md: a manifest that adds permissions
+        is refused with 409 unless the request carries an `extensions:manage`
+        credential and lists every added permission in approvePermissions, and
+        new code (a different plugin.js, or a package from another source:
+        another repository or branch, or a release install replaced by a branch
+        install or the reverse)
+        for a plugin holding stored secure settings is refused with 409
+        (secureSettingsChoiceRequired) unless the request carries that
+        credential and sets keepSecureSettings: true hands the secrets to the
+        new code, false clears them before it loads (secureSettingsCleared is
+        then true). A refused replacement leaves the installed code and secrets
+        untouched. Without the credential nothing is approved, and
+        approvePermissions or keepSecureSettings is refused with 403.
+        An id that reaches an installed plugin's directory only through case
+        or Unicode folding, and a new id outside ASCII letters, digits, ".",
+        "_" and "-", is refused with 400.
         When protection is ON, this operation needs `Authorization: Bearer
         <token>` scoped `extensions:manage` (see the extensionsManage
         security scheme). When protection is OFF (the default), it needs no
@@ -4588,6 +5053,25 @@ paths:
                 includePrerelease:
                   type: boolean
                   default: false
+                approvePermissions:
+                  type: array
+                  items:
+                    type: string
+                  description: >
+                    Added permissions the caller approves when replacing an
+                    installed plugin. Needs an `extensions:manage` credential.
+                clearAllSettings:
+                  type: boolean
+                  description: >
+                    Explicitly discard all settings when the installed manifest cannot be read.
+                    Requires an extensions:manage credential. Cannot be combined with keepSecureSettings true.
+                keepSecureSettings:
+                  type: boolean
+                  description: >
+                    Whether replacement code keeps (true) or clears (false) the
+                    plugin's stored secure settings. Required when the
+                    replacement hands them to new code. Needs an
+                    `extensions:manage` credential.
       responses:
         "200":
           description: Plugin installed
@@ -4615,17 +5099,23 @@ paths:
             When protection is ON, the token is not scoped for
             `extensions:manage`; the request is refused before any change.
             A browser `Origin` that is not the device's own origin is refused
-            with this status in both modes, before any change.
+            with this status in both modes, before any change. Also returned
+            when approvePermissions or keepSecureSettings is sent without an
+            `extensions:manage` credential.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "409":
-          description: The release is older than the installed version
+          description: >
+            The release is older than the installed version, or it adds
+            permissions to the installed plugin that the request did not
+            approve or reaches its stored secure settings without a
+            keepSecureSettings choice; nothing was changed
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Error"
+                $ref: "#/components/schemas/PluginReplacementConflict"
         "500":
           description: Download or installation failed
           content:
@@ -4641,10 +5131,33 @@ paths:
         package, and installs it. The resolved commit is stored and later drives
         updates, so a branch-backed plugin updates even when its manifest
         version does not change.
+        The branch must be a plain branch name: segments of ASCII letters,
+        digits, ".", "_" and "-" separated by "/", with no "refs/" prefix, no
+        empty segment, no segment starting with "." or "-", no ".." and no
+        trailing "." or ".lock". Anything else is refused with 400 before
+        GitHub is asked. The name is resolved through the repository's own
+        branches, so a pull request ref or a commit only a fork has is refused.
         Download failures use plain-language error messages rather than raw
         transport exceptions.
         Invalid GitHub commit response structures return HTTP 400 with
         plain-language validation guidance and no response-body snippets.
+        Installing over an installed plugin goes through the replacement
+        review described in doc/Plugins.md: a manifest that adds permissions
+        is refused with 409 unless the request carries an `extensions:manage`
+        credential and lists every added permission in approvePermissions, and
+        new code (a different plugin.js, or a package from another source:
+        another repository or branch, or a release install replaced by a branch
+        install or the reverse)
+        for a plugin holding stored secure settings is refused with 409
+        (secureSettingsChoiceRequired) unless the request carries that
+        credential and sets keepSecureSettings: true hands the secrets to the
+        new code, false clears them before it loads (secureSettingsCleared is
+        then true). A refused replacement leaves the installed code and secrets
+        untouched. Without the credential nothing is approved, and
+        approvePermissions or keepSecureSettings is refused with 403.
+        An id that reaches an installed plugin's directory only through case
+        or Unicode folding, and a new id outside ASCII letters, digits, ".",
+        "_" and "-", is refused with 400.
         When protection is ON, this operation needs `Authorization: Bearer
         <token>` scoped `extensions:manage` (see the extensionsManage
         security scheme). When protection is OFF (the default), it needs no
@@ -4667,6 +5180,25 @@ paths:
                 branch:
                   type: string
                   default: main
+                approvePermissions:
+                  type: array
+                  items:
+                    type: string
+                  description: >
+                    Added permissions the caller approves when replacing an
+                    installed plugin. Needs an `extensions:manage` credential.
+                clearAllSettings:
+                  type: boolean
+                  description: >
+                    Explicitly discard all settings when the installed manifest cannot be read.
+                    Requires an extensions:manage credential. Cannot be combined with keepSecureSettings true.
+                keepSecureSettings:
+                  type: boolean
+                  description: >
+                    Whether replacement code keeps (true) or clears (false) the
+                    plugin's stored secure settings. Required when the
+                    replacement hands them to new code. Needs an
+                    `extensions:manage` credential.
       responses:
         "200":
           description: Plugin installed
@@ -4694,17 +5226,23 @@ paths:
             When protection is ON, the token is not scoped for
             `extensions:manage`; the request is refused before any change.
             A browser `Origin` that is not the device's own origin is refused
-            with this status in both modes, before any change.
+            with this status in both modes, before any change. Also returned
+            when approvePermissions or keepSecureSettings is sent without an
+            `extensions:manage` credential.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "409":
-          description: The branch carries an older version than the installed one
+          description: >
+            The branch carries an older version than the installed one, or it
+            adds permissions to the installed plugin that the request did not
+            approve or reaches its stored secure settings without a
+            keepSecureSettings choice; nothing was changed
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Error"
+                $ref: "#/components/schemas/PluginReplacementConflict"
         "500":
           description: Download or installation failed
           content:
@@ -4718,9 +5256,11 @@ paths:
       description: >
         Runs the same check the app runs on its update cadence. Unchanged
         plugins only get a new lastChecked; changed plugins are validated and
-        installed when the candidate keeps the same permissions or fewer, and
-        recorded as a pendingUpdate when it asks for more. One plugin failing
-        does not stop the others.
+        installed when the candidate keeps the same permissions or fewer and
+        does not hand the plugin's stored secure settings to new code, and
+        recorded as a pendingUpdate otherwise. The app's scheduled check also
+        skips plugins installed from a GitHub branch. One plugin failing does
+        not stop the others.
         After all items are processed, per-item outcomes are returned in the
         `results` array: `updated`, `alreadyCurrent`, `pendingApproval`, or
         `failed` with a plain-language `error`. Partial failures no longer
@@ -4787,12 +5327,26 @@ paths:
 
   /api/v1/plugins/{id}/update/approve:
     post:
-      summary: Approve and install a permission-escalating update
+      summary: Approve and install a pending update
       description: >
         Installs the exact candidate recorded in pendingUpdate - the stored
         release tag or commit - accepting its added permissions. If the source
         moved since detection, the fetched candidate is refused, recorded as
-        the new pendingUpdate and has to be approved again.
+        the new pendingUpdate and has to be approved again. When the update
+        hands the plugin's stored secure settings to new code, the approval has
+        to choose: keepSecureSettings true gives them to the new code, false
+        clears them before it loads. Without that choice it is refused with
+        409 (secureSettingsChoiceRequired) and the update keeps waiting with the
+        installed code and secrets untouched.
+        Managed updates never reset all settings. An unreadable installed
+        manifest requires manual recovery (409): repair the manifest or
+        reinstall directly with explicit approval to clear all settings and
+        approval of each requested permission. Do not retry approval with
+        clearAllSettings set to true (400).
+        When the update adds permissions or the plugin has stored secure
+        settings, approval needs an `extensions:manage` credential in both
+        modes (or the native Plugins screen); without one it is refused with
+        403 before anything is downloaded.
         When protection is ON, this operation needs `Authorization: Bearer
         <token>` scoped `extensions:manage` (see the extensionsManage
         security scheme). When protection is OFF (the default), it needs no
@@ -4807,6 +5361,20 @@ paths:
           required: true
           schema:
             type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                keepSecureSettings:
+                  type: boolean
+                  description: >
+                    Whether the approved version keeps (true) or clears (false)
+                    the plugin's stored secure settings. Required when the
+                    update hands them to new code. Needs an
+                    `extensions:manage` credential.
       responses:
         "200":
           description: Plugin updated
@@ -4815,7 +5383,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/PluginInstallResult'
         "400":
-          description: The candidate package is invalid
+          description: The candidate package is invalid or the request asks to reset all settings
           content:
             application/json:
               schema:
@@ -4834,7 +5402,10 @@ paths:
             When protection is ON, the token is not scoped for
             `extensions:manage`; the request is refused before any change.
             A browser `Origin` that is not the device's own origin is refused
-            with this status in both modes, before any change.
+            with this status in both modes, before any change. Also returned
+            without an `extensions:manage` credential when the update adds
+            permissions or the plugin has stored secure settings, or when
+            keepSecureSettings is sent without one.
           content:
             application/json:
               schema:
@@ -4847,12 +5418,16 @@ paths:
                 $ref: "#/components/schemas/Error"
         "409":
           description: >
-            No update is awaiting approval, or the candidate no longer matches
-            the approved one
+            No update is awaiting approval, the candidate no longer matches
+            the approved one, the plugin was reinstalled, source-written or
+            removed while the update was being fetched (nothing is installed),
+            or the update reaches stored secure settings and the request made
+            no keepSecureSettings choice, or the installed manifest cannot be
+            read and manual recovery is needed
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Error"
+                $ref: "#/components/schemas/PluginReplacementConflict"
         "500":
           description: Installation failed and the previous version was restored
           content:
@@ -6550,7 +7125,8 @@ paths:
         "403":
           description: >-
             The browser `Origin` is not the device's own origin; the import is
-            refused whole, in both modes, before the archive is read. The
+            refused whole by the browser admission policy, in both modes,
+            before the archive is read. The
             protection-is-ON credential requirement is unaffected: while
             protection is ON, an unauthorized import skips a gated setting key
             with a warning instead of refusing the archive, and an authorized
@@ -6695,6 +7271,12 @@ paths:
         section result; with protection OFF (the default) both apply. A push
         sends no token, so the target applies its own rule to the pushed
         archive.
+
+        While extension-management protection is ON, a `push` or `two_way`
+        sync sends this device's data to the named target only with
+        `Authorization: Bearer <token>` scoped `extensions:manage`; without
+        one it is refused with 401 or 403 before any network request. A
+        `pull` needs no token.
       tags: [Data Management]
       requestBody:
         required: true
@@ -6749,6 +7331,24 @@ paths:
                     default and is not inferred from overwrite conflict
                     handling.
       responses:
+        "401":
+          description: >-
+            Protection is ON, the request pushes (`push` or `two_way`) and
+            the bearer token is missing, malformed, unknown or revoked.
+            Nothing is sent. Also sends `WWW-Authenticate: Bearer`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: >-
+            Protection is ON, the request pushes and the token is not scoped
+            for `extensions:manage`; or, in both modes, a browser `Origin`
+            that is not the device's own origin.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "200":
           description: Sync completed successfully
           content:
@@ -6778,16 +7378,6 @@ paths:
                     type: string
                   message:
                     type: string
-        "403":
-          description: >-
-            A pull or two-way sync that includes the `settings` section is
-            refused, in both modes and before any network request or write,
-            when the browser `Origin` is not the device's own origin. A push
-            and a pull that excludes `settings` do not depend on this check,
-            but a preflight for this operation from an untrusted origin is
-            refused before the body is read, so a browser page on such an
-            origin cannot send a push as a JSON request either; an actual
-            request from a non-browser client is unaffected.
         "408":
           description: Sync request body was not received within 30 seconds
         "413":
@@ -7287,12 +7877,24 @@ paths:
       summary: Auth-enriching proxy to the Decent backend
       description: >
         Forwards a GET to `https://decentespresso.com/support/api/{endpoint}`
-        with the linked account's credentials attached server-side as Basic
-        auth, and relays the upstream status code and body verbatim. Clients
-        never see the credentials. The runtime route is a catch-all under
-        `/api/v1/account/proxy/`, but OpenAPI documents this single-segment
-        `support/api` form so generated clients do not encode slash-containing
-        path parameters incorrectly.
+        with the linked account's credential attached server-side, and relays
+        the upstream status code and body verbatim. Redirects are never
+        followed, so no request carrying that credential can reach an
+        unapproved origin. Clients never see the credential.
+
+
+        The attached credential is the session's `Authorization: Bearer` while
+        an OAuth session is active and the legacy Basic credential for an
+        account not yet migrated. The `Bearer` token the caller presents is
+        Decaid's own local `account:proxy` token: a different credential that
+        the proxy neither forwards nor returns. This build enables the OAuth
+        session, so a migrated account attaches its session Bearer; an account
+        not yet migrated still attaches the legacy Basic credential.
+
+
+        The runtime route is a catch-all under `/api/v1/account/proxy/`, but
+        OpenAPI documents this single-segment `support/api` form so generated
+        clients do not encode slash-containing path parameters incorrectly.
 
 
         Requires `Authorization: Bearer <token>` scoped `account:proxy` — a skin
@@ -7337,9 +7939,18 @@ paths:
       summary: Auth-enriching write proxy to the Decent backend
       description: >
         Forwards a POST to `https://decentespresso.com/support/api/{endpoint}`
-        with the linked account's credentials attached server-side as Basic
-        auth, relaying the request body, upstream status code, and body
-        verbatim. Clients never see the credentials.
+        with the linked account's credential attached server-side, relaying the
+        request body, upstream status code, and body verbatim. Redirects are
+        never followed. Clients never see the credential.
+
+
+        The attached credential is the session's `Authorization: Bearer` while
+        an OAuth session is active and the legacy Basic credential for an
+        account not yet migrated; the caller's `Bearer` token is Decaid's own
+        local `account:proxy:write` token, which the proxy neither forwards nor
+        returns. This build enables the OAuth session, so a migrated account
+        attaches its session Bearer; an account not yet migrated still attaches
+        the legacy Basic credential.
 
 
         Requires `Authorization: Bearer <token>` scoped
@@ -8789,6 +9400,14 @@ components:
           description: 'Whether automatic update checks are enabled: the app''s own app, skin and plugin checks, and its firmware metadata checks at startup and app resume (DE1 stable, at most once per 24 hours, metadata only, never a firmware download or install). Manual checks answer regardless, and turning this off never disables a manual firmware check or changes the firmware channel. Automatic checks install plugin and skin updates, so setting true while it is off is gated only while extension management protection is ON and then requires a bearer token scoped extensions:manage (see POST /api/v1/settings); turning it off needs none.'
           type: boolean
           nullable: true
+        allowedHostNames:
+          description: 'Extra DNS names the API and skin servers answer besides numeric addresses, localhost, .local names and the device''s own host name. Listed names are also trusted browser origins on device page ports when the request host matches. Stored lower-case without a trailing dot; an IP address or any other value is a 400. A change is gated only while extension management protection is ON, and then requires a bearer token scoped extensions:manage.'
+          type: array
+          maxItems: 32
+          items:
+            type: string
+            maxLength: 253
+          example: ["decent.lan"]
         chargingMode:
           type: string
           enum: [disabled, longevity, balanced, highAvailability]
@@ -8900,6 +9519,11 @@ components:
         automaticUpdateCheck:
           description: Whether automatic update checking is enabled (app, skin and plugin checks plus firmware metadata checks at startup and resume)
           type: boolean
+        allowedHostNames:
+          description: Extra DNS names the API and skin servers answer (see the request schema)
+          type: array
+          items:
+            type: string
         chargingMode:
           type: string
           enum: [disabled, longevity, balanced, highAvailability]
@@ -9672,13 +10296,21 @@ components:
           description: >
             Where the installed copy came from. Null for plugins installed
             before source tracking existed and for bundled plugins.
+        machineControl:
+          type: boolean
+          description: >
+            Whether the user allowed this plugin to write the host's machine
+            control routes. Approved only in native Settings on the device.
+            Cleared on removal, script change or installation source change,
+            even when secure settings are kept. See PUT /api/v1/plugins/{id}/machine-control.
         pendingUpdate:
           allOf:
             - $ref: '#/components/schemas/PluginPendingUpdate'
           nullable: true
           description: >
             An update that was found but not installed because it requests
-            permissions the installed version does not hold.
+            permissions the installed version does not hold, or because it
+            would hand the plugin's stored secure settings to new code.
 
     PluginSettingSchema:
       type: object
@@ -9745,13 +10377,66 @@ components:
           type: string
         loaded:
           type: boolean
+        clearedSettingKeys:
+          type: array
+          items:
+            type: string
+          description: Sorted names of settings removed at replacement, never values. Empty if none were removed.
+        secureSettingsCleared:
+          type: boolean
+          description: >
+            True when the approved replacement deleted any of the plugin's
+            stored secure settings when the new code was swapped in, including
+            any saved while the approval was open. Keeping them still deletes
+            those the new manifest no longer declares as secure settings of a
+            matching type, and reports it here
+
+    PluginReplacementConflict:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+        id:
+          type: string
+          description: Plugin id; present when the conflict is an unapproved replacement
+        addedPermissions:
+          type: array
+          items:
+            type: string
+          description: >
+            Permissions the replacement adds, plus `driver:<id>` for each
+            device driver that is new or whose type or BLE matcher changed;
+            resend with these in approvePermissions to approve them
+        clearAllSettingsRequired:
+          type: boolean
+          description: >
+            Direct replacement only. Repair the unreadable installed manifest
+            or approve clearing all settings and list every requested permission
+            and driver grant in approvePermissions. A password-only choice
+            cannot authorize this reset.
+        secureSettingsChoiceRequired:
+          type: boolean
+          description: >
+            True when the replacement would hand the plugin's stored secure
+            settings to new code; send keepSecureSettings true or false unless
+            clearAllSettingsRequired is true.
+        credentialRequired:
+          type: boolean
+          description: >
+            True when the request carried no `extensions:manage` credential and
+            therefore cannot approve the replacement
 
     PluginSource:
       type: object
       properties:
         kind:
           type: string
-          enum: [github_release, github_branch, local_zip, local_folder]
+          enum: [github_release, github_branch, local_zip, local_folder, local_source]
+          description: >
+            local_source marks code written by PUT /api/v1/plugins/{id}/source.
+            Like the other local kinds it has no update source, so update
+            checks skip the plugin until it is installed from GitHub again.
         repo:
           type: string
           nullable: true
@@ -9799,6 +10484,11 @@ components:
           type: array
           items:
             type: string
+        handsOverSecureSettings:
+          type: boolean
+          description: >
+            True when installing the candidate would give new code the plugin's
+            stored secure settings; approval decides whether they are kept
         detectedAt:
           type: string
           format: date-time

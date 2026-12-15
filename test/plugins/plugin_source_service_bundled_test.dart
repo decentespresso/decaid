@@ -103,8 +103,13 @@ function createPlugin() {
         if (url.contains('/releases/tags/')) {
           return http.Response(releaseJson(url.split('/').last, assets), 200);
         }
-        if (url.contains('/commits/')) {
-          return http.Response(jsonEncode({'sha': commit}), 200);
+        if (url.contains('/branches/')) {
+          return http.Response(
+            jsonEncode({
+              'commit': {'sha': commit},
+            }),
+            200,
+          );
         }
         if (url.startsWith('https://example.test/assets/')) {
           return http.Response.bytes(releaseArchive ?? pluginArchive(), 200);
@@ -148,11 +153,15 @@ function createPlugin() {
     group('bundled plugin provenance', () {
       const dye2Id = 'dye2.reaplugin';
 
-      Future<void> bundledUpgrade(String version) => loader.updatePluginSource(
-        dye2Id,
-        manifestJson: manifestJson(dye2Id, version: version),
-        pluginJs: pluginJs(dye2Id),
-      );
+      Future<void> bundledUpgrade(String version) async {
+        final metadata = sourceFile(dye2Id).readAsStringSync();
+        await loader.updatePluginSource(
+          dye2Id,
+          manifestJson: manifestJson(dye2Id, version: version),
+          pluginJs: pluginJs(dye2Id),
+        );
+        sourceFile(dye2Id).writeAsStringSync(metadata);
+      }
 
       Future<void> installBundledCopy({
         String pluginId = dye2Id,

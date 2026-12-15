@@ -313,6 +313,21 @@ section, or for development and automation from `--extensions-token` or the
   plugin source and approve updates can install one holding `api`, or add
   `api` to itself with one source write, which issue #1031 accepts as the
   delegated authority of the permission.
+- The server cannot tell a plugin's `fetch` from any other client on loopback or
+  the LAN, so a plugin managing another plugin, rewriting its own code or
+  permissions to gain `manage.extensions`, or installing, picking or serving a
+  skin (whose trusted page origin would then manage plugins for it, including
+  through `webUiPath`, `defaultSkinId` and `automaticUpdateCheck` in
+  `POST /api/v1/settings`) is refused in the runtime:
+  `PluginManager._hostApiFetchRefusal` checks the request after it connects and
+  before any header is sent, against `request.connectionInfo`, so a host name
+  cannot resolve one way for the check and another for the connection. Raw
+  `tcp`/`tls` to the API port is refused for the same reason: raw bytes cannot
+  be attributed to a route. The API port these checks compare with is
+  `PluginManager.hostApiPort`, which `startWebServer` wires to the
+  `ApiListener`'s bound port; do not give it a port of its own. Pages a plugin
+  serves are browser requests and stay under the browser-origin and credential
+  rules.
 - A bearer the token service recognises is removed from the request before
   handlers run, so plugin-defined endpoints never see it.
 - The scope is independent of `account:proxy`; each middleware checks its own.
@@ -325,49 +340,112 @@ section, or for development and automation from `--extensions-token` or the
   and the middleware's `automaticUpdateCheckEnabled`/`localOrigins`/`clock`
   parameters were deleted. Background scheduling still reads
   `automaticUpdateCheck` inside the update services.
-- The browser boundary is `extensionManagementBrowserOriginMiddleware`, the
-  outermost middleware in `buildWebServerHandler`, so it runs before
-  `accountProxyCorsMiddleware`, the general `corsHeaders` echo, authentication
-  and body reading. It classifies `Origin` through
-  `ExtensionManagementBrowserOrigins`: originless (no header) passes, trusted
+- The browser boundary is `browserAdmissionMiddleware`
+  (`webserver/browser_admission.dart`), the only browser-origin middleware in
+  `buildWebServerHandler`. It runs directly after the built-in page redirect and
+  before `accountProxyCorsMiddleware`, the CORS allowlist, authentication and
+  body reading, on every route. `buildWebServerHandler` requires
+  `browserOrigins`, so the pipeline cannot be built without it. The former
+  `extensionManagementBrowserOriginMiddleware` and the handler-level
+  `requireTrustedBrowserOrigin`/`isUntrustedBrowserOrigin` checks in the
+  settings, import and sync handlers were removed: an untrusted origin never
+  reaches a handler, so they were unreachable, and every refusal now has the
+  same body.
+- It classifies `Origin` through `ExtensionManagementBrowserOrigins`: trusted
   means scheme `http`, a literal local host (`localhost`, `127.0.0.1`, `::1` or
   a numeric local-interface address) and a port that is either the live skin
   page port (`WebUIService.browserOriginPorts`, which follows the active
   server, restart and dynamic allocation), the actual API listener port, or the
   built-in API docs viewer port while `startApiDocsServer`'s bind succeeded
   (`docsListenerPort` callback, null after `WebServerPortInUse`); every other
-  value is untrusted. A literal loopback host additionally needs socket
-  peer provenance: `classify` takes the `shelf.io.connection_info` context
-  value, and a loopback origin is trusted only when `remoteAddress` is loopback
-  or equals an address from the fresh interface listing. A missing, wrong-typed
-  or throwing peer, or a non-loopback peer that is not one of this device's
-  current addresses, is refused, so another machine's browser cannot borrow
-  `localhost`. The address listing is
-  `WebUIService.currentBrowserOriginAddresses()`, which enumerates the live
-  interfaces whenever a comparison needs them (no cache, no skin-serve gate, no
-  stale WiFi fallback), so it is available before any skin is served and a
-  retired address drops out without one; an enumeration failure is caught into
-  a fail-closed refusal. Nothing is taken from the request itself, so `Host`,
-  `Referer`, forwarding headers and DNS names cannot widen it, and a retired
-  port (including the port 3000 redirect) is not trusted. Untrusted actual
-  requests to the 18 routes are refused `403` before the handler. The three
-  body-gated routes are decided by `requireTrustedBrowserOrigin` in the handler:
-  import always (before the archive is read), a settings body that contains a
-  gated key, and a pull/two-way sync that includes `settings` (before any
-  network or write). Untrusted preflights for a guarded method on a guarded path
-  are refused `403` with no `access-control-*` headers before the general CORS
-  middleware can answer; that includes `POST /api/v1/settings`,
-  `/api/v1/data/import` and `/api/v1/data/sync`, whose relevance depends on a
-  body a preflight does not carry, so a browser cannot send a safe settings
-  write or a `push` sync as a JSON request from an untrusted origin even though
-  the actual request is admitted. Preflights for read-only methods on shared
-  paths and for plugin-defined routes keep the general answer. Handler-level
-  refusals are
-  marked in the response context and stripped of `access-control-*` by the outer
-  middleware (`_withoutAffirmativeCors`). Origin is not authentication: an
-  originless or forged-origin LAN client is unaffected, which is why
-  originless LAN compatibility and the protected-mode recommendation for shared
-  deployments both stay explicit in `doc/Api.md`.
+  value is untrusted. A literal loopback host additionally needs socket peer
+  provenance: `classify` takes the `shelf.io.connection_info` context value,
+  and a loopback origin is trusted only when `remoteAddress` is loopback or
+  equals an address from the fresh interface listing, so another machine's
+  browser cannot borrow `localhost`. The address listing is
+  `WebUIService.currentBrowserOriginAddresses()`; the middleware takes one
+  `snapshot()` per request, so a request enumerates the interfaces at most
+  once however many checks it needs, and an enumeration failure is a
+  fail-closed refusal.
+- Before any of that, `admittedHostMiddleware` (`webserver/request_host.dart`)
+  is the first middleware of `buildWebServerHandler` and wraps every skin
+  listener (skin port, port 3000 entry, alias ports). It reads the raw `Host`
+  through `rawRequestHost` (forwarding headers ignored; no `Host` falls back to
+  the listener address, `0.0.0.0` on a wildcard bind, which is refused) and
+  admits only `isAdmittedHost`: numeric addresses except the unspecified ones,
+  `localhost`/`*.localhost`, `*.local`, `Platform.localHostname` and the
+  `allowedHostNames` setting (`hostNameAllowlist`, fed through
+  `WebUIService.allowedHostNamesProvider` from `SettingsController`). It runs
+  for every request, browser or not, because over plain HTTP browsers send no
+  Fetch Metadata and a rebound `fetch(..., {referrerPolicy: 'no-referrer'})`
+  carries no browser signal at all. Changing `allowedHostNames` over
+  `POST /api/v1/settings` goes through `requireExtensionManagement`; it is not
+  in `extensionManagementSettingsKeys`, so `host.localApi` cannot change it.
+- A request is a browser request when it carries `Origin`, `Referer` or any
+  `Sec-Fetch-*` header; everything else passes on. For a browser
+  request the middleware refuses `Forwarded` and `X-Forwarded-*` headers and
+  validates the raw `Host` header with `directRequestHost`
+  (`webserver/request_host.dart`), never `requestedUri.host`: `dart:io`
+  builds `requestedUri` from `X-Forwarded-Host` and `X-Forwarded-Proto` when
+  they are present, so a rebound same-origin page could otherwise name the
+  device address in a header. `admitsBrowserHost` requires a numeric host to
+  be loopback or in the same listing (`isDeviceHost`) and a name to pass
+  `isAdmittedHost`; a name is still never a trusted origin.
+- With `Origin` it refuses every method from an untrusted origin, `GET`
+  included: `GET /api/v1/devices/scan` scans and connects, so "safe" methods
+  are not assumed to be side-effect free. Without `Origin` it reads
+  `Sec-Fetch-Site`: `none` and `same-origin` pass, `same-site` and a missing
+  value (a `Referer` without Fetch Metadata) pass only with a `Referer` whose
+  origin `classify` trusts (the device's other ports share its site), and
+  `cross-site` or an unknown value is refused. That closes navigation,
+  prefetch and `<img>`-triggered GETs to loopback, the only potentially
+  trustworthy URL a browser reaches the API on. To a plain-HTTP LAN address
+  browsers send no Fetch Metadata, and the default referrer policy drops the
+  `Referer` from an HTTPS page, so those arrive header-less and pass as
+  non-browser clients under the host name rule alone. A request the
+  rule admits is marked with `admittedBrowserRequestContextKey`; in protected
+  mode `extensionManagementAuthMiddleware` asks a request to a
+  `sideEffectGetRoutes` entry (`GET /api/v1/devices/scan`) for an
+  `extensions:manage` credential unless it carries that mark, which closes the
+  header-less navigation or `<img>` GET over plain HTTP. Each such route has a
+  `POST` form.
+- `classify` gets the raw `Host` address as `requestHost` and trusts a
+  non-loopback Origin or Referer only when its host equals it. Membership in
+  the device's addresses alone is not enough: on a network that reuses one of
+  them (overlapping private ranges, a VPN or second interface), a page at that
+  address belongs to another host and would otherwise get a CORS grant for the
+  device's other address.
+- `frameAncestorsMiddleware` (`request_host.dart`) stamps
+  `frame-ancestors` on every response of the API, skin and docs listeners,
+  appending to a route's own CSP rather than replacing it. The API lists
+  `'self'` plus `http://<raw Host>:<port>` for every trusted page port because
+  bundled skins (Insight, Streamline) embed `/api/v1/plugins/<id>/ui` from the
+  skin port; skin and docs pages get `'self'`. CSP host sources cannot spell an
+  IPv6 literal, so an IPv6 `Host` (or a forwarded request) gets `'self'` only.
+  The in-app WebView loads skins top level, so it is unaffected.
+- An admitted origin is recorded in the request context.
+  `browserCorsMiddleware`, which replaced the reflecting `shelf_cors_headers`
+  middleware at the same pipeline position, emits CORS headers only for that
+  recorded origin and adds `Vary: Origin` to every response.
+  `admittedWebSocketHandler` refuses an upgrade whose `Origin` is not the
+  recorded one, so a socket reached without the pipeline still fails closed.
+- Origin is not authentication: an originless or forged-origin LAN client is
+  unaffected, which is why originless LAN compatibility and the protected-mode
+  recommendation for shared deployments both stay explicit in `doc/Api.md`.
+  The privileged machine routes (`privilegedMachineRoutes`) share the
+  extension-management credential gate in `extensionManagementAuthMiddleware`,
+  so they read the protection mode and need `extensions:manage` only while it
+  is ON; a `push` or `two_way` sync is gated in `DataSyncHandler` through
+  `requireExtensionManagement` because the mode is in the body.
+- The skin server reads the same raw `Host` through `directRequestHost`: a
+  request with forwarding headers gets neither the skin API script nor the
+  account-proxy token, and the port 3000 entry and alias redirects send a name
+  that resolves to the device to a numeric address: `canonicalPageHost` over
+  the device addresses the name resolves to, and when that is ambiguous
+  `onLinkPageHost`, the candidate sharing the longest prefix with the peer
+  (at least /16 IPv4, /64 IPv6; dart:io exposes neither netmasks nor the
+  socket's local address). Only when nothing fits is the name kept. The
+  built-in pages keep `canonicalPageHost`'s fail-closed tie handling.
 - A name is still never authority, but a browser that reached a built-in page
   through one would load a page whose every management request is then refused.
   `builtinBrowserCanonicalRedirect` therefore canonicalises the *page entry*

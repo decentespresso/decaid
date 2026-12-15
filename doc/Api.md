@@ -65,6 +65,80 @@ documented limits.
 
 ---
 
+## Decent account authentication
+
+The Decent account is linked through browser sign-in: Authorization Code with
+PKCE S256 in the system browser, `client_id` `decaid`, and an exact registered
+callback. Decaid never receives the account password. Mobile uses the
+reverse-domain scheme `com.decentespresso.decaid:/oauth2redirect`; interactive
+desktop uses a dedicated IPv4 loopback listener on
+`http://127.0.0.1:8721/callback`, which is closed on completion, cancellation,
+timeout or disposal and is not the LAN REST/WebSocket server. An occupied port
+fails with retry guidance instead of changing the registered port.
+
+Three credentials exist and must not be conflated:
+
+| Credential | Used for | Visible to clients |
+|---|---|---|
+| Local `extensions:manage` bearer | Decaid's own REST/WebSocket API on port 8080 | Yes, as documented per operation |
+| Decent session access/refresh token | Decaid's outbound HTTPS calls to `decentespresso.com` | Never |
+| Legacy Basic credential | Outbound calls for an account not yet migrated | Never |
+
+Outbound account calls use `Authorization: Bearer` with the stored access
+token, refreshed proactively and on a coordinated 401; an account not yet
+migrated keeps using its stored legacy credential until an explicit and
+successful migration. Credentials are restricted to the approved HTTPS origin
+and are not forwarded across redirects. Session tokens, codes and PKCE
+verifiers are never sent to skins, plugins, local REST routes, Decaid data
+exports, logs, diagnostics or telemetry.
+
+On macOS, OAuth uses an isolated AES-GCM encrypted file,
+`decaid_account_oauth_v1.dat`, in Application Support, following the existing
+macOS credential-storage approach. Its machine- and purpose-separated key and
+mode-0600 atomic writes keep it separate from legacy credentials and GitHub
+PATs; no Keychain capability or signing profile is required. This is not
+Keychain-equivalent protection: machine identifiers are not secrets, and OS
+backups may contain the encrypted file. Previous macOS Keychain OAuth sessions
+must be linked again; those Keychain items are neither imported nor deleted.
+Other platforms retain their existing OAuth storage. If session persistence
+fails, the UI reports that Decaid could not securely save the sign-in; logs
+contain only the session error category, not credentials or exception payloads.
+
+Browser sign-in is this build's account link flow, enabled by a source-level
+switch that no dart-define, environment override or runtime setting can flip.
+The switch does not make the feature a published release. Earlier candidates
+have operator-observed Android sign-in, unlink and a fresh prompt, and macOS
+legacy-account migration, website logout and passkey sign-in. These observations
+do not verify later UI changes, every platform, refresh-enabled redirect
+registrations or the #1351 combined integration. Candidate-specific verification
+and independent review remain required; local redirect declarations alone do
+not prove server registration.
+
+Session management is not exposed locally. There is no REST or WebSocket route
+to read a token, start or complete a browser authorization, or revoke a
+session, so no auth redirect reaches a client: callbacks are handled only by
+the OS authentication session or the dedicated loopback listener. Unlink and
+reauthentication are native UI actions; unlink clears local state even while
+offline and never depends on a server reply. Verified feedback and app-log
+sharing re-check the live account identity immediately before dispatch, so an
+unlinked, superseded or switched account cannot inherit the previous identity.
+
+Unlink does not automatically open a browser or change the website session.
+After successful unlink, the account page offers **Sign out of Decent website**
+as a separate, optional action. It opens the site's logout page; Decaid cannot
+confirm the browser's cookie state. A failed unlink offers retry instead. The
+next Decaid link still requires fresh authentication through the existing website
+reset/login flow, so leaving the website signed in at unlink does not permit
+silent reuse of that session on the next link.
+
+Existing signed-in password-based accounts receive one native notification with
+an **Update sign-in** action opening the account page's migration card. The
+notification never starts authentication itself. Reading it preserves read
+status across restarts; migration or unlink removes it. OAuth accounts and
+accounts that are not signed in do not receive the nudge.
+
+---
+
 ## Extension management authorization
 
 Routes that install, update, configure, enable, disable or remove plugins and
@@ -73,9 +147,13 @@ any client that can reach the API, by default. Decaid ships with **Settings →
 Security → "Require authorization for extension management" OFF**, which is
 compatibility mode: those operations behave as they did before decaid#1031,
 including requests from other devices on the LAN (Home Assistant, MCP
-clients), skins such as Streamline, and plugins calling the API with `fetch` or
-`host.transport`. A stale, revoked or wrong-scope `Authorization` header makes
-no difference there either.
+clients), skins such as Streamline, and plugins calling the API with `fetch` for
+their own settings, enabled state or removal. Every other plugin route, every
+skin route above, and a `POST /api/v1/settings` body holding `webUiPath`,
+`defaultSkinId` or `automaticUpdateCheck` are refused to a plugin's `fetch` in
+both modes, and `host.transport` cannot open raw `tcp` or `tls` to the API port
+(see `doc/Plugins.md#http-requests`). A stale, revoked or wrong-scope
+`Authorization` header makes no difference there either.
 
 Turning the setting ON puts the decaid#1031 scoped-token policy in front of the
 same operations: each then needs `Authorization: Bearer <token>` with the scope
@@ -83,10 +161,15 @@ same operations: each then needs `Authorization: Bearer <token>` with the scope
 `host.localApi` in process. There is no loopback, update-check or
 `automaticUpdateCheck` exception in either mode.
 
-The rest of the API is unchanged (general API authentication is tracked in
-#1135); this setting covers extension management only. Both modes run the same
+While protection is ON the same token is also required for the
+[privileged machine routes](#privileged-machine-routes) (raw machine access,
+firmware, calibration and advanced machine settings). The rest of the API is
+unchanged (general API authentication is tracked in #1135). Both modes run the same
 handlers with the same validation, manifest checks, pending-update rules,
 rollback and secure-value handling, so the setting changes authorization only.
+Replacing an installed plugin is the one place where holding the credential
+changes the outcome in both modes; see
+[Replacing an installed plugin](#replacing-an-installed-plugin).
 
 The OpenAPI spec lists both security alternatives on each of these operations
 (`{}` and `extensionsManage`), so a generated client treats the token as
@@ -102,6 +185,7 @@ in a Token column.
 | POST | `/api/v1/plugins/update` |
 | POST | `/api/v1/plugins/:id/settings` |
 | PUT | `/api/v1/plugins/:id/source` |
+| PUT | `/api/v1/plugins/:id/machine-control` |
 | POST | `/api/v1/plugins/:id/enable` |
 | POST | `/api/v1/plugins/:id/disable` |
 | POST | `/api/v1/plugins/:id/update/approve` |
@@ -114,6 +198,38 @@ in a Token column.
 | DELETE | `/api/v1/webui/skins/:id` |
 | POST | `/api/v1/webui/server/start` |
 | POST | `/api/v1/webui/server/stop` |
+
+### Privileged machine routes
+
+These routes can rewrite machine firmware, calibration or low-level settings, or
+send arbitrary bytes to the machine. While protection is ON each needs the same
+`extensions:manage` bearer as the routes above and answers 401/403 like them;
+while protection is OFF they need no credential, so existing LAN clients keep
+working:
+
+| Method | Route |
+|---|---|
+| GET (WebSocket upgrade) | `/ws/v1/machine/raw` |
+| POST | `/api/v1/machine/firmware` |
+| POST | `/api/v1/machine/firmware/apply` |
+| DELETE | `/api/v1/machine/firmware` |
+| POST | `/api/v1/machine/calibration` |
+| PUT | `/api/v1/machine/calibration/:target` |
+| PUT | `/api/v1/machine/scaleCalibration` |
+| POST | `/api/v1/machine/settings/advanced` |
+| DELETE | `/api/v1/machine/settings/reset` |
+
+A skin page has no `extensions:manage` token, so with protection ON a skin's
+calibration, advanced-settings and firmware screens answer 401; use the native
+settings or a client holding a token. Browsers cannot send a bearer on a
+WebSocket upgrade, so with protection ON the raw socket is for native clients
+only.
+
+`POST /api/v1/data/sync` with `mode` `push` or `two_way` sends this device's
+data to the `target` the request names, so while protection is ON it needs the
+same token and is refused with 401/403 before any network request; a `pull`
+keeps the body rules below. The rest of the API stays open to LAN clients in
+both modes; general REST and WebSocket authentication is tracked in #1135.
 
 Two more routes are gated by what the body contains, and only while protection
 is ON:
@@ -149,44 +265,367 @@ answers:
 | 401 | Unknown or revoked token | `{"error":"Invalid token"}` |
 | 403 | Known token without `extensions:manage` (for example an `account:proxy` token) | `{"error":"Token is not scoped for extensions:manage"}` |
 
+Each of these bodies also carries a `remedy` string naming the fix: send
+`Authorization: Bearer <token>` with an `extensions:manage` token created under
+**Settings > Security > API tokens** (**Manage plugins and skins**), or turn
+protected mode off in **Settings > Security** on the device. On the deprecated
+`GET /api/v1/devices/scan` it names the `POST` form first, which needs no token.
+Clients should branch on the status and `error`; the `remedy` text is for
+people and may be reworded.
+
 The scope is independent of the account-proxy scopes: an `extensions:manage`
 token cannot use `/api/v1/account/proxy/`, and an `account:proxy` token
 (including the skin token injected into served skin pages) gets 403 here while
 protection is ON. The account proxy keeps its own scopes in both modes.
 
+### Replacing an installed plugin
+
+The `machineControl` grant is independent of permission and secure-setting
+approval. Removing the plugin or changing its `plugin.js` **or installation
+source** clears the grant, even when the new code is identical or the user
+keeps passwords. A version-only update from the same source retains it.
+A successful rollback restores the previous grant. Only native Settings
+can grant it again. See [Machine control grant](Plugins.md#machine-control-grant).
+
+`PUT /api/v1/plugins/:id/source`, `POST /api/v1/plugins/install/github-release`
+and `POST /api/v1/plugins/install/github-branch` can target a plugin that is
+already installed: the source write by its path id, the GitHub installs when the
+package declares an installed id. Every such replacement, and every update
+installed by `POST /api/v1/plugins/update` or
+`POST /api/v1/plugins/:id/update/approve`, goes through one review in both
+modes:
+
+- **Added permissions** are never granted silently. The request has to carry an
+  `extensions:manage` credential (a bearer with that scope or a
+  `manage.extensions` plugin via `host.localApi`) and list every added
+  permission in `approvePermissions`. A device driver that is new or whose
+  type or BLE matcher changed is listed as `driver:<id>` and approved the same
+  way. Otherwise it is refused with `409` before anything changes:
+
+  ```json
+  {
+    "error": "Replacing my.reaplugin adds permissions that need approval: api. Nothing was changed; retry with an extensions:manage credential, or install it from the app's Plugins screen",
+    "id": "my.reaplugin",
+    "addedPermissions": ["api"],
+    "secureSettingsChoiceRequired": false,
+    "credentialRequired": true
+  }
+  ```
+
+  `credentialRequired` is `true` when the request had no credential, so
+  resending with `approvePermissions` cannot help; a credentialed client resends
+  the same request with `"approvePermissions": ["api"]`. The error names the
+  ways that can approve it: a REST install can also be repeated from the app's
+  Plugins screen, a source write only with a credential, and an update approval
+  also in the Plugins screen.
+- **Stored secure settings** stay with the code they were configured for. When
+  a plugin holding them gets a different `plugin.js`, or a package from another
+  source than the installed copy (another repository or branch, or a release
+  install replaced by a branch install or the reverse), the replacement waits
+  for an approval that decides what happens to them: the request carries the
+  credential and sets `"keepSecureSettings": true` (the new code gets them) or
+  `false` (they are cleared before it loads). Without that choice, or without
+  the credential, it is refused with `409` and
+  `"secureSettingsChoiceRequired": true`; the installed code and its secrets
+  stay as they were. Secure settings saved while
+  the request waited count too: they are checked again when the files are
+  swapped, and a request without a choice is then refused the same way. The
+  `200` response reports `"secureSettingsCleared": true` when the swap deleted
+  stored secure settings under the approval, whenever they were saved. Keeping
+  hands over only the secrets the new manifest still declares as secure
+  settings of a matching type; the swap deletes the others and reports them
+  the same way.
+  Ordinary settings are kept. A manifest that keeps `plugin.js` but no longer
+  declares a stored secret as a secure setting of the same type needs the same
+  choice. Successful responses include `clearedSettingKeys`, the sorted names
+  of removed settings, never their values. An empty array means none were removed.
+  If the installed manifest is unreadable, a `409` reports
+  `"clearAllSettingsRequired": true`. Repair the manifest or explicitly approve
+  deleting **all** settings, including ordinary ones, with an `extensions:manage`
+  credential and `"clearAllSettings": true`. A password-only choice is insufficient.
+  Also list every requested permission and driver grant in `approvePermissions`
+  because the previous grants cannot be verified. Combining a reset with
+  `"keepSecureSettings": true` returns `400`.
+- `approvePermissions` or `keepSecureSettings` sent without a credential is
+  refused with `403`.
+- `POST /api/v1/plugins/:id/update/approve` approves the recorded
+  `pendingUpdate` and takes a `{"keepSecureSettings": true}` or `false` body,
+  which an update with `handsOverSecureSettings` requires (`409` without it).
+  Without a credential it is refused with `403` when the update adds
+  permissions or the plugin has stored secure settings. Managed approval cannot
+  clear all settings. A credentialed request for that reset gets `400`; an
+  unreadable manifest requires manual recovery (`409`). Repair the manifest
+  or reinstall directly with the approvals described above. If the plugin was
+  reinstalled, source-written or removed while the update was being fetched,
+  it gets `409` and nothing is installed.
+- Update checks never decide on their own: an update that adds permissions or
+  would hand stored secure settings to new code is recorded as a
+  `pendingUpdate` (`handsOverSecureSettings: true` for the latter).
+
+A write that leaves `plugin.js` and the stored secrets unchanged from the same
+source, and a first install of a plugin id, need no review. An id that only
+reaches an installed plugin's directory through case or Unicode folding is
+refused with `400`, and a new plugin id must use ASCII letters, digits, `.`,
+`_` and `-`. A replacement from another source and every source write forget
+the plugin's remembered Decent account decision when they are swapped in;
+removing the plugin forgets it too. A source write also records the
+plugin's provenance as `local_source`, replacing any GitHub record, so update
+checks stop tracking the previous repository. See doc/Plugins.md,
+"Replacing an installed plugin", for the full lifecycle.
+
 ### Browser origins
 
-A browser page is also checked against its `Origin`, in both modes and
-independently of any credential. The check runs ahead of the general CORS
-middleware, the account-proxy CORS rule and the authentication middleware, and
-refuses with `403` and
-`{"error":"Extension management is not allowed from this browser origin"}`
-before any handler work, naming no internal configuration and applying nothing.
-A valid `extensions:manage` bearer, an approved `manage.extensions` plugin grant
-and compatibility mode all make no difference to it.
+**Host names (every request).** DNS rebinding needs a DNS name the attacker
+controls, so the API port and every skin port (the live skin port, the port 3000
+entry point and the alias ports) answer a request only when its raw `Host`
+header is one of:
 
-Which requests it refuses:
+- a numeric IPv4 or IPv6 address (any address, so clients and browsers that use
+  an IP keep working), except the unspecified `0.0.0.0` and `::`;
+- `localhost` or a name under `.localhost`;
+- an mDNS name under `.local`;
+- this device's own host name as the operating system reports it
+  (`Platform.localHostname`; on Android this is `localhost`, so the name a
+  router registers for the tablet, such as `android-xxxx.fritz.box`, is not
+  admitted and needs `allowedHostNames`);
+- a name in the `allowedHostNames` setting (see [Settings](#settings)).
 
-- The 18 routes in the table above, on every method and path pair.
-- `POST /api/v1/data/import`, refused whole before the archive is read: whether
-  an archive carries a gated settings key is only known after parsing it, so
-  the conservative answer applies to every import.
-- `POST /api/v1/settings`, refused when the body contains a gated key
-  (`webUiPath`, a changed `defaultSkinId`, `automaticUpdateCheck` turned on),
-  and none of that body's keys are applied. A safe body that reaches the
-  handler is unaffected; its preflight is refused before the body is known — see
-  [Deliberate limits of the setting](#deliberate-limits-of-the-setting).
-- A pulling `POST /api/v1/data/sync`, refused when the pull includes the
-  `settings` section (the default), before any network request or write. The
-  section list is part of the request body, so a pull or `two_way` sync that
-  excludes `settings`, a `push`, and any other section are not refused by this
-  check: it is an extension-management boundary, not a general data-import one.
+Any other `Host` is refused with `403` and
+`{"error":"This device only answers its IP address, localhost, .local names and the host names in the allowedHostNames setting"}`
+plus a `remedy` (use the IP address, `localhost` or a `.local` name, or add the
+name under **Settings > Security > Allowed host names** on the device)
+before any handler runs, for every method and for WebSocket upgrades, whether or
+not the request looks like it came from a browser. Names compare
+case-insensitively and without a trailing dot. `Forwarded` and `X-Forwarded-*`
+headers never change the host this check sees. A request without a `Host`
+header is judged by the listener address, which on the default wildcard bind is
+`0.0.0.0` and therefore refused; in-process callers (`host.localApi`) use
+`localhost`. Browsers send no Fetch Metadata to a plain-HTTP LAN address, so a
+rebound page can make a `fetch` with no `Origin`, `Referer` or `Sec-Fetch-*`;
+this rule is what refuses it.
+
+On top of that, every request a browser sends to the API port passes one
+admission policy before any handler runs, in both modes and for every route,
+including routes added later and plugin-defined routes:
+
+- **Foreign origins are refused.** A request whose `Origin` is not one of the
+  device's own origins (the table below) is refused with `403` and
+  `{"error":"This API does not accept requests from this browser origin"}`,
+  whatever its method. That includes preflights, WebSocket upgrades, `GET`
+  requests and the "simple" requests a browser sends without a preflight
+  (`text/plain` or form bodies), so a page elsewhere cannot start a shot,
+  change settings, write calibration, upload firmware, open
+  `/ws/v1/machine/raw` or read exports and logs. A bearer token does not lift
+  this refusal.
+- **One preflight exception.** An `OPTIONS` preflight from a foreign origin
+  whose `Access-Control-Request-Method` targets one of the general data routes
+  (`GET /api/v1/data/export`, `GET /api/v1/store/:namespace`, and
+  `GET`/`POST`/`DELETE /api/v1/store/:namespace/:key`) is passed on instead of
+  refused, as before this policy. It still has to satisfy the browser host
+  rule below and gets no CORS grant, so the browser does not send the actual
+  request, and the actual request from that origin is refused like any other.
+  A preflight reads and writes nothing, so refusing it would protect nothing.
+- **CORS is an allowlist.** `Access-Control-Allow-Origin` (with
+  `Access-Control-Allow-Credentials` and `Vary: Origin`) is only sent to the
+  device's own origins, and only they get a preflight answer. Refusals carry no
+  `access-control-*` header.
+- **Browser hosts.** A request that carries `Origin`, `Referer` or any
+  `Sec-Fetch-*` header is treated as a browser request. It is refused with
+  `403` and `{"error":"This API only answers browsers on the device address"}`
+  when its numeric `Host` is not loopback or an address currently assigned to
+  the device, and when it carries `Forwarded` or any `X-Forwarded-*` header,
+  because those would otherwise replace the host the check sees. A host name
+  admitted by the rule above passes. For a DNS origin, the name must also
+  be explicitly listed in `allowedHostNames` and match the request host.
+- **Cross-site requests without an `Origin`.** Browsers omit `Origin` on
+  navigations, link prefetches and `<img>`/`<script>` loads. They send
+  `Sec-Fetch-Site` only to a potentially trustworthy URL, which for this API
+  means a loopback address (`localhost`, `127.0.0.1`, `::1`); see
+  **What remains** below for the device's LAN address. A request that carries
+  it is refused with `403` and
+  `{"error":"This API does not accept browser requests started by another site"}`
+  for every method when `Sec-Fetch-Site` is `cross-site` or any unknown value, so
+  a page elsewhere cannot trigger a side-effecting `GET` (for example
+  `GET /api/v1/devices/scan`) on `localhost` by navigating to it. A `Referer`
+  from a foreign page is refused the same way. `same-site` is admitted only
+  when the `Referer` belongs to one of the device's own origins on the
+  requested address, because the device's other ports share its site; a page
+  that sends no referrer
+  (`Referrer-Policy: no-referrer`) is refused. A browser that sends a `Referer`
+  but no Fetch Metadata is held to the same rule. `none` (a typed URL or
+  bookmark) and `same-origin` are admitted. A form or `no-cors` `POST` from a
+  page with `Referrer-Policy: no-referrer` still carries `Origin: null`, which is
+  refused like any foreign origin. A device page that loads API resources across
+  loopback names (`localhost` against `127.0.0.1`) is cross-site to the browser,
+  so use the page's own host name for the API.
+- **WebSocket upgrades** are checked a second time where every socket is
+  accepted (`admittedWebSocketHandler`): an upgrade that carries an `Origin` the
+  policy did not admit is refused with `403` even if it reaches a socket handler
+  some other way.
+
+Each of these `403` bodies also carries a `remedy` string. None of them can be
+lifted by a setting or a token; the fix is where the request comes from:
+
+| `error` | `remedy` says |
+|---|---|
+| `This API does not accept requests from this browser origin` | Call the API from a page the device serves (a skin, a plugin page or the API docs) on the address the request was sent to; a page on another origin, such as a skin development server, must proxy the API and remove `Origin` |
+| `This API only answers browsers on the device address` | Open the page at the device's IP address or `localhost`; a reverse proxy must not add `Forwarded` or `X-Forwarded-*` to browser requests |
+| `This API does not accept browser requests started by another site` | Open the URL directly (typed or bookmarked) or from a page the device serves on the same address |
+
+A browser does not show a script the body of a refused WebSocket upgrade; the
+`remedy` is visible to `curl` and in the browser's network panel.
+
+API responses carry `Vary: Origin`, so a cache never serves one origin's answer
+to another. The two answers that do not depend on the origin lack it: the host
+name rule's `403` and the `302` or `403` of the
+[built-in page entry](#opening-a-built-in-page-through-a-name). Both are
+`no-store`.
+
+**Framing.** Every response on the API port that passes the host name rule
+carries
+`Content-Security-Policy: frame-ancestors 'self' http://<host>:<port> ...`,
+listing the device's own origins on the host the request was sent to (the live
+skin page port, the API port and the docs viewer port), so a skin can embed a
+plugin's `ui` page in an `<iframe>` but a page elsewhere cannot frame an
+API-origin page to trick a click. A policy the route sets itself is kept and
+this one added to it. Skin pages and the docs viewer carry
+`frame-ancestors 'self'`. A request under an IPv6 literal, which a CSP source
+cannot name, or with forwarding headers gets `'self'` only. A refused frame
+has no response body; the browser blocks it and logs the CSP violation in its
+console. No setting widens the list: open the page directly at the device
+address, or frame plugin pages only from a skin on the same host name (not an
+IPv6 literal).
+
+Requests without `Origin`, `Referer` and `Sec-Fetch-*` are only subject to the
+host name rule: Home Assistant, `curl`, MCP clients, native app code and
+`host.localApi` keep working in both modes, by IP address, `localhost`, a
+`.local` name, the device's own host name or an allow-listed name, and behind a
+forwarding proxy. A native client that sends a `Referer` is a browser request
+and is held to the browser rules as well.
+
+**What remains.** The policy is a browser boundary, not authentication:
+
+- Over plain HTTP to a LAN address no browser sends Fetch Metadata, and the
+  default referrer policy (`strict-origin-when-cross-origin`) drops the
+  `Referer` when an HTTPS page links to an `http` URL. So a link, a
+  `location` assignment, a `GET` form or an `<img>` on **any HTTPS site**
+  reaches the device's *numeric* address with no `Origin`, `Referer` or
+  `Sec-Fetch-*` header, with no special markup needed; an `http` page gets the
+  same with `referrerpolicy="no-referrer"`, for example
+  `<img referrerpolicy="no-referrer" src="http://192.168.1.5:8080/api/v1/devices/scan">`.
+  Such a request is indistinguishable from `curl` or a typed URL and is handled
+  as a non-browser client, and the browser does not let the page read the
+  response. Reading needs a same-origin page, and a rebound page's origin is
+  its DNS name, which the host name rule refuses. Such a navigation can land
+  the browser on HTML the API port serves (a plugin's `ui` page, a skin asset
+  under `/api/v1/webui/skin-assets/`) with a query string of the other site's
+  choosing, so a script injection flaw in a plugin page or a skin is reachable
+  without a click. What such a request can still change is limited to
+  [side-effecting `GET` routes](#side-effecting-get-routes):
+  in protected mode they need an `extensions:manage` credential unless the
+  browser rule admitted the request as one of the device's own pages, so a
+  blind `GET` gets `401` and changes nothing. In compatibility mode the
+  deprecated `GET` forms still run; use their `POST` forms. Plugin-defined
+  routes (`/api/v1/plugins/<id>/<endpoint>`) receive the method and decide for
+  themselves; a plugin that changes state on `GET` can be triggered blind in
+  both modes. Browsers that enforce Private / Local Network Access
+  restrictions block or prompt for this request.
+- An allow-listed name, the device's own host name and `.local` names are
+  trusted not to be under an attacker's control. Only allow-list names served by
+  DNS you control.
+- A trusted origin has full API control: script running in an installed skin,
+  a plugin page or the docs viewer can call every route. A cross-site scripting
+  flaw in an installed skin is therefore equivalent to API control; install
+  skins and plugins only from sources you trust. The docs viewer loads its
+  third-party scripts at pinned versions with Subresource Integrity.
+- A non-browser LAN client can still call every route that protected mode does
+  not cover. Authentication for the rest of the REST and WebSocket API is
+  tracked in #1135.
+
+#### Side-effecting GET routes
+
+These `GET` routes change state, so their `GET` form is deprecated in favour of
+a `POST` form that takes the same query parameters:
+
+| Deprecated | Use instead | Effect |
+|---|---|---|
+| `GET /api/v1/devices/scan` | `POST /api/v1/devices/scan` | Scans, and by default connects the devices it finds |
+
+- **Protected mode:** the `GET` form needs an `extensions:manage` bearer token
+  (`401`/`403` as on the extension management routes) unless the browser rule
+  admitted the request as coming from one of the device's own pages (an own
+  `Origin`, a `Referer` from an own origin, or `Sec-Fetch-Site` `none` or
+  `same-origin`). A request with none of those headers, which is what a link
+  or an `<img>` on an HTTPS site sends to a LAN address, needs the token. The `POST` form is as open as
+  the device's other control routes (`PUT /api/v1/devices/connect`): a browser
+  always sends `Origin` on a `POST`, so the browser rule already covers it.
+- **Compatibility mode:** the `GET` form still runs for every client, and so
+  can still be fired blind by a page elsewhere. Clients should move to `POST`.
+- No other host route changes state on `GET`. Reads that do work on the device
+  (`GET /api/v1/data/export`, `GET /api/v1/machine/calibration`, which reads the
+  machine live) change nothing. The account proxy needs a bearer token.
+
+#### Compatibility
+
+- **DNS names need `.local` or the allowlist.** Every client, browser or not,
+  that reaches the device through a DNS name other than `localhost`, a `.local`
+  name or the device's own host name (a router DNS record, a hosts file entry,
+  a reverse proxy that passes its upstream name as `Host`) gets `403` until the
+  name is added to `allowedHostNames`.
+- **Browsers:** use a numeric address, `localhost`, or an explicitly listed
+  name on both the live skin and API ports. Implicit admission of a `.local`
+  name alone does not grant origin trust. The skin entry point (port 3000) and inactive skin alias ports
+  redirect an admitted name that resolves to the device to a numeric device
+  address: the address the name resolves to on the device, and when the device
+  holds several addresses of the client's family (Wi-Fi and Ethernet, IPv6
+  stable and privacy addresses), the one that shares the longest prefix with the
+  client (at least /16 for IPv4, /64 for IPv6). Only when none fits does the
+  redirect keep the name. So `http://decent.local:3000` lands on a working skin.
+  A reverse proxy in front
+  of the device must enforce its own origin check: refuse a request whose
+  `Origin` is not the proxy's own page, then remove `Origin`. Forward `Referer`
+  and `Sec-Fetch-*` unchanged. A request from the proxy's page then carries
+  `Sec-Fetch-Site: same-origin` and is admitted as same-origin, while a request
+  another site starts without an `Origin` (an image or a link) still carries
+  `Sec-Fetch-Site: cross-site` and is refused. Do not strip `Referer` or
+  `Sec-Fetch-*` too: such a request would arrive without browser headers and be
+  admitted like any non-browser client. A browser that sends a `Referer` but no
+  Fetch Metadata gets `403` through a proxy, because the `Referer` names the
+  proxy's origin, not one of the device's. Browser requests that arrive with
+  `Forwarded` or `X-Forwarded-*` headers are refused, and the skin server
+  injects neither the skin API script nor the account-proxy token into a page
+  requested with them.
+- **Skin development servers** on another computer or port are foreign origins.
+  Proxy the API through the dev server so the browser only talks to the dev
+  server's own origin, and drop the `Origin` header on the proxied requests
+  while keeping `Referer` and `Sec-Fetch-*`; see
+  [Developing against a device](Skins.md#3-connect-to-gateway-during-development).
+- **Protected mode and skins.** With protection ON the
+  [privileged machine routes](#privileged-machine-routes) and a `push` or
+  `two_way` sync need an `extensions:manage` token. Decaid gives skin pages none
+  (the token it injects has only `account:proxy`), so a skin's calibration,
+  scale-calibration, advanced-settings, settings-reset, firmware and
+  push/two-way sync screens answer 401 unless the skin asks the user for a token
+  (see [Skins.md](Skins.md)), and the raw machine socket is for clients holding
+  a token. See [Bundled skins in protected mode](Skins.md#bundled-skins-in-protected-mode)
+  for what to configure.
+
+Extension management routes, imports, settings and syncs go through the same
+policy and answer with the same `403` body; there is no separate
+extension-management origin check any more.
 
 What counts as the device's own origin:
 
 | Trusted | Rejected |
 |---|---|
-| Scheme `http`, host `localhost`, `127.0.0.1`, `::1`, or a numeric address currently assigned to a local network interface, and a port equal to the live skin page port, the actual API listener port or the built-in API docs viewer port while its listener is bound | `Origin: null`, an empty value, `https` or any other scheme, a hostname such as `decaid.local`, another device's address, `user@host`, a path, query or fragment, a comma or a space in the value |
+| Scheme `http`, host `localhost`, `127.0.0.1`, `::1`, a current device address matching the request's `Host`, or a name in `allowedHostNames` matching that host, and a port equal to the live skin page port, the actual API listener port or the built-in API docs viewer port while its listener is bound | `Origin: null`, an empty value, `https` or any other scheme, an unlisted DNS name such as `decaid.local`,  another device's address, another of this device's addresses than the one the request was sent to, `user@host`, a path, query or fragment, a comma or a space in the value |
+
+A numeric origin must name the address the request itself was sent to. A
+device that holds several addresses (Wi-Fi and Ethernet, a VPN, a second
+interface) does not let a page on one of them call the API on another: on a
+network where one of those addresses belongs to someone else (overlapping
+private ranges are common), that page is not the device's. Device pages build
+API URLs from `location.hostname`, so they always match.
 
 A loopback origin is trusted only while the request's TCP socket peer is
 loopback or is exactly one of the addresses this device currently holds. A
@@ -203,19 +642,20 @@ allocated port, the API port is the one the listener actually bound, the docs
 viewer port is the one the docs listener actually bound (and is trusted only
 while that bind succeeded), and the address set is enumerated when a comparison
 needs it, so a moved or retired address is picked up without a restart or a skin
-serve. A port that is not live is not trusted, so `http://localhost:3000` is
+serve. When the platform cannot list its interfaces, the set falls back to the
+Wi-Fi address cached at the last skin serve, as the skin server's own address
+check does. A port that is not live is not trusted, so `http://localhost:3000` is
 refused while the skin server is on another port. The port 3000 entry point only
 redirects to the active origin and an inactive skin's alias port only serves a
 redirect, so a skin page always runs, and posts, from its live origin. `Host`,
 `Referer`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Real-IP`, `Forwarded` and
-DNS resolution are never consulted, so a name that resolves to the device (DNS
-rebinding) is not enough.
+DNS resolution never make an origin trusted, so a name that resolves to the
+device (DNS rebinding) is not enough.
 
 #### Opening a built-in page through a name
 
-A name is still not authority, but a browser that reached a built-in page through
-one would otherwise keep a page it may not use: the page loads, and every
-management request it makes is then refused. So the two first-party pages Decaid
+A browser reaching a built-in page through an implicitly admitted name
+could otherwise load a page whose API calls are refused. The two first-party pages Decaid
 serves are canonicalised once, at the page entry, before any handler, plugin or
 body work:
 
@@ -297,11 +737,14 @@ for a shared or commercial deployment.
 | Tokenless localhost client | Legacy behaviour, no credential | Needs `extensions:manage` on every protected operation |
 | Tokenless LAN client, including Home Assistant and MCP | Legacy behaviour, no credential | Needs `extensions:manage` |
 | Skin or DYE2 page using `fetch`, no bearer | Legacy behaviour | 401 on protected operations |
-| Plugin with ordinary `api`, using `fetch` or `host.transport` | Legacy behaviour | 401/403 on protected operations |
+| Plugin with ordinary `api`, using `fetch` for its own settings, enable, disable or removal | Legacy behaviour | 401/403 on protected operations |
+| Plugin using `fetch` for any other plugin route (another plugin's id, its own source or update approval, install, update), any skin route, a settings body holding `webUiPath`, `defaultSkinId` or `automaticUpdateCheck`, or raw `host.transport` to the API port | 403 `plugin_management_forbidden` (`host_api_forbidden` for raw TCP), refused before the request is sent; use `host.localApi` with `manage.extensions` instead | Same |
+| Plugin using `fetch` for any `/api/v1/data/` route (export, import, pending imports, sync) or any route on another plugin's `/api/v1/store` namespace, directly or through a redirect | 403 `plugin_data_forbidden`, refused before the request is sent; no replacement | Same |
 | Named token with `extensions:manage` | Allowed | Allowed |
 | Approved `manage.extensions` plugin via `host.localApi` | Allowed | Allowed |
 | Trusted native Flutter controls | Allowed | Allowed |
 | Decent account proxy | Existing account scopes | Same account scopes |
+| [Privileged machine routes](#privileged-machine-routes) | No credential | Needs `extensions:manage` |
 | Other REST/WS APIs | Existing behaviour, no new gate | Existing behaviour, not protected by this setting |
 
 The rows assume a request that carries no untrusted browser `Origin`; the
@@ -327,7 +770,8 @@ key-value store, `host.localApi` nor the account proxy can write it. `GET
   silently downgrading security because storage failed.
 - **The current value is resolved per relevant request, once** (and refreshed
   when the app resumes from the background). Only a request whose outcome can
-  depend on the mode reads it: the 18 routes, a gated settings body, an import,
+  depend on the mode reads it: the 19 routes, the privileged machine routes, a
+  gated settings body, an import,
   and a `settings`-bearing pull or `two_way` sync. Everything else — machine
   state, polling, the account proxy, read-only and plugin-defined routes and
   ordinary settings bodies — never reads it. A change applies to the next
@@ -340,14 +784,14 @@ key-value store, `host.localApi` nor the account proxy can write it. `GET
   port 8080, so a bearer token can be observed on a hostile LAN. HTTPS is
   proposed in #925; #1135 remains the separate, optional full REST/WS
   authentication. Use a trusted network until then.
-- **The origin check does not tighten CORS in general.** Apart from the
-  refusals above, responses keep the pre-existing permissive echo of the request
-  `Origin` in both modes, `OPTIONS` keeps its pre-existing preflight answer on
-  unrelated and read-only paths, and the account proxy keeps its own restrictive
-  rule on top. So a browser page on any origin that can reach the device can
-  still read other API responses. The origin check is a browser boundary for
-  extension management, not authentication, and the setting still changes who is
-  authorized rather than what a browser may read.
+- **CORS is limited to the device's own origins.** Responses carry
+  `Access-Control-Allow-Origin` only for the device's own origins, and every
+  request from a foreign origin, preflights and WebSocket upgrades included, is
+  refused before any handler runs (see [Browser origins](#browser-origins)),
+  except a preflight for the general data routes, which is passed on without a
+  CORS grant. This is a
+  browser boundary, not authentication: a non-browser LAN client can still call
+  every route that protection does not cover.
 - **A preflight for a body-gated path is refused before its body exists.** A
   preflight carries no body, so an untrusted `Origin` is refused for `OPTIONS
   /api/v1/settings`, `OPTIONS /api/v1/data/import` and `OPTIONS
@@ -355,11 +799,10 @@ key-value store, `host.localApi` nor the account proxy can write it. `GET
   `settings`-bearing pull are refused on their content anyway, so the only
   stricter outcomes are a safe `POST /api/v1/settings` body and a `push` sync: a
   browser page on an untrusted origin cannot send either as an ordinary JSON
-  request, because the browser stops at the refused preflight. A body the
-  browser sends without one (a simple content type carrying the same JSON) and
-  any request from a non-browser client still reach the handler, are applied as
-  usual and keep the CORS echo. This is the conservative answer for a path whose
-  relevance depends on a body a preflight does not have.
+  request, because the browser stops at the refused preflight, and the
+  API-wide browser admission policy refuses the same body sent without one (a
+  simple content type). A request from a non-browser client still reaches the
+  handler and is applied as usual.
 - **A plugin holding `manage.extensions` is full trust**, in both modes: it can
   install or rewrite plugins, approve permission escalations and change
   extension settings. Token rotation and revocation apply to named tokens
@@ -584,7 +1027,8 @@ Only a staged record of exactly that operation is reconciled. A recorded transfe
 | Method | Path | Description | Handler |
 |--------|------|-------------|---------|
 | GET | `/api/v1/devices` | List devices (present + remembered) | `devices_handler.dart` |
-| GET | `/api/v1/devices/scan` | Scan and fill missing device slots; set `?connect=false` for discovery only | |
+| POST | `/api/v1/devices/scan` | Scan and fill missing device slots; set `?connect=false` for discovery only | |
+| GET | `/api/v1/devices/scan` | Deprecated `GET` form of the scan; needs `extensions:manage` in protected mode unless sent by one of the device's own pages ([details](#side-effecting-get-routes)) | |
 | PUT | `/api/v1/devices/connect` | Connect to device by ID (`connectionRole: primary|auxiliary` for scales) | |
 | PUT | `/api/v1/devices/disconnect` | Disconnect device | |
 | PUT | `/api/v1/devices/forget` | Forget a remembered device | |
@@ -958,9 +1402,19 @@ from normal scan results; it is never a persisted `grinderId`.
 | Method | Path | Description | Handler |
 |--------|------|-------------|---------|
 | GET | `/api/v1/settings` | All app settings (gateway, theme, charging, devices, etc.) | `settings_handler.dart` |
-| POST | `/api/v1/settings` | Update settings (partial, key-by-key); while extension management protection is ON, `webUiPath`, a changed `defaultSkinId` and turning `automaticUpdateCheck` on need an `extensions:manage` token ([details](#extension-management-authorization)) | |
+| POST | `/api/v1/settings` | Update settings (partial, key-by-key); while extension management protection is ON, `webUiPath`, a changed `defaultSkinId`, a changed `allowedHostNames` and turning `automaticUpdateCheck` on need an `extensions:manage` token ([details](#extension-management-authorization)) | |
 
-Settings fields include: `gatewayMode`, `themeMode`, `logLevel`, `weightFlowMultiplier`, `volumeFlowMultiplier`, `hotWaterFlowMultiplier`, `scalePowerMode`, `blockOnNoScale`, `blockTareDuringShot`, `stopHotWaterAtWeight`, `preferredMachineId`, `preferredScaleId`, `preferredGrinderDeviceId`, `defaultSkinId`, `automaticUpdateCheck`, `chargingMode`, `nightModeEnabled`, `nightModeSleepTime`, `nightModeMorningTime`, `lowBatteryBrightnessLimit`, `keepAwake`, `simulatedDevices`.
+Settings fields include: `gatewayMode`, `themeMode`, `logLevel`, `weightFlowMultiplier`, `volumeFlowMultiplier`, `hotWaterFlowMultiplier`, `scalePowerMode`, `blockOnNoScale`, `blockTareDuringShot`, `stopHotWaterAtWeight`, `preferredMachineId`, `preferredScaleId`, `preferredGrinderDeviceId`, `defaultSkinId`, `automaticUpdateCheck`, `allowedHostNames`, `chargingMode`, `nightModeEnabled`, `nightModeSleepTime`, `nightModeMorningTime`, `lowBatteryBrightnessLimit`, `keepAwake`, `simulatedDevices`.
+
+`allowedHostNames` (array of strings, default `[]`): extra DNS names the API
+and skin servers answer besides numeric addresses, `localhost`, `.local` names
+and the device's own host name (see [Browser origins](#browser-origins)). At
+most 32 names of dot-separated DNS labels; they are stored lower-case without a
+trailing dot, and an IP address or any other value is a `400`. A change needs an
+`extensions:manage` token in protected mode and, like every write, is refused
+from a foreign browser origin. The same list is editable under Settings >
+Security > Allowed host names. Only list names you control: pages on these
+names at trusted ports can call the API using the same name.
 
 Android session-only USB IDs are usable for the current attachment but are not durable device identities. Writing one to `preferredMachineId` leaves the existing preference unchanged. For `preferredScaleId`, a currently discovered, protocol-identified serial-less USB Half Decent Scale is saved as the durable family selector `usb-hds:any`; unsupported or absent session-only scale IDs return `400`. Clients may also save `usb-hds:any` directly without a connected scale. `null` still clears either preference.
 
@@ -1026,6 +1480,7 @@ one explicitly requested source rather than running the batch update check.
 | POST | `/api/v1/plugins/:id/disable` | Unload plugin + disable auto-load | | required |
 | DELETE | `/api/v1/plugins/:id` | Remove plugin (unload + delete files) | | required |
 | PUT | `/api/v1/plugins/:id/source` | Create or overwrite `manifest.json` + `plugin.js` | | required |
+| PUT | `/api/v1/plugins/:id/machine-control` | Body `{"granted": false}`: revoke the plugin's grant for `fetch` writes to `/api/v1/machine/*`. Granting is native Settings on the device only; `{"granted": true}` answers 403 `machine_control_forbidden` ([details](Plugins.md#machine-control-grant)) | | required |
 | POST | `/api/v1/plugins/install` | Not supported — returns 501 naming the GitHub endpoints | | required |
 | POST | `/api/v1/plugins/install/github-release` | Install from a GitHub release asset; tag must equal the manifest version | | required |
 | POST | `/api/v1/plugins/install/github-branch` | Install from a GitHub branch; the resolved commit drives updates | | required |
@@ -1322,9 +1777,9 @@ archive is also bounded by the 2 GiB import request limit.
 | POST | `/api/v1/account/proxy/<path>` | Auth-enriching write proxy (relays body) | `account_proxy_handler.dart` |
 | PUT | `/api/v1/account/proxy/<path>` | Auth-enriching write proxy (relays body) | `account_proxy_handler.dart` |
 
-Linking/unlinking a Decent account is **native-only** — there are no network login/logout routes. Apart from the account proxy and extension management, the webserver is unauthenticated, and it echoes `Access-Control-Allow-Origin` for whatever origin a request presents (extension management additionally refuses untrusted browser origins, see [Browser origins](#browser-origins)), so exposing credential operations would let any LAN client or browser origin store attacker credentials or unlink the account. The status response omits the linked email (PII).
+Linking/unlinking a Decent account is **native-only** — there are no network login/logout routes. Apart from the account proxy, extension management and (in protected mode) the privileged machine routes, the webserver is unauthenticated to non-browser LAN clients (browsers on other origins are refused, see [Browser origins](#browser-origins)), so exposing credential operations would let any LAN client or browser origin store attacker credentials or unlink the account. The status response omits the linked email (PII).
 
-The **proxy** lets clients *use* the account without ever seeing the credentials: it attaches the linked account's Basic auth server-side, forwards to `decentespresso.com`, and relays the upstream status + body verbatim. It requires `Authorization: Bearer <token>`. The account proxy's scopes are independent of [extension management](#extension-management-authorization), which is the other surface with a scope of its own (and needs it only while extension management protection is ON): an `extensions:manage` token cannot use the proxy, and an account-proxy token cannot manage extensions. `GET` requires `account:proxy` (including the skin token injected into served skin pages); `POST`/`PUT` require the stronger `account:proxy:write` scope, so the read-only skin token cannot write. Forwarding is restricted to the `support/api/` prefix. The OpenAPI spec documents the generated-client-safe `/support/api/{endpoint}` form; use this raw catch-all route when a Decent backend path contains additional slashes. Each served skin generation gets a fresh token bound to that skin's immutable consent key; switching or stopping the skin server revokes the previous token. The skin's origin normally remains stable across restarts, with a temporary fallback if its assigned port is occupied; see [Skin Origins and Browser Storage](Skins.md#skin-origins-and-browser-storage). The stable port 3000 entry point redirects without caching to the active origin and is the address to bookmark. The first request from each skin, plugin, or named API client pauses for native approval on the Decaid device. Explicit allow and deny decisions are remembered; a 30-second timeout denies only that request. Responses: 401 (missing/invalid token or no linked account), 403 (token unscoped, path not allowed, or account access not granted). Write-scoped tokens are minted from the account page's API-token UI by enabling "Allow write access". Headless operators can grant session-only access with `--trust-consent=<caller-key>` or `--trust-all-consent`.
+The **proxy** lets clients *use* the account without ever seeing the credentials: it attaches the linked account's credential server-side, forwards to `decentespresso.com` without following redirects, and relays the upstream status + body verbatim. The attached credential is the session's `Authorization: Bearer` while an OAuth session is active and the legacy Basic credential for an account not yet migrated; the `Bearer <token>` the caller presents on this route is Decaid's own local account-proxy token, a different credential that the proxy never forwards and never returns. It requires `Authorization: Bearer <token>`. The account proxy's scopes are independent of [extension management](#extension-management-authorization), which is the other surface with a scope of its own (and needs it only while extension management protection is ON): an `extensions:manage` token cannot use the proxy, and an account-proxy token cannot manage extensions. `GET` requires `account:proxy` (including the skin token injected into served skin pages); `POST`/`PUT` require the stronger `account:proxy:write` scope, so the read-only skin token cannot write. Forwarding is restricted to the `support/api/` prefix. The OpenAPI spec documents the generated-client-safe `/support/api/{endpoint}` form; use this raw catch-all route when a Decent backend path contains additional slashes. Each served skin generation gets a fresh token bound to that skin's immutable consent key; switching or stopping the skin server revokes the previous token. The skin's origin normally remains stable across restarts, with a temporary fallback if its assigned port is occupied; see [Skin Origins and Browser Storage](Skins.md#skin-origins-and-browser-storage). The stable port 3000 entry point redirects without caching to the active origin and is the address to bookmark. The first request from each skin, plugin, or named API client pauses for native approval on the Decaid device. Explicit allow and deny decisions are remembered; a 30-second timeout denies only that request. Responses: 401 (missing/invalid token or no linked account), 403 (token unscoped, path not allowed, or account access not granted). Write-scoped tokens are minted from the account page's API-token UI by enabling "Allow write access". Headless operators can grant session-only access with `--trust-consent=<caller-key>` or `--trust-all-consent`.
 
 **Inactive skin ports redirect to the entry point.** The active skin is served on its own stable origin; a persisted port whose skin is inactive answers only with a `307` `Cache-Control: no-store` redirect back to the port 3000 entry point, preserving host, path and query. That listener serves no skin files and no token, and its origin is never added to the account-proxy allowlist, so an older per-skin bookmark lands on whichever skin is active instead of becoming a dead address. Temporary fallback origins are unstable and are never aliased; see [Skin Origins and Browser Storage](Skins.md#skin-origins-and-browser-storage).
 

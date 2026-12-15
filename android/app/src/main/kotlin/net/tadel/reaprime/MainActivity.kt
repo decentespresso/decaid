@@ -92,6 +92,11 @@ class MainActivity: FlutterFragmentActivity() {
         
     }
 
+    override fun onResume() {
+        super.onResume()
+        DecentOAuthBrowser.hostResumed()
+    }
+
     override fun onDestroy() {
         val result = installPermissionResult
         installPermissionResult = null
@@ -224,6 +229,9 @@ class MainActivity: FlutterFragmentActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        DecentOAuthBrowser.attach(flutterEngine.dartExecutor.binaryMessenger, this)
+        DecentOAuthSecureStore.attach(flutterEngine.dartExecutor.binaryMessenger, this)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

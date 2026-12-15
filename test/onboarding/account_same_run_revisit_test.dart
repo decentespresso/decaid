@@ -29,7 +29,14 @@ class _Account extends Fake implements DecentAccountService {
   bool reachable = true;
 
   @override
+  bool get oauthEnabled => false;
+
+  @override
   Future<bool> hasLinkedAccount() async => linked;
+
+  @override
+  Future<DecentLegacySignInAvailability> legacySignInAvailability() async =>
+      DecentLegacySignInAvailability.available;
 
   @override
   Future<bool> isBackendReachable({

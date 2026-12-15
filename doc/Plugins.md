@@ -72,7 +72,7 @@ A Decaid plugin consists of two required files:
 
 ### 1. `manifest.json` - Plugin metadata and configuration
 
-> **`id` restrictions:** The plugin id becomes a directory name under the app's `plugins/` folder, so it must be a single safe filesystem path component: no `/` or `\` separators, no `.` or `..`, no leading drive letter or NUL byte, and no Windows-reserved characters. Unsafe ids are rejected with a clear error and the plugin is not installed.
+> **`id` restrictions:** The plugin id becomes a directory name under the app's `plugins/` folder, so it must be a single safe filesystem path component: no `/` or `\` separators, no `.` or `..`, no leading drive letter or NUL byte, and no Windows-reserved characters. Unsafe ids are rejected with a clear error and the plugin is not installed. A plugin id that is not installed yet must also match `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` (ASCII letters, digits, `.`, `_` and `-`, the rule driver ids already follow); plugins installed before this rule keep loading and updating under their existing ids.
 
 ```json
 {
@@ -162,7 +162,7 @@ A Decaid plugin consists of two required files:
     See
     [`host.localApi`](#hostlocalapipath-options).
 - **drivers**: Device classes the plugin may register. Each declaration has a plugin-local `id` and a `type`: `sensor`, `scale`, or `grinder`. A manifest may declare at most 8 drivers. Driver declarations authorize registration; they do not grant transport access. For example, a WebSocket-backed device also needs `network.websocket`. A driver may declare up to 8 `surfaces`, each with a unique safe `id`, `role` (`settings` or `diagnostics`), and a safe non-reserved `endpoint` naming a declared same-plugin HTTP endpoint. At most one surface has role `settings`. Surfaces require the `api` permission; optional `label` is display text. Plugins cannot supply URLs, authority, credentials, or routes through surfaces. Surface endpoints must not contain unpaired UTF-16 surrogates, which cannot round-trip through URI encoding; valid surrogate pairs remain supported.
-- **settings**: User-configurable options with `type` (`string`, `number`, `boolean`, `enum`), an optional `label` giving the setting a human-friendly name, an optional `description` explaining what the setting does, an optional `default`, and an optional `secure` flag for credentials such as passwords. Enum `values` are a JSON array of strings. Secure values use platform credential storage, are supplied in memory to `onLoad(settings)`, and are never returned by the REST API.
+- **settings**: User-configurable options with `type` (`string`, `number`, `boolean`, `enum`), an optional `label` giving the setting a human-friendly name, an optional `description` explaining what the setting does, an optional `default`, and an optional `secure` flag for credentials such as passwords. Enum `values` are a JSON array of strings. Secure values use platform credential storage, are supplied in memory to `onLoad(settings)`, and are never returned by the REST API. They belong to the code they were entered for: new code receives them only when the user keeps them (see [Replacing an installed plugin](#replacing-an-installed-plugin)).
 
   `GET /api/v1/plugins` returns this schema verbatim under `settings`, so a skin can render a settings form — labels, help text and defaults included — without reading the plugin's repository. `GET /api/v1/plugins/:id/settings` returns the stored values only.
 
@@ -274,9 +274,14 @@ the message or action marks a notice unread. Restored notices say "Awaiting
 confirmation" and disable actions until the current generation republishes them.
 
 At most five notices per plugin and twenty plugin notices overall fit in the
-center. The host reserves a separate app-update entry. Capacity rejection does
-not evict existing notices. Omit the ID when dismissing to remove only the calling
-plugin's notices. Shutdown and reload retain messages but retire action bindings;
+center. The host reserves two separate entries, one per source, for app updates
+and account migration. These do not consume plugin capacity. Capacity rejection
+does not evict existing notices. Omit the ID when dismissing to remove only the
+calling plugin's notices. IDs starting with `host.` (any case) are reserved for
+notices the host posts under the plugin's name, such as the
+[machine control](#machine-control-grant) prompt: `host.notify` rejects them
+(`validation`) and `host.dismissNotification` leaves them in place, with or
+without an ID. Shutdown and reload retain messages but retire action bindings;
 explicit unload, disable, uninstall, removal of the notification permission,
 programmatic resolution remove the relevant messages. Startup also removes
 retained notices from missing or disabled plugins.
@@ -469,7 +474,7 @@ Bounds and ordering apply to legacy and version 2 commands alike:
   normally, but cannot perform maintenance-time cleanup through that context.
 
 ### `host.decentProxy(path, options)`
-Call the Decent account proxy without exposing stored credentials to plugin code. `GET` requires the read-only `proxy.decent_api` permission. `POST` requires the distinct write permission `proxy.decent_api.write` **and** is restricted to an explicit path allowlist (currently only `support/api/shot_upload`); other methods/paths are rejected and logged. The first request from each plugin id pauses for approval in Decaid's native UI. Explicit allow and deny decisions are remembered; denial or timeout rejects the call before any upstream request.
+Call the Decent account proxy without exposing stored credentials to plugin code. `GET` requires the read-only `proxy.decent_api` permission. `POST` requires the distinct write permission `proxy.decent_api.write` **and** is restricted to an explicit path allowlist (currently only `support/api/shot_upload`); other methods/paths are rejected and logged. The first request from each plugin id pauses for approval in Decaid's native UI. Explicit allow and deny decisions are remembered; denial or timeout rejects the call before any upstream request. The remembered decision belongs to the plugin's code, not only its id: removing the plugin forgets it, and so does replacing its code from another source (another repository, another branch, a switch between release and branch installs, a local ZIP or folder, or `PUT /api/v1/plugins/:id/source`), so the new code is asked again. Updates from the repository and branch the plugin was installed from keep it.
 
 ```javascript
 const response = await host.decentProxy("support/api/sn", {
@@ -518,10 +523,14 @@ Call the plugin and skin management routes of Decaid's own REST API in-process,
 with the authority to manage plugins and skins. Requires the `manage.extensions`
 permission. It is the only way a plugin reaches the management routes listed in
 [Plugin Lifecycle Management](#plugin-lifecycle-management-rest-api) with an
-authority of its own: `fetch` and `host.transport` reach the same server without
-that authority, so they are refused (401/403) while extension management
-protection is ON, even though those calls work in compatibility mode where no
-credential is needed.
+authority of its own. A plugin's `fetch` to the plugin and skin management
+routes on this device, and to settings writes that change the skin or automatic
+updates, is refused in both modes except for its own settings, enabled state
+and removal (see [HTTP Requests](#http-requests)), and `host.transport` cannot
+open a raw `tcp` or `tls` connection to the API port. Those own-id routes are
+reached by `fetch` without authority, so they are refused (401/403) while
+extension management protection is ON, even though they work in compatibility
+mode where no credential is needed.
 
 `path` is a path under `/api/v1/`, optionally with a query string. A scheme, a
 host, a port or a fragment is refused.
@@ -537,7 +546,7 @@ origin check and are judged by the credential policy instead.
 
 | Routes | What they are |
 |--------|---------------|
-| The 18 plugin and skin routes decaid#1031 put behind `extensions:manage` (and that need a token only while extension management protection is ON): those marked **yes** in [Plugin Lifecycle Management](#plugin-lifecycle-management-rest-api) and the skin routes in `doc/Skins.md` (`doc/Api.md` lists them all) | The plugin and skin management operations |
+| The 18 plugin and skin routes decaid#1031 put behind `extensions:manage` (and that need a token only while extension management protection is ON): those marked **yes** in [Plugin Lifecycle Management](#plugin-lifecycle-management-rest-api) and the skin routes in `doc/Skins.md` (`doc/Api.md` lists them all), except `PUT /api/v1/plugins/:id/machine-control`, which no plugin calls | The plugin and skin management operations |
 | `GET /api/v1/plugins`, `GET /api/v1/plugins/{id}/settings` | Reading plugins and their settings |
 | `GET /api/v1/webui/skins`, `GET /api/v1/webui/skins/default`, `GET /api/v1/webui/skins/{id}`, `GET /api/v1/webui/server/status` | Reading skins and the skin server |
 | `POST /api/v1/settings` with a JSON object holding only `defaultSkinId` or `automaticUpdateCheck` | The settings that choose the default skin and turn automatic update checks on or off (plugin and skin updates are installed; app updates are only offered) |
@@ -831,11 +840,168 @@ Plugin `fetch` requires `api`. Declared HTTP endpoints also require `api` before
 Decaid dispatches a request to the plugin.
 
 `fetch` can reach Decaid's own API at `localhost:8080` or the device address,
-but it does so as an ordinary network client with no authority: the plugin and
-skin management routes answer 401 to it, whatever headers the plugin sets. Use
+but it does so as an ordinary network client with no authority. Plugin and skin
+management from a plugin goes through
 [`host.localApi`](#hostlocalapipath-options) with the `manage.extensions`
-permission for those routes. The rest of the API stays open to `fetch`, as it is
-to any client on the network.
+permission, in both modes. A plugin that gets `plugin_management_forbidden`
+needs one change: declare `manage.extensions` and send the same request through
+`host.localApi` instead of `fetch`. It reaches every plugin and skin management
+route and the `defaultSkinId` and `automaticUpdateCheck` settings, which is
+everything this refusal covers except `webUiPath`, a setting no plugin changes.
+
+- These writes never leave the device: any plugin route for another plugin's
+  id (`enable`, `disable`, `settings`, `source`, `update/approve`, `DELETE`);
+  the plugin's own `source` and `update/approve`, which would change its code
+  or permissions (a source write applies a manifest with new permissions
+  directly); the install and update routes, which can replace any plugin;
+  every skin management route (install, update, remove, `PUT
+  /api/v1/webui/skins/default`, and starting or stopping the skin server); and
+  `POST /api/v1/settings` with a JSON body that holds `webUiPath`,
+  `defaultSkinId` or `automaticUpdateCheck`, whatever their values. The skin
+  runs as the app's main page with a trusted origin, so a skin the plugin could
+  install or pick would manage plugins for it. `fetch` resolves with `403` and
+  `{"error":"Plugin <id> cannot manage plugins or skins through fetch. Use host.localApi instead (requires the manage.extensions permission): it reaches the plugin and skin management routes and the defaultSkinId and automaticUpdateCheck settings.","code":"plugin_management_forbidden"}`.
+  This holds in both modes, for every plugin including one with
+  `manage.extensions`, and for every spelling of the path. The check runs
+  against the peer the request is connected to, before any header is sent, so
+  it covers `localhost`, `127.0.0.1`, `[::1]` and this device's own addresses.
+  Plugin `fetch` connects directly and ignores any HTTP proxy configured in the
+  environment, so the peer is the server itself. The check covers direct
+  connections only: a relay on the network that forwards to this device's API
+  port (a reverse proxy, or a router's hairpin NAT) is a different peer and is
+  outside it, like any other client on the network. Plugin `fetch` follows
+  redirects itself, with `HttpClient`'s rules, and checks every hop the same
+  way, so a redirect from another server cannot carry it to a refused route.
+- The plugin's own `settings`, `enable`, `disable` and `DELETE` answer 401
+  while extension management protection is ON, whatever headers the plugin
+  sets, and work in compatibility mode. Reading routes such as
+  `GET /api/v1/webui/skins` and settings writes without those three keys stay
+  open in both modes.
+- `host.transport` cannot open a raw `tcp` or `tls` connection to the API port
+  on this device (`host_api_forbidden`).
+- Backups and other plugins' storage: every route under `/api/v1/data/`
+  (export, import, the pending-import routes and sync in every mode), and
+  every `/api/v1/store/<namespace>` route, read or write, for a namespace
+  another plugin owns. A backup carries every plugin's storage, and a restore
+  or sync also sets the skin and update settings. `fetch` resolves
+  with `403` and
+  `{"error":"Plugin <id> cannot back up, restore or sync app data, or reach another plugin's storage, through fetch. It keeps its own data with host.storage.","code":"plugin_data_forbidden"}`,
+  with the same peer check, in both modes and for every plugin including one
+  with `manage.extensions`. No `host.localApi` route replaces these. The
+  plugin's own namespace and namespaces no plugin owns, such as a skin's
+  settings, stay open.
+
+Writes to the host's own `/api/v1/machine/*` routes need the user's
+[machine control grant](#machine-control-grant); machine reads and the rest of
+the API stay open to `fetch`, as they are to any client on the network. These
+rules apply to the plugin's JavaScript runtime. A page the plugin serves runs in
+a browser and is an ordinary browser request, not a plugin request.
+
+### Machine control grant
+
+A plugin `fetch` that writes (any method but `GET`/`HEAD`) to the host's own
+`/api/v1/machine/*` routes, for example `PUT /api/v1/machine/state/espresso`,
+reaches the API only after the user has allowed that plugin to control the
+machine. There is no manifest permission for it: a stock Decaid rejects unknown
+permission names, so the grant is a host-side, per-plugin setting the user turns
+on.
+
+**Machine control is approved only in native Settings on the device that runs
+Decaid, normally the tablet.** There, open **Plugins** on the Decaid dashboard
+and turn on **Allow machine control** on the plugin's card (shown for plugins
+holding `api`). A phone or any other browser on the LAN, including Streamline or
+another skin opened there, cannot grant it: there is no network approval. Those
+clients use the grants already approved on the tablet, so a plugin approved
+there works the same whichever device the user drives Decaid from. When a
+plugin is refused, the fix is that one step on the tablet.
+
+- Without the grant the call does not reach the API. `fetch` resolves (it does
+  not reject) with `status` 403 and a JSON body
+  `{"error": "Plugin <id> is not allowed to control the machine. ...",
+  "code": "machine_control_not_granted"}`, and Decaid shows a notice under the
+  plugin's name: "<plugin name> tried to control the machine and was refused.
+  To allow it, on this device open Plugins on the Decaid dashboard and turn on
+  "Allow machine control" on the <plugin name> card. A phone or browser cannot
+  allow it." It is shown once per load of the plugin: later refused writes do
+  not raise it again, even after the user dismisses it, until the plugin is
+  reloaded. Handle the 403 by telling the user to approve the plugin on the
+  tablet; retrying does not help.
+- The switch on the card both allows and forbids it. `GET /api/v1/plugins`
+  reports it as `machineControl`. `PUT /api/v1/plugins/<id>/machine-control`
+  with `{"granted": false}` revokes it (an extension-management route:
+  `extensions:manage` token while protection is ON); `{"granted": true}`
+  answers 403 `machine_control_forbidden` from every caller, in both modes.
+- No plugin can change a grant, not even revoke one: `host.localApi` refuses
+  the route, and a plugin `fetch` to it on the host answers 403
+  `machine_control_forbidden`, whatever the protection mode. Nor can a page a
+  plugin serves: the route answers 403 `machine_control_forbidden` in both modes
+  to a request whose `Origin` is the API origin itself (only plugin endpoints
+  serve pages there) or whose `Referer` is a plugin page under
+  `/api/v1/plugins/`. Skins and other clients can revoke a grant; only the
+  native Plugins screen gives one.
+- The grant constrains the plugin's JavaScript runtime only. A page the plugin
+  serves (see [Serving HTTP Endpoints](#serving-http-endpoints)) runs in a
+  browser on the API origin, and its own requests are browser requests under
+  the normal rules, like a skin's: its writes to `/api/v1/machine/*` work with
+  or without the grant, in both modes. Opening a plugin's page therefore gives
+  that page the same machine control as any skin; the grant does not cover it.
+- The host checks the grant of the plugin whose realm sent the request (see
+  [Plugin isolation](#plugin-isolation)); nothing in the request names the
+  plugin, so one plugin cannot use another plugin's grant.
+- The grant survives restarts and version-only updates. Removal, a change to
+  `plugin.js`, or a change of installation source clears it. For GitHub installs
+  the source is the repository, release versus branch, and the branch name.
+  A new tag or commit alone does not change it. Installing identical code from
+  another repository or writing local source over a managed install requires
+  fresh native approval. Repeated local source writes with unchanged code keep
+  the grant. A ZIP or folder snapshot has no verifiable origin, so installing
+  one over an existing plugin requires fresh approval.
+- The grant changes with the settings swap, independently of whether passwords
+  are kept or cleared. A refused replacement leaves the grant alone. Successful
+  rollback restores the previous grant with the previous code, source and
+  settings. A later revocation still applies. The host compares `plugin.js`,
+  not code the plugin might evaluate from settings, storage or the network.
+- A granted plugin's own HTTP endpoints (`/api/v1/plugins/<id>/<endpoint>`)
+  answer any client, other plugins' `fetch` included. An endpoint that writes
+  machine routes on the caller's behalf passes its grant on to whoever calls
+  it, so let the plugin decide what it writes, not the caller.
+- Firmware (`/api/v1/machine/firmware`, `/api/v1/machine/firmware/apply`) is
+  refused for every plugin, with or without the grant, as 403
+  `{"code": "machine_control_forbidden"}`. So is a `fetch` to the raw machine
+  socket `/ws/v1/machine/raw`. `host.transport` refuses a WebSocket that
+  connects to `/ws/v1/machine/raw` on this device's API port, by any host name
+  or address, for every plugin (`machine_control_forbidden`). Plugin WebSockets
+  never follow redirects, as in a browser: a `3xx` answer to the handshake fails
+  the `open()`, so a redirect cannot lead one to the raw socket. Raw `tcp`/`tls`
+  to the API port is refused for every plugin anyway (see
+  [HTTP Requests](#http-requests)).
+- The target counts as the host when the connection it opened goes to loopback,
+  `0.0.0.0` or an address of this device, on the API port. The check uses the
+  peer address of the open connection, before the request is sent, so a host
+  name that resolves differently on a second lookup cannot slip past it.
+  Plugin `fetch` and WebSockets connect directly, never through a proxy from
+  the environment. The check covers direct connections only: a relay on the
+  network that forwards to this device's API port (a reverse proxy, or a
+  router's hairpin NAT) is a different peer and is outside it, like any other
+  client on the network.
+- The grant covers `/api/v1/machine/*` only. These routes also affect the
+  machine or a shot in progress, stay open to any plugin with `api` (and to any
+  client on the network) and need no grant:
+  - `PUT /api/v1/workflow`, which uploads the workflow's profile and shot
+    settings to the machine;
+  - `POST /api/v1/settings` with `chargingMode` or the night-mode keys
+    (`nightModeEnabled`, `nightModeSleepTime`, `nightModeMorningTime`), which
+    switch the machine's USB charger, and with `gatewayMode`, which changes how
+    Decaid drives shots;
+  - `POST /api/v1/presence/settings` and the `/api/v1/presence/schedules`
+    routes, which wake the machine or let it sleep on a schedule;
+  - `PUT /api/v1/devices/connect`, `PUT /api/v1/devices/disconnect` and
+    `PUT /api/v1/devices/forget`, and the `connect` and `disconnect` commands
+    on the `/ws/v1/devices` WebSocket, which can drop the machine connection,
+    also during a shot;
+  - the scale routes (`/api/v1/scale/*`, `/api/v1/scales/<id>/tare`), whose
+    tare and timer commands feed stop-at-weight during a shot, and the grinder
+    routes (`/api/v1/grinder/*`).
 
 ```javascript
 // Basic GET request
@@ -1152,7 +1318,8 @@ const { handle: tlsHandle } = await host.transport.open({
 
 WebSocket options: `kind: "websocket"`, `url` (required, `ws://` or `wss://`),
 `protocols` (optional array of subprotocol strings). Arbitrary custom WebSocket
-headers are not supported.
+headers are not supported. The handshake does not follow redirects: a `3xx`
+answer rejects `open()`, as a browser WebSocket fails.
 
 TCP/TLS options: `kind: "tcp"`/`"tls"`, `host` (required hostname/IP),
 `port` (required integer 1..65535). Custom CA material and client
@@ -1418,6 +1585,10 @@ drivers use the separate binding contract below.
 Declare a BLE matcher and `transport.ble` permission, then bind its factory from
 `onLoad()`. Binding does not open a connection or register a synthetic device.
 The existing scanner selects physical candidates before invoking the factory.
+A driver never receives a machine: an advertisement the native matcher
+recognises as a DE1 or Bengle (by name, or by the machine's advertised `ffff` or
+`a000` service) always goes to the native driver, whatever the plugin's matcher
+says, so no plugin gets GATT access to the machine.
 
 ```json
 {
@@ -1540,6 +1711,15 @@ The `request` object:
 | `body` | any | Parsed JSON request body, `null` when the body is empty |
 | `query` | object | Query parameters, percent-decoded |
 
+Change state only on `POST` (or `PUT`/`DELETE`), never on `GET`. Over plain
+HTTP a page on another site can send a `GET` to the device with no browser
+headers at all (any link or `<img>` on an HTTPS site, or one with
+`referrerpolicy="no-referrer"`), which Decaid
+cannot tell from a non-browser client, so a `GET` that uploads, saves or
+connects something can be triggered blind. A browser always sends `Origin` on a
+`POST`, and Decaid refuses foreign origins. Check `request.method` and answer
+`405` to a `GET` on an endpoint that writes.
+
 Plugin-defined endpoints need no token, and Decaid does not authenticate them.
 When a request carries an `Authorization: Bearer` token that Decaid itself
 recognises (an account-proxy or `extensions:manage` token), Decaid removes that
@@ -1641,10 +1821,62 @@ earlier visit can send the user to a port nothing is listening on.
 ## Plugin Lifecycle
 
 1. **Initialization**: Plugin directory is copied to app storage
-2. **Loading**: `createPlugin()` is called, then `onLoad(settings)`
+2. **Loading**: a fresh JavaScript realm is created for the plugin, then
+   `createPlugin()` is called, then `onLoad(settings)`
 3. **Running**: Plugin receives events via `onEvent()` and can emit events
-4. **Unloading**: `onUnload()` is called for cleanup
+4. **Unloading**: `onUnload()` is called for cleanup, then the plugin's realm is
+   disposed with every timer and pending request it still held. If a device
+   handler timed out while its connection was still being opened, the realm is
+   kept until that handler settles; until then it can only report that result.
 5. **Removal**: Plugin files are deleted from storage
+
+A reload is an unload followed by a load, so it always starts from a fresh
+realm: globals a plugin set in a previous generation are gone. Keep state that
+must survive a reload in `host.storage` or plugin settings.
+
+### Plugin isolation
+
+Decaid gives every loaded plugin its own JavaScript engine instance (QuickJS on
+Android, Linux and Windows, JavaScriptCore on macOS and iOS). Nothing is shared
+between two plugins' realms: not the global object, not the built-ins
+(`Object`, `JSON`, `btoa`, typed arrays, ...), not the host bridge, and not the
+bookkeeping for timers, `fetch`, `host.transport`, `host.devices`,
+`host.decentProxy` or `host.localApi`. Messages from a realm are attributed by
+the host to the plugin that owns the realm, so a plugin can only act with its
+own manifest permissions, whatever identifiers or tokens it puts in a message.
+
+The same attribution keeps a plugin from managing another plugin through
+Decaid's REST API: its `fetch` cannot write another plugin's settings, source,
+enabled state or pending update, install or update plugins, remove one,
+rewrite or approve an update of its own code to gain permissions, or install,
+pick or serve a skin that would do any of that for it, and `host.transport`
+cannot reach the API port (see [HTTP Requests](#http-requests)). Only
+`host.localApi` with `manage.extensions` manages plugins and skins. Pages a
+plugin serves are not covered: when the user opens one in a browser, its
+requests are browser requests, and in compatibility mode a browser request can
+manage any plugin without a credential, as before. Turn extension management
+protection ON to require a token for them.
+
+Realms do not separate `host.storage`. Its values live in one store that the
+REST API exposes at `/api/v1/store/<pluginId>/<key>`. With extension management
+protection ON those routes need an extension-management token for a plugin's
+namespace. In compatibility mode they are open to any client, as before, but
+not to another plugin's `fetch` (`plugin_data_forbidden`). Keep
+secrets in secure plugin settings, and do not let stored values decide what a
+plugin does with its permissions.
+
+Inside its realm a plugin sees the same API as before, and its built-ins
+behave as in any JavaScript engine: a plugin may override, subclass or
+polyfill them, which affects only its own realm. The host's own globals
+(`host`, `fetch`, `sendMessage`, every `__`-prefixed host function) and
+`globalThis` are pinned as non-configurable getters before the plugin body
+runs, and the host shims use built-ins captured before plugin code runs, so a
+plugin that breaks its own built-ins breaks only its own requests. The host
+never relies on anything inside a realm to decide which plugin a request comes
+from.
+
+Each realm costs one engine instance per loaded plugin; see
+`doc/AI_PLUGINS_NOTES.md` for measured figures.
 
 ### Load watchdog
 
@@ -1787,7 +2019,7 @@ it in Decaid UI.
 
 ### Available in JavaScript Runtime
 
-- **Global Functions**: `fetch()`, `btoa()`, `setTimeout()`, `clearTimeout()`
+- **Global Functions**: `fetch()`, `btoa()`, `atob()`, `setTimeout()`, `clearTimeout()`
 - **Objects**: `Promise`, `JSON`, `Math`, `Date`, `Array`, `Object`
 - **Constants**: `undefined`, `null`, `Infinity`, `NaN`
 - **Host API**: `host.log()`, `host.emit()`, `host.storage()`, `host.decentProxy()`, `host.localApi()`, `host.transport`, `host.devices`
@@ -1813,19 +2045,46 @@ it in Decaid UI.
 - Storage is kept per plugin, but it is not private: the key-value store routes
   (`/api/v1/store/<namespace>/<key>`), which need no token, read and write the
   same data when the namespace is the plugin id, and backup import and sync
-  restore it. A plugin holding `manage.extensions` must not take instructions,
+  restore it. Another plugin's `fetch` cannot reach it, or export, import or
+  sync a backup. A plugin holding `manage.extensions` must not take instructions,
   server addresses or credentials from `host.storage`; keep them in plugin
   settings, whose POST route is gated and whose secure values are never returned
 - No filesystem access beyond the plugin's own directory
+- Secure settings are bound to the code and source they were entered for. No
+  install, source write or update hands them to different code, or adds a
+  permission or device driver, without a decision from the user on the Plugins
+  screen or from an `extensions:manage` credential; see
+  [Replacing an installed plugin](#replacing-an-installed-plugin). What this
+  does not cover in compatibility mode (protection OFF): a client on the LAN
+  can still replace the code of a plugin that holds no secrets, or remove a
+  plugin, which deletes its secrets, and install other code under its id. If
+  the user then enters the credentials again, they go to the replaced code. Check where a plugin came
+  from before configuring it again; turning on
+  **Settings → Security → "Require authorization for extension management"**
+  closes this, because every replacement then needs a token
+- The review compares permissions and device drivers only. Other things a
+  manifest declares, such as new `api` endpoints and plugin surfaces, are not
+  reviewed: they act within the permissions the plugin already holds. Nor are
+  changes to a grinder driver's `controls` or a scale driver's `capabilities`
+  when the driver's id, type and BLE matcher stay the same: they act on a
+  device the plugin already holds
 - `fetch` and `host.transport` are not limited by destination, so they can
   reach Decaid's own API like any client on the network. They carry no
-  authority: the plugin and skin management routes answer 401 to them. Only
-  `host.localApi`, with the `manage.extensions` permission, carries that
-  authority, and only for the plugin's current loaded generation
-- All loaded plugins share one JavaScript runtime and are not isolated from each
-  other. A plugin's permissions, `manage.extensions` included, should be treated
-  as available to every plugin loaded beside it, so grant `manage.extensions`
-  only on a device whose other plugins you trust as well
+  authority: in both modes `fetch` is refused on the plugin and skin management
+  routes, except the plugin's own settings, enabled state and removal, and on
+  settings writes that change the skin or automatic updates, and
+  `host.transport` cannot open raw `tcp` or `tls` to the API port; those own-id
+  routes answer 401 while protection is ON. Only `host.localApi`, with the
+  `manage.extensions` permission, carries management authority, and only for
+  the plugin's current loaded generation
+- Writes to the host's own `/api/v1/machine/*` routes are refused unless the
+  user granted the plugin [machine control](#machine-control-grant), and
+  firmware and the raw machine socket are refused for every plugin
+- Each loaded plugin runs in its own JavaScript realm: a separate engine
+  instance with its own global object, built-ins, host bridge, timers and
+  pending requests (see [Plugin isolation](#plugin-isolation)). A plugin cannot
+  read, call or replace anything in another plugin's realm, so its manifest
+  permissions are the only permissions it can use
 - An `Authorization` header that carries a token Decaid recognises is removed
   from a request before it reaches a plugin-defined endpoint, so a client that
   sends its token to a plugin endpoint does not hand that token to the plugin
@@ -1847,6 +2106,7 @@ A plugin can be installed from four sources:
 | GitHub branch | yes | new commit on the branch |
 | Local ZIP | no | none, it is a snapshot |
 | Local folder | no | none, it is a snapshot |
+| Source write (`PUT /api/v1/plugins/:id/source`) | no | none, it is local code |
 
 Every install goes through the same validation: the package must resolve to a
 single plugin root holding both `manifest.json` and `plugin.js`, the manifest
@@ -1857,7 +2117,14 @@ root is rejected rather than guessed.
 Provenance for a tracked install is stored in a Decaid-owned
 `.rea_source.json` inside the plugin directory. It is not part of your plugin
 package, it is rewritten on every install, and it disappears when the plugin is
-removed.
+removed. Provenance always describes the installed code: a source write or a
+local ZIP or folder install over a GitHub-installed plugin replaces it with a
+local kind (`local_source`, `local_zip`, `local_folder`), so update checks stop
+tracking the old repository and never offer its code over the local one. Any
+pending update is dropped with it. Installing from GitHub again records that
+repository again. When a newer bundled copy replaces source-written code at
+startup, the `local_source` record is dropped so the bundled plugin is seeded
+with its canonical repository again.
 
 The Plugins page cogwheel menu provides **Refresh plugins**, **Check for
 updates**, and **Install plugin**. Installation opens the source choices:
@@ -1883,7 +2150,14 @@ For a GitHub release install:
 
 Branch installs have no tag rule. The resolved commit is the update signal, so a
 branch-backed plugin updates when the branch moves even if `version` never
-changes.
+changes. The branch must be a plain branch name of the repository: segments of
+ASCII letters, digits, `.`, `_` and `-` separated by `/`, with no `refs/`
+prefix, no empty segment, no segment starting with `.` or `-`, no `..` and no
+trailing `.` or `.lock`. Anything else is refused with `400` before GitHub is
+asked. The name is resolved through the repository's own branches
+(`GET /repos/{owner}/{repo}/branches/{branch}`), so a pull request ref or a
+commit that only a fork has cannot be installed as if the repository had
+published it.
 
 Both install routes need an `extensions:manage` bearer token while extension
 management protection is ON, and need none while it is OFF (the default); see
@@ -1920,7 +2194,16 @@ skin updates, and on demand from the Plugins settings screen or
 - the swap is transactional. The plugin is unloaded only once the replacement is
   ready, and a failed copy or a failed reload restores the previous files,
   manifest and running plugin;
-- settings, secure settings and the auto-load preference survive an update. A
+- an update installs only over the install it was worked out from. If the
+  plugin is reinstalled, source-written or removed while an update check or an
+  approval is fetching the candidate, nothing is installed or recorded: the
+  check reports the plugin as failed and the approval gets `409`. The
+  provenance record is written with the new files, so it always describes the
+  installed code;
+- settings and the auto-load preference survive an update. Secure settings
+  survive an update that keeps `plugin.js` unchanged, or one approved with the
+  choice to keep them; see
+  [Replacing an installed plugin](#replacing-an-installed-plugin). A
   running plugin is restarted on the new version; a disabled one stays disabled;
 - one plugin's failure never stops the others; the failure is recorded in
   `lastError` when its metadata is writable. Diagnostic write failures are logged
@@ -1963,25 +2246,44 @@ several zip assets asks for an explicit choice.
 
 ### Permission escalation
 
-An automatic update installs only when the candidate manifest requests the same
-permissions as the installed version or fewer. If it asks for anything new, the
-update is not installed. It is recorded as a `pendingUpdate` carrying the
-candidate version and the added permissions, shown in the Plugins settings
-screen and in `GET /api/v1/plugins`, and installed only after explicit approval:
+An update check, scheduled or manual, installs a candidate on its own only when
+its manifest requests the same permissions as the installed version or fewer
+and it would not hand the plugin's stored secure settings to new code. Anything
+else is not installed. It is recorded as a `pendingUpdate` carrying the
+candidate version, the added permissions and `handsOverSecureSettings`, shown in
+the Plugins settings screen and in `GET /api/v1/plugins`, and installed only
+after explicit approval:
 
 ```bash
 curl -X POST http://tablet:8080/api/v1/plugins/my.reaplugin/update/approve \
-  -H "Authorization: Bearer $TOKEN"
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"keepSecureSettings": true}'
 ```
+
+When the pending update has `handsOverSecureSettings`, the approval has to say
+`"keepSecureSettings": true` or `false`; without either it gets `409` with
+`"secureSettingsChoiceRequired": true` and the update keeps waiting.
+
+Managed updates cannot reset all settings. If the installed manifest cannot be
+read, repair it or use **Install plugin** in Plugins to reinstall manually.
+Review the permissions and choose **Replace and clear all settings** only if
+you accept losing ordinary settings and passwords. The approval endpoint
+returns `409` for manual recovery and does not accept a reset request.
+
+The scheduled check (the one that runs while automatic update checks are on)
+also skips plugins installed from a GitHub branch: a branch has no release to
+review, so a branch install only moves on a manual check.
 
 A pending update can be approved by:
 
 - the user, in the Plugins settings screen;
-- a REST client sending a bearer token with the `extensions:manage` scope while
-  extension management protection is ON (see
-  [Authorization](#authorization)); without one the route answers 401, and with
-  a token of another scope 403. With protection OFF (the default) any client
-  can approve;
+- a REST client sending a bearer token with the `extensions:manage` scope (see
+  [Authorization](#authorization)). While protection is ON the route answers
+  401 without one and 403 with a token of another scope. While it is OFF (the
+  default) a client without the token can approve only an update that adds no
+  permission to a plugin without stored secure settings; anything else gets
+  403;
 - a plugin holding `manage.extensions`, through `host.localApi`. This includes
   approving its own pending update. That is the authority the user delegated
   when granting the permission, and it is why the permission carries a warning:
@@ -2021,6 +2323,110 @@ permission to an in-tree bundled plugin therefore lands without an approval step
 and without update provenance, and the permission-approval gate above applies only
 to plugins hosted in their own repository.
 
+### Replacing an installed plugin
+
+Everything that puts new code or a new manifest in place of an installed plugin
+goes through one review in `PluginLoaderService`: the Plugins screen installs
+(GitHub release, GitHub branch, ZIP, folder), the REST installs and
+`PUT /api/v1/plugins/:id/source`, update checks, and pending-update approval.
+The review compares the installed plugin with the candidate:
+
+- **Added permissions**: every permission in the candidate manifest that the
+  installed one lacks, `api`, `notifications`, `network.*`, `transport.ble` and
+  `manage.extensions` included. A device driver that is new, or whose type or
+  BLE matcher changed, counts as an added grant too, because it gives the
+  plugin access to devices it could not claim before. It is listed as
+  `driver:<id>` next to the permissions and approved the same way.
+- **Lookalike ids**: the plugin directory resolves case-insensitively on
+  macOS, iOS and Windows, with Unicode case folding and normalization (`ſ`
+  reaches `s`, the Kelvin sign reaches `K`) and, on Windows, 8.3 short names.
+  An install or update only uses a directory that is listed under exactly its
+  id and whose manifest, when readable, declares exactly that id; anything else
+  is refused before the review (400 on REST). An id that differs from an
+  installed one only in ASCII letter case is refused on every platform. The
+  bundled copies at startup go through the same check.
+- **Secure settings handed over**: the plugin has stored secure settings and the
+  candidate's `plugin.js` differs from the installed one, or the candidate comes
+  from a different source than the installed copy: another repository, another
+  branch, or a release install replaced by a branch install or the reverse. A
+  plugin's identity is its code and where that code came from; the same id from
+  another owner is a new plugin as far as its secrets are concerned. A
+  candidate with the same code whose manifest no longer declares a stored
+  secret as a secure setting of the same type would delete it, so it needs the
+  same choice.
+
+A replacement that does neither installs without a question, so reloading the
+same code and same-code version bumps stay frictionless, and a first install of
+an id is never reviewed. Secure settings that a removed plugin left behind are
+cleared before a first install of the same id loads. A plugin whose directory
+is still there but whose manifest can no longer be read is not a removed one:
+repair the manifest or explicitly choose **Replace and clear all settings**.
+This removes ordinary settings as well as passwords. A credentialed REST client
+must send `"clearAllSettings": true` when the conflict reports
+`"clearAllSettingsRequired": true`. A password-only choice cannot approve this.
+Without a readable manifest, every requested permission and driver grant
+needs approval. The reset alone does not grant any of them.
+
+Otherwise somebody allowed to decide has to:
+
+| Caller | Added permissions | Secure settings |
+|---|---|---|
+| Plugins screen (install over a plugin, **Review** of a pending update) | listed in a dialog; **Replace** or **Approve and update** grants them | the dialog has no plain approve button: the user picks **…, keep passwords** or **…, clear passwords**, or **Cancel** |
+| REST client with an `extensions:manage` credential | must be listed in `approvePermissions`, else `409` with `addedPermissions` | `"keepSecureSettings": true` keeps them, `false` clears them; without either, `409` with `"secureSettingsChoiceRequired": true` |
+| REST client without a credential (compatibility mode) | `409` with `addedPermissions` and `"credentialRequired": true` | `409` with `"secureSettingsChoiceRequired": true` and `"credentialRequired": true` |
+| Update check (scheduled, Plugins screen, `POST /api/v1/plugins/update`) | recorded as a `pendingUpdate` | recorded as a `pendingUpdate` with `handsOverSecureSettings` |
+
+A request without a credential never approves anything, and neither do
+`approvePermissions` or `keepSecureSettings` sent without one (`403`). Keeping
+or clearing the secrets is always a choice made by whoever approves; an attempt
+nobody approved neither hands them to the new code nor clears them.
+
+The choice covers the secrets stored when the new code is swapped in, not only
+the ones present when the review started. A password or token saved while the
+approval was open is noticed when the approval returns, and the approver is
+asked again with the keep/clear choice (the Plugins screen shows the dialog
+again; a REST request without a choice gets the `409` above). The check is
+repeated under the settings lock at the moment of the swap, so a save that lands
+after that still refuses a replacement without a choice before anything is
+cleared or installed.
+
+Keeping hands over the secrets the new manifest still declares as secure
+settings of a matching type. One it no longer declares, or whose type no longer
+fits, cannot be handed over: the swap deletes it and reports that like a clear
+(`"secureSettingsCleared": true` on REST). After a successful replacement the
+app lists the removed setting names and REST returns them in
+`clearedSettingKeys` (an empty array if none). Neither includes the values.
+A replacement that would delete a
+secret without an explicit keep/clear choice, for example one saved after a
+review that found nothing to ask about, is refused before anything changes. A
+plaintext secret stored by an older version counts like any other secret, also
+when the installed manifest can no longer be read.
+
+A replacement from another source, or a source write, also forgets the
+plugin's remembered Decent account decision once it is approved and swapped
+in, so the new code is asked again before it can use the account proxy.
+
+Ordinary settings and the auto-load preference are kept either way. A refused
+or cancelled replacement changes nothing: the installed code, its permissions
+and its stored secrets stay as they were. A replacement that fails to load
+restores the previous files, the running plugin and the secure settings
+present at the swap, including any saved while the approval was open. The only
+path outside the review is the app's own bundled copy, which replaces an older
+installed copy at startup because it ships with the app.
+
+What a plugin author sees: a new version can start without the passwords and
+tokens the previous one was given. Treat a missing secure setting as "not set
+up yet", ask for it, and do not assume an update inherits it. Releases that
+keep `plugin.js` byte-for-byte unchanged (for example a manifest-only change)
+keep their secure settings, as long as the manifest still declares each of
+them as a secure setting of the same type.
+
+What a user sees: an update of a plugin that holds passwords or tokens waits on
+the Plugins screen with **Review**, and installing a plugin over an existing
+one asks before it adds permissions or hands over stored secrets. Choosing to
+clear the passwords means setting the plugin up again; nothing clears them
+without that choice.
+
 ## Plugin Lifecycle Management (REST API)
 
 Plugins can be managed via REST API. Routes marked **yes** in the Token column
@@ -2036,6 +2442,7 @@ OFF):
 | POST | `/api/v1/plugins/:id/enable` | yes | Load plugin + enable auto-load on startup |
 | POST | `/api/v1/plugins/:id/disable` | yes | Unload plugin + disable auto-load |
 | PUT | `/api/v1/plugins/:id/source` | yes | Create or overwrite `manifest.json` + `plugin.js` |
+| PUT | `/api/v1/plugins/:id/machine-control` | yes | Revoke machine control for the plugin (`{"granted": false}`); granting is native Settings on the device only ([details](#machine-control-grant)) |
 | DELETE | `/api/v1/plugins/:id` | yes | Remove plugin (unload + delete files) |
 | POST | `/api/v1/plugins/install` | yes | Not supported (501); use the GitHub endpoints below |
 | POST | `/api/v1/plugins/install/github-release` | yes | Install from a GitHub release asset |
@@ -2064,14 +2471,18 @@ Decaid answers:
 | 401 | `{"error":"Invalid token"}` | The token is unknown or was revoked |
 | 403 | `{"error":"Token is not scoped for extensions:manage"}` | The token is valid but has another scope, such as an account-proxy token |
 
+Each body also carries a `remedy` string naming the fix (the token to create
+under **Settings > Security > API tokens**, or protected mode in **Settings >
+Security**); branch on the status and `error`, not on `remedy`.
+
 With protection OFF, those routes ignore the header entirely, so a client that
 still sends an expired or revoked token keeps working like any other legacy
 client. A malformed or wrong-scope credential is not an error while OFF either.
 
 A browser page is also refused with 403 when its `Origin` is not the device's
 own, before any handler work, in both modes and whatever credential it carries:
-`{"error":"Extension management is not allowed from this browser origin"}`.
-The routes it covers, the ports and addresses it trusts, the preflights it
+`{"error":"This API does not accept requests from this browser origin"}`, the
+same refusal every API route gives a foreign origin. The routes it covers, the ports and addresses it trusts, the preflights it
 refuses and the requests without an `Origin` that are unaffected are described
 in
 [Browser origins](Api.md#browser-origins).
@@ -2162,9 +2573,22 @@ Rules:
   and running plugin are restored and the request returns 500.
 - A plugin that was not loaded stays unloaded, and its new source is not
   executed or validated.
-- Stored settings and the auto-load preference are preserved.
-- Overwriting a bundled plugin holds only until the next app start, where the
-  bundled copy wins if its version is higher.
+- The plugin's provenance becomes `local_source`: the write replaces any
+  GitHub release or branch record and its pending update, so later update
+  checks leave the plugin alone until it is installed from GitHub again.
+- Ordinary settings and the auto-load preference are preserved. Replacing an
+  installed plugin goes through
+  [the replacement review](#replacing-an-installed-plugin): a manifest that
+  adds permissions needs an `extensions:manage` credential and
+  `approvePermissions` (409 otherwise), and a changed `plugin.js` for a plugin
+  holding secure settings needs the credential and an explicit
+  `keepSecureSettings` (`true` keeps them, `false` clears them; 409 otherwise,
+  with nothing changed). The same rules apply in compatibility mode, where the
+  route itself needs no token but a request without one cannot approve.
+- Overwriting a bundled plugin is not undone by a restart: at the next app
+  start the bundled copy replaces it only if the bundled version is higher, so
+  an overwrite that declares an equal or higher version stays until it is
+  removed or replaced.
 - Updates, installs, removals, loads, and unloads for one plugin id are
   serialized against each other.
 - Like `/settings`, this path shadows a plugin-declared endpoint named
@@ -2242,9 +2666,17 @@ A page served by a plugin must not ask for or hold a management token. All
 plugin pages are served from the API origin, so a page from one plugin can
 open, script and read a page from another.
 
-Calls from plugin JavaScript to these routes through `fetch` or `host.transport`
-work in compatibility mode. With protection ON they need a token the page must
-not hold, so switch them to `host.localApi`. Reading routes such as
+Calls from plugin JavaScript through `fetch` work in compatibility mode only for
+the plugin's own settings, enabled state and removal; every other plugin route,
+every skin management route and settings writes holding `webUiPath`,
+`defaultSkinId` or `automaticUpdateCheck` are refused in both modes
+(`plugin_management_forbidden`), and raw `host.transport` connections to the
+API port are refused. Backup export, import and sync and another plugin's
+`/api/v1/store` namespace are refused too (`plugin_data_forbidden`), with no
+replacement. The supported replacement for all of them, plugin and
+skin management alike, is `host.localApi` with `manage.extensions`. With
+protection ON the remaining calls need a token the plugin must not hold, so
+switch them to `host.localApi` too. Reading routes such as
 `GET /api/v1/plugins` and `GET /api/v1/plugins/:id/settings` are unchanged in
 both modes.
 

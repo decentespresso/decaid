@@ -2,9 +2,14 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:network_info_plus/network_info_plus.dart';
+import 'package:reaprime/src/services/webserver/extension_management_auth.dart';
+import 'package:reaprime/src/services/webserver/request_host.dart';
+import 'package:reaprime/src/services/webserver_service.dart';
 import 'package:reaprime/src/webui_support/webui_service.dart';
+import 'package:shelf/shelf.dart';
 
 Future<int> reservePort() async {
   final server = await ServerSocket.bind(InternetAddress.anyIPv4, 0);
@@ -125,13 +130,17 @@ const bodyExample = "</body>";
       WebUIService.hostResolutionTtl = const Duration(seconds: 30);
     });
 
-    Future<String> getBodyForHost(String host) async {
+    Future<String> getBodyForHost(
+      String host, {
+      Map<String, String> headers = const {},
+    }) async {
       final client = HttpClient();
       addTearDown(client.close);
       final request = await client.getUrl(
         Uri.parse('http://localhost:${service.port}/'),
       );
       request.headers.set(HttpHeaders.hostHeader, '$host:${service.port}');
+      headers.forEach(request.headers.set);
       final response = await request.close();
       return response.transform(utf8.decoder).join();
     }
@@ -310,6 +319,27 @@ const bodyExample = "</body>";
       expect(body, isNot(contains(skinApiScriptPath)));
     });
 
+    test('skin pages may only be framed by their own origin', () async {
+      const lanIp = '192.168.50.20';
+      service = WebUIService(listLocalAddresses: () async => [lanIp]);
+      await service.serveFolderAtPath(tempDir.path, port: entryPort);
+
+      final client = HttpClient();
+      addTearDown(client.close);
+      final request = await client.getUrl(
+        Uri.parse('http://localhost:${service.port}/'),
+      );
+      request.headers.set(HttpHeaders.hostHeader, '$lanIp:${service.port}');
+      final response = await request.close();
+      await response.drain<void>();
+
+      expect(response.statusCode, 200);
+      expect(
+        response.headers.value('content-security-policy'),
+        "frame-ancestors 'self'",
+      );
+    });
+
     test('accepts the cached WiFi address when enumeration fails', () async {
       const wifiIp = '192.168.50.20';
       WebUIService.resolveWifiIP = () async => wifiIp;
@@ -325,43 +355,131 @@ const bodyExample = "</body>";
       expect(body, contains(skinApiScriptPath));
     });
 
+    test(
+      'API browser origins use the cached WiFi address when enumeration fails',
+      () async {
+        const wifiIp = '192.168.50.20';
+        WebUIService.resolveWifiIP = () async => wifiIp;
+        service = WebUIService(
+          listLocalAddresses: () async => throw Exception('unavailable'),
+        );
+        await service.serveFolderAtPath(tempDir.path, port: entryPort);
+        final origins = extensionManagementBrowserOrigins(
+          service,
+          apiListenerPort: () => 8080,
+        );
+
+        expect(await service.currentBrowserOriginAddresses(), {wifiIp});
+        expect(await origins.admitsBrowserHost(wifiIp), isTrue);
+        expect(
+          await origins.classify(
+            'http://$wifiIp:${service.port}',
+            requestHost: wifiIp,
+          ),
+          BrowserOriginVerdict.trusted,
+        );
+        expect(await origins.admitsBrowserHost('192.168.50.21'), isFalse);
+      },
+    );
+
+    test('LAN browser API requests complete while enumeration hangs', () async {
+      const wifiIp = '192.168.50.20';
+      WebUIService.resolveWifiIP = () async => wifiIp;
+      service = WebUIService(
+        listLocalAddresses: () => Completer<List<String>>().future,
+      );
+      await service.serveFolderAtPath(tempDir.path, port: entryPort);
+      final handler = browserAdmissionMiddleware(
+        extensionManagementBrowserOrigins(service, apiListenerPort: () => 8080),
+      )((_) => Response.ok('reached'));
+      final request = Request(
+        'GET',
+        Uri.parse('http://$wifiIp:8080/api/v1/machine/state'),
+        headers: {
+          'host': '$wifiIp:8080',
+          'origin': 'http://$wifiIp:${service.port}',
+          'referer': 'http://$wifiIp:${service.port}/',
+          'sec-fetch-site': 'same-site',
+        },
+      );
+
+      fakeAsync((async) {
+        Response? response;
+        Future.sync(() => handler(request)).then((r) => response = r);
+        async.elapse(const Duration(seconds: 1));
+        expect(response?.statusCode, 200);
+      });
+    });
+
+    test('skin pages and the entry redirect complete while enumeration '
+        'hangs', () async {
+      const wifiIp = '192.168.50.20';
+      WebUIService.resolveWifiIP = () async => wifiIp;
+      service = WebUIService(
+        listLocalAddresses: () => Completer<List<String>>().future,
+        deviceAddressTimeout: Duration.zero,
+      );
+      service.skinProxyToken = token;
+      await service.serveFolderAtPath(tempDir.path, port: entryPort);
+
+      final body = await getBodyForHost(wifiIp);
+      expect(body, contains('content="$token"'));
+      expect(body, contains(skinApiScriptPath));
+
+      final client = HttpClient();
+      addTearDown(client.close);
+      final request = await client.getUrl(
+        Uri.parse('http://localhost:$entryPort/'),
+      );
+      request.followRedirects = false;
+      request.headers.set(HttpHeaders.hostHeader, '$wifiIp:$entryPort');
+      final response = await request.close();
+      await response.drain<void>();
+      expect(response.statusCode, HttpStatus.temporaryRedirect);
+      expect(
+        response.headers.value(HttpHeaders.locationHeader),
+        'http://$wifiIp:${service.port}/',
+      );
+    });
+
     test('rejects an arbitrary host', () async {
       WebUIService.resolveWifiIP = () async => '192.168.50.20';
+      WebUIService.resolveHost = (_) async =>
+          throw const SocketException('unresolvable');
       service = WebUIService(listLocalAddresses: () async => ['10.0.0.7']);
+      service.allowedHostNamesProvider = () => ['example.invalid'];
       service.skinProxyToken = token;
       await service.serveFolderAtPath(tempDir.path, port: entryPort);
 
       final body = await getBodyForHost('example.invalid');
 
+      expect(body, contains('<body>test</body>'));
       expect(body, isNot(contains('reaprime-proxy-token')));
       expect(body, isNot(contains(skinApiScriptPath)));
     });
 
-    test(
-      'serves a resolving LAN hostname the script without the token',
-      () async {
-        const lanIp = '10.0.0.7';
-        WebUIService.resolveWifiIP = () async => lanIp;
-        WebUIService.resolveHost = (host) async => host == 'decent'
-            ? [InternetAddress(lanIp)]
-            : throw const SocketException('unresolvable');
-        service = WebUIService(listLocalAddresses: () async => [lanIp]);
-        service.skinProxyToken = token;
-        await service.serveFolderAtPath(tempDir.path, port: entryPort);
+    test('serves a resolving LAN hostname the script without the token', () async {
+      const lanIp = '10.0.0.7';
+      WebUIService.resolveWifiIP = () async => lanIp;
+      WebUIService.resolveHost = (host) async => host == 'decent.local'
+          ? [InternetAddress(lanIp)]
+          : throw const SocketException('unresolvable');
+      service = WebUIService(listLocalAddresses: () async => [lanIp]);
+      service.skinProxyToken = token;
+      await service.serveFolderAtPath(tempDir.path, port: entryPort);
 
-        final body = await getBodyForHost('decent');
+      final body = await getBodyForHost('decent.local');
 
-        expect(
-          body,
-          contains(
-            '<script src="http://decent:${service.port}$skinApiScriptPath">'
-            '</script>',
-          ),
-        );
-        expect(body, isNot(contains('reaprime-proxy-token')));
-        expect(body, isNot(contains(token)));
-      },
-    );
+      expect(
+        body,
+        contains(
+          '<script src="http://decent.local:${service.port}$skinApiScriptPath">'
+          '</script>',
+        ),
+      );
+      expect(body, isNot(contains('reaprime-proxy-token')));
+      expect(body, isNot(contains(token)));
+    });
 
     test('keeps the token for a literal device address', () async {
       const lanIp = '10.0.0.7';
@@ -377,6 +495,105 @@ const bodyExample = "</body>";
       expect(body, contains(skinApiScriptPath));
     });
 
+    test('forwarding headers cannot borrow a device address', () async {
+      const lanIp = '10.0.0.7';
+      WebUIService.resolveWifiIP = () async => lanIp;
+      WebUIService.resolveHost = (_) async => [];
+      service = WebUIService(listLocalAddresses: () async => [lanIp]);
+      service.skinProxyToken = token;
+      await service.serveFolderAtPath(tempDir.path, port: entryPort);
+
+      for (final headers in [
+        {'x-forwarded-host': '$lanIp:${service.port}'},
+        {'forwarded': 'host=$lanIp:${service.port}'},
+      ]) {
+        for (final host in ['rebind.attacker.example', lanIp]) {
+          final body = await getBodyForHost(host, headers: headers);
+          expect(body, isNot(contains('reaprime-proxy-token')), reason: host);
+          expect(body, isNot(contains(token)), reason: host);
+          expect(body, isNot(contains(skinApiScriptPath)), reason: host);
+        }
+      }
+      expect(await getBodyForHost(lanIp), contains('content="$token"'));
+    });
+
+    test('the entry redirect ignores forwarding headers', () async {
+      const lanIp = '10.0.0.7';
+      WebUIService.resolveWifiIP = () async => lanIp;
+      WebUIService.resolveHost = (_) async => [];
+      service = WebUIService(listLocalAddresses: () async => [lanIp]);
+      await service.serveFolderAtPath(tempDir.path, port: entryPort);
+
+      final client = HttpClient();
+      addTearDown(client.close);
+      final request = await client.getUrl(
+        Uri.parse('http://localhost:$entryPort/'),
+      );
+      request.followRedirects = false;
+      request.headers
+        ..set(HttpHeaders.hostHeader, 'rebind.attacker.example:$entryPort')
+        ..set('x-forwarded-host', '$lanIp:$entryPort');
+      final response = await request.close();
+      await response.drain<void>();
+
+      expect(response.statusCode, HttpStatus.forbidden);
+    });
+
+    test('every skin port refuses a host name that is not admitted', () async {
+      const lanIp = '10.0.0.7';
+      WebUIService.resolveWifiIP = () async => lanIp;
+      WebUIService.resolveHost = (_) async => [InternetAddress(lanIp)];
+      service = WebUIService(listLocalAddresses: () async => [lanIp]);
+      service.allowedHostNamesProvider = () => ['Decent.LAN.'];
+      await service.serveFolderAtPath(tempDir.path, port: entryPort);
+
+      Future<int> statusOf(String method, int port, String host) async {
+        final client = HttpClient();
+        addTearDown(client.close);
+        final request = await client.open(method, 'localhost', port, '/');
+        request.followRedirects = false;
+        request.headers.set(HttpHeaders.hostHeader, '$host:$port');
+        final response = await request.close();
+        final body = await response.transform(utf8.decoder).join();
+        if (response.statusCode == HttpStatus.forbidden) {
+          expect(jsonDecode(body), {
+            'error': unadmittedHostError,
+            'remedy': unadmittedHostRemedy,
+          });
+        }
+        return response.statusCode;
+      }
+
+      for (final port in [service.port, entryPort]) {
+        for (final method in ['GET', 'POST']) {
+          expect(
+            await statusOf(method, port, 'rebind.attacker.example'),
+            HttpStatus.forbidden,
+            reason: '$method $port',
+          );
+        }
+        await expectLater(
+          WebSocket.connect(
+            'ws://localhost:$port/',
+            headers: {'host': 'rebind.attacker.example:$port'},
+          ),
+          throwsA(isA<WebSocketException>()),
+        );
+      }
+      for (final host in [lanIp, 'localhost', 'decent.local', 'decent.lan']) {
+        expect(
+          await statusOf('GET', service.port, host),
+          HttpStatus.ok,
+          reason: host,
+        );
+        expect(
+          await statusOf('GET', entryPort, host),
+          HttpStatus.temporaryRedirect,
+          reason: host,
+        );
+      }
+    });
+
     test('re-resolves a hostname after its cached entry expires', () async {
       const lanIp = '10.0.0.7';
       var resolves = false;
@@ -389,13 +606,13 @@ const bodyExample = "</body>";
       await service.serveFolderAtPath(tempDir.path, port: entryPort);
 
       expect(
-        await getBodyForHost('decent'),
+        await getBodyForHost('decent.local'),
         isNot(contains(skinApiScriptPath)),
       );
 
       resolves = true;
 
-      expect(await getBodyForHost('decent'), contains(skinApiScriptPath));
+      expect(await getBodyForHost('decent.local'), contains(skinApiScriptPath));
     });
 
     test('rechecks cached addresses against the current interfaces', () async {
@@ -406,12 +623,12 @@ const bodyExample = "</body>";
       service = WebUIService(listLocalAddresses: () async => interfaces);
       await service.serveFolderAtPath(tempDir.path, port: entryPort);
 
-      expect(await getBodyForHost('decent'), contains(skinApiScriptPath));
+      expect(await getBodyForHost('decent.local'), contains(skinApiScriptPath));
 
       interfaces = ['10.0.0.9'];
 
       expect(
-        await getBodyForHost('decent'),
+        await getBodyForHost('decent.local'),
         isNot(contains(skinApiScriptPath)),
       );
     });
@@ -422,17 +639,19 @@ const bodyExample = "</body>";
         InternetAddress('93.184.216.34'),
       ];
       service = WebUIService(listLocalAddresses: () async => ['10.0.0.7']);
+      service.allowedHostNamesProvider = () => ['rebound.example'];
       service.skinProxyToken = token;
       await service.serveFolderAtPath(tempDir.path, port: entryPort);
 
       final body = await getBodyForHost('rebound.example');
 
+      expect(body, contains('<body>test</body>'));
       expect(body, isNot(contains('reaprime-proxy-token')));
       expect(body, isNot(contains(skinApiScriptPath)));
     });
 
     test(
-      'entry redirect follows a LAN hostname that resolves to this device',
+      'entry redirect sends a LAN hostname to the numeric address',
       () async {
         const lanIp = '10.0.0.7';
         WebUIService.resolveWifiIP = () async => lanIp;
@@ -446,14 +665,15 @@ const bodyExample = "</body>";
           Uri.parse('http://localhost:$entryPort/'),
         );
         request.followRedirects = false;
-        request.headers.set(HttpHeaders.hostHeader, 'decent:$entryPort');
+        request.headers.set(HttpHeaders.hostHeader, 'decent.local:$entryPort');
         final response = await request.close();
         await response.drain<void>();
 
         expect(response.statusCode, HttpStatus.temporaryRedirect);
         expect(
           response.headers.value(HttpHeaders.locationHeader),
-          'http://decent:${service.port}/',
+          'http://127.0.0.1:${service.port}/',
+          reason: 'a hostname is canonicalised to the numeric address',
         );
       },
     );

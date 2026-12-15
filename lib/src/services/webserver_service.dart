@@ -30,6 +30,7 @@ import 'package:reaprime/src/models/errors.dart';
 import 'package:reaprime/src/models/device/sensor.dart';
 import 'package:reaprime/src/plugins/plugin_loader_service.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
+import 'package:reaprime/src/plugins/plugin_replacement.dart';
 import 'package:reaprime/src/plugins/plugin_source.dart';
 import 'package:reaprime/src/plugins/plugin_source_service.dart';
 import 'package:reaprime/src/services/storage/hive_store_service.dart';
@@ -90,8 +91,8 @@ import 'package:reaprime/src/models/device/impl/de1/unified_de1/calibration_code
 import 'package:reaprime/src/models/device/transport/ble_timeout_exception.dart';
 import 'package:reaprime/src/services/webserver/port_binding.dart';
 import 'package:reaprime/src/services/webserver/api_listener.dart';
+import 'package:reaprime/src/services/webserver/request_host.dart';
 import 'package:shelf_web_socket/shelf_web_socket.dart' as sws;
-import 'package:shelf_cors_headers/shelf_cors_headers.dart';
 import 'package:stack_trace/stack_trace.dart';
 import 'package:reaprime/src/models/device/de1_rawmessage.dart';
 import 'package:reaprime/src/plugins/plugin_manager.dart';
@@ -127,6 +128,8 @@ import 'package:reaprime/src/models/device/device.dart' as device;
 
 import 'webserver/feedback_handler.dart';
 
+export 'package:reaprime/src/services/webserver/request_host.dart'
+    show canonicalPageHost;
 part 'webserver/de1handler.dart';
 part 'webserver/scale_handler.dart';
 part 'webserver/devices_handler.dart';
@@ -147,14 +150,7 @@ part 'webserver/derek_handler.dart';
 part 'webserver/update_handler.dart';
 part 'webserver/app_events_handler.dart';
 part 'webserver/admission_control.dart';
-
-const _corsExposedResponseHeaders = [
-  'ETag',
-  'Location',
-  'Content-Disposition',
-  'Retry-After',
-  'X-Request-Id',
-];
+part 'webserver/browser_admission.dart';
 
 final log = Logger("Webservice");
 
@@ -516,6 +512,9 @@ Future<ApiListener> startWebServer(
       unawaited(dataExportHandler.dispose());
     },
   );
+  // The plugin checks on fetch and host.transport protect the port this
+  // listener actually binds, not a second copy of the number.
+  pluginService.pluginManager.hostApiPort = () => apiListener.port;
   try {
     await apiListener.start();
   } catch (error) {
@@ -666,7 +665,7 @@ Middleware builtinBrowserCanonicalRedirect({
       if (request.method != 'GET') return inner(request);
       final path = _pageRequestPath(request.url);
       if (!pagePaths.contains(path)) return inner(request);
-      final entryHost = _pageHostName(request.headers['host']);
+      final entryHost = parseHostHeader(request.headers['host'])?.host;
       if (entryHost == null) return _builtinPageAddressRefusal();
       if (!_requiresCanonicalPageHost(entryHost)) return inner(request);
       final refusal = _builtinPageAddressRefusal();
@@ -713,78 +712,11 @@ Middleware builtinBrowserCanonicalRedirect({
 
 final _pageConnectionInfoKey = 'shelf.io.connection_info';
 
-final _pagePortSuffix = RegExp(r'^:(\d{1,5})$');
-const _pageHostLabel = '[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?';
-final _pageRegName = RegExp('^$_pageHostLabel(?:\\.$_pageHostLabel)*\\.?\$');
-
 Uri builtinPageLocation({
   required String host,
   required int port,
   required String path,
 }) => Uri(scheme: 'http', host: host, port: port, path: path, fragment: '');
-
-String? canonicalPageHost({
-  required InternetAddress peer,
-  required Set<String> addresses,
-  String? boundAddress,
-}) {
-  final normalizedPeer = _normalizedPageAddress(peer);
-  if (normalizedPeer == null) return null;
-  if (normalizedPeer.isLoopback) {
-    return normalizedPeer.type == InternetAddressType.IPv6
-        ? '::1'
-        : '127.0.0.1';
-  }
-  final bound = boundAddress == null ? null : _pageAddress(boundAddress);
-  if (bound != null && _isPageCandidate(bound, normalizedPeer)) {
-    return bound.address;
-  }
-  final candidates = <String>{};
-  final seen = <String>{};
-  for (final address in addresses) {
-    final parsed = _pageAddress(address);
-    if (parsed == null || !_isPageCandidate(parsed, normalizedPeer)) continue;
-    if (!seen.add(_pageAddressKey(parsed))) continue;
-    candidates.add(parsed.address);
-  }
-  return candidates.length == 1 ? candidates.single : null;
-}
-
-bool _isPageCandidate(InternetAddress address, InternetAddress peer) =>
-    address.type == peer.type &&
-    !address.isLoopback &&
-    _isPageDestination(address);
-
-String _pageAddressKey(InternetAddress address) =>
-    '${address.type.name}:${address.rawAddress.join('.')}';
-
-InternetAddress? _pageAddress(String text) {
-  final parsed = InternetAddress.tryParse(text);
-  return parsed == null ? null : _normalizedPageAddress(parsed);
-}
-
-InternetAddress? _normalizedPageAddress(InternetAddress address) {
-  if (address.address.contains('%')) return null;
-  final raw = address.rawAddress;
-  if (raw.length != 16) return InternetAddress.fromRawAddress(raw);
-  var mapped = raw[10] == 0xff && raw[11] == 0xff;
-  for (var index = 0; index < 10 && mapped; index++) {
-    if (raw[index] != 0) mapped = false;
-  }
-  if (mapped) return InternetAddress.fromRawAddress(raw.sublist(12));
-  return InternetAddress.fromRawAddress(raw, type: InternetAddressType.IPv6);
-}
-
-bool _isPageDestination(InternetAddress address) {
-  final raw = address.rawAddress;
-  if (raw.every((byte) => byte == 0)) return false;
-  if (raw.length == 4) {
-    if ((raw[0] & 0xf0) == 0xe0) return false;
-    return !raw.every((byte) => byte == 0xff);
-  }
-  if (raw[0] == 0xff) return false;
-  return !(raw[0] == 0xfe && (raw[1] & 0xc0) == 0x80);
-}
 
 String _pageRequestPath(Uri url) {
   final path = url.path;
@@ -795,38 +727,6 @@ String _pageRequestPath(Uri url) {
 bool _requiresCanonicalPageHost(String host) {
   if (host.toLowerCase() == 'localhost') return false;
   return InternetAddress.tryParse(host) == null;
-}
-
-String? _pageHostName(String? hostHeader) {
-  if (hostHeader == null) return null;
-  final value = hostHeader.trim();
-  if (value.isEmpty) return null;
-  if (value.startsWith('[')) {
-    final end = value.indexOf(']');
-    if (end < 0) return null;
-    final literal = value.substring(1, end);
-    if (!_isPageIpv6Literal(literal)) return null;
-    if (!_isPagePort(value.substring(end + 1))) return null;
-    return literal;
-  }
-  final colon = value.indexOf(':');
-  if (colon < 0) return _pageRegName.hasMatch(value) ? value : null;
-  if (!_isPagePort(value.substring(colon))) return null;
-  final host = value.substring(0, colon);
-  return _pageRegName.hasMatch(host) ? host : null;
-}
-
-bool _isPageIpv6Literal(String literal) {
-  if (literal.contains('%')) return false;
-  return InternetAddress.tryParse(literal)?.type == InternetAddressType.IPv6;
-}
-
-bool _isPagePort(String suffix) {
-  if (suffix.isEmpty) return true;
-  final match = _pagePortSuffix.firstMatch(suffix);
-  if (match == null) return false;
-  final port = int.parse(match.group(1)!);
-  return port >= 1 && port <= 65535;
 }
 
 Response _builtinPageAddressRefusal() => Response(
@@ -849,6 +749,7 @@ ExtensionManagementBrowserOrigins extensionManagementBrowserOrigins(
     ?docsListenerPort?.call(),
   },
   deviceAddresses: () => webUIService.currentBrowserOriginAddresses(),
+  allowedHostNames: webUIService.admittedHostNames,
 );
 
 class ApiDocsConfiguration {
@@ -903,11 +804,20 @@ Handler buildWebServerHandler(
   ProxyTokenService? proxyTokenService,
   Set<String> Function() accountProxyAllowedOrigins = _noAccountProxyOrigins,
   Future<bool> Function()? requireExtensionManagementAuthorization,
-  ExtensionManagementBrowserOrigins? browserOrigins,
+  required ExtensionManagementBrowserOrigins browserOrigins,
   AdmissionGate? admissionGate,
   BuiltinPageListener? pageListener,
 }) {
-  var pipeline = const Pipeline();
+  var pipeline = const Pipeline()
+      .addMiddleware(admittedHostMiddleware(browserOrigins.allowedHostNames))
+      .addMiddleware(
+        frameAncestorsMiddleware(
+          () => {
+            ...browserOrigins.pagePorts(),
+            ?browserOrigins.apiListenerPort(),
+          },
+        ),
+      );
   final listener = pageListener;
   if (listener != null) {
     pipeline = pipeline.addMiddleware(
@@ -917,25 +827,11 @@ Handler buildWebServerHandler(
       ),
     );
   }
-  final origins = browserOrigins;
-  if (origins != null) {
-    pipeline = pipeline.addMiddleware(
-      extensionManagementBrowserOriginMiddleware(origins),
-    );
-  }
   return pipeline
+      .addMiddleware(browserAdmissionMiddleware(browserOrigins))
       .addMiddleware(accountProxyCorsMiddleware(accountProxyAllowedOrigins))
       .addMiddleware(logRequestsWithClientIp())
-      .addMiddleware(
-        corsHeaders(
-          headers: {
-            'Access-Control-Expose-Headers': _corsExposedResponseHeaders.join(
-              ', ',
-            ),
-            'Access-Control-Allow-Headers': 'Accept, Accept-Encoding, Authorization, Content-Type, DNT, Origin, User-Agent, If-None-Match',
-          },
-        ),
-      )
+      .addMiddleware(browserCorsMiddleware())
       .addMiddleware(
         proxyTokenService == null
             ? (Handler h) => h
@@ -1084,10 +980,12 @@ Handler createApiDocsHandler(
   String apiDirectory, {
   BuiltinPageListener? pageListener,
 }) {
-  final handler = createStaticHandler(
-    apiDirectory,
-    defaultDocument: 'index.html',
-    listDirectories: true,
+  final handler = frameAncestorsMiddleware(() => const <int>[])(
+    createStaticHandler(
+      apiDirectory,
+      defaultDocument: 'index.html',
+      listDirectories: true,
+    ),
   );
   final listener = pageListener;
   if (listener == null) return handler;

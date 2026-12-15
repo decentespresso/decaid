@@ -26,7 +26,7 @@ const _thirdPartyPluginId = 'browser-control.reaplugin';
 const _thirdPartyPagePath = '/api/v1/plugins/$_thirdPartyPluginId/ui';
 const _skinUpdatePath = '/api/v1/webui/skins/update';
 const _settingsPath = '/api/v1/settings';
-const _aliasHost = 'de1tablet.home';
+const _aliasHost = 'de1tablet.local';
 const _hostileOrigin = 'https://evil.example';
 const _foreignNumericHost = '10.9.9.9';
 const _managedInterfaceAddress = '192.168.12.64';
@@ -643,7 +643,7 @@ void main() {
     );
 
     test(
-      'forged Host and forwarding headers do not change the docs verdict',
+      'a forged alias Host is refused for a browser even from the docs origin',
       () async {
         final plain = await surface.send(
           'POST',
@@ -663,16 +663,9 @@ void main() {
           },
         );
         expect(plain.status, 200, reason: _evidence('POST docs origin', plain));
-        expect(
-          forged.status,
-          plain.status,
-          reason:
-              'the docs-origin verdict must not depend on client supplied Host or '
-              'forwarding headers, and a trusted docs origin must stay trusted '
-              'when they are forged.\n${_evidence('plain', plain)}\n'
-              '${_evidence('forged', forged)}',
-        );
         expect(plain.corsAllowOrigin, surface.numericDocsOrigin);
+        expect(forged.status, 403, reason: _evidence('forged', forged));
+        expect(forged.error, untrustedBrowserHostError);
       },
     );
 
@@ -680,7 +673,7 @@ void main() {
       final before = List.of(surface.skins.mutations);
       final reply = await surface.send('POST', _skinUpdatePath, origin: 'null');
       expect(reply.status, 403, reason: _evidence('POST null origin', reply));
-      expect(reply.error, untrustedBrowserOriginError);
+      expect(reply.error, crossOriginRequestError);
       expect(reply.corsAllowOrigin, isEmpty);
       expect(surface.skins.mutations, before);
     });
@@ -697,7 +690,7 @@ void main() {
         403,
         reason: _evidence('POST foreign numeric docs', reply),
       );
-      expect(reply.error, untrustedBrowserOriginError);
+      expect(reply.error, crossOriginRequestError);
       expect(surface.skins.mutations, before);
     });
 
@@ -1024,7 +1017,7 @@ void main() {
           403,
           reason: _evidence('POST failed docs port', reply),
         );
-        expect(reply.error, untrustedBrowserOriginError);
+        expect(reply.error, crossOriginRequestError);
         expect(reply.corsAllowOrigin, isEmpty);
         expect(failedStart.skins.mutations, before);
       },
@@ -1913,7 +1906,7 @@ void main() {
       );
     });
 
-    test('replayed updateReaSetting request is applied from either page origin', () async {
+    test('replayed updateReaSetting request is applied only from the numeric page origin', () async {
       addTearDown(() => surface.settingsService.setAutomaticUpdateCheck(true));
       expect(surface.settings.automaticUpdateCheck, isTrue);
 
@@ -1942,14 +1935,11 @@ void main() {
       );
       expect(
         aliasReply.status,
-        200,
+        403,
         reason:
-            'automaticUpdateCheck=false is deliberately exempt from the browser '
-            'origin gate in both modes, so this safe body is admitted from any '
-            'origin. That exemption is unchanged by the redirect.\n'
-            '${_evidence('POST $_settingsPath', aliasReply)}',
+            'a browser on an alias name is refused for every write, safe or '
+            'not.\n${_evidence('POST $_settingsPath', aliasReply)}',
       );
-      expect(surface.settings.automaticUpdateCheck, isFalse);
     });
   });
 
@@ -1964,7 +1954,7 @@ void main() {
         403,
         reason: _evidence('OPTIONS alias page origin', reply),
       );
-      expect(reply.error, untrustedBrowserOriginError);
+      expect(reply.error, crossOriginRequestError);
       expect(reply.corsAllowOrigin, isEmpty);
     });
 
@@ -1993,7 +1983,7 @@ void main() {
         403,
         reason: _evidence('POST alias page origin', reply),
       );
-      expect(reply.error, untrustedBrowserOriginError);
+      expect(reply.error, crossOriginRequestError);
       expect(reply.corsAllowOrigin, isEmpty);
       expect(surface.skins.mutations, before);
     });
@@ -2010,7 +2000,7 @@ void main() {
         403,
         reason: _evidence('POST alias docs origin', reply),
       );
-      expect(reply.error, untrustedBrowserOriginError);
+      expect(reply.error, crossOriginRequestError);
       expect(surface.skins.mutations, before);
     });
 
@@ -2028,7 +2018,7 @@ void main() {
         403,
         reason: _evidence('POST alias settings', reply),
       );
-      expect(reply.error, untrustedBrowserOriginError);
+      expect(reply.error, crossOriginRequestError);
       expect(reply.corsAllowOrigin, isEmpty);
       expect(surface.skins.mutations, before);
     });
@@ -2050,7 +2040,7 @@ void main() {
           origin: _hostileOrigin,
         );
         expect(reply.status, 403, reason: _evidence('POST hostile', reply));
-        expect(reply.error, untrustedBrowserOriginError);
+        expect(reply.error, crossOriginRequestError);
         expect(reply.corsAllowOrigin, isEmpty);
         expect(surface.skins.mutations, before);
       },
@@ -2071,7 +2061,7 @@ void main() {
           403,
           reason: _evidence('POST hostile settings', reply),
         );
-        expect(reply.error, untrustedBrowserOriginError);
+        expect(reply.error, crossOriginRequestError);
         expect(reply.corsAllowOrigin, isEmpty);
         expect(surface.skins.mutations, before);
       },
@@ -2088,7 +2078,7 @@ void main() {
         'POST',
         _skinUpdatePath,
         origin: surface.aliasPageOrigin,
-        hostHeader: '127.0.0.1:${surface.apiPort}',
+        hostHeader: '127.0.0.1',
         headers: {
           'x-forwarded-host': '127.0.0.1:${surface.apiPort}',
           'x-forwarded-for': '127.0.0.1',
@@ -2098,7 +2088,7 @@ void main() {
       );
       expect(plain.status, 403, reason: _evidence('plain', plain));
       expect(forged.status, 403, reason: _evidence('forged', forged));
-      expect(forged.error, untrustedBrowserOriginError);
+      expect(forged.error, untrustedBrowserHostError);
       expect(surface.skins.mutations, before);
     });
 
@@ -2129,6 +2119,7 @@ void main() {
         'POST',
         _skinUpdatePath,
         origin: 'http://$_managedInterfaceAddress:${surface.apiPort}',
+        hostHeader: _managedInterfaceAddress,
       );
       expect(
         reply.status,
@@ -2204,7 +2195,7 @@ void main() {
         403,
         reason: _evidence('POST alias with token', reply),
       );
-      expect(reply.error, untrustedBrowserOriginError);
+      expect(reply.error, crossOriginRequestError);
       expect(restricted.skins.mutations, before);
     });
 
@@ -2298,7 +2289,7 @@ void main() {
         403,
         reason: _evidence('POST hostile docs origin with token', reply),
       );
-      expect(reply.error, untrustedBrowserOriginError);
+      expect(reply.error, crossOriginRequestError);
       expect(reply.corsAllowOrigin, isEmpty);
       expect(restricted.skins.mutations, before);
     });
@@ -2320,7 +2311,7 @@ void main() {
             'stay untrusted even with a valid token.\n'
             '${_evidence('POST unbound docs port with token', reply)}',
       );
-      expect(reply.error, untrustedBrowserOriginError);
+      expect(reply.error, crossOriginRequestError);
       expect(restricted.skins.mutations, before);
     });
   });

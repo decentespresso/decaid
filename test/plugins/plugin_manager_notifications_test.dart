@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/plugins/plugin_manager.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
+import 'package:reaprime/src/notifications/native_notification.dart';
 import 'package:reaprime/src/notifications/notification_center.dart';
 
 import 'plugin_test_helpers.dart';
@@ -104,6 +105,52 @@ void main() {
     expect(events, isEmpty);
   });
 
+  test('a plugin cannot reword or dismiss a host notice', () async {
+    const prompt = 'Allow first to control the machine?';
+    await manager.notifications.publish(
+      NativeNotification(
+        namespace: NotificationNamespace.plugin,
+        sourceId: 'first',
+        sourceName: 'first',
+        id: machineControlNoticeId,
+        message: prompt,
+      ),
+    );
+    final results = manager.emitStream
+        .where((event) => event['event'] == 'result')
+        .map((event) => event['payload'] as Map)
+        .take(3)
+        .toList();
+    await load(
+      'first',
+      reportResults: true,
+      onLoad:
+          '''
+        host.notify({id: '$machineControlNoticeId', message: 'Reworded'});
+        host.notify({id: 'HOST.machine-control', message: 'Reworded'});
+        host.dismissNotification('$machineControlNoticeId');
+        host.dismissNotification();
+        host.notify($notice);
+      ''',
+    );
+
+    final delivered = await results;
+    await manager.notifications.settled;
+    expect(delivered.map((result) => result['status']), [
+      'rejected',
+      'rejected',
+      'accepted',
+    ]);
+    expect(delivered.first['reason'], 'validation');
+    expect(
+      manager.notifications.value.map((notice) => (notice.id, notice.message)),
+      unorderedEquals([
+        (machineControlNoticeId, prompt),
+        ('condition', 'Attention'),
+      ]),
+    );
+  });
+
   test('reading preserves active conditions and source resolution emits no user event', () async {
     final events = <Map<String, dynamic>>[];
     final subscription = manager.emitStream.listen(events.add);
@@ -180,7 +227,10 @@ void main() {
       final result = events.single['payload'] as Map;
       expect(
         result['requestId'],
-        manager.js.evaluate('globalThis.noticeRequest').stringResult,
+        manager
+            .jsRealmOf('first')
+            .evaluate('globalThis.noticeRequest')
+            .stringResult,
       );
       expect(result['id'], 'condition');
       expect(result['status'], 'accepted');
@@ -191,9 +241,10 @@ void main() {
   test(
     'validation and capacity rejections are explicit and targeted',
     () async {
-      final events = <Map<String, dynamic>>[];
-      final subscription = manager.emitStream.listen(events.add);
-      addTearDown(subscription.cancel);
+      // One result per notify: the validation rejection, five accepted
+      // notices and the capacity rejection. Wait for all seven rather than a
+      // fixed delay, because each result round-trips through the plugin.
+      final collected = manager.emitStream.take(7).toList();
       await load(
         'first',
         reportResults: true,
@@ -202,6 +253,7 @@ void main() {
       for (let i = 0; i < 6; i++) host.notify({id: String(i), message: 'Attention'});
     ''',
       );
+      final events = await collected;
       final results = events.map((event) => event['payload'] as Map).toList();
       expect(results.first['reason'], 'validation');
       expect(results.first['id'], 'valid-id');

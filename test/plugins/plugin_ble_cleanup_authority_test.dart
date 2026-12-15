@@ -98,11 +98,12 @@ class _BlockingBleTransport extends PluginBleFixtureTransport {
 }
 
 void _evaluate(PluginManager manager, String source) {
-  final result = manager.js.evaluate(source);
+  final js = manager.jsRealmOf(_pluginId);
+  final result = js.evaluate(source);
   if (result.isError) {
     throw StateError('JS evaluation failed: ${result.stringResult}');
   }
-  while (manager.js.executePendingJob() > 0) {}
+  while (js.executePendingJob() > 0) {}
 }
 
 void main() {

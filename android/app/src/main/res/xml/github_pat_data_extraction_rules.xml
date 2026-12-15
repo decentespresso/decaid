@@ -2,8 +2,20 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="decaid_github_pat.xml" />
+        <exclude domain="sharedpref" path="decaid_account_oauth.xml" />
+        <exclude domain="sharedpref" path="decaid_account_oauth.xml.bak" />
+        <exclude domain="sharedpref" path="FlutterSecureKeyStorage:decaid_account_oauth.xml" />
+        <exclude domain="sharedpref" path="FlutterSecureKeyStorage:decaid_account_oauth.xml.bak" />
+        <exclude domain="sharedpref" path="FlutterSecureStorageConfiguration:decaid_account_oauth.xml" />
+        <exclude domain="sharedpref" path="FlutterSecureStorageConfiguration:decaid_account_oauth.xml.bak" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="decaid_github_pat.xml" />
+        <exclude domain="sharedpref" path="decaid_account_oauth.xml" />
+        <exclude domain="sharedpref" path="decaid_account_oauth.xml.bak" />
+        <exclude domain="sharedpref" path="FlutterSecureKeyStorage:decaid_account_oauth.xml" />
+        <exclude domain="sharedpref" path="FlutterSecureKeyStorage:decaid_account_oauth.xml.bak" />
+        <exclude domain="sharedpref" path="FlutterSecureStorageConfiguration:decaid_account_oauth.xml" />
+        <exclude domain="sharedpref" path="FlutterSecureStorageConfiguration:decaid_account_oauth.xml.bak" />
     </device-transfer>
 </data-extraction-rules>
