@@ -73,11 +73,14 @@ All three steps are required, not optional.
 
 ## Worktrees and local verification
 
-- **A fresh worktree lacks the untracked bundled assets.** `assets/plugins/{dye2,shot-upload,dcamp}.reaplugin`
-  and `assets/bundled_skins` are listed in the tracked root `.gitignore`, so `flutter analyze` reports four
+- **A fresh worktree lacks the untracked bundled assets.** `assets/plugins/{dye2,shot-upload,dcamp,auto-flow-cal}.reaplugin`
+  and `assets/bundled_skins` are listed in the tracked root `.gitignore`, so `flutter analyze` reports five
   `asset_directory_does_not_exist` warnings and `bundled_plugin_permissions_test.dart` fails (~34 cases)
-  with or without your change. Copy them in from the main checkout (they stay untracked and the tree stays
-  clean) or state the baseline failure explicitly in the PR.
+  with or without your change. Acquire the pinned Auto Flow Calibration bundle with
+  `python3 scripts/fetch_auto_flow_cal_plugin.py` (and run the other `scripts/fetch_*_plugin.sh`
+  scripts for the remaining external bundles; `./flutter_with_commit.sh` also acquires the pinned
+  Auto Flow Calibration bundle before a build or run). The other untracked assets can be copied from
+  the main checkout; state any missing-baseline-assets failures explicitly in the PR.
 - **A copied bundled bundle can be stale.** `assets/plugins/*.reaplugin` are unpacked bundles carrying their
   own version in `manifest.json`, so copying from a checkout that stopped updating them yields older plugin
   behaviour. `shot-upload` at `0.2.1` against tests expecting `0.2.4` fails two unlinked-serial cases in

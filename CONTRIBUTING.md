@@ -27,14 +27,14 @@ Thanks for contributing. This guide tells you what's required to land a PR — i
 
 ## Local Setup
 
-Requirements: the Flutter SDK pinned in `.github/workflows/pr-checks.yml` (restated in [README prerequisites](README.md#prerequisites) along with the Dart SDK constraint), the [GitHub CLI](https://cli.github.com) (`gh`, authenticated — used to fetch the DYE2 bundled plugin), `jq` (validates the fetched plugin's manifest).
+Requirements: the Flutter SDK pinned in `.github/workflows/pr-checks.yml` (restated in [README prerequisites](README.md#prerequisites) along with the Dart SDK constraint), the [GitHub CLI](https://cli.github.com) (`gh`, authenticated — used to fetch the DYE2 bundled plugin), `jq` (validates the fetched plugin's manifest), and Python 3.8+ and `curl` for the pinned Auto Flow Calibration bundle.
 
 ```bash
 flutter pub get
 ./scripts/fetch_dye2_plugin.sh   # installs assets/plugins/dye2.reaplugin/ from the latest decentespresso/dye2 release (DYE2_VERSION=vX.Y.Z pins one)
 
-# Run with simulated hardware (no DE1 / scale required):
-flutter run --dart-define=simulate=1
+# Fetch the pinned bundle, then run with simulated hardware (no DE1 / scale required):
+python3 scripts/fetch_auto_flow_cal_plugin.py && flutter run --dart-define=simulate=1
 ```
 
 See [`CLAUDE.md`](CLAUDE.md) for the full command reference.
@@ -88,9 +88,10 @@ Web server handlers have a strong unit-test convention — see `test/services/we
 Run these before pushing. Same checks that CI runs:
 
 ```bash
-flutter analyze                          # must be clean — no new warnings
-flutter test                             # all must pass
 ./scripts/fetch_dye2_plugin.sh           # assets/plugins/dye2.reaplugin/ must exist
+python3 scripts/fetch_auto_flow_cal_plugin.py &&
+  flutter analyze &&                    # must be clean — no new warnings
+  flutter test                          # all must pass
 ```
 
 `dart format` is **enforced** in CI on the Dart files your PR changed, using the SDK pinned in `.github/workflows/pr-checks.yml`. Use the merge-base-plus-untracked Dart formatting command in [`AGENTS.md` → Verification, step 1](AGENTS.md#verification) so in-progress edits and committed branch changes are covered without reformatting untouched files. A local SDK that differs from the pinned one reflows code CI would leave alone, so check out the pinned version (see [README prerequisites](README.md#prerequisites)) instead of matching your local formatter.

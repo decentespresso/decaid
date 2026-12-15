@@ -7,6 +7,7 @@ const bundledPluginRepos = <String, String>{
   'dye2.reaplugin': 'decentespresso/dye2',
   'shot-upload.reaplugin': 'decentespresso/shot-upload',
   'dcamp.reaplugin': 'decentespresso/decaid-dcamp-plugin',
+  'auto-flow-cal.reaplugin': 'tadelv/decaid-de1-autocal-plugin',
 };
 
 enum PluginSourceKind {

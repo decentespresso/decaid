@@ -237,6 +237,91 @@ function createPlugin() {
         expect(source.assetName, isNull);
       });
 
+      test('bundled auto flow calibration gets its canonical repo', () async {
+        const pluginId = 'auto-flow-cal.reaplugin';
+        await installBundledCopy(pluginId: pluginId, version: '2.1.1');
+
+        service.seedBundledSources();
+
+        final source = service.sourceFor(pluginId)!;
+        expect(source.kind, PluginSourceKind.githubRelease);
+        expect(source.repo, 'tadelv/decaid-de1-autocal-plugin');
+        expect(source.releaseTag, 'v2.1.1');
+        expect(source.assetName, isNull);
+      });
+
+      test(
+        'versioned auto flow release asset updates through the normal selector',
+        () async {
+          const pluginId = 'auto-flow-cal.reaplugin';
+          await installBundledCopy(pluginId: pluginId, version: '2.1.1');
+          service.seedBundledSources();
+          final requested = <String>[];
+
+          await http.runWithClient(() => service.updateAllPlugins(), () {
+            return MockClient((request) async {
+              requested.add(request.url.toString());
+              final url = request.url.toString();
+              if (url.contains('/releases/latest')) {
+                return http.Response(
+                  releaseJson('v2.2.0', [
+                    'auto-flow-cal-v2.2.0.zip',
+                    'auto-flow-cal-v2.2.0.zip.sha256',
+                  ]),
+                  200,
+                );
+              }
+              if (url.endsWith('/auto-flow-cal-v2.2.0.zip')) {
+                return http.Response.bytes(
+                  pluginArchive(pluginId: pluginId, version: '2.2.0'),
+                  200,
+                );
+              }
+              return http.Response('not found: $url', 404);
+            });
+          });
+
+          expect(loader.getPluginManifest(pluginId)?.version, '2.2.0');
+          expect(service.sourceFor(pluginId)?.releaseTag, 'v2.2.0');
+          expect(
+            requested,
+            contains('https://example.test/assets/auto-flow-cal-v2.2.0.zip'),
+          );
+          expect(
+            requested,
+            isNot(
+              contains(
+                'https://example.test/assets/auto-flow-cal-v2.2.0.zip.sha256',
+              ),
+            ),
+          );
+        },
+      );
+
+      test(
+        'auto flow seeding leaves an explicitly selected source alone',
+        () async {
+          const pluginId = 'auto-flow-cal.reaplugin';
+          await http.runWithClient(
+            () => service.installFromGitHubBranch('someone/auto-flow-cal-fork'),
+            () => gitHubClient(
+              commit: 'fork-commit',
+              branchArchive: pluginArchive(
+                pluginId: pluginId,
+                version: '2.1.1',
+              ),
+            ),
+          );
+
+          service.seedBundledSources();
+
+          final source = service.sourceFor(pluginId)!;
+          expect(source.kind, PluginSourceKind.githubBranch);
+          expect(source.repo, 'someone/auto-flow-cal-fork');
+          expect(source.commit, 'fork-commit');
+        },
+      );
+
       test('an existing DYE2 without metadata is migrated', () async {
         await installBundledCopy();
         expect(service.sourceFor(dye2Id), isNull);
@@ -691,6 +776,73 @@ function createPlugin() {
 
           expect(loader.getPluginManifest(bundledId)!.version, '1.0.0');
           final pending = provenanceService.sourceFor(bundledId)!.pendingUpdate;
+          expect(pending, isNotNull);
+          expect(pending!.addedPermissions, ['api']);
+        },
+      );
+    });
+
+    group('auto flow calibration permission policy', () {
+      const autoFlowId = 'auto-flow-cal.reaplugin';
+      const canonicalRepo = 'tadelv/decaid-de1-autocal-plugin';
+
+      Future<void> installFrom(String repo) => http.runWithClient(
+        () => service.installFromGitHubRelease(
+          repo,
+          approveExtensionManagement: (_) async => false,
+        ),
+        () => gitHubClient(
+          releaseArchive: pluginArchive(
+            pluginId: autoFlowId,
+            version: '1.0.0',
+            permissions: const ['log'],
+          ),
+        ),
+      );
+
+      Future<void> updateTo(String tag, List<String> permissions) =>
+          http.runWithClient(
+            () => service.updateAllPlugins(),
+            () => gitHubClient(
+              tag: tag,
+              assets: ['auto-flow-cal-${tag.substring(1)}.zip'],
+              releaseArchive: pluginArchive(
+                pluginId: autoFlowId,
+                version: tag.substring(1),
+                permissions: permissions,
+              ),
+            ),
+          );
+
+      test(
+        'canonical bundled repo addition within the bundle is approved',
+        () async {
+          await installFrom(canonicalRepo);
+          await updateTo('v2.2.0', const ['log', 'api']);
+
+          expect(loader.getPluginManifest(autoFlowId)!.version, '2.2.0');
+          expect(service.sourceFor(autoFlowId)!.pendingUpdate, isNull);
+        },
+      );
+
+      test('canonical bundled repo addition beyond the bundle waits', () async {
+        await installFrom(canonicalRepo);
+        await updateTo('v2.2.0', const ['log', 'network.tcp']);
+
+        expect(loader.getPluginManifest(autoFlowId)!.version, '1.0.0');
+        final pending = service.sourceFor(autoFlowId)!.pendingUpdate;
+        expect(pending, isNotNull);
+        expect(pending!.addedPermissions, ['network.tcp']);
+      });
+
+      test(
+        'alternative source does not inherit the bundled exception',
+        () async {
+          await installFrom('acme/auto-flow-cal');
+          await updateTo('v2.2.0', const ['log', 'api']);
+
+          expect(loader.getPluginManifest(autoFlowId)!.version, '1.0.0');
+          final pending = service.sourceFor(autoFlowId)!.pendingUpdate;
           expect(pending, isNotNull);
           expect(pending!.addedPermissions, ['api']);
         },

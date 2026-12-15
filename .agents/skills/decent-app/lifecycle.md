@@ -1,6 +1,6 @@
 # sb-dev lifecycle
 
-`scripts/sb-dev.sh` drives `flutter run` on macOS and Linux. It injects `--dart-define=simulate=1` by default; `--real` omits that define. The script waits for the REST server, owns the Flutter process, and supports reload, restart, logs, and shutdown. Windows users should run `flutter run` directly and use the other skill files normally.
+`scripts/sb-dev.sh` drives `flutter run` on macOS and Linux. It injects `--dart-define=simulate=1` by default; `--real` omits that define. The script waits for the REST server, owns the Flutter process, and supports reload, restart, logs, and shutdown. For Windows, follow the [Windows launch](#windows) steps below.
 
 ## Prerequisites
 
@@ -127,4 +127,9 @@ See `troubleshooting.md` for platform-specific build failures.
 
 ## Windows
 
-`sb-dev.sh` depends on POSIX named pipes. On Windows, run `flutter run --dart-define=simulate=1` in a terminal instead.
+`sb-dev.sh` depends on POSIX named pipes. On Windows, follow the [local build setup](../../../README.md#development-build) and use PowerShell with Python 3.8+ and `curl` on `PATH`:
+
+```powershell
+python scripts/fetch_auto_flow_cal_plugin.py
+if ($LASTEXITCODE -eq 0) { flutter run --dart-define=simulate=1 }
+```

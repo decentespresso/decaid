@@ -14,12 +14,14 @@ import flutter_ci_provenance as provenance
 
 
 class FlutterCiProvenanceTest(unittest.TestCase):
-    def make_plugins(self, root, dye_version="1.2.3", shot_version="0.2.4", dcamp_version="0.1.2"):
+    def make_plugins(self, root, dye_version="1.2.3", shot_version="0.2.4", dcamp_version="0.1.2",
+                     auto_flow_version="2.1.1"):
         plugins = root / "assets/plugins"
         for plugin_id, version in (
             ("dye2.reaplugin", dye_version),
             ("shot-upload.reaplugin", shot_version),
             ("dcamp.reaplugin", dcamp_version),
+            ("auto-flow-cal.reaplugin", auto_flow_version),
         ):
             directory = plugins / plugin_id
             directory.mkdir(parents=True)
@@ -41,6 +43,13 @@ class FlutterCiProvenanceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self.make_plugins(root)
+            measured = provenance.measure_plugins(root)
+            self.assertEqual(measured["plugins"]["auto-flow-cal.reaplugin"]["version"], "2.1.1")
+            (root / "assets/plugins/auto-flow-cal.reaplugin/plugin.js").write_text(
+                "createPlugin('changed');\n", encoding="utf-8")
+            self.assertNotEqual(
+                measured["plugins"]["auto-flow-cal.reaplugin"]["content_sha256"],
+                provenance.measure_plugins(root)["plugins"]["auto-flow-cal.reaplugin"]["content_sha256"])
             (root / "assets/plugins/dye2.reaplugin/nested").mkdir()
             (root / "assets/plugins/dye2.reaplugin/nested/data").write_text("data", encoding="utf-8")
             first = provenance.measure_plugins(root)

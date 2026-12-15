@@ -200,6 +200,7 @@ flutter:
     - assets/plugins/decent-profile.reaplugin/
     - assets/plugins/shot-upload.reaplugin/
     - assets/plugins/dcamp.reaplugin/
+    - assets/plugins/auto-flow-cal.reaplugin/
     - assets/defaultProfiles/
     - assets/simulations/
     - assets/bundled_skins/
