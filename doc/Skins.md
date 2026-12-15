@@ -483,21 +483,27 @@ skin never lands on the entry point, the local listener or the REST API.
 It redirects without caching to the selected skin's origin, and bookmarking it
 is the recommended way back to the WebUI.
 
+Both the entry point and an inactive skin's redirect alias accept a device
+address, `localhost`, or an admitted hostname (`.local`, the device's own name
+or an `allowedHostNames` entry). They answer with `307 Temporary Redirect` and
+`Cache-Control: no-store`, preserving the request's path and query; a device
+address or `localhost` keeps its host. An admitted hostname that resolves to
+this device, or that the device cannot resolve at all, redirects to a safe
+numeric device address when one can be selected; a resolved device hostname
+keeps its host when none can, while an unresolvable one with no safe numeric
+fallback gets plain `404`. A hostname that resolves only to other addresses or
+a non-device numeric address gets `404`; a name that is not admitted gets `403`.
+
 **A bookmark to a skin's own port still works.** While a skin is not active,
-its assigned port keeps a lightweight listener that answers requests for a
-device address, or an admitted hostname (`.local`, the device's own name or an
-`allowedHostNames` entry) that resolves to one, with
-`307 Temporary Redirect` and `Cache-Control: no-store` to the entry point,
-preserving the request's host, path and query and changing only the port. A
-name that is not admitted gets `403`; any other host gets the same plain 404
-the entry point returns. A
-bookmark created after the entry point redirected you to a skin therefore
-recovers on whatever skin is active now, instead of failing with a connection
-error. That listener returns nothing but the redirect: no skin files, no
-injected `skin-api.js`, no account-proxy token metadata, and its origin is not
-added to the account-proxy allowlist. It exists only while Decaid can bind the
-port; if another process holds it, the redirect is absent and Decaid keeps
-serving, so the entry point stays the reliable bookmark.
+its assigned port keeps a lightweight listener that redirects to the entry
+point using the policy above. A bookmark created after the entry point
+redirected you to a skin therefore recovers on whatever skin is active now,
+instead of failing with a connection error. That listener returns nothing but
+the redirect: no skin files, no injected `skin-api.js`, no account-proxy token
+metadata, and its origin is not added to the account-proxy allowlist. It exists
+only while Decaid can bind the port; if another process holds it, the redirect
+is absent and Decaid keeps serving, so the entry point stays the reliable
+bookmark.
 
 **The fallback, and what it costs.** If a skin's assigned port cannot be bound
 — another process holds it — Decaid retries briefly, then falls back to a

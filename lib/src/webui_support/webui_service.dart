@@ -736,10 +736,9 @@ class WebUIService implements SkinServingSelectionSource {
 
   Future<Response> _redirectResponse(Request request, int targetPort) async {
     final direct = directRequestHost(request);
-    if (direct == null || !await _isDeviceHost(direct.host)) {
-      return Response.notFound('Not found');
-    }
-    final host = await _numericEntryHost(request, direct.host) ?? direct.host;
+    if (direct == null) return Response.notFound('Not found');
+    final host = await _redirectHost(request, direct.host);
+    if (host == null) return Response.notFound('Not found');
     final location = request.requestedUri.replace(
       scheme: 'http',
       host: host,
@@ -754,22 +753,42 @@ class WebUIService implements SkinServingSelectionSource {
     );
   }
 
-  Future<String?> _numericEntryHost(Request request, String host) async {
-    if (host.toLowerCase() == 'localhost' ||
-        InternetAddress.tryParse(host) != null) {
-      return null;
+  Future<String?> _redirectHost(Request request, String host) async {
+    if (host.toLowerCase() == 'localhost' || _isLoopbackHost(host)) {
+      return host;
     }
+    final literal = InternetAddress.tryParse(host);
+    if (literal != null) {
+      final local = await _deviceAddresses();
+      final matched = local.any((address) {
+        if (_numericAddress(address) == null) return false;
+        return InternetAddress.tryParse(address) == literal;
+      });
+      return matched ? host : null;
+    }
+    final local = await _deviceAddresses();
+    final resolved = await _resolvedAddresses(host);
+    final verified = local.contains(host) || resolved.any(local.contains);
+    if (resolved.isNotEmpty && !verified) return null;
+    final device = {for (final address in local) ?_numericAddress(address)};
+    final named = <String>{};
+    for (final address in resolved) {
+      final numeric = _numericAddress(address);
+      if (numeric != null && device.contains(numeric)) named.add(numeric);
+    }
+    final numeric = _canonicalNumericHost(
+      request,
+      named.isEmpty ? device : named,
+    );
+    if (verified) return numeric ?? host;
+    return numeric;
+  }
+
+  String? _canonicalNumericHost(Request request, Set<String> candidates) {
     final info = request.context['shelf.io.connection_info'];
     if (info is! HttpConnectionInfo) return null;
     try {
       final peer = info.remoteAddress;
-      final device = await currentBrowserOriginAddresses();
-      final named = <String>{};
-      for (final address in await _resolvedAddresses(host)) {
-        final numeric = _numericAddress(address);
-        if (numeric != null && device.contains(numeric)) named.add(numeric);
-      }
-      final candidates = named.isEmpty ? device : named;
       return canonicalPageHost(peer: peer, addresses: candidates) ??
           onLinkPageHost(peer: peer, addresses: candidates);
     } catch (e) {
