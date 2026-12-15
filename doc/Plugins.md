@@ -1044,7 +1044,7 @@ uses any-of semantics. Unknown keys and unconstrained matchers are invalid.
 `name` may also be a list of 1-64 predicates, for a device family whose models
 advertise unrelated names. The name condition holds when any entry matches, and
 one invalid entry rejects the whole matcher. Each form serializes as declared.
-The list form needs Decaid 0.9.5 or later; earlier versions reject the manifest,
+The list form needs Decaid 0.9.6 or later; earlier versions reject the manifest,
 so the plugin does not load there.
 
 ```json

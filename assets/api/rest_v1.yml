@@ -10244,7 +10244,7 @@ components:
                         description: >
                           One case-insensitive name predicate, or a list of 1-64 alternatives
                           that match when any entry matches. Advertised names are not trimmed.
-                          The list form needs Decaid 0.9.5 or later; earlier versions reject
+                          The list form needs Decaid 0.9.6 or later; earlier versions reject
                           the manifest.
                         oneOf:
                           - $ref: "#/components/schemas/PluginBleNamePredicate"
