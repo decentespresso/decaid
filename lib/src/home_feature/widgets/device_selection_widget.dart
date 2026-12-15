@@ -148,82 +148,102 @@ class _DeviceSelectionWidgetState extends State<DeviceSelectionWidget> {
       },
     );
 
-    if (widget.showHeader) {
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        spacing: 4,
-        children: [
-          Text(
-            widget.headerText ?? "Select a machine from the list",
-            style: Theme.of(context).textTheme.bodySmall
-                ?.copyWith(fontWeight: FontWeight.w600),
-          ),
-          if (widget.errorMessage != null)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4.0),
-              child: ShadCard(
-                padding: EdgeInsets.all(8),
-                backgroundColor: Theme.of(context).colorScheme.errorContainer,
-                child: Row(
-                  children: [
-                    ExcludeSemantics(
-                      child: Icon(
-                        LucideIcons.info,
-                        size: 14,
-                        color: Theme.of(context).colorScheme.error,
-                      ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final bounded = constraints.hasBoundedHeight;
+        if (widget.showHeader) {
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 4,
+            children: [
+              Text(
+                widget.headerText ?? "Select a machine from the list",
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(fontWeight: FontWeight.w600),
+              ),
+              if (widget.errorMessage != null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4.0),
+                  child: ShadCard(
+                    padding: EdgeInsets.all(8),
+                    backgroundColor: Theme.of(context)
+                        .colorScheme
+                        .errorContainer,
+                    child: Row(
+                      children: [
+                        ExcludeSemantics(
+                          child: Icon(
+                            LucideIcons.info,
+                            size: 14,
+                            color: Theme.of(context).colorScheme.error,
+                          ),
+                        ),
+                        SizedBox(width: 4),
+                        Expanded(
+                          child: Text(
+                            widget.errorMessage!,
+                            style: Theme.of(context).textTheme.labelSmall
+                                ?.copyWith(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onErrorContainer,
+                                ),
+                          ),
+                        ),
+                      ],
                     ),
-                    SizedBox(width: 4),
-                    Expanded(
-                      child: Text(
-                        widget.errorMessage!,
-                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          color: Theme.of(context).colorScheme.onErrorContainer,
+                  ),
+                ),
+              if (bounded)
+                Flexible(fit: FlexFit.loose, child: listView)
+              else
+                listView,
+            ],
+          );
+        }
+
+        final listBox = SizedBox(width: 400, height: 260, child: listView);
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (widget.errorMessage != null)
+              Padding(
+                padding: const EdgeInsets.all(4.0),
+                child: ShadCard(
+                  padding: EdgeInsets.all(8),
+                  backgroundColor: Theme.of(context).colorScheme.errorContainer,
+                  child: Row(
+                    children: [
+                      ExcludeSemantics(
+                        child: Icon(
+                          LucideIcons.info,
+                          size: 14,
+                          color: Theme.of(context).colorScheme.error,
                         ),
                       ),
-                    ),
-                  ],
+                      SizedBox(width: 4),
+                      Expanded(
+                        child: Text(
+                          widget.errorMessage!,
+                          style: Theme.of(context).textTheme.labelSmall
+                              ?.copyWith(
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onErrorContainer,
+                              ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-          listView,
-        ],
-      );
-    }
-
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (widget.errorMessage != null)
-          Padding(
-            padding: const EdgeInsets.all(4.0),
-            child: ShadCard(
-              padding: EdgeInsets.all(8),
-              backgroundColor: Theme.of(context).colorScheme.errorContainer,
-              child: Row(
-                children: [
-                  ExcludeSemantics(
-                    child: Icon(
-                      LucideIcons.info,
-                      size: 14,
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-                  SizedBox(width: 4),
-                  Expanded(
-                    child: Text(
-                      widget.errorMessage!,
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: Theme.of(context).colorScheme.onErrorContainer,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        SizedBox(height: 260, width: 400, child: listView),
-      ],
+            if (bounded)
+              Flexible(fit: FlexFit.loose, child: listBox)
+            else
+              listBox,
+          ],
+        );
+      },
     );
   }
 }
