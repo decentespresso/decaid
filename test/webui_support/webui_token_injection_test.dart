@@ -18,6 +18,17 @@ Future<int> reservePort() async {
   return port;
 }
 
+Future<InternetAddress?> nonLoopbackIpv4Address() async {
+  final interfaces = await NetworkInterface.list(
+    type: InternetAddressType.IPv4,
+    includeLoopback: false,
+  );
+  return interfaces
+      .expand((interface) => interface.addresses)
+      .where((address) => !address.isLoopback)
+      .firstOrNull;
+}
+
 void main() {
   const token = 'abc.123';
   const scriptUrl = 'http://localhost:3000$skinApiScriptPath';
@@ -143,6 +154,34 @@ const bodyExample = "</body>";
       headers.forEach(request.headers.set);
       final response = await request.close();
       return response.transform(utf8.decoder).join();
+    }
+
+    Future<
+      ({int statusCode, String? location, String? cacheControl, String body})
+    >
+    getRedirect(
+      int port,
+      String host,
+      String path, {
+      String? connectHost,
+      Map<String, String> headers = const {},
+    }) async {
+      final client = HttpClient();
+      addTearDown(client.close);
+      final request = await client.getUrl(
+        Uri.parse('http://${connectHost ?? 'localhost'}:$port$path'),
+      );
+      request.followRedirects = false;
+      request.headers.set(HttpHeaders.hostHeader, '$host:$port');
+      headers.forEach(request.headers.set);
+      final response = await request.close();
+      final body = await response.transform(utf8.decoder).join();
+      return (
+        statusCode: response.statusCode,
+        location: response.headers.value(HttpHeaders.locationHeader),
+        cacheControl: response.headers.value(HttpHeaders.cacheControlHeader),
+        body: body,
+      );
     }
 
     test('protects the skin API across origins', () async {
@@ -659,24 +698,211 @@ const bodyExample = "</body>";
         service = WebUIService(listLocalAddresses: () async => [lanIp]);
         await service.serveFolderAtPath(tempDir.path, port: entryPort);
 
-        final client = HttpClient();
-        addTearDown(client.close);
-        final request = await client.getUrl(
-          Uri.parse('http://localhost:$entryPort/'),
-        );
-        request.followRedirects = false;
-        request.headers.set(HttpHeaders.hostHeader, 'decent.local:$entryPort');
-        final response = await request.close();
-        await response.drain<void>();
+        final response = await getRedirect(entryPort, 'decent.local', '/');
 
         expect(response.statusCode, HttpStatus.temporaryRedirect);
         expect(
-          response.headers.value(HttpHeaders.locationHeader),
+          response.location,
           'http://127.0.0.1:${service.port}/',
           reason: 'a hostname is canonicalised to the numeric address',
         );
       },
     );
+
+    test('admitted hostnames with failing device DNS redirect to a numeric '
+        'device address', () async {
+      const lanIp = '10.0.0.7';
+      WebUIService.resolveWifiIP = () async => lanIp;
+      WebUIService.resolveHost = (host) async {
+        if (host.startsWith('throw')) {
+          throw const SocketException('unresolvable');
+        }
+        return const <InternetAddress>[];
+      };
+      service = WebUIService(listLocalAddresses: () async => [lanIp]);
+      service.allowedHostNamesProvider = () => ['throw.home', 'empty.home'];
+      service.skinProxyToken = token;
+      await service.serveFolderAtPath(tempDir.path, port: entryPort);
+
+      const path = '/settings?tab=network&x=1';
+      for (final host in [
+        'throw.local',
+        'empty.local',
+        'throw.home',
+        'empty.home',
+      ]) {
+        final response = await getRedirect(entryPort, host, path);
+        expect(response.statusCode, HttpStatus.temporaryRedirect, reason: host);
+        expect(response.cacheControl, 'no-store', reason: host);
+        expect(
+          response.location,
+          'http://127.0.0.1:${service.port}$path',
+          reason: host,
+        );
+      }
+
+      final body = await getBodyForHost('empty.home');
+      expect(body, contains('<body>test</body>'));
+      expect(body, isNot(contains('reaprime-proxy-token')));
+      expect(body, isNot(contains(token)));
+      expect(body, isNot(contains(skinApiScriptPath)));
+    });
+
+    test(
+      'unresolved admitted hostname uses a safe device address or is refused',
+      () async {
+        final lanAddress = await nonLoopbackIpv4Address();
+        if (lanAddress == null) {
+          markTestSkipped(
+            'No non-loopback IPv4 address; the LAN peer case was not exercised',
+          );
+          return;
+        }
+        const deviceIp = '10.0.0.7';
+        WebUIService.resolveWifiIP = () async => deviceIp;
+        WebUIService.resolveHost = (_) async =>
+            throw const SocketException('unresolvable');
+        for (final devices in [
+          [deviceIp],
+          <String>[],
+        ]) {
+          service = WebUIService(listLocalAddresses: () async => devices);
+          await service.serveFolderAtPath(tempDir.path, port: entryPort);
+          final response = await getRedirect(
+            entryPort,
+            'p85pro.local',
+            '/status?x=1',
+            connectHost: lanAddress.address,
+          );
+          await service.stopServing();
+          if (devices.isEmpty) {
+            expect(response.statusCode, HttpStatus.notFound);
+            expect(response.location, isNull);
+            expect(response.body, 'Not found');
+          } else {
+            expect(response.statusCode, HttpStatus.temporaryRedirect);
+            expect(response.cacheControl, 'no-store');
+            expect(
+              response.location,
+              'http://$deviceIp:${service.port}/status?x=1',
+              reason: 'the target is the device address, not the client peer',
+            );
+          }
+        }
+      },
+    );
+
+    test('inactive alias redirects unresolved names and equivalent local IPv6 '
+        'spellings', () async {
+      const deviceIp = '10.0.0.7';
+      const localAddress = 'fd00::64';
+      WebUIService.resolveWifiIP = () async => deviceIp;
+      WebUIService.resolveHost = (_) async =>
+          throw const SocketException('unresolvable');
+      service = WebUIService(
+        listLocalAddresses: () async => [deviceIp, localAddress],
+      );
+      service.allowedHostNamesProvider = () => ['p85pro.home'];
+      await service.serveFolderAtPath(tempDir.path, port: entryPort);
+      final aliasPort = service.port;
+
+      final secondDir = await Directory.systemTemp.createTemp(
+        'webui_second_skin',
+      );
+      addTearDown(() => secondDir.delete(recursive: true));
+      await File('${secondDir.path}/index.html')
+          .writeAsString('<html><body>second</body></html>');
+      await service.serveFolderAtPath(secondDir.path, port: entryPort);
+
+      final response = await getRedirect(
+        aliasPort,
+        'p85pro.home',
+        '/settings?x=1',
+      );
+
+      expect(response.statusCode, HttpStatus.temporaryRedirect);
+      expect(response.cacheControl, 'no-store');
+      expect(response.location, 'http://127.0.0.1:$entryPort/settings?x=1');
+
+      const equivalent = 'fd00:0:0:0:0:0:0:64';
+      const foreign = 'fd00:0:0:0:0:0:0:65';
+      for (final (port, targetPort) in [
+        (entryPort, service.port),
+        (aliasPort, entryPort),
+      ]) {
+        final local = await getRedirect(port, '[$equivalent]', '/path?x=1');
+        expect(local.statusCode, HttpStatus.temporaryRedirect, reason: '$port');
+        expect(
+          local.location,
+          'http://[$equivalent]:$targetPort/path?x=1',
+          reason: '$port',
+        );
+
+        final foreignResponse = await getRedirect(
+          port,
+          '[$foreign]',
+          '/path?x=1',
+        );
+        expect(
+          foreignResponse.statusCode,
+          HttpStatus.notFound,
+          reason: '$port',
+        );
+        expect(foreignResponse.location, isNull, reason: '$port');
+      }
+    });
+
+    test('entry redirect keeps refusing unadmitted, forwarded, foreign numeric '
+        'and off-device hosts', () async {
+      const lanIp = '10.0.0.7';
+      WebUIService.resolveWifiIP = () async => lanIp;
+      WebUIService.resolveHost = (host) async => host == 'rebound.example'
+          ? [InternetAddress('93.184.216.34')]
+          : throw const SocketException('unresolvable');
+      service = WebUIService(listLocalAddresses: () async => [lanIp]);
+      service.allowedHostNamesProvider = () => ['rebound.example'];
+      await service.serveFolderAtPath(tempDir.path, port: entryPort);
+
+      for (final (host, status) in [
+        ('rebind.attacker.example', HttpStatus.forbidden),
+        ('203.0.113.10', HttpStatus.notFound),
+        ('rebound.example', HttpStatus.notFound),
+      ]) {
+        final response = await getRedirect(entryPort, host, '/');
+        expect(response.statusCode, status, reason: host);
+        if (status == HttpStatus.notFound) {
+          expect(response.location, isNull, reason: host);
+        }
+      }
+
+      for (final headers in [
+        {'x-forwarded-host': '$lanIp:$entryPort'},
+        {'forwarded': 'host=$lanIp:$entryPort'},
+      ]) {
+        final response = await getRedirect(
+          entryPort,
+          'p85pro.local',
+          '/',
+          headers: headers,
+        );
+        expect(response.statusCode, HttpStatus.notFound, reason: '$headers');
+        expect(response.location, isNull, reason: '$headers');
+      }
+
+      for (final (host, target) in [
+        ('localhost', 'localhost'),
+        ('LOCALHOST', 'localhost'),
+        (lanIp, lanIp),
+      ]) {
+        final response = await getRedirect(entryPort, host, '/path?z=1');
+        expect(response.statusCode, HttpStatus.temporaryRedirect, reason: host);
+        expect(
+          response.location,
+          'http://$target:${service.port}/path?z=1',
+          reason: host,
+        );
+      }
+    });
 
     test('falls back to localhost when getWifiIP throws (gh#337)', () async {
       WebUIService.resolveWifiIP = () async => throw Exception('no wifi');
