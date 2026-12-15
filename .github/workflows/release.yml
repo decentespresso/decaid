@@ -597,10 +597,9 @@ jobs:
           pub-cache: true
 
       # Swift Package Manager (Flutter >=3.44 default) is enabled: the iOS
-      # project commits the SPM integration and Package.resolved. Firebase
-      # resolves via SPM; pod install only covers the remaining non-SPM
-      # plugins. The dSYM upload step below probes both the SPM checkout
-      # and the Pods layout for upload-symbols.
+      # project commits the SPM integration and Package.resolved. Every native
+      # plugin and Firebase resolves via SPM. The dSYM upload step below
+      # discovers upload-symbols from the SPM checkout.
 
       - name: Install FlutterFire CLI
         run: dart pub global activate flutterfire_cli
@@ -741,15 +740,9 @@ jobs:
           echo "Found dSYMs:"
           ls -la "$DSYM_PATH"
 
-          # SPM checkout first (current posture), Pods as fallback.
-          UPLOAD_SYMBOLS=""
-          for p in \
-            "build/ios/SourcePackages/checkouts/firebase-ios-sdk/Crashlytics/upload-symbols" \
-            "ios/Pods/FirebaseCrashlytics/upload-symbols"; do
-            if [ -f "$p" ]; then UPLOAD_SYMBOLS="$p"; break; fi
-          done
-          if [ -z "$UPLOAD_SYMBOLS" ]; then
-            echo "::error::upload-symbols not found in SPM SourcePackages or ios/Pods"
+          UPLOAD_SYMBOLS="build/ios/SourcePackages/checkouts/firebase-ios-sdk/Crashlytics/upload-symbols"
+          if [ ! -f "$UPLOAD_SYMBOLS" ]; then
+            echo "::error::upload-symbols not found in SPM SourcePackages"
             exit 1
           fi
           echo "Using upload-symbols at $UPLOAD_SYMBOLS"

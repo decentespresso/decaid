@@ -363,6 +363,18 @@ validation limits](plans/archive/1103-firmware-write-replay/README.md).
 
 iOS builds are uploaded to TestFlight automatically on tag push, running as an independent CI job (`build-ios`) alongside the other platform builds.
 
+Apple release builds use Swift Package Manager only: no CocoaPods installation,
+`pod install`, or Pods fallback runs in the workflow. Crashlytics symbols are
+read from the SPM checkout
+(`build/ios/SourcePackages/checkouts/firebase-ios-sdk/Crashlytics/upload-symbols`),
+and the Xcode symbol phases call `scripts/upload_crashlytics_symbols.sh`, which
+discovers the Firebase SPM checkout's `Crashlytics/run` and skips Debug.
+
+Signed distribution and hardware checks are external release gates, not local
+validation: signed/notarized macOS ZIP/DMG with signature, Sparkle updater and
+packaged serial enumeration smoke; signed iOS archive/IPA with symbol upload,
+TestFlight and real-device camera/plugin/BLE smoke.
+
 ### Local TestFlight Upload
 
 To build and upload an IPA locally:
