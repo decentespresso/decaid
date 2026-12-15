@@ -4,12 +4,12 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive_ce_flutter/hive_flutter.dart';
 import 'package:path/path.dart' as p;
 import 'package:reaprime/src/plugins/plugin_loader_service.dart';
 import 'package:reaprime/src/plugins/plugin_manager.dart';
+import 'package:reaprime/src/services/storage/hive_store_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-
-import 'plugin_test_helpers.dart';
 
 const _id = 'auto-flow-cal.reaplugin';
 const _manifestAsset = 'assets/plugins/$_id/manifest.json';
@@ -24,30 +24,25 @@ const _profile = {
   ],
 };
 
-class _TrackingStore extends FakeKeyValueStoreService {
-  final List<({String namespace, String key, Object? value})> writes = [];
-  final List<({String namespace, String key})> reads = [];
+class _TrackingStore extends HiveStoreService {
+  _TrackingStore() : super(defaultNamespace: 'plugins');
 
-  Future<void> seed({
-    String namespace = 'default',
-    required String key,
-    required Object value,
-  }) => super.set(namespace: namespace, key: key, value: value);
+  int calibrationWrites = 0;
 
-  @override
-  Future<void> set({
-    String namespace = 'default',
-    required String key,
-    required Object value,
-  }) {
-    writes.add((namespace: namespace, key: key, value: value));
-    return super.set(namespace: namespace, key: key, value: value);
+  static Future<_TrackingStore> open() async {
+    final store = _TrackingStore();
+    await store.initialize();
+    return store;
   }
 
   @override
-  Future<Object?> get({String namespace = 'default', required String key}) {
-    reads.add((namespace: namespace, key: key));
-    return super.get(namespace: namespace, key: key);
+  Future<void> set({
+    String? namespace,
+    required String key,
+    required Object value,
+  }) {
+    if (namespace == _id && key == 'calibration-v2') calibrationWrites++;
+    return super.set(namespace: namespace, key: key, value: value);
   }
 }
 
@@ -165,9 +160,11 @@ class _HostApi {
   Future<void> close() => server.close(force: true);
 }
 
-Map<String, dynamic> _calibrationState({double expected = 1.05}) {
+String _calibrationSnapshot() {
+  const expected = 1.05;
+  const autoHash = 'profile:fedcba9876543210fedc';
   final at = DateTime.utc(2026).toIso8601String();
-  return {
+  return jsonEncode({
     'version': 2,
     'machines': {
       's:6262': {
@@ -175,6 +172,9 @@ Map<String, dynamic> _calibrationState({double expected = 1.05}) {
         'expected': expected,
         'highWater': 1,
         'consumed': <String>['shot-0'],
+        'overrides': {},
+        'manual': {},
+        'legacyResolved': {},
         'programs': {
           'p:test-profile': {'target': expected, 'applied': expected},
         },
@@ -186,6 +186,26 @@ Map<String, dynamic> _calibrationState({double expected = 1.05}) {
         },
         'identityResolved': {
           _profileHash: {'mode': 'manual', 'at': at},
+          autoHash: {'mode': 'auto', 'at': at},
+        },
+      },
+      's:7272': {
+        'baseline': 0.99,
+        'expected': 1.02,
+        'highWater': 7,
+        'consumed': ['shot-7'],
+        'programs': {
+          'p:other-profile': {'target': 1.02, 'applied': 1.02},
+        },
+        'overrides': {},
+        'manual': {},
+        'bindings': {},
+        'remembered': {
+          _profileHash: {'value': 1.03, 'title': 'Default', 'at': at},
+        },
+        'legacyResolved': {},
+        'identityResolved': {
+          _profileHash: {'mode': 'auto', 'at': at},
         },
       },
     },
@@ -199,14 +219,14 @@ Map<String, dynamic> _calibrationState({double expected = 1.05}) {
       'command': expected,
       'kind': 'manual',
     },
-  };
+  });
 }
 
 class _Harness {
   _Harness._(this.tempDir, this.store, this.host, this.previous);
 
   final Directory tempDir;
-  final _TrackingStore store;
+  _TrackingStore store;
   final _HostApi host;
   final HttpOverrides? previous;
   late PluginLoaderService loader;
@@ -218,7 +238,7 @@ class _Harness {
   static Future<_Harness> start({
     Map<String, Object> initialPrefs = const {},
     void Function(Directory pluginsDir)? seedFiles,
-    Future<void> Function(_TrackingStore store)? seedStore,
+    String? calibrationSnapshot,
   }) async {
     SharedPreferences.setMockInitialValues(initialPrefs);
     final tempDir = Directory.systemTemp.createTempSync('auto_flow_cal');
@@ -241,8 +261,17 @@ class _Harness {
       return null;
     });
     seedFiles?.call(Directory('${tempDir.path}/plugins'));
-    final store = _TrackingStore();
-    if (seedStore != null) await seedStore(store);
+    Hive.init(tempDir.path);
+    if (calibrationSnapshot != null) {
+      final installed = await _TrackingStore.open();
+      await installed.set(
+        namespace: _id,
+        key: 'calibration-v2',
+        value: jsonDecode(calibrationSnapshot),
+      );
+      await Hive.close();
+    }
+    final store = await _TrackingStore.open();
     final host = await _HostApi.start();
     final previous = HttpOverrides.current;
     HttpOverrides.global = _Redirect8080(host.port);
@@ -263,6 +292,9 @@ class _Harness {
   Future<void> restart() async {
     await _emits.cancel();
     await loader.dispose();
+    await Hive.close();
+    store = await _TrackingStore.open();
+    SharedPreferences.resetStatic();
     _requestNumber = 0;
     await _initializeLoader();
   }
@@ -295,8 +327,17 @@ class _Harness {
     return jsonDecode(response['body'] as String) as Map<String, dynamic>;
   }
 
-  Future<Map<String, dynamic>> mode(Map<String, dynamic> body) async {
-    final response = await request('mode', method: 'POST', body: body);
+  Future<Map<String, dynamic>> applyManual(Map<String, dynamic> status) async {
+    final response = await request(
+      'mode',
+      method: 'POST',
+      body: {
+        'mode': 'manual',
+        'value': 1.05,
+        'profileKey': status['profile']?['key'],
+        'context': status['context'],
+      },
+    );
     return {
       'status': response['status'],
       'body': jsonDecode(response['body'] as String),
@@ -324,6 +365,7 @@ class _Harness {
     try {
       await loader.dispose();
     } catch (_) {}
+    await Hive.close();
     await host.close();
     HttpOverrides.global = previous;
     final messenger =
@@ -405,6 +447,9 @@ void main() {
     final initial = await harness.status();
     expect(initial['enabled'], isFalse);
     expect(initial['calibrationWritesAllowed'], isFalse);
+    final disabled = await harness.applyManual(initial);
+    expect(disabled['status'], 409);
+    expect(disabled['body']['error'], 'controls_unavailable');
     expect(initial['plugin'], {'id': _id, 'version': '2.1.1'});
 
     harness.pluginManager.dispatchEvent(_id, 'stateUpdate', {
@@ -421,20 +466,14 @@ void main() {
     expect(harness.host.calibrationReads, isNotEmpty);
     expect(harness.host.nonGetRequests, isEmpty);
     expect(harness.host.calibrationWrites, isEmpty);
-    expect(
-      harness.store.writes.where((write) => write.key == 'calibration-v2'),
-      isEmpty,
-    );
+    expect(harness.store.calibrationWrites, 0);
 
     await harness.restart();
     expect(harness.loader.getPluginManifest(_id)?.version, '2.1.1');
     expect(harness.loader.isPluginLoaded(_id), isTrue);
     expect((await harness.status())['enabled'], isFalse);
     expect(harness.host.calibrationWrites, isEmpty);
-    expect(
-      harness.store.writes.where((write) => write.key == 'calibration-v2'),
-      isEmpty,
-    );
+    expect(harness.store.calibrationWrites, 0);
   });
 
   test('explicit machine-control and calibration opt-ins enable the existing '
@@ -446,6 +485,10 @@ void main() {
     await harness.loader.setMachineControlGrant(_id, true);
     expect(harness.loader.machineControlGranted(_id), isTrue);
     expect((await harness.view())['mode'], 'Calibration is off');
+    final disabled = await harness.applyManual(await harness.status());
+    expect(disabled['status'], 409);
+    expect(disabled['body']['error'], 'controls_unavailable');
+    expect(harness.host.nonGetRequests, isEmpty);
     await harness.loader.savePluginSettings(_id, {'Enabled': true});
 
     final ready = await harness.waitForStatus(
@@ -457,12 +500,7 @@ void main() {
     expect(ready['target'], {'model': 'DE1Pro', 'serial': '6262'});
     expect(harness.host.calibrationWrites, isEmpty);
 
-    final result = await harness.mode({
-      'mode': 'manual',
-      'value': 1.05,
-      'profileKey': ready['profile']['key'],
-      'context': ready['context'],
-    });
+    final result = await harness.applyManual(ready);
     expect(result['status'], 200);
     expect(result['body']['saved'], isTrue);
     expect(harness.host.calibrationWrites, [
@@ -483,46 +521,80 @@ void main() {
     expect(after['value'], 1.05);
   });
 
-  test(
-    'older installed version upgrades without duplicate and preserves '
-    'auto-load, settings, storage and unresolved intent across restart',
-    () async {
-      const savedState = {'version': 2, 'machines': {}, 'pending': null};
-      final seeded = _calibrationState();
+  test('calibration enabled without machine control cannot write', () async {
+    final harness = await _Harness.start();
+    addTearDown(harness.dispose);
+    await harness.loader.savePluginSettings(_id, {'Enabled': true});
+    final ready = await harness.waitForStatus(
+      (status) => status['canSetMode'] == true,
+      'Manual controls available without a machine grant',
+    );
+    expect(ready['enabled'], isTrue);
+    expect(harness.loader.machineControlGranted(_id), isFalse);
+
+    final denied = await harness.applyManual(ready);
+    expect(denied['status'], 503);
+    expect(denied['body']['error'], 'write_outcome_unresolved');
+    final notices = harness.pluginManager.notifications;
+    await notices.settled;
+    expect(
+      notices.value
+          .where((notice) => notice.sourceId == _id)
+          .map((notice) => notice.id),
+      contains(machineControlNoticeId),
+    );
+    expect(harness.host.nonGetRequests, isEmpty);
+    expect(harness.host.flowMultiplier, 1.0);
+  });
+
+  for (final autoLoad in [false, true]) {
+    test('upgrade preserves calibration and outstanding intent across restart '
+        'with auto-load $autoLoad', () async {
+      final snapshot = _calibrationSnapshot();
       final harness = await _Harness.start(
         initialPrefs: {
-          'plugin.autoload.$_id': false,
+          'plugin.autoload.$_id': autoLoad,
           'plugin.settings.$_id': jsonEncode({'Enabled': true}),
           'plugin.machineControl.$_id': true,
         },
         seedFiles: (pluginsDir) {
           _writeInstalled(pluginsDir, '2.1.0', '// older installed script\n');
         },
-        seedStore: (store) async {
-          await store.seed(
-            namespace: _id,
-            key: 'calibration-v2',
-            value: seeded,
-          );
-          await store.seed(
-            namespace: _id,
-            key: 'schema-probe',
-            value: savedState,
-          );
-        },
+        calibrationSnapshot: snapshot,
       );
       addTearDown(harness.dispose);
 
-      expect(harness.loader.getPluginManifest(_id)?.version, '2.1.1');
+      Future<void> verifyUpgrade() async {
+        expect(harness.loader.getPluginManifest(_id)?.version, '2.1.1');
+        expect(await harness.loader.shouldAutoLoad(_id), autoLoad);
+        expect(harness.loader.isPluginLoaded(_id), autoLoad);
+        expect(
+          await harness.loader.pluginSettings(_id),
+          containsPair('Enabled', true),
+        );
+        final expected = jsonDecode(snapshot);
+        if (autoLoad) {
+          final status = await harness.waitForStatus(
+            (status) => status['held'] != null || status['ready'] == true,
+            'plugin to inspect the outstanding intent',
+          );
+          expect(status['enabled'], isTrue);
+          expect(status['held'], 'unresolved_write_intent');
+          expect(status['unresolvedIntent'], expected['pending']);
+          expect(status['machines'], expected['machines']);
+        }
+        expect(
+          await harness.store.get(namespace: _id, key: 'calibration-v2'),
+          expected,
+        );
+        expect(harness.store.calibrationWrites, 0);
+        expect(harness.host.nonGetRequests, isEmpty);
+        expect(harness.host.flowMultiplier, 1.0);
+      }
+
       expect(
         File('${harness.pluginsDir.path}/$_id/plugin.js').readAsStringSync(),
         File(_scriptAsset).readAsStringSync(),
-      );
-      expect(await harness.loader.shouldAutoLoad(_id), isFalse);
-      expect(harness.loader.isPluginLoaded(_id), isFalse);
-      expect(
-        await harness.loader.pluginSettings(_id),
-        containsPair('Enabled', true),
       );
       expect(
         harness.pluginsDir
@@ -531,62 +603,26 @@ void main() {
             .where((name) => name.contains(_id)),
         [_id],
       );
-      expect(harness.host.nonGetRequests, isEmpty);
-      expect(
-        jsonEncode(
-          await harness.store.get(namespace: _id, key: 'calibration-v2'),
-        ),
-        jsonEncode(seeded),
-      );
-      expect(
-        await harness.store.get(namespace: _id, key: 'schema-probe'),
-        savedState,
-      );
-
+      await verifyUpgrade();
+      final previousStore = harness.store;
       await harness.restart();
-      expect(harness.loader.getPluginManifest(_id)?.version, '2.1.1');
-      expect(harness.loader.isPluginLoaded(_id), isFalse);
-      expect(await harness.loader.shouldAutoLoad(_id), isFalse);
-      expect(
-        await harness.loader.pluginSettings(_id),
-        containsPair('Enabled', true),
-      );
-      expect(
-        jsonEncode(
-          await harness.store.get(namespace: _id, key: 'calibration-v2'),
-        ),
-        jsonEncode(seeded),
-      );
-      expect(
-        await harness.store.get(namespace: _id, key: 'schema-probe'),
-        savedState,
-      );
-      expect(
-        harness.store.writes.where((write) => write.key == 'calibration-v2'),
-        isEmpty,
-      );
-      expect(harness.host.nonGetRequests, isEmpty);
-    },
-  );
+      expect(harness.store, isNot(same(previousStore)));
+      await verifyUpgrade();
+    });
+  }
 
   for (final installedVersion in ['2.1.1', '2.2.0']) {
     test(
       'installed $installedVersion is not overwritten by the bundled copy',
       () async {
-        final seeded = _calibrationState();
+        final snapshot = _calibrationSnapshot();
         final script = '// installed $installedVersion\n';
         final harness = await _Harness.start(
           initialPrefs: {'plugin.autoload.$_id': false},
           seedFiles: (pluginsDir) {
             _writeInstalled(pluginsDir, installedVersion, script);
           },
-          seedStore: (store) async {
-            await store.seed(
-              namespace: _id,
-              key: 'calibration-v2',
-              value: seeded,
-            );
-          },
+          calibrationSnapshot: snapshot,
         );
         addTearDown(harness.dispose);
 
@@ -602,7 +638,7 @@ void main() {
           jsonEncode(
             await harness.store.get(namespace: _id, key: 'calibration-v2'),
           ),
-          jsonEncode(seeded),
+          snapshot,
         );
         expect(harness.host.nonGetRequests, isEmpty);
 
@@ -615,7 +651,7 @@ void main() {
           jsonEncode(
             await harness.store.get(namespace: _id, key: 'calibration-v2'),
           ),
-          jsonEncode(seeded),
+          snapshot,
         );
         expect(harness.host.nonGetRequests, isEmpty);
       },
