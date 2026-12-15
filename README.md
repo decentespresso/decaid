@@ -210,7 +210,7 @@ In-depth guides and API references are available in the [`doc/`](doc/) directory
 - **Dart SDK**: `^3.13.0` (from `pubspec.yaml`)
 - **Platform-specific tools**:
   - Android: Android Studio / SDK
-  - macOS: Xcode
+  - macOS / iOS: Xcode with Swift Package Manager (CocoaPods and Ruby/CocoaPods setup are not required)
   - Linux: Standard build tools
   - Windows: Visual Studio
 

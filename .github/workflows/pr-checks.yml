@@ -315,6 +315,9 @@ jobs:
       - name: Check Apple camera privacy declarations
         run: python3 tool/ci/check_apple_camera_privacy_test.py
 
+      - name: Check Apple SPM-only configuration
+        run: python3 tool/ci/check_apple_spm_test.py
+
       - name: Test iOS location privacy declarations
         run: python3 tool/ci/check_ios_location_privacy_test.py
 
