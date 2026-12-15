@@ -109,6 +109,68 @@ gh run watch "$(gh run list --workflow "Create Release" --limit 1 --json databas
 
 The dry run exercises the build jobs, so it costs the same runner time as a real release. The tag push remains the only path that publishes.
 
+### Windows Server 2025 candidate validation (#1381)
+
+The manual-only `.github/workflows/windows-2025-candidate.yml` workflow validates an isolated, non-publishing
+Windows build on explicit `windows-2025` runners. It runs with `contents: read`, checks out without persisted
+credentials, uploads only CI artifacts, and never creates a tag or release. Normal `develop-builds.yml`,
+`release.yml` and `pr-checks.yml` Windows jobs stay on `windows-2022`, the documented rollback until candidate
+evidence and maintainer acceptance. No `push` or `pull_request` trigger is added: GitHub accepts
+`workflow_dispatch` on a ref only after this inert workflow is on the repository `default branch` (or in an
+isolated validation repository whose default branch contains the candidate). Use that path only when
+maintainer-authorized, and retain the exact tested SHA.
+
+The matrix builds four artifacts, `windows-2025-candidate-<mode>-<setup>` for `development`/`release` and
+`cold`/`cached`; every job packages the existing dry-run filename `decaid-windows-x64-v0.0.0-dryrun.zip` and
+artifact names disambiguate jobs. Cold jobs force the merged #1380 ZIP fallback (`ensure-windows-unzip.sh
+--force`) in a bootstrap step; cached jobs use the normal bootstrap. A separate next step asserts fallback
+precedence and runs `test-windows-unzip.sh` for both setups, because the #1380 script's `GITHUB_PATH` and
+`GITHUB_ENV` updates (including `BASH_ENV`) take effect only in the following step.
+Cold Flutter setup disables `cache` and `pub-cache` and asserts a fresh per-run SDK path. Cached setup reads
+the real `CACHE-HIT` and `PUB-CACHE-HIT` outputs from `subosito/flutter-action@v2` and logs
+`FLUTTER_CACHE_STATE=warm-up` until both are `true`, then `FLUTTER_CACHE_STATE=hit`; logs include raw
+`CACHE_HIT`/`PUB_CACHE_HIT`. The handoff must record an observed `hit`, not assume a later dispatch hits.
+
+Logs record `ImageOS`, `ImageVersion`, `vswhere` Visual Studio instances, Flutter `3.47.9`, and the actual CMake
+VS instance, MSVC toolset, compiler and CMake versions from `CMakeCache.txt`/`CMakeCXXCompiler.cmake`. The
+pinned Flutter version check parses the `flutter --version --machine` JSON file inside Python rather than
+capturing native Python text in Bash. `prepare` requires a nonempty numeric MSVC compiler version
+(`CMAKE_CXX_COMPILER_VERSION`) and numeric `CMAKE_CACHE_MAJOR_VERSION`, `CMAKE_CACHE_MINOR_VERSION` and
+`CMAKE_CACHE_PATCH_VERSION` entries from the same cache; missing or malformed values fail before packaging. If
+the Flutter Windows build fails after the CMake cache exists, a failure-only `diagnose --build-dir` step re-logs
+that metadata for diagnosing coroutine and toolchain failures without masking the build or packaging errors.
+Dependencies use `flutter pub get --enforce-lockfile`; `flutter pub deps --json` is written to a `RUNNER_TEMP`
+file by the Git Bash step and its path is passed to Python (no Python-spawned `dart.bat`), which checks locked
+`flutter_inappwebview_windows` `0.7.0-beta.3` and `permission_handler_windows` `0.2.1`. DYE2, shot-upload
+and dcamp use their existing fetch scripts; DYE2 resolves the latest release in `fetch_dye2_plugin.sh`, the
+same resolution as `release-metadata` in `release.yml`. Auto Flow Calibration and bundled skins are fetched
+by `flutter_with_commit.sh` during the build, and all five manifests are checked before packaging.
+
+`scripts/ci/package_windows_candidate.py prepare` selects the x64 CRT for the actual CMake compiler: it accepts
+an official x64 `cl.exe` host path (`Hostx64/x64` or `Hostx86/x64`), runs the selected VS instance's
+`vcvarsall.bat x64 -vcvars_ver=<full toolset>` with inherited `VCToolsInstallDir` and `VCToolsRedistDir`
+cleared, requires `VCToolsInstallDir` to match the recorded compiler, and requires `VCToolsRedistDir` to
+resolve to an absolute immediate numeric version directory under the selected instance's `VC/Redist/MSVC`
+with matching major/minor. That mapped redist directory is used even when its patch differs from the compiler
+toolset patch, and vcvarsall failure output is retained in diagnostics. It accepts exactly one x64 CRT
+directory with the required x64 DLLs. Missing, duplicate, outside-instance, wrong-minor, mismatched, ambiguous
+or wrong-architecture data fails closed before the PowerShell `Compress-Archive -Path .../Release/*` step.
+Development keeps the existing no-CRT packaging path; release copies only app-local CRT DLLs. The workflow
+expands the ZIP into a fresh never-reused `RUNNER_TEMP` directory, records the `Get-FileHash` SHA-256 in logs
+and summary, and runs `package_windows_candidate.py verify` for extracted x64 PE checks, release runtime DLLs and a bounded
+`Decaid.exe --print-storage-paths` exit before artifact upload. Prepare and verify failures stop before upload.
+
+To collect hosted and VM evidence, use the authorized dispatch, record the run URL, exact tested SHA,
+`ImageOS`/`ImageVersion`, selected VS instance/toolset/CMake/compiler versions, plugin versions, cache outputs
+and release artifact SHA-256; rerun until cached jobs observe `hit` for both caches. Then test that exact
+release ZIP on clean Windows 10 x64 and Windows 11 x64 VMs or machines without separately installed VC++
+redistributable: verify the SHA-256, extract the whole ZIP into a fresh directory, launch `Decaid.exe`, verify
+dashboard, embedded skin/WebView and applicable Windows permission flow, then exit cleanly and relaunch.
+Record each OS build and result; record Microsoft Edge WebView2 Runtime availability separately because it is
+not the bundled VC++ runtime. Do not narrow the supported Windows 10 or Windows 11 x64 floor. VM evidence
+covers OS compatibility only, not physical BLE/serial hardware; hosted Windows 2025 and Windows 10/11
+execution evidence remain outstanding until recorded and accepted.
+
 ### Step 1: Tag Your Release
 
 ```bash

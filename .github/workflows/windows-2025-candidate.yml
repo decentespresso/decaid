@@ -1,0 +1,294 @@
+name: Windows 2025 candidate validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-2025-candidate-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Windows 2025 candidate (${{ matrix.mode }}, ${{ matrix.setup }})
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      FLUTTER_VERSION: '3.47.9'
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [development, release]
+        setup: [cold, cached]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Run focused candidate contract tests
+        if: matrix.mode == 'development' && matrix.setup == 'cold'
+        shell: pwsh
+        run: |
+          python tool/ci/test_windows_candidate.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Bootstrap Windows ZIP extraction (#1380)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.setup }}" == "cold" ]]; then
+            bash scripts/ci/ensure-windows-unzip.sh --force
+          else
+            bash scripts/ci/ensure-windows-unzip.sh
+          fi
+
+      - name: Verify Windows ZIP fallback precedence and extraction
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.setup }}" == "cold" ]]; then
+            expected="$(cygpath -u "$RUNNER_TEMP")/decaid-ci-bin/unzip"
+            actual="$(command -v unzip)"
+            if [[ "$(cygpath -aw "$actual")" != "$(cygpath -aw "$expected")" ]]; then
+              echo "Expected fallback at $expected, found $actual" >&2
+              exit 1
+            fi
+            cmp "$expected" scripts/ci/windows-unzip
+            echo "Forced fallback is active: $actual"
+          fi
+          bash scripts/ci/test-windows-unzip.sh
+
+      - name: Assert fresh Flutter SDK location (cold)
+        if: matrix.setup == 'cold'
+        shell: pwsh
+        run: |
+          $sdk = Join-Path $env:RUNNER_TEMP "decaid-flutter-cold-${{ github.run_id }}-${{ github.run_attempt }}"
+          if (Test-Path $sdk) { throw "Cold SDK location already exists: $sdk" }
+          Write-Host "WINDOWS_CANDIDATE_FLUTTER_SETUP=cold_pending $sdk"
+
+      - name: Set up Flutter (cold, disabled caches)
+        if: matrix.setup == 'cold'
+        id: flutter-cold
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: false
+          pub-cache: false
+          cache-path: ${{ runner.temp }}/decaid-flutter-cold-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Set up Flutter (cached)
+        if: matrix.setup == 'cached'
+        id: flutter-cached
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+          pub-cache: true
+
+      - name: Verify cold Flutter SDK location
+        if: matrix.setup == 'cold'
+        shell: pwsh
+        run: |
+          $expected = Join-Path $env:RUNNER_TEMP "decaid-flutter-cold-${{ github.run_id }}-${{ github.run_attempt }}/flutter"
+          if ((Resolve-Path $env:FLUTTER_ROOT).Path -ne (Resolve-Path $expected).Path) {
+            throw "Flutter was not installed at the cold SDK location"
+          }
+          Write-Host "WINDOWS_CANDIDATE_FLUTTER_SETUP=cold FLUTTER_ROOT=$expected"
+
+      - name: Report cached Flutter setup state
+        if: matrix.setup == 'cached'
+        shell: bash
+        env:
+          CACHE_HIT: ${{ steps.flutter-cached.outputs.CACHE-HIT }}
+          PUB_CACHE_HIT: ${{ steps.flutter-cached.outputs.PUB-CACHE-HIT }}
+        run: |
+          set -euo pipefail
+          if [[ "$CACHE_HIT" == "true" && "$PUB_CACHE_HIT" == "true" ]]; then
+            state=hit
+          else
+            state=warm-up
+          fi
+          line="WINDOWS_CANDIDATE_FLUTTER_SETUP=cached FLUTTER_CACHE_STATE=$state CACHE_HIT=${CACHE_HIT:-missing} PUB_CACHE_HIT=${PUB_CACHE_HIT:-missing}"
+          echo "$line"
+          {
+            echo "### Flutter cached setup"
+            echo "$line"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify pinned Flutter version
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter --version --machine > "$RUNNER_TEMP/decaid-flutter-version.json"
+          python - "$RUNNER_TEMP/decaid-flutter-version.json" <<'PY'
+          import json
+          import os
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as stream:
+              version = json.load(stream).get("frameworkVersion")
+          expected = os.environ["FLUTTER_VERSION"]
+          if version != expected:
+              raise SystemExit(
+                  f"FLUTTER_VERSION_MISMATCH: reported {version!r}, expected {expected!r}"
+              )
+          print(f"FLUTTER_VERSION={version} FLUTTER_ROOT={os.environ.get('FLUTTER_ROOT', '')}")
+          PY
+
+      - name: Install nuget
+        uses: nuget/setup-nuget@v4
+        with:
+          nuget-version: 'latest'
+
+      - name: Install locked dependencies and log native plugin versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter pub get --enforce-lockfile
+          flutter pub deps --json > "$RUNNER_TEMP/decaid-pub-deps.json"
+          python - "$RUNNER_TEMP/decaid-pub-deps.json" <<'PY'
+          import json
+          import sys
+
+          expected = {
+              "flutter_inappwebview_windows": "0.7.0-beta.3",
+              "permission_handler_windows": "0.2.1",
+          }
+          with open(sys.argv[1], encoding="utf-8") as stream:
+              deps = json.load(stream)
+          packages = {package["name"]: package for package in deps["packages"]}
+          for name, expected_version in expected.items():
+              package = packages.get(name)
+              if package is None:
+                  raise SystemExit(f"LOCKED_NATIVE_PLUGIN_MISSING: {name} absent from pub deps JSON")
+              if package.get("version") != expected_version:
+                  raise SystemExit(
+                      f"LOCKED_NATIVE_PLUGIN_VERSION: {name} resolved "
+                      f"{package.get('version')!r}, expected {expected_version!r}"
+                  )
+              if package.get("source") != "hosted":
+                  raise SystemExit(
+                      f"LOCKED_NATIVE_PLUGIN_SOURCE: {name} source="
+                      f"{package.get('source')!r}, expected hosted"
+                  )
+              print(f"LOCKED_NATIVE_PLUGIN={name} version={expected_version} source=hosted")
+          PY
+
+      - name: Fetch external plugins
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+        # Auto Flow Calibration is fetched by flutter_with_commit.sh during the build.
+        run: |
+          set -euo pipefail
+          ./scripts/fetch_dye2_plugin.sh
+          ./scripts/fetch_shot_upload_plugin.sh
+          ./scripts/fetch_dcamp_plugin.sh
+
+      - name: Log runner image and Visual Studio instances
+        shell: pwsh
+        run: |
+          Write-Host "RUNNER_IMAGE_OS=$env:ImageOS RUNNER_IMAGE_VERSION=$env:ImageVersion"
+          Write-Host "RUNNER_OS=$env:RUNNER_OS RUNNER_ARCH=$env:RUNNER_ARCH"
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          if (-not (Test-Path $vswhere)) { throw "vswhere.exe not found at $vswhere" }
+          $instances = @(& $vswhere -all -products * -format json -utf8 | ConvertFrom-Json)
+          if ($instances.Count -eq 0) { throw 'vswhere reported no Visual Studio installations' }
+          foreach ($instance in $instances) {
+            Write-Host "VS_INSTANCE=$($instance.installationPath) version=$($instance.installationVersion) display=$($instance.displayName)"
+          }
+
+      - name: Build Windows app (unsigned)
+        id: build
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./flutter_with_commit.sh build windows --release
+
+      - name: Log actual build metadata after failed build
+        if: failure() && steps.build.outcome == 'failure'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'build/windows/x64/CMakeCache.txt')) {
+            Write-Host "BUILD_METADATA_DIAGNOSTIC_SKIPPED: build/windows/x64/CMakeCache.txt not found"
+            exit 0
+          }
+          python scripts/ci/package_windows_candidate.py diagnose --build-dir build/windows/x64
+
+      - name: Verify acquired plugins and bundled skins
+        shell: bash
+        run: |
+          set -euo pipefail
+          for path in \
+            assets/plugins/dye2.reaplugin/manifest.json \
+            assets/plugins/shot-upload.reaplugin/manifest.json \
+            assets/plugins/dcamp.reaplugin/manifest.json \
+            assets/plugins/auto-flow-cal.reaplugin/manifest.json \
+            assets/bundled_skins/manifest.json; do
+            if [[ ! -s "$path" ]]; then
+              echo "FETCH_CHAIN_MISSING: $path" >&2
+              exit 1
+            fi
+            echo "FETCH_CHAIN=$path"
+          done
+
+      - name: Prepare candidate toolchain and runtime
+        shell: pwsh
+        run: |
+          python scripts/ci/package_windows_candidate.py prepare `
+            --mode ${{ matrix.mode }} `
+            --build-dir build/windows/x64 `
+            --release-dir build/windows/x64/runner/Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Create candidate ZIP
+        shell: pwsh
+        run: |
+          $zip = 'decaid-windows-x64-v0.0.0-dryrun.zip'
+          Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath $zip
+          Write-Host "CANDIDATE_ARCHIVE=$zip"
+
+      - name: Expand candidate ZIP into a fresh directory
+        shell: pwsh
+        run: |
+          $zip = 'decaid-windows-x64-v0.0.0-dryrun.zip'
+          $extract = Join-Path $env:RUNNER_TEMP "decaid-candidate-extract-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.mode }}-${{ matrix.setup }}"
+          if (Test-Path $extract) { throw "Extraction directory already exists: $extract" }
+          Expand-Archive -Path $zip -DestinationPath $extract
+          Write-Host "CLEAN_EXTRACTION_DIR=$extract"
+
+      - name: Verify extracted candidate and --print-storage-paths
+        shell: pwsh
+        run: |
+          $extract = Join-Path $env:RUNNER_TEMP "decaid-candidate-extract-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.mode }}-${{ matrix.setup }}"
+          python scripts/ci/package_windows_candidate.py verify `
+            --mode ${{ matrix.mode }} `
+            --extracted-dir "$extract" `
+            --timeout 60
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Record candidate ZIP SHA-256
+        shell: pwsh
+        run: |
+          $zip = 'decaid-windows-x64-v0.0.0-dryrun.zip'
+          $digest = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLowerInvariant()
+          Write-Host "WINDOWS_CANDIDATE_SHA256=$digest  $zip"
+          @(
+            '### Windows 2025 candidate artifact',
+            "WINDOWS_CANDIDATE_SHA256=$digest  $zip"
+          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Upload Windows 2025 candidate artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-2025-candidate-${{ matrix.mode }}-${{ matrix.setup }}
+          path: decaid-windows-x64-v0.0.0-dryrun.zip
+          if-no-files-found: error
+          retention-days: 14
