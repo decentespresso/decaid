@@ -1,6 +1,7 @@
 import 'dart:math';
 
 import 'package:reaprime/src/controllers/scale_controller.dart';
+import 'package:reaprime/src/import/parsers/de1app_serial.dart';
 import 'package:reaprime/src/import/parsers/enjoyment_scale.dart';
 import 'package:reaprime/src/import/parsers/state_change_frames.dart';
 import 'package:reaprime/src/models/data/profile.dart';
@@ -15,6 +16,7 @@ import 'package:uuid/uuid.dart';
 
 class ParsedShot {
   final ShotRecord shot;
+  final De1appSerial serial;
   final String? beanBrand;
   final String? beanType;
   final String? beanNotes;
@@ -25,6 +27,7 @@ class ParsedShot {
 
   const ParsedShot({
     required this.shot,
+    this.serial = De1appSerial.absent,
     this.beanBrand,
     this.beanType,
     this.beanNotes,
@@ -39,8 +42,10 @@ class ParsedShot {
     final otherAnnotations = other.shot.annotations;
     final context = shot.workflow.context;
     final otherContext = other.shot.workflow.context;
+    final mergedSerial = serial.merge(other.serial);
 
     return ParsedShot(
+      serial: mergedSerial,
       shot: shot.copyWith(
         annotations: annotations == null
             ? otherAnnotations
@@ -70,14 +75,12 @@ class ParsedShot {
                   otherAnnotations?.espressoNotes,
                 ),
               ),
-        workflow: context == null
-            ? shot.workflow.copyWith(
-                id: shot.workflow.id,
-                context: otherContext,
-              )
-            : shot.workflow.copyWith(
-                id: shot.workflow.id,
-                context: context.copyWith(
+        workflow: shot.workflow.copyWith(
+          id: shot.workflow.id,
+          machine: mergedSerial.machine,
+          context: context == null
+              ? otherContext
+              : context.copyWith(
                   targetDoseWeight: _number(
                     context.targetDoseWeight,
                     otherContext?.targetDoseWeight,
@@ -111,7 +114,7 @@ class ParsedShot {
                     otherContext?.drinkerName,
                   ),
                 ),
-              ),
+        ),
       ),
       beanBrand: _text(beanBrand, other.beanBrand),
       beanType: _text(beanType, other.beanType),
@@ -144,7 +147,11 @@ class ShotV2JsonParser {
       isUtc: true,
     );
 
-    final settings = _extractSettings(json);
+    final app = json['app'] as Map<String, dynamic>?;
+    final data = app?['data'] as Map<String, dynamic>?;
+    final settings = data?['settings'] as Map<String, dynamic>? ?? {};
+    final serial = De1appSerial.fromBlock(settings)
+        .merge(De1appSerial.fromBlock(data?['machine_state']));
 
     final meta = json['meta'] as Map<String, dynamic>?;
     final metaBean = meta?['bean'] as Map<String, dynamic>?;
@@ -229,6 +236,7 @@ class ShotV2JsonParser {
     final workflow = Workflow(
       id: const Uuid().v4(),
       name: profile.title,
+      machine: serial.machine,
       profile: profile,
       context: context,
       steamSettings: SteamSettings.defaults(),
@@ -247,6 +255,7 @@ class ShotV2JsonParser {
     );
 
     return ParsedShot(
+      serial: serial,
       shot: shot,
       beanBrand: beanBrand,
       beanType: beanType,
@@ -256,12 +265,6 @@ class ShotV2JsonParser {
       grinderModel: grinderModel,
       grinderSetting: grinderSetting,
     );
-  }
-
-  static Map<String, dynamic> _extractSettings(Map<String, dynamic> json) {
-    final app = json['app'] as Map<String, dynamic>?;
-    final data = app?['data'] as Map<String, dynamic>?;
-    return (data?['settings'] as Map<String, dynamic>?) ?? {};
   }
 
   static List<double> _stepBoundaries(Profile profile) {

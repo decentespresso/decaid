@@ -736,6 +736,40 @@ void main() {
       final older = DateTime.utc(2024, 1, 1);
       final newer = DateTime.utc(2024, 2, 1);
 
+      test(
+        'serial follows shot ID, not filename or metadata precedence',
+        () async {
+          final legacy = '$_legacyFixture\nmachine {\n\tsn 6262\n}\n';
+          for (final basename in ['same-basename', 'renamed']) {
+            final storage = await _importShots(
+              legacy: legacy,
+              v2: _v2FixtureWithClock(_legacyClock),
+              v2Basename: basename,
+            );
+            final shot = storage.shots.values.single;
+            expect(shot.workflow.machine?.toJson(), {
+              'provenanceStatus': 'captured',
+              'serialNumber': '6262',
+            });
+            expect(shot.workflow.profile.title, 'Best Practice');
+            expect(shot.measurements, isNotEmpty);
+          }
+          final separate = await _importShots(legacy: legacy, v2: _v2Fixture);
+          expect(
+            separate
+                .shots['de1app-$_legacyClock']!
+                .workflow
+                .machine
+                ?.serialNumber,
+            '6262',
+          );
+          expect(
+            separate.shots['de1app-1710510622']!.workflow.machine?.toJson(),
+            {'provenanceStatus': 'unavailable'},
+          );
+        },
+      );
+
       test('the v2 shot supplies the profile', () async {
         final storage = await _importShots(
           legacy: _legacyFixture,
