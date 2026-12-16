@@ -156,7 +156,8 @@ jobs:
         run: |
           if git diff --quiet "$BASE_SHA...$HEAD_SHA" -- \
             tools tool/ci scripts .github/workflows/pr-checks.yml \
-            .github/workflows/release.yml .github/workflows/develop-builds.yml; then
+            .github/workflows/release.yml .github/workflows/develop-builds.yml \
+            doc/RELEASE.md; then
             echo "python=false" >> "$GITHUB_OUTPUT"
           else
             status=$?
@@ -177,6 +178,10 @@ jobs:
             scripts/ci/ensure-windows-unzip.sh scripts/ci/windows-unzip \
             scripts/ci/test-windows-unzip.sh scripts/ci/package_windows.py \
             tool/ci/test_windows.py \
+            windows/ pubspec.yaml pubspec.lock \
+            flutter_with_commit.sh bundle_skins.sh skin_sources.json \
+            scripts/fetch_dye2_plugin.sh scripts/fetch_shot_upload_plugin.sh \
+            scripts/fetch_dcamp_plugin.sh scripts/fetch_auto_flow_cal_plugin.py \
             .github/workflows/pr-checks.yml \
             .github/workflows/develop-builds.yml .github/workflows/release.yml; then
             echo "windows_bootstrap=false" >> "$GITHUB_OUTPUT"

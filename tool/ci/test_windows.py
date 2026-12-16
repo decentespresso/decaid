@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shlex
 import shutil
 import struct
 import subprocess
@@ -223,6 +224,31 @@ def workflow_steps(block):
         (match.group(1).strip(), block[match.start():end])
         for match, end in zip(matches, ends)
     ]
+
+
+def workflow_step_body(block, label, step_name):
+    matches = [body for name, body in workflow_steps(block) if name == step_name]
+    if len(matches) != 1:
+        raise AssertionError(f"WORKFLOW_STEP_MISSING: {label} expected one {step_name!r} step")
+    return matches[0]
+
+
+def workflow_git_diff_pathspecs(step_body, label):
+    lines = step_body.splitlines()
+    for index, line in enumerate(lines):
+        if "git diff --quiet" not in line:
+            continue
+        command = line.strip()
+        while command.endswith("\\"):
+            index += 1
+            if index >= len(lines):
+                raise AssertionError(f"PATH_FILTER_INVALID: {label} unterminated git diff command")
+            command = f"{command[:-1]} {lines[index].strip()}"
+        match = re.search(r"--\s+(.+?)\s*;\s*then$", command)
+        if match is None:
+            raise AssertionError(f"PATH_FILTER_INVALID: {label} has no -- pathspec list")
+        return shlex.split(match.group(1))
+    raise AssertionError(f"PATH_FILTER_MISSING: {label} has no git diff --quiet command")
 
 
 def assert_flutter_bootstrap_warmup(case, label, workflow_text):
@@ -1142,6 +1168,96 @@ class WorkflowContractTest(unittest.TestCase):
         ):
             if forbidden in self.release_windows:
                 self.fail(f"DYNAMIC_CRT_REGRESSION: release still contains {forbidden!r}")
+
+    def test_change_filters_select_their_own_inputs(self):
+        changes = workflow_job_block(self.pr_checks, "changes")
+        windows_paths = workflow_git_diff_pathspecs(
+            workflow_step_body(changes, "windows-paths", "Detect Windows bootstrap changes"),
+            "windows-paths",
+        )
+        python_paths = workflow_git_diff_pathspecs(
+            workflow_step_body(changes, "paths", "Detect Python tool changes"),
+            "paths",
+        )
+        windows_cases = {
+            "windows/CMakeLists.txt": True,
+            "windows/runner/flutter_window.cpp": True,
+            "pubspec.yaml": True,
+            "pubspec.lock": True,
+            "flutter_with_commit.sh": True,
+            "bundle_skins.sh": True,
+            "skin_sources.json": True,
+            "scripts/fetch_dye2_plugin.sh": True,
+            "scripts/fetch_shot_upload_plugin.sh": True,
+            "scripts/fetch_dcamp_plugin.sh": True,
+            "scripts/fetch_auto_flow_cal_plugin.py": True,
+            "scripts/ci/ensure-windows-unzip.sh": True,
+            "scripts/ci/windows-unzip": True,
+            "scripts/ci/test-windows-unzip.sh": True,
+            "scripts/ci/package_windows.py": True,
+            "tool/ci/test_windows.py": True,
+            ".github/workflows/pr-checks.yml": True,
+            ".github/workflows/develop-builds.yml": True,
+            ".github/workflows/release.yml": True,
+            "doc/RELEASE.md": False,
+            "README.md": False,
+            "lib/main.dart": False,
+            "test/widget_test.dart": False,
+        }
+        python_cases = {
+            "doc/RELEASE.md": True,
+            "tools/analyze_weight_flow_test.py": True,
+            "tool/ci/test_windows.py": True,
+            "scripts/fetch_dye2_plugin.sh": True,
+            ".github/workflows/pr-checks.yml": True,
+            "windows/CMakeLists.txt": False,
+            "windows/runner/flutter_window.cpp": False,
+            "pubspec.yaml": False,
+            "pubspec.lock": False,
+            "flutter_with_commit.sh": False,
+            "bundle_skins.sh": False,
+            "skin_sources.json": False,
+            "README.md": False,
+            "lib/main.dart": False,
+            "test/widget_test.dart": False,
+        }
+        mismatches = []
+        env = {key: value for key, value in os.environ.items()
+               if not key.upper().startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+
+            def git(*args, check=True):
+                return subprocess.run(
+                    ["git", "-C", str(repo), *args],
+                    check=check, capture_output=True, text=True, env=env,
+                )
+
+            git("init", "-q", "--template=")
+            for index, path in enumerate(dict.fromkeys([*windows_cases, *python_cases])):
+                write_text(repo / path, f"change {index}\n")
+                git("add", "--", path)
+                for label, pathspecs, cases in (
+                    ("windows-paths", windows_paths, windows_cases),
+                    ("python", python_paths, python_cases),
+                ):
+                    if path not in cases:
+                        continue
+                    result = git(
+                        "diff", "--cached", "--quiet", "--", *pathspecs,
+                        check=False,
+                    )
+                    if result.returncode not in (0, 1):
+                        self.fail(f"PATH_FILTER_GIT_ERROR: {label} {path}: {result.stderr.strip()}")
+                    selected = result.returncode == 1
+                    if selected != cases[path]:
+                        mismatches.append(
+                            f"{path}: expected {label} selection {cases[path]}, got {selected}"
+                        )
+                git("rm", "--cached", "-q", "--", path)
+        if mismatches:
+            self.fail("CHANGE_FILTER_REGRESSION: " + "; ".join(mismatches))
 
     def test_pr_bootstrap_cold_setup_windows_fixtures_and_path_filter(self):
         for expected in (
