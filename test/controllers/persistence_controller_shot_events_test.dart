@@ -57,6 +57,52 @@ void main() {
     });
   }
 
+  test('store can suppress only the plugin callback and keep the application refresh', () async {
+    final storage = ShotEventStorage()..writeGate = Completer<void>();
+    final controller = PersistenceController(storageService: storage);
+    addTearDown(controller.dispose);
+    final stored = <String>[];
+    var changes = 0;
+    final subscription = controller.shotsChanged.listen((_) => changes++);
+    addTearDown(subscription.cancel);
+    controller.onShotStored = stored.add;
+    final record = eventShot();
+    final pending = controller.storeShot(record, notifyPlugins: false);
+    await Future<void>.delayed(Duration.zero);
+    expect(stored, isEmpty);
+    expect(changes, 0);
+    storage.writeGate!.complete();
+    await pending;
+    await Future<void>.delayed(Duration.zero);
+    expect(stored, isEmpty);
+    expect(changes, 1);
+    expect(storage.shots[record.id], same(record));
+  });
+
+  test(
+    'imported shot batches notify once and protect callback errors',
+    () async {
+      final controller = PersistenceController(
+        storageService: ShotEventStorage(),
+      );
+      addTearDown(controller.dispose);
+      final batches = <List<String>>[];
+      controller.onShotsImported = batches.add;
+      controller.notifyShotsImported(const []);
+      controller.notifyShotsImported(const ['a', 'b']);
+      expect(batches, [
+        ['a', 'b'],
+      ]);
+      controller.onShotsImported = (ids) {
+        throw StateError('plugin failure');
+      };
+      expect(
+        () => controller.notifyShotsImported(const ['c']),
+        returnsNormally,
+      );
+    },
+  );
+
   for (final operation in ['store', 'persist', 'update']) {
     test('$operation notifies only after a successful write', () async {
       final storage = ShotEventStorage()..writeGate = Completer<void>();

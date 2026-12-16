@@ -1070,6 +1070,9 @@ Future<void> startDecaidNormalServices({
   pluginService.pluginManager.attachWorkflowController(workflowController);
   persistenceController.onShotStored = (shotId) =>
       pluginService.pluginManager.broadcastEvent('shotStored', {'id': shotId});
+  persistenceController.onShotsImported = (shotIds) => pluginService
+      .pluginManager
+      .broadcastEvent('shotsImported', {'source': 'de1app', 'ids': shotIds});
   persistenceController.onShotUpdated = (record, patch) =>
       pluginService.pluginManager.broadcastEvent('shotUpdated', {
         'id': record.id,

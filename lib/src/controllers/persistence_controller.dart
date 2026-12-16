@@ -19,6 +19,7 @@ class PersistenceController {
   });
 
   void Function(String shotId)? onShotStored;
+  void Function(List<String> shotIds)? onShotsImported;
   void Function(ShotRecord record, Map<String, dynamic> patch)? onShotUpdated;
 
   final _shotsChangedSubject = PublishSubject<void>();
@@ -29,6 +30,15 @@ class PersistenceController {
 
   void notifyShotsChanged() {
     _shotsChangedSubject.add(null);
+  }
+
+  void notifyShotsImported(List<String> shotIds) {
+    if (shotIds.isEmpty) return;
+    try {
+      onShotsImported?.call(List.unmodifiable(shotIds));
+    } catch (e, st) {
+      _log.warning("Error notifying plugins of imported shots", e, st);
+    }
   }
 
   void notifySteamsChanged() {
@@ -47,10 +57,11 @@ class PersistenceController {
   Future<void> storeShot(
     ShotRecord record, {
     bool notifyApplication = true,
+    bool notifyPlugins = true,
   }) async {
     await storageService.storeShot(record);
     if (notifyApplication) _shotsChangedSubject.add(null);
-    onShotStored?.call(record.id);
+    if (notifyPlugins) onShotStored?.call(record.id);
   }
 
   Future<ShotRecord> _withGrinderBurrsSnapshot(ShotRecord record) async {

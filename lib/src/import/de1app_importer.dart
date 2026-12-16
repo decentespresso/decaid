@@ -55,7 +55,7 @@ class De1appImporter {
     void Function(ImportProgress)? onProgress,
   }) async {
     final errors = <ImportError>[];
-    var shotsImported = 0;
+    final importedShotIds = <String>[];
     var shotsSkipped = 0;
     var profilesImported = 0;
     var profilesSkipped = 0;
@@ -152,8 +152,12 @@ class De1appImporter {
       }
 
       try {
-        await controller.storeShot(shot, notifyApplication: false);
-        shotsImported++;
+        await controller.storeShot(
+          shot,
+          notifyApplication: false,
+          notifyPlugins: false,
+        );
+        importedShotIds.add(shot.id);
       } catch (e, st) {
         _log.warning('Failed to store shot ${shot.id}', e, st);
         errors.add(
@@ -176,7 +180,10 @@ class De1appImporter {
       );
     }
 
-    if (shotsImported > 0) controller.notifyShotsChanged();
+    if (importedShotIds.isNotEmpty) {
+      controller.notifyShotsImported(importedShotIds);
+      controller.notifyShotsChanged();
+    }
 
     final profileFiles = (await _mergedFiles(
       preferred: Directory('${scanResult.sourcePath}/profiles_v2'),
@@ -319,7 +326,7 @@ class De1appImporter {
     }
 
     return ImportResult(
-      shotsImported: shotsImported,
+      shotsImported: importedShotIds.length,
       shotsSkipped: shotsSkipped,
       profilesImported: profilesImported,
       profilesSkipped: profilesSkipped,
