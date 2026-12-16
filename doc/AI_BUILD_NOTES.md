@@ -45,6 +45,18 @@ temporary real-hardware tuning builds where debug endpoints must be reachable.
 
 **Supported platforms:** Android (primary), macOS, Linux, Windows, iOS.
 
+### Windows CI and native toolchain
+
+Windows development, release and PR jobs run on explicit `windows-2025`, not rolling `windows-latest`; the
+previous `windows-2022` job configuration on `main` is the documented rollback in `doc/RELEASE.md`. The PR
+`windows-bootstrap` job is the cold full build with caches disabled; development `platform=windows` and
+release dry-run dispatches use the cached setup and exercise packaging. Windows builds resolve the actual
+CMake-selected Visual Studio instance, toolset, compiler and CMake version from `build/windows/x64`, map the
+matching x64 CRT through that instance's `vcvarsall.bat` in `scripts/ci/package_windows.py`, and fail closed
+on missing, mismatched or ambiguous toolchain/runtime evidence. Release packages the app-local runtime DLLs;
+development keeps its no-CRT artifact. Packaging tests live in `tool/ci/test_windows.py` and run in the
+Windows PR `windows-bootstrap` job and the Ubuntu `tools` job.
+
 ### Apple builds use Swift Package Manager only
 
 macOS and iOS resolve every native plugin and Firebase through the

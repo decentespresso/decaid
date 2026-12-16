@@ -492,10 +492,11 @@ jobs:
 
   build-windows:
     needs: release-metadata
-    # Pinned: windows-latest rolled to VS 18 / MSVC 14.51, which hard-errors on
-    # <experimental/coroutine> still used by flutter_inappwebview_windows and
-    # permission_handler_windows. Revisit when plugins migrate to C++20 <coroutine>.
-    runs-on: windows-2022
+    # Explicit Server 2025 runner image; the previous runner configuration is
+    # the documented rollback in doc/RELEASE.md.
+    runs-on: windows-2025
+    env:
+      FLUTTER_VERSION: '3.47.9'
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -506,21 +507,46 @@ jobs:
         shell: bash
         run: bash scripts/ci/ensure-windows-unzip.sh
 
+      - name: Log runner context
+        shell: bash
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: echo "BUILD_SHA=$GITHUB_SHA PR_HEAD_SHA=$PR_HEAD_SHA RUNNER_IMAGE_OS=$ImageOS RUNNER_IMAGE_VERSION=$ImageVersion RUNNER_OS=$RUNNER_OS RUNNER_ARCH=$RUNNER_ARCH"
+
       - name: Set up Flutter
+        id: flutter
         uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
-          flutter-version: '3.47.9'
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
           pub-cache: true
+
+      - name: Report Flutter setup
+        shell: bash
+        env:
+          CACHE_HIT: ${{ steps.flutter.outputs.CACHE-HIT }}
+          PUB_CACHE_HIT: ${{ steps.flutter.outputs.PUB-CACHE-HIT }}
+        run: |
+          set -euo pipefail
+          state=warm-up
+          if [[ "$CACHE_HIT" == "true" && "$PUB_CACHE_HIT" == "true" ]]; then state=hit; fi
+          echo "FLUTTER_CACHE_STATE=$state CACHE_HIT=${CACHE_HIT:-missing} PUB_CACHE_HIT=${PUB_CACHE_HIT:-missing}"
+          flutter --version --machine > "$RUNNER_TEMP/decaid-flutter-version.json"
+          python scripts/ci/package_windows.py check-flutter --json "$RUNNER_TEMP/decaid-flutter-version.json" --expected "$FLUTTER_VERSION"
 
       - name: Install nuget
         uses: nuget/setup-nuget@v4
         with:
           nuget-version: 'latest'
 
-      - name: Install dependencies
-        run: flutter pub get
+      - name: Install dependencies and log native plugin versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter pub get --enforce-lockfile
+          flutter pub deps --json > "$RUNNER_TEMP/decaid-pub-deps.json"
+          python scripts/ci/package_windows.py check-plugins --json "$RUNNER_TEMP/decaid-pub-deps.json"
 
       - name: Fetch external plugins
         shell: bash
@@ -533,18 +559,36 @@ jobs:
           DYE2_VERSION: ${{ needs.release-metadata.outputs.dye2_version }}
 
       - name: Build Windows app (unsigned)
+        id: build
         shell: bash
         run: ./flutter_with_commit.sh build windows --release
         env:
           FEEDBACK_TOKEN: ${{ secrets.FEEDBACK_TOKEN }}
 
-      - name: Copy app-local VC++ runtime
+      - name: Log actual build metadata after failed build
+        if: failure() && steps.build.outcome == 'failure'
         shell: pwsh
         run: |
-          $crtDir = Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT' -Directory |
-            Sort-Object FullName -Descending | Select-Object -First 1
-          if (-not $crtDir) { throw 'VS 2022 VC runtime redist not found' }
-          Copy-Item (Join-Path $crtDir.FullName '*.dll') 'build/windows/x64/runner/Release/'
+          if (-not (Test-Path 'build/windows/x64/CMakeCache.txt')) {
+            Write-Host "BUILD_METADATA_DIAGNOSTIC_SKIPPED: build/windows/x64/CMakeCache.txt not found"
+            exit 0
+          }
+          python scripts/ci/package_windows.py diagnose --build-dir build/windows/x64
+
+      - name: Verify fetched inputs and prepare toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          for path in \
+            assets/plugins/dye2.reaplugin/manifest.json \
+            assets/plugins/shot-upload.reaplugin/manifest.json \
+            assets/plugins/dcamp.reaplugin/manifest.json \
+            assets/plugins/auto-flow-cal.reaplugin/manifest.json \
+            assets/bundled_skins/manifest.json; do
+            test -s "$path" || { echo "FETCH_CHAIN_MISSING: $path" >&2; exit 1; }
+            echo "FETCH_CHAIN=$path"
+          done
+          python scripts/ci/package_windows.py prepare --mode release --build-dir build/windows/x64 --release-dir build/windows/x64/runner/Release
 
       - name: Create Windows archive
         shell: pwsh
@@ -555,20 +599,19 @@ jobs:
         shell: pwsh
         run: |
           $zip = 'decaid-windows-x64-${{ needs.release-metadata.outputs.tag }}.zip'
-          $extract = Join-Path $env:RUNNER_TEMP 'decaid-extracted'
+          $extract = Join-Path $env:RUNNER_TEMP "windows-release-extract-${{ github.run_id }}-${{ github.run_attempt }}"
+          if (Test-Path $extract) { throw "Extraction directory already exists: $extract" }
           Expand-Archive -Path $zip -DestinationPath $extract
-          # GUI-subsystem executables cannot be awaited with & or -Wait on the
-          # runner; inherit the console and wait with a bound.
-          $exe = Join-Path $extract 'Decaid.exe'
-          $proc = Start-Process -FilePath $exe -ArgumentList '--print-storage-paths' -NoNewWindow -PassThru
-          if (-not $proc.WaitForExit(60000)) {
-            $proc.Kill()
-            throw 'Decaid.exe did not exit within 60s'
-          }
-          if ($proc.ExitCode -ne 0) { throw "Decaid.exe exited with code $($proc.ExitCode)" }
-          foreach ($name in @('Decaid.exe','flutter_windows.dll','vcruntime140.dll','msvcp140.dll','data')) {
-            if (-not (Test-Path (Join-Path $extract $name))) { throw "missing $name in extracted ZIP" }
-          }
+          Write-Host "CLEAN_EXTRACTION_DIR=$extract"
+          python scripts/ci/package_windows.py verify --mode release --extracted-dir "$extract" --timeout 60
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Record Windows archive SHA-256
+        shell: pwsh
+        run: |
+          $zip = 'decaid-windows-x64-${{ needs.release-metadata.outputs.tag }}.zip'
+          $digest = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLowerInvariant()
+          Write-Host "WINDOWS_ARCHIVE_SHA256=$digest  $zip"
 
       - name: Upload Windows app artifact
         uses: actions/upload-artifact@v7

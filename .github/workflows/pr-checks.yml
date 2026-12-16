@@ -156,7 +156,7 @@ jobs:
         run: |
           if git diff --quiet "$BASE_SHA...$HEAD_SHA" -- \
             tools tool/ci scripts .github/workflows/pr-checks.yml \
-            .github/workflows/release.yml; then
+            .github/workflows/release.yml .github/workflows/develop-builds.yml; then
             echo "python=false" >> "$GITHUB_OUTPUT"
           else
             status=$?
@@ -175,7 +175,9 @@ jobs:
         run: |
           if git diff --quiet "$BASE_SHA...$HEAD_SHA" -- \
             scripts/ci/ensure-windows-unzip.sh scripts/ci/windows-unzip \
-            scripts/ci/test-windows-unzip.sh .github/workflows/pr-checks.yml \
+            scripts/ci/test-windows-unzip.sh scripts/ci/package_windows.py \
+            tool/ci/test_windows.py \
+            .github/workflows/pr-checks.yml \
             .github/workflows/develop-builds.yml .github/workflows/release.yml; then
             echo "windows_bootstrap=false" >> "$GITHUB_OUTPUT"
           else
@@ -190,13 +192,22 @@ jobs:
     name: Windows ZIP and cold Flutter setup
     needs: changes
     if: needs.changes.outputs.windows_bootstrap == 'true'
-    runs-on: windows-2022
-    timeout-minutes: 20
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      FLUTTER_VERSION: '3.47.9'
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Run Windows packaging fixture tests
+        shell: pwsh
+        run: |
+          python -m unittest -v tool/ci/test_windows.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Force Windows ZIP fallback for cold-cache verification
         shell: bash
@@ -228,7 +239,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: '3.47.9'
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: false
           pub-cache: false
           cache-path: ${{ runner.temp }}/decaid-flutter-cold-${{ github.run_id }}-${{ github.run_attempt }}
@@ -243,11 +254,75 @@ jobs:
           $flutter = Join-Path $expected 'bin/flutter.bat'
           & $flutter --version
           if ($LASTEXITCODE -ne 0) { throw "Flutter initialization failed" }
-          $versionJson = & $flutter --version --machine
-          if ($LASTEXITCODE -ne 0) { throw "Flutter version check failed" }
-          $version = ($versionJson -join "`n") | ConvertFrom-Json
-          if ($version.frameworkVersion -ne '3.47.9') { throw "Unexpected Flutter SDK version" }
-          Write-Host "Cold SDK verified: Flutter $($version.frameworkVersion) at $expected"
+          Write-Host "WINDOWS_FLUTTER_SETUP=cold FLUTTER_ROOT=$expected"
+
+      - name: Report Flutter version
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter --version --machine > "$RUNNER_TEMP/decaid-flutter-version.json"
+          python scripts/ci/package_windows.py check-flutter --json "$RUNNER_TEMP/decaid-flutter-version.json" --expected "$FLUTTER_VERSION"
+
+      - name: Log runner context
+        shell: bash
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: echo "BUILD_SHA=$GITHUB_SHA PR_HEAD_SHA=$PR_HEAD_SHA RUNNER_IMAGE_OS=$ImageOS RUNNER_IMAGE_VERSION=$ImageVersion RUNNER_OS=$RUNNER_OS RUNNER_ARCH=$RUNNER_ARCH"
+
+      - name: Install nuget
+        uses: nuget/setup-nuget@v4
+        with:
+          nuget-version: 'latest'
+
+      - name: Install dependencies and log native plugin versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter pub get --enforce-lockfile
+          flutter pub deps --json > "$RUNNER_TEMP/decaid-pub-deps.json"
+          python scripts/ci/package_windows.py check-plugins --json "$RUNNER_TEMP/decaid-pub-deps.json"
+
+      - name: Fetch external plugins
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ./scripts/fetch_dye2_plugin.sh
+          ./scripts/fetch_shot_upload_plugin.sh
+          ./scripts/fetch_dcamp_plugin.sh
+
+      - name: Build Windows app (unsigned)
+        id: build
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./flutter_with_commit.sh build windows --release
+
+      - name: Log actual build metadata after failed build
+        if: failure() && steps.build.outcome == 'failure'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'build/windows/x64/CMakeCache.txt')) {
+            Write-Host "BUILD_METADATA_DIAGNOSTIC_SKIPPED: build/windows/x64/CMakeCache.txt not found"
+            exit 0
+          }
+          python scripts/ci/package_windows.py diagnose --build-dir build/windows/x64
+
+      - name: Verify fetched inputs and record toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          for path in \
+            assets/plugins/dye2.reaplugin/manifest.json \
+            assets/plugins/shot-upload.reaplugin/manifest.json \
+            assets/plugins/dcamp.reaplugin/manifest.json \
+            assets/plugins/auto-flow-cal.reaplugin/manifest.json \
+            assets/bundled_skins/manifest.json; do
+            test -s "$path" || { echo "FETCH_CHAIN_MISSING: $path" >&2; exit 1; }
+            echo "FETCH_CHAIN=$path"
+          done
+          python scripts/ci/package_windows.py prepare --mode development --build-dir build/windows/x64
 
   flutter:
     name: Flutter static checks
@@ -839,6 +914,7 @@ jobs:
           python3 tools/analyze_weight_flow_test.py
           python3 -m unittest tool/ci/test_release_filenames.py
           python3 -m unittest tool/ci/test_release_macos_smoke.py
+          python3 -m unittest tool/ci/test_windows.py
           python3 tool/ci/summarize_flutter_tests_test.py
           python3 tool/ci/flutter_test_shards_test.py
           python3 tool/ci/flutter_ci_provenance_test.py
