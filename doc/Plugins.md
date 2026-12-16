@@ -2634,7 +2634,13 @@ release; that repository is the source of truth. The plugin keeps the
 batches, newest first, while the machine is idle, scheduled idle, or sleeping.
 It uses `annotations.extras.uploaded_to_decent` as the durable success marker and
 prefers the capture-time identity in `workflow.machine`. Newly recorded shots set
-`workflow.machine.provenanceStatus` to `captured` or `unavailable`. Only legacy
+`workflow.machine.provenanceStatus` to `captured` or `unavailable`. New de1app
+imports use `captured` and a string `serialNumber` only for an unambiguous
+firmware serial in the legacy shot's `machine.sn`. V2 records can inherit it
+from the same shot ID. Saved settings or v2 machine state alone do not prove
+capture. Otherwise the importer writes `unavailable` without a serial number.
+This describes the source record, not account ownership or upload permission.
+Existing shots are not rewritten. Only legacy
 records where that field is absent use the currently connected real machine,
 matching 0.2.0; unavailable or captured simulated identities are never replaced
 by that fallback during automatic reconciliation. An explicit manual upload may
