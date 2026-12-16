@@ -770,6 +770,44 @@ void main() {
         },
       );
 
+      test(
+        'duplicate legacy clocks cannot credit the matching v2 shot',
+        () async {
+          final storage = await _importShots(
+            legacy: '$_legacyFixture\nmachine {sn 6262}\nclock 1710510622\n',
+            v2: _v2Fixture,
+          );
+          final shot = storage.shots.values.single;
+          expect(shot.id, 'de1app-1710510622');
+          expect(shot.workflow.profile.title, 'Best Practice');
+          expect(shot.workflow.machine?.toJson(), {
+            'provenanceStatus': 'unavailable',
+          });
+        },
+      );
+
+      for (final (reason, clock, timestamp) in [
+        ('fractional clock', _legacyClock + 0.5, null),
+        ('conflicting timestamp', _legacyClock, _legacyClock + 1),
+        ('fractional timestamp', _legacyClock, _legacyClock + 0.5),
+      ]) {
+        test('v2 $reason cannot inherit a legacy serial', () async {
+          final json = jsonDecode(_v2Fixture) as Map<String, dynamic>;
+          json['clock'] = clock;
+          if (timestamp != null) json['timestamp'] = timestamp;
+          final storage = await _importShots(
+            legacy: '$_legacyFixture\nmachine {sn 6262}\n',
+            v2: jsonEncode(json),
+          );
+          final shot = storage.shots.values.single;
+          expect(shot.id, 'de1app-$_legacyClock');
+          expect(shot.workflow.profile.title, 'Best Practice');
+          expect(shot.workflow.machine?.toJson(), {
+            'provenanceStatus': 'unavailable',
+          });
+        });
+      }
+
       test('the v2 shot supplies the profile', () async {
         final storage = await _importShots(
           legacy: _legacyFixture,

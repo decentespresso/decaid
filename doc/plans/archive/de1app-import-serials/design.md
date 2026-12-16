@@ -9,7 +9,10 @@ Neither v2 machine_state.sn nor a saved settings.sn independently proves capture
 Use the current workflow.machine representation: captured with the canonical
 serial string from the shot, otherwise unavailable with no serial. Retain
 untrusted hints only while parsing, to veto contradictions across sources for
-the same shot ID. Conflicts stay unresolved across further merges. Never infer
+the same shot ID. A duplicate top-level legacy clock, a fractional v2 clock,
+or a v2 timestamp that disagrees with the clock makes the match ambiguous.
+Keep the existing import ID but withhold attribution across further merges.
+V2 files without a timestamp can match on an integral clock alone. Never infer
 ownership, consult live devices, or rewrite existing shots.
 
 Verify both parsers, same and different filenames, metadata-only parsing,

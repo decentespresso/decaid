@@ -29,7 +29,12 @@ class TclShotParser {
     if (metadataOnly) tclSource = _withoutSamples(tclSource);
 
     final duplicateKeys = <String>{};
-    final map = TclParser.parse(tclSource, duplicateKeys: duplicateKeys);
+    final duplicateTopLevelKeys = <String>{};
+    final map = TclParser.parse(
+      tclSource,
+      duplicateKeys: duplicateKeys,
+      duplicateTopLevelKeys: duplicateTopLevelKeys,
+    );
 
     final clock = int.parse(map['clock'] as String);
     final baseTimestamp = DateTime.fromMillisecondsSinceEpoch(
@@ -40,7 +45,8 @@ class TclShotParser {
     final settings = _block(map['settings']);
     final machine = _block(map['machine']);
     final serial =
-        duplicateKeys.any(const {'machine', 'settings', 'sn'}.contains)
+        duplicateTopLevelKeys.contains('clock') ||
+            duplicateKeys.any(const {'machine', 'settings', 'sn'}.contains)
         ? De1appSerial.ambiguous
         : De1appSerial.fromBlock(
             machine,

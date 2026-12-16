@@ -150,8 +150,14 @@ class ShotV2JsonParser {
     final app = json['app'] as Map<String, dynamic>?;
     final data = app?['data'] as Map<String, dynamic>?;
     final settings = data?['settings'] as Map<String, dynamic>? ?? {};
-    final serial = De1appSerial.fromBlock(settings)
-        .merge(De1appSerial.fromBlock(data?['machine_state']));
+    final unambiguousTime =
+        _matchesClock(clockValue, clock) &&
+        (!json.containsKey('timestamp') ||
+            _matchesClock(json['timestamp'], clock));
+    final serial = unambiguousTime
+        ? De1appSerial.fromBlock(settings)
+              .merge(De1appSerial.fromBlock(data?['machine_state']))
+        : De1appSerial.ambiguous;
 
     final meta = json['meta'] as Map<String, dynamic>?;
     final metaBean = meta?['bean'] as Map<String, dynamic>?;
@@ -266,6 +272,10 @@ class ShotV2JsonParser {
       grinderSetting: grinderSetting,
     );
   }
+
+  static bool _matchesClock(Object? value, int clock) => value is String
+      ? int.tryParse(value, radix: 10) == clock
+      : value == clock;
 
   static List<double> _stepBoundaries(Profile profile) {
     final boundaries = <double>[];

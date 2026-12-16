@@ -2,10 +2,14 @@ class TclParser {
   static Map<String, dynamic> parse(
     String input, {
     Set<String>? duplicateKeys,
+    Set<String>? duplicateTopLevelKeys,
   }) {
     final lines = input.split('\n');
     final _Parser parser = _Parser(lines, duplicateKeys);
-    return parser.parseBlock(endMarker: null);
+    return parser.parseBlock(
+      endMarker: null,
+      duplicateTopLevelKeys: duplicateTopLevelKeys,
+    );
   }
 
   static List<String> splitList(String input) {
@@ -21,7 +25,10 @@ class _Parser {
 
   _Parser(this._lines, [this._duplicateKeys]);
 
-  Map<String, dynamic> parseBlock({required String? endMarker}) {
+  Map<String, dynamic> parseBlock({
+    required String? endMarker,
+    Set<String>? duplicateTopLevelKeys,
+  }) {
     final result = <String, dynamic>{};
 
     while (_pos < _lines.length) {
@@ -44,8 +51,9 @@ class _Parser {
       final key = _unescapeKey(rawKey);
       final rest = trimmed.substring(keyEnd + 1).trim();
 
-      if (_duplicateKeys != null && result.containsKey(key)) {
-        _duplicateKeys.add(key);
+      if (result.containsKey(key)) {
+        _duplicateKeys?.add(key);
+        duplicateTopLevelKeys?.add(key);
       }
       if (rest == '{') {
         result[key] = _Parser(

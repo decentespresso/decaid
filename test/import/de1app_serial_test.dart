@@ -95,9 +95,44 @@ void main() {
     }
   });
 
+  test('only the top-level clock identifies the legacy shot', () {
+    final nested = tcl('sn 6262\n\tclock 1\n\tclock 2');
+    expect(nested.shot.workflow.machine?.toJson(), captured);
+    final repeated = TclShotParser.parse(
+      '$legacy\nclock 1699432544\nmachine {sn 6262}',
+    );
+    expect(repeated.shot.workflow.machine?.toJson(), unavailable);
+  });
+
+  test('v2 pairs accept equivalent clocks with or without a timestamp', () {
+    final valid = tcl('sn 6262');
+    for (final (clock, timestamp) in [
+      (1699432544, null),
+      ('1699432544', 1699432544),
+      (1699432544.0, '1699432544'),
+    ]) {
+      final json = jsonDecode(v2) as Map<String, dynamic>;
+      json['clock'] = clock;
+      json.remove('timestamp');
+      if (timestamp != null) json['timestamp'] = timestamp;
+      final paired = ShotV2JsonParser.parse(json).fillGapsFrom(valid);
+      expect(paired.shot.workflow.machine?.toJson(), captured);
+    }
+  });
+
   test('ambiguous data cannot be repaired by a later duplicate', () {
     final valid = tcl('sn 6262');
     for (final other in [
+      TclShotParser.parse('clock 1710510622\n$legacy\nmachine {sn 6262}'),
+      ShotV2JsonParser.parse({
+        ...jsonDecode(v2) as Map<String, dynamic>,
+        'clock': 1699432544.5,
+      }),
+      ShotV2JsonParser.parse({
+        ...jsonDecode(v2) as Map<String, dynamic>,
+        'clock': 1699432544,
+        'timestamp': '1710510622',
+      }),
       tcl('sn 7777'),
       tcl('sn 0'),
       jsonShot(setting: '7777'),
