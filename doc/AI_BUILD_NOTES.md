@@ -57,6 +57,23 @@ on missing, mismatched or ambiguous toolchain/runtime evidence. Release packages
 development keeps its no-CRT artifact. Packaging tests live in `tool/ci/test_windows.py` and run in the
 Windows PR `windows-bootstrap` job and the Ubuntu `tools` job.
 
+### Windows native plugin coroutine compatibility
+
+`flutter_inappwebview_windows` stays at `0.7.0-beta.3`; only its `flutter_inappwebview_windows_plugin` target
+gets the private `_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS` definition when
+`CMAKE_CXX_COMPILER_ID` is exactly `MSVC` and `MSVC_VERSION` is 1951+. The threshold follows
+microsoft/STL#5804 (the `<experimental/coroutine>` STL1011 error ships in 14.51; 14.50 only warned on
+`/await`) and upstream flutter_inappwebview#2869/#2937; the hosted cold build failed on 14.52.37025, and no
+earlier compiler failure is evidenced. The guard skips absent targets, clang-cl, older or non-MSVC compilers
+and adds no interface definition. Remove it once the plugin builds as C++20 `<coroutine>` or ships a fix.
+
+`permission_handler_windows` moves from `0.2.1` to official hosted `0.2.3` (SHA-256
+`f411872409a099a7f4826f80cb98cb903317be890cbf8a2e6d062024cd88e4fb`), the only lockfile change; it drops
+`/await` but keeps C++20 (baseflow/flutter-permission-handler#1569, verified against the pub.dev archive).
+`flutter pub get --enforce-lockfile` resolves with no drift. Local tests prove only the lock pins and CMake
+target/compiler/toolset/absent-target configuration; hosted Windows 2025 cold/cached builds, plugin
+compilation, WebView/skin and permission smoke, and clean Windows 10/11 release-ZIP runs remain merge gates.
+
 ### Apple builds use Swift Package Manager only
 
 macOS and iOS resolve every native plugin and Firebase through the
