@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -25,7 +26,12 @@ CANDIDATE_FILES = (
 )
 HELPER = SCRIPTS_CI / "package_windows.py"
 RELEASE_DOC = ROOT / "doc" / "RELEASE.md"
+PUBSPEC_LOCK = ROOT / "pubspec.lock"
+WINDOWS_CMAKE = ROOT / "windows" / "CMakeLists.txt"
 TOOLSET = "14.44.35207"
+COROUTINE_DEFINE = "_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS"
+PERMISSION_WINDOWS_SHA256 = "f411872409a099a7f4826f80cb98cb903317be890cbf8a2e6d062024cd88e4fb"
+WEBVIEW_WINDOWS_SHA256 = "902edd6f6326952af822e21aa928f7426d723d45c94c15e6ce3c2d5640d28ad7"
 
 sys.path.insert(0, str(SCRIPTS_CI))
 import package_windows as windows
@@ -217,6 +223,16 @@ def workflow_steps(block):
         (match.group(1).strip(), block[match.start():end])
         for match, end in zip(matches, ends)
     ]
+
+
+COROUTINE_PROBE = """foreach(target flutter_inappwebview_windows_plugin permission_handler_windows_plugin Decaid)
+  if(TARGET ${target})
+    get_target_property(defs ${target} COMPILE_DEFINITIONS)
+    get_target_property(interface ${target} INTERFACE_COMPILE_DEFINITIONS)
+    message(STATUS "FIXTURE_TARGET|${target}|${defs}|${interface}")
+  endif()
+endforeach()
+"""
 
 
 class WindowsTestBase(unittest.TestCase):
@@ -913,6 +929,105 @@ class SmokeTest(WindowsTestBase):
                 extract = make_smoke_dir(directory)
                 mutate(extract)
                 self.assert_rejected(marker, lambda: windows.verify_extracted(extract, "release", 5.0))
+
+
+class NativePluginLockPinTest(unittest.TestCase):
+    def test_lock_pins_native_plugins(self):
+        lock = PUBSPEC_LOCK.read_text(encoding="utf-8")
+        for name, version, sha256 in (
+            ("permission_handler_windows", "0.2.3", PERMISSION_WINDOWS_SHA256),
+            ("flutter_inappwebview_windows", "0.7.0-beta.3", WEBVIEW_WINDOWS_SHA256),
+        ):
+            entry = (
+                f'    description:\n      name: {name}\n      sha256: "{sha256}"\n'
+                f'      url: "https://pub.dev"\n    source: hosted\n    version: "{version}"\n'
+            )
+            if entry not in lock:
+                self.fail(f"LOCK_PIN_REGRESSION: {name} {version} {sha256}")
+
+
+class CoroutineCompatibilityTest(unittest.TestCase):
+    def configure_fixture(self, directory, compiler_id, msvc_version, webview_target=True,
+                          failure_marker="COROUTINE_FIXTURE_CONFIGURE_FAILED"):
+        cmake = shutil.which("cmake")
+        if cmake is None:
+            self.fail("CMAKE_REQUIRED_MISSING: CMake is required to configure the coroutine fixture")
+        root = Path(directory)
+        (root / "flutter").mkdir()
+        (root / "runner").mkdir()
+        write_text(root / "CMakeLists.txt", WINDOWS_CMAKE.read_text(encoding="utf-8") + COROUTINE_PROBE)
+        msvc = "OFF" if msvc_version is None else "ON"
+        version = "unset(MSVC_VERSION)" if msvc_version is None else f"set(MSVC_VERSION {msvc_version})"
+        override = write_text(root / "override.cmake", "\n".join((
+            f'set(CMAKE_CXX_COMPILER_ID "{compiler_id}")', f"set(MSVC {msvc})", version, "",
+        )))
+        write_text(root / "dummy.cpp", "int decaid_fixture() { return 0; }\n")
+        write_text(root / "flutter/CMakeLists.txt", "\n".join((
+            'set(FLUTTER_ICU_DATA_FILE "icudtl.dat" PARENT_SCOPE)',
+            'set(FLUTTER_LIBRARY "flutter_windows.dll" PARENT_SCOPE)',
+            'set(PROJECT_BUILD_DIR "${CMAKE_BINARY_DIR}/" PARENT_SCOPE)',
+            'set(AOT_LIBRARY "app.so" PARENT_SCOPE)',
+            "",
+        )))
+        write_text(root / "flutter/generated_plugins.cmake", "\n".join((
+            'add_library(permission_handler_windows_plugin SHARED "${CMAKE_SOURCE_DIR}/dummy.cpp")',
+            "if(FIXTURE_WEBVIEW_TARGET)",
+            '  add_library(flutter_inappwebview_windows_plugin SHARED "${CMAKE_SOURCE_DIR}/dummy.cpp")',
+            "endif()",
+            "",
+        )))
+        write_text(root / "runner/CMakeLists.txt", 'add_executable(Decaid "${CMAKE_SOURCE_DIR}/dummy.cpp")\n')
+        completed = subprocess.run([
+            cmake, "-S", str(root), "-B", str(root / "build"),
+            f"-DCMAKE_PROJECT_decent_INCLUDE={override.as_posix()}",
+            f"-DFIXTURE_WEBVIEW_TARGET={'ON' if webview_target else 'OFF'}",
+        ], capture_output=True, text=True, timeout=120)
+        if completed.returncode != 0:
+            self.fail(f"{failure_marker}: cmake exited {completed.returncode}: "
+                      f"{completed.stdout}\n{completed.stderr}")
+        return {
+            fields[1]: (fields[2], fields[3])
+            for line in completed.stdout.splitlines()
+            if line.startswith("-- FIXTURE_TARGET|")
+            for fields in [line.split("|", 3)]
+        }
+
+    def test_workaround_is_private_to_webview_target_on_msvc_14_51_plus(self):
+        cases = (
+            ("msvc-14.52", "MSVC", 1952, True),
+            ("msvc-14.51", "MSVC", 1951, True),
+            ("msvc-14.50", "MSVC", 1950, False),
+            ("clang-cl-msvc-14.52", "Clang", 1952, False),
+            ("non-msvc", "GNU", None, False),
+        )
+        for label, compiler_id, version, expected in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
+                targets = self.configure_fixture(directory, compiler_id, version)
+                self.assertEqual(set(targets), {
+                    "flutter_inappwebview_windows_plugin", "permission_handler_windows_plugin", "Decaid"
+                })
+                defs, _ = targets["flutter_inappwebview_windows_plugin"]
+                if (COROUTINE_DEFINE in defs) != expected:
+                    marker = ("COROUTINE_WORKAROUND_MISSING" if expected
+                              else "COROUTINE_GUARD_REGRESSION")
+                    self.fail(f"{marker}: {label} COMPILE_DEFINITIONS={defs!r}")
+                for target, (target_defs, target_interface) in targets.items():
+                    if COROUTINE_DEFINE in target_interface or (
+                        target != "flutter_inappwebview_windows_plugin"
+                        and COROUTINE_DEFINE in target_defs
+                    ):
+                        self.fail(f"COROUTINE_SCOPE_REGRESSION: {label} {target}={targets[target]!r}")
+
+    def test_workaround_tolerates_absent_webview_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            targets = self.configure_fixture(
+                directory, "MSVC", 1952, webview_target=False,
+                failure_marker="COROUTINE_TARGET_ABSENT_REGRESSION",
+            )
+            self.assertEqual(set(targets), {"permission_handler_windows_plugin", "Decaid"})
+            for target, (defs, interface) in targets.items():
+                if COROUTINE_DEFINE in defs or COROUTINE_DEFINE in interface:
+                    self.fail(f"COROUTINE_SCOPE_REGRESSION: absent {target}={targets[target]!r}")
 
 
 class WorkflowContractTest(unittest.TestCase):
