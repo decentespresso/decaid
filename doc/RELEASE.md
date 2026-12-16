@@ -2,6 +2,21 @@
 
 This document describes how to create releases for Decaid.
 
+## 0.9.6 upgrade: De1App history imports emit one `shotsImported` batch
+
+**Breaking change for plugins (#1388):** Onboarding and Data Management now
+send one `shotsImported` event with the successfully stored De1App shot IDs
+instead of one `shotStored` per shot. There is no event if nothing was stored.
+Use `events.shots` and refresh derived views once per batch. Keep handling
+`shotStored` for live shots, Settings JSON imports, backup restores and older
+hosts. See [the plugin migration guide](Plugins.md) for the payload.
+
+**Before shipping:** DYE2 v0.1.49 ignores the batch and can leave the index
+stale until a rescan. Confirm that the bundled DYE2 release handles
+`shotsImported` without decrementing inventory, and name its version in the
+release notes. Verify index recovery after upgrade, older-host compatibility,
+the 2,000-shot benchmark and the tablet scenarios in #1388.
+
 ## 0.9.3 upgrade: extension-management protection becomes opt-in
 
 Decaid 0.9.2 gated plugin and skin management on an `extensions:manage` API

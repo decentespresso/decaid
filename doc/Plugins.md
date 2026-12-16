@@ -135,7 +135,7 @@ A Decaid plugin consists of two required files:
   - `notifications`: Show, update, and dismiss plugin-attributed native notices
   - `pluginStorage`: Call `host.storage`
   - `events.machine`: Receive `stateUpdate`
-  - `events.shots`: Receive `shotStored` and `shotUpdated`
+  - `events.shots`: Receive `shotStored`, `shotUpdated` and `shotsImported`
   - `events.workflow`: Receive `workflowUpdated`
   - `proxy.decent_api`: Send read requests through `host.decentProxy`
   - `proxy.decent_api.write`: Send allowlisted write requests through `host.decentProxy`
@@ -638,8 +638,9 @@ you trust as much as the native settings screens.
 
 Plugins receive events in the `onEvent` method:
 
-Machine broadcasts require `events.machine`. Shot lifecycle broadcasts require
-`events.shots`. Workflow broadcasts require `events.workflow`.
+Machine broadcasts require `events.machine`. Shot lifecycle and import batch
+broadcasts require `events.shots`. Workflow broadcasts require
+`events.workflow`.
 
 - **`stateUpdate`**: Machine state changes (temperature, pressure, flow, etc.)
 
@@ -714,7 +715,20 @@ Machine broadcasts require `events.machine`. Shot lifecycle broadcasts require
 - **`storageResult`**: Correlated result of a version 2 `host.storage` command;
   see "Correlated storage results" above. Delivered only to the generation that
   sent the command.
-- **`shotStored`**: A new shot finished persisting, including successful backup, Settings JSON, and De1App/onboarding backup imports. Payload: `{id: "<shot id>"}`.
+- **`shotStored`**: A new shot finished persisting from a live shot, a Settings JSON import, or a backup restore. De1App history imports (onboarding and Data Management) do not emit `shotStored`; they emit one `shotsImported` batch. Payload: `{id: "<shot id>"}`.
+- **`shotsImported`**: A De1App history import stored one or more shots. Requires `events.shots`. Delivered once after the import stores its shots, to every permitted plugin, with only successfully stored IDs in import order. Skipped duplicates and failed writes are omitted; empty, all-duplicate and all-failed imports emit neither `shotsImported` nor `shotStored`. Only the De1App import writes suppress `shotStored`; a concurrent live shot keeps its own `shotStored` event. This event does not change bean inventory; imported shots must not decrement it.
+
+  ```javascript
+  {
+    name: "shotsImported",
+    payload: {
+      source: "de1app",
+      ids: ["de1app-123", "de1app-456"]
+    }
+  }
+  ```
+
+  **Migration (0.9.6, breaking change from #964):** Handle `shotsImported` by refreshing indexes, recents and derived views once per batch, not by fetching every shot. Keep `shotStored` for live shots, other import paths and older hosts, which still send individual events for De1App history. An older plugin that listens only for `shotStored` will miss the batch. Its index can stay stale until the plugin rescans the stored shots. Decaid does not replay missed events.
 - **`shotUpdated`**: A stored shot was edited (e.g. notes in History, `PUT /api/v1/shots/<id>`, or a changed backup overwrite). The payload always contains `id`, `shot` (current metadata without measurements), and `patch` (fields changed by this mutation). PUT preserves the submitted request patch; native edits provide an equivalent field patch; backup overwrites provide changed replacement metadata, with removed fields set to `null`. Measurement-only overwrites can have an empty metadata patch. Unchanged, skipped, and failed imports emit no Shot event. Events are per Shot, not batched. The Visualizer plugin uses the patch to forward-sync only edited fields without overwriting unrelated remote edits.
 
   ```javascript
@@ -2630,6 +2644,8 @@ from the pinned [decentespresso/shot-upload](https://github.com/decentespresso/s
 release; that repository is the source of truth. The plugin keeps the
 `shotStored` fast path and also scans the paginated local shot library in bounded
 batches, newest first, while the machine is idle, scheduled idle, or sleeping.
+De1App history imports emit no per-shot `shotStored`, so those shots rely on
+that reconciliation scan.
 It uses `annotations.extras.uploaded_to_decent` as the durable success marker and
 prefers the capture-time identity in `workflow.machine`. Newly recorded shots set
 `workflow.machine.provenanceStatus` to `captured` or `unavailable`. New de1app

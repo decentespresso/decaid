@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
 
@@ -24,6 +25,7 @@ import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:reaprime/src/settings/scale_power_mode.dart';
 
 import '../helpers/mock_settings_service.dart';
+import '../helpers/shot_event_storage.dart';
 import 'helpers/synthetic_de1app_history.dart';
 
 var _onCallerIsolate = false;
@@ -269,6 +271,22 @@ class FakeGrinderStorageService implements GrinderStorageService {
 
   @override
   Future<void> deleteGrinder(String id) async => grinders.remove(id);
+}
+
+class _GatedStorage extends FakeStorageService {
+  final blocked = Completer<void>();
+  final gate = Completer<void>();
+  var _blocked = false;
+
+  @override
+  Future<void> storeShot(ShotRecord record) async {
+    if (!_blocked && record.id.startsWith('de1app-')) {
+      _blocked = true;
+      blocked.complete();
+      await gate.future;
+    }
+    await super.storeShot(record);
+  }
 }
 
 De1appImporter makeImporter({
@@ -1847,7 +1865,7 @@ void main() {
       );
     });
 
-    group('notifies plugin shot events', () {
+    group('notifies imported shots', () {
       late Directory tempDir;
       late ScanResult scanResult;
 
@@ -1872,113 +1890,219 @@ void main() {
         await tempDir.delete(recursive: true);
       });
 
+      Future<ScanResult> writeShots(int count) async {
+        final directory = await Directory.systemTemp.createTemp('de1app_bulk_');
+        addTearDown(() => directory.delete(recursive: true));
+        await Directory('${directory.path}/history_v2').create();
+        final fixture = jsonDecode(
+          await File('$_fixturesPath/history_v2/20240315T143022.json')
+              .readAsString(),
+        ) as Map<String, dynamic>;
+        for (var i = 0; i < count; i++) {
+          await File('${directory.path}/history_v2/shot-$i.json')
+              .writeAsString(jsonEncode({...fixture, 'clock': 1710510622 + i}));
+        }
+        return ScanResult(
+          shotCount: count,
+          profileCount: 0,
+          hasDyeGrinders: false,
+          hasSettings: false,
+          sourcePath: directory.path,
+          shotSource: 'history_v2',
+        );
+      }
+
+      ({
+        PersistenceController controller,
+        List<String> stored,
+        List<List<String>> batches,
+        int Function() changes,
+      })
+      recordEvents(FakeStorageService storage) {
+        final stored = <String>[];
+        final batches = <List<String>>[];
+        final controller = PersistenceController(storageService: storage)
+          ..onShotStored = stored.add
+          ..onShotsImported = batches.add;
+        addTearDown(controller.dispose);
+        var changes = 0;
+        final subscription = controller.shotsChanged.listen((_) => changes++);
+        addTearDown(subscription.cancel);
+        return (
+          controller: controller,
+          stored: stored,
+          batches: batches,
+          changes: () => changes,
+        );
+      }
+
       test(
-        'bulk import keeps per-shot plugin events and one refresh',
+        'bulk import sends one shotsImported batch and one refresh',
         () async {
-          final bulkDir = await Directory.systemTemp.createTemp('de1app_bulk_');
-          addTearDown(() => bulkDir.delete(recursive: true));
-          await Directory('${bulkDir.path}/history_v2').create();
-          final fixture = jsonDecode(
-            await File('$_fixturesPath/history_v2/20240315T143022.json')
-                .readAsString(),
-          ) as Map<String, dynamic>;
-          for (var i = 0; i < 3; i++) {
-            await File(
-              '${bulkDir.path}/history_v2/shot-$i.json',
-            ).writeAsString(jsonEncode({...fixture, 'clock': 1710510622 + i}));
-          }
-          final received = <String>[];
-          final controller = PersistenceController(
-            storageService: FakeStorageService(),
-          )..onShotStored = received.add;
-          addTearDown(controller.dispose);
-          var changes = 0;
-          final subscription = controller.shotsChanged.listen((_) => changes++);
-          addTearDown(subscription.cancel);
-          final result = await makeImporter(controller: controller).import(
-            ScanResult(
-              shotCount: 3,
-              profileCount: 0,
-              hasDyeGrinders: false,
-              hasSettings: false,
-              sourcePath: bulkDir.path,
-              shotSource: 'history_v2',
-            ),
-          );
+          final bulkScan = await writeShots(3);
+          final events = recordEvents(FakeStorageService());
+
+          final result = await makeImporter(controller: events.controller)
+              .import(bulkScan);
           await Future<void>.delayed(Duration.zero);
+
           expect(result.shotsImported, 3);
-          expect(received.toSet(), {
-            'de1app-1710510622',
-            'de1app-1710510623',
-            'de1app-1710510624',
-          });
-          expect(received, hasLength(3));
-          expect(changes, 1);
+          expect(events.stored, isEmpty);
+          expect(events.batches, [
+            ['de1app-1710510622', 'de1app-1710510623', 'de1app-1710510624'],
+          ]);
+          expect(events.changes(), 1);
         },
       );
 
-      test('emits exactly one shotStored per stored shot', () async {
-        final received = <String>[];
-        final controller = PersistenceController(
-          storageService: FakeStorageService(),
-        )..onShotStored = received.add;
+      test('partial failure sends only successfully stored IDs', () async {
+        final bulkScan = await writeShots(3);
+        final storage = FakeStorageService()
+          ..failedIds.add('de1app-1710510623');
+        final events = recordEvents(storage);
 
-        addTearDown(controller.dispose);
-        var changes = 0;
-        final subscription = controller.shotsChanged.listen((_) => changes++);
-        addTearDown(subscription.cancel);
-
-        final result = await makeImporter(controller: controller)
-            .import(scanResult);
-
-        expect(result.shotsImported, equals(1));
-        expect(received, equals(['de1app-1710510622']));
+        final result = await makeImporter(controller: events.controller)
+            .import(bulkScan);
         await Future<void>.delayed(Duration.zero);
-        expect(changes, 1);
-      });
 
-      test('emits nothing for a shot skipped as already present', () async {
-        final received = <String>[];
-        final controller = PersistenceController(
-          storageService: FakeStorageService(
-            existingIds: ['de1app-1710510622'],
-          ),
-        )..onShotStored = received.add;
-
-        addTearDown(controller.dispose);
-        var changes = 0;
-        final subscription = controller.shotsChanged.listen((_) => changes++);
-        addTearDown(subscription.cancel);
-
-        final result = await makeImporter(controller: controller)
-            .import(scanResult);
-
-        expect(result.shotsSkipped, equals(1));
-        expect(received, isEmpty);
-        await Future<void>.delayed(Duration.zero);
-        expect(changes, 0);
-      });
-
-      test('emits nothing for a shot whose store fails', () async {
-        final received = <String>[];
-        final controller = PersistenceController(
-          storageService: FakeStorageService()
-            ..failedIds.add('de1app-1710510622'),
-        )..onShotStored = received.add;
-
-        addTearDown(controller.dispose);
-        var changes = 0;
-        final subscription = controller.shotsChanged.listen((_) => changes++);
-        addTearDown(subscription.cancel);
-
-        final result = await makeImporter(controller: controller)
-            .import(scanResult);
-
-        expect(result.shotsImported, equals(0));
+        expect(result.shotsImported, 2);
+        expect(result.shotsSkipped, 0);
         expect(result.errors, hasLength(1));
-        expect(received, isEmpty);
+        expect(result.errors.single.filename, 'de1app-1710510623');
+        expect(result.errors.single.reason, 'Storage error');
+        expect(storage.shots.keys, ['de1app-1710510622', 'de1app-1710510624']);
+        expect(events.stored, isEmpty);
+        expect(events.batches, [
+          ['de1app-1710510622', 'de1app-1710510624'],
+        ]);
+        expect(events.changes(), 1);
+      });
+
+      test('duplicate skips stay out of the batch', () async {
+        final bulkScan = await writeShots(3);
+        final storage = FakeStorageService(existingIds: ['de1app-1710510622']);
+        final events = recordEvents(storage);
+
+        final result = await makeImporter(controller: events.controller)
+            .import(bulkScan);
         await Future<void>.delayed(Duration.zero);
-        expect(changes, 0);
+
+        expect(result.shotsImported, 2);
+        expect(result.shotsSkipped, 1);
+        expect(result.errors, isEmpty);
+        expect(storage.shots.keys, ['de1app-1710510623', 'de1app-1710510624']);
+        expect(events.stored, isEmpty);
+        expect(events.batches, [
+          ['de1app-1710510623', 'de1app-1710510624'],
+        ]);
+        expect(events.changes(), 1);
+      });
+
+      test('empty import sends neither event', () async {
+        final emptyScan = await writeShots(0);
+        final events = recordEvents(FakeStorageService());
+
+        final result = await makeImporter(controller: events.controller)
+            .import(emptyScan);
+        await Future<void>.delayed(Duration.zero);
+
+        expect(result.shotsImported, 0);
+        expect(result.shotsSkipped, 0);
+        expect(result.errors, isEmpty);
+        expect(events.stored, isEmpty);
+        expect(events.batches, isEmpty);
+        expect(events.changes(), 0);
+      });
+
+      test(
+        'emits nothing when every shot is skipped as already present',
+        () async {
+          final events = recordEvents(
+            FakeStorageService(existingIds: ['de1app-1710510622']),
+          );
+
+          final result = await makeImporter(controller: events.controller)
+              .import(scanResult);
+          await Future<void>.delayed(Duration.zero);
+
+          expect(result.shotsSkipped, 1);
+          expect(result.shotsImported, 0);
+          expect(result.errors, isEmpty);
+          expect(events.stored, isEmpty);
+          expect(events.batches, isEmpty);
+          expect(events.changes(), 0);
+        },
+      );
+
+      test('emits nothing when every shot fails to store', () async {
+        final events = recordEvents(
+          FakeStorageService()..failedIds.add('de1app-1710510622'),
+        );
+
+        final result = await makeImporter(controller: events.controller)
+            .import(scanResult);
+        await Future<void>.delayed(Duration.zero);
+
+        expect(result.shotsImported, 0);
+        expect(result.errors, hasLength(1));
+        expect(events.stored, isEmpty);
+        expect(events.batches, isEmpty);
+        expect(events.changes(), 0);
+      });
+
+      test(
+        'a concurrent live shot emits shotStored and stays out of the batch',
+        () async {
+          final bulkScan = await writeShots(2);
+          final storage = _GatedStorage();
+          final events = recordEvents(storage);
+
+          final importFuture = makeImporter(controller: events.controller)
+              .import(bulkScan);
+          await storage.blocked.future;
+          await events.controller.persistShot(eventShot(id: 'live-shot'));
+          await Future<void>.delayed(Duration.zero);
+
+          expect(events.stored, ['live-shot']);
+          expect(events.batches, isEmpty);
+          expect(events.changes(), 1);
+          expect(storage.shots.keys, ['live-shot']);
+
+          storage.gate.complete();
+          final result = await importFuture;
+          await Future<void>.delayed(Duration.zero);
+
+          expect(result.shotsImported, 2);
+          expect(result.errors, isEmpty);
+          expect(events.stored, ['live-shot']);
+          expect(events.batches, [
+            ['de1app-1710510622', 'de1app-1710510623'],
+          ]);
+          expect(events.changes(), 2);
+          expect(storage.shots.keys, [
+            'live-shot',
+            'de1app-1710510622',
+            'de1app-1710510623',
+          ]);
+        },
+      );
+
+      test('plugin notification failure does not fail the import', () async {
+        final events = recordEvents(FakeStorageService());
+        events.controller.onShotsImported = (ids) {
+          events.batches.add(ids);
+          ids.clear();
+        };
+
+        final result = await makeImporter(controller: events.controller)
+            .import(scanResult);
+        await Future<void>.delayed(Duration.zero);
+
+        expect(result.shotsImported, 1);
+        expect(result.errors, isEmpty);
+        expect(events.stored, isEmpty);
+        expect(events.batches.single, ['de1app-1710510622']);
+        expect(events.changes(), 1);
       });
     });
   });

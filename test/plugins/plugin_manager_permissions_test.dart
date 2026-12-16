@@ -374,13 +374,14 @@ void main() {
 
     manager.dispatchEvent(pluginId, 'shotStored', const {});
     manager.dispatchEvent(pluginId, 'shotUpdated', const {});
+    manager.dispatchEvent(pluginId, 'shotsImported', const {});
 
     expect(
       manager
           .jsRealmOf(pluginId)
           .evaluate('String(globalThis.__eventCount)')
           .stringResult,
-      '2',
+      '3',
     );
   });
 
@@ -393,7 +394,91 @@ void main() {
 
     manager.dispatchEvent(pluginId, 'shotStored', const {});
     manager.dispatchEvent(pluginId, 'shotUpdated', const {});
+    manager.dispatchEvent(pluginId, 'shotsImported', const {});
 
+    expect(
+      manager
+          .jsRealmOf(pluginId)
+          .evaluate('String(globalThis.__eventCount || 0)')
+          .stringResult,
+      '0',
+    );
+  });
+
+  test('shotsImported reaches an events.shots subscriber', () async {
+    await load(
+      {PluginPermissions.eventsShots},
+      '',
+      onEvent: '''
+        if (event.name === 'shotsImported') {
+          globalThis.__shotsImported = event.payload;
+        }
+      ''',
+    );
+
+    manager.broadcastEvent('shotsImported', {
+      'source': 'de1app',
+      'ids': ['de1app-1', 'de1app-2'],
+    });
+
+    expect(
+      manager
+          .jsRealmOf(pluginId)
+          .evaluate(
+            'String(globalThis.__shotsImported.source) + ":" + '
+            'globalThis.__shotsImported.ids.join(",")',
+          )
+          .stringResult,
+      'de1app:de1app-1,de1app-2',
+    );
+  });
+
+  test(
+    'shotsImported is withheld from a subscriber without events.shots',
+    () async {
+      await load(
+        const {},
+        '',
+        onEvent:
+            'globalThis.__eventCount = (globalThis.__eventCount || 0) + 1;',
+      );
+
+      manager.broadcastEvent('shotsImported', {
+        'source': 'de1app',
+        'ids': ['de1app-1'],
+      });
+
+      expect(
+        manager
+            .jsRealmOf(pluginId)
+            .evaluate('String(globalThis.__eventCount || 0)')
+            .stringResult,
+        '0',
+      );
+    },
+  );
+
+  test('shotsImported is withheld after events.shots is revoked', () async {
+    const onEvent =
+        'globalThis.__eventCount = (globalThis.__eventCount || 0) + 1;';
+    await load({PluginPermissions.eventsShots}, '', onEvent: onEvent);
+    manager.broadcastEvent('shotsImported', {
+      'source': 'de1app',
+      'ids': ['de1app-1'],
+    });
+    expect(
+      manager
+          .jsRealmOf(pluginId)
+          .evaluate('String(globalThis.__eventCount || 0)')
+          .stringResult,
+      '1',
+    );
+
+    await load(const {}, '', onEvent: onEvent);
+    manager.broadcastEvent('shotsImported', {
+      'source': 'de1app',
+      'ids': ['de1app-2'],
+    });
     expect(
       manager
           .jsRealmOf(pluginId)

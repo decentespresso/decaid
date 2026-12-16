@@ -3645,7 +3645,9 @@ class PluginManager {
     final generation = _pluginGenerations[pluginId] ?? 0;
     final permission = switch (name) {
       'stateUpdate' => PluginPermissions.eventsMachine,
-      'shotStored' || 'shotUpdated' => PluginPermissions.eventsShots,
+      'shotStored' ||
+      'shotUpdated' ||
+      'shotsImported' => PluginPermissions.eventsShots,
       'workflowUpdated' => PluginPermissions.eventsWorkflow,
       'decentAccountChanged' => PluginPermissions.proxyDecentApi,
       'notificationAction' ||
