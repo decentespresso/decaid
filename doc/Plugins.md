@@ -753,22 +753,22 @@ plugins manifest,
 it will send over events emitted by the plugin.
 
 The bundled `time-to-ready.reaplugin` records the group temperature when the
-machine first reports below-target operation, with the reference reset on `ready`,
+machine first reports below-target operation, with the reference reset on
 sleep, a target temperature change, or cooling 2 K below the session start. It
 estimates the remaining time from the recent heating rate rather than the whole
 climb: it keeps an 18-second trailing temperature window, requires at least eight
 samples, and measures the rate over the shortest span that shows a clear rise
 (six, twelve, then eighteen seconds, trimming any leading plateau). The estimate is
-`max(targetGroupTemperature - currentTemperature, 0) / heatingRate`, rounded to
-ten seconds and clamped to 5-300 s.
+`max(readyTemperature - currentTemperature, 0) / heatingRate`, rounded to
+ten seconds and clamped to 5-300 s. `readyTemperature` is `targetGroupTemperature`,
+except on a DE1-family machine, where it is `targetGroupTemperature - 10`.
 
-This deliberately departs from the de1app Streamline formula, which divides
-elapsed time by progress toward `targetGroupTemperature - 10`. That `-10` offset
-absorbed a slow tail for the original machine but collapses the denominator near
-target: it makes a slow machine reach the floor too early and makes a fast machine
-compress most of its countdown into the last few steps. A recent rate adapts to
-machines with very different heating speeds. `heatingRate` reports that recent
-rate in degrees per second.
+A DE1 reports ready with the group head about 10 K below its target and keeps
+climbing for another minute or more (#1396), so that is its finish line. While it
+still reports `idle` + `preparingForShot` past that point the plugin holds a 5 s
+countdown, and once it leaves `preparingForShot` for another `idle` substate the
+plugin reports `reached` until the machine prepares again, sleeps, or the target
+changes. `heatingRate` reports the recent rate in degrees per second.
 
 The plugin holds the `api` permission to read `GET /api/v1/machine/info` and
 cache `model`. Discovery treats a non-2xx response, an unparseable body or an
@@ -779,13 +779,11 @@ of inheriting the previous classification. Pending retries are cancelled on unlo
 and a response that arrives after unload is discarded.
 
 On a Bengle the first published countdown of a heating session becomes its
-ceiling, and later publications may only decrease. Other machines - the DE1 family
-heats exponentially, decelerating hard near target - get a bounded allowance: when
-the measured rate falls below 80% of the session peak, the estimate is lengthened
-by up to 1.4x and the ceiling is released for that update, so a decelerating ramp
-is not under-reported. On the recorded DE1 cold start that moved the mid-ramp
-error from -47 s to +5 s. If machine info is unavailable the plugin stays on the
-conservative ceiling with no allowance.
+ceiling, and later publications may only decrease. A DE1 group head heats at two
+distinct rates with a sharp bend between them, so the estimate made before the bend
+is too short; on DE1-family machines the countdown follows the recent rate in both
+directions. If machine info is unavailable the plugin stays on the ceiling and
+counts to the full target.
 
 Stall detection keeps its own 30 second history, separate from the 18 second rate
 window, and answers one question: did the group climb at least 0.25 K above its
