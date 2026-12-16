@@ -225,6 +225,24 @@ def workflow_steps(block):
     ]
 
 
+def assert_flutter_bootstrap_warmup(case, label, workflow_text):
+    block = workflow_job_block(workflow_text, "build-windows")
+    steps = [body for name, body in workflow_steps(block) if name == "Report Flutter setup"]
+    if len(steps) != 1:
+        case.fail(f"FLUTTER_BOOTSTRAP_WARMUP_MISSING: {label} has no single Report Flutter setup step")
+    lines = [line.strip() for line in steps[0].splitlines()]
+    warmups = [index for index, line in enumerate(lines) if line == "flutter --version"]
+    captures = [
+        index for index, line in enumerate(lines)
+        if line.startswith("flutter --version --machine")
+    ]
+    if len(warmups) != 1 or len(captures) != 1 or warmups[0] > captures[0]:
+        case.fail(
+            f"FLUTTER_BOOTSTRAP_WARMUP_MISSING: {label} must run standalone "
+            "flutter --version before flutter --version --machine"
+        )
+
+
 COROUTINE_PROBE = """foreach(target flutter_inappwebview_windows_plugin permission_handler_windows_plugin Decaid)
   if(TARGET ${target})
     get_target_property(defs ${target} COMPILE_DEFINITIONS)
@@ -1199,6 +1217,14 @@ class WorkflowContractTest(unittest.TestCase):
         self.assertLess(build_index, diagnostic_index)
         self.assertLess(diagnostic_index, prepare_index)
         self.assertNotIn("continue-on-error", steps[build_index][1])
+
+    def test_flutter_report_step_warms_up_sdk_before_machine_version(self):
+        for label, text in (
+            ("develop/build-windows", self.develop),
+            ("release/build-windows", self.release),
+        ):
+            with self.subTest(job=label):
+                assert_flutter_bootstrap_warmup(self, label, text)
 
     def test_archive_prepare_verify_and_hash_run_before_upload(self):
         markers = (
