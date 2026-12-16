@@ -471,6 +471,7 @@ jobs:
           state=warm-up
           if [[ "$CACHE_HIT" == "true" && "$PUB_CACHE_HIT" == "true" ]]; then state=hit; fi
           echo "FLUTTER_CACHE_STATE=$state CACHE_HIT=${CACHE_HIT:-missing} PUB_CACHE_HIT=${PUB_CACHE_HIT:-missing}"
+          flutter --version
           flutter --version --machine > "$RUNNER_TEMP/decaid-flutter-version.json"
           python scripts/ci/package_windows.py check-flutter --json "$RUNNER_TEMP/decaid-flutter-version.json" --expected "$FLUTTER_VERSION"
 
