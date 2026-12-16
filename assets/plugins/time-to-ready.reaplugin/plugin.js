@@ -225,7 +225,9 @@ function createPlugin(host) {
 
     refreshMachineModel(now);
 
-    const readyTemp = isDe1() ? targetTemp - DE1_READY_OFFSET_CELSIUS : targetTemp;
+    const readyTemp = isDe1() && machineState !== 'sleeping'
+      ? targetTemp - DE1_READY_OFFSET_CELSIUS
+      : targetTemp;
     const machineReady = isDe1() && state.machineReady;
     const finished = machineReady ||
       (currentTemp >= readyTemp && !(isDe1() && state.lastPreparing));

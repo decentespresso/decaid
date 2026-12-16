@@ -571,6 +571,13 @@ test('a DE1 leaving preparingForShot is reached while the group head keeps climb
   assert.notEqual(send(70).status, 'reached');
 });
 
+test('a sleeping DE1 is not reported as ready below its target', async () => {
+  const { send } = await loadDe1();
+  assert.equal(send(82, 'sleeping').status, 'insufficient_data');
+  assert.equal(send(86, 'sleeping').status, 'insufficient_data');
+  assert.equal(send(94, 'sleeping').status, 'reached');
+});
+
 test('a DE1 going to sleep forgets that it was ready', async () => {
   const { send } = await loadDe1();
   send(80);
