@@ -225,18 +225,18 @@ function createPlugin(host) {
 
     refreshMachineModel(now);
 
+    if (state.lastTargetTemp !== null && state.lastTargetTemp !== targetTemp) {
+      state.machineReady = false;
+      resetHeatStart();
+    }
+    state.lastTargetTemp = targetTemp;
+
     const readyTemp = isDe1() && machineState !== 'sleeping'
       ? targetTemp - DE1_READY_OFFSET_CELSIUS
       : targetTemp;
     const machineReady = isDe1() && state.machineReady;
     const finished = machineReady ||
       (currentTemp >= readyTemp && !(isDe1() && state.lastPreparing));
-
-    if (state.lastTargetTemp !== null && state.lastTargetTemp !== targetTemp) {
-      state.machineReady = false;
-      resetHeatStart();
-    }
-    state.lastTargetTemp = targetTemp;
 
     if (machineState === 'sleeping') {
       resetHeatStart();
