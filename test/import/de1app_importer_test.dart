@@ -1296,6 +1296,127 @@ void main() {
           expect(events.every((e) => e.total == 120), isTrue, reason: phase);
         }
       });
+
+      test(
+        'keeps order, merges, links and skips across parse chunks',
+        () async {
+          final directory = await Directory.systemTemp.createTemp(
+            'de1app_chunks',
+          );
+          addTearDown(() => directory.delete(recursive: true));
+          const shotCount = 130;
+          const firstClock = 1699432544;
+          await writeSyntheticHistory(
+            directory,
+            shotCount: shotCount,
+            sampleCount: 10,
+            firstClock: firstClock,
+          );
+          int clockAt(int index) => firstClock + index * 3600;
+          String idAt(int index) => 'de1app-${clockAt(index)}';
+          String basenameAt(int clock) {
+            final t = DateTime.fromMillisecondsSinceEpoch(
+              clock * 1000,
+              isUtc: true,
+            );
+            String two(int v) => v.toString().padLeft(2, '0');
+            return '${t.year}${two(t.month)}${two(t.day)}T'
+                '${two(t.hour)}${two(t.minute)}${two(t.second)}';
+          }
+
+          const mergedIndex = 10;
+          final mergedBasename = basenameAt(clockAt(mergedIndex));
+          await File('${directory.path}/history/$mergedBasename.shot').delete();
+          final mergedV2 = File(
+            '${directory.path}/history_v2/$mergedBasename.json',
+          );
+          final v2Json =
+              jsonDecode(await mergedV2.readAsString()) as Map<String, dynamic>;
+          ((v2Json['meta'] as Map<String, dynamic>)['shot']
+                  as Map<String, dynamic>)
+              .remove('tds');
+          (((v2Json['app'] as Map<String, dynamic>)['data']
+                      as Map<String, dynamic>)['settings']
+                  as Map<String, dynamic>)
+              .remove('drink_tds');
+          await mergedV2.writeAsString(jsonEncode(v2Json));
+          await File('${directory.path}/history/20991231T000000.shot')
+              .writeAsString(
+                syntheticLegacyShot(
+                  clockAt(mergedIndex),
+                  sampleCount: 10,
+                  meta: SyntheticShotMeta.forIndex(mergedIndex),
+                ).replaceFirst(
+                  '\tdrink_weight {36.0}',
+                  '\tdrink_weight {36.0}\n\tdrink_tds {9.5}',
+                ),
+              );
+
+          final corruptName = '${basenameAt(clockAt(49) + 1)}.shot';
+          await File('${directory.path}/history/$corruptName')
+              .writeAsString('clock {not a shot');
+
+          const skippedIndexes = {0, 60, 125};
+          final storage = FakeStorageService(
+            existingIds: [for (final i in skippedIndexes) idAt(i)],
+          );
+          final beans = FakeBeanStorageService();
+          final grinders = FakeGrinderStorageService();
+
+          final result =
+              await makeImporter(
+                storage: storage,
+                beanStorage: beans,
+                grinderStorage: grinders,
+              ).import(
+                ScanResult(
+                  shotCount: shotCount + 2,
+                  profileCount: 0,
+                  hasDyeGrinders: false,
+                  hasSettings: false,
+                  sourcePath: directory.path,
+                  shotSource: 'both',
+                ),
+              );
+
+          expect(result.errors, hasLength(1));
+          expect(result.errors.single.filename, corruptName);
+          expect(result.errors.single.reason, 'Parse error');
+          expect(result.shotsSkipped, skippedIndexes.length);
+          expect(result.shotsImported, shotCount - skippedIndexes.length);
+          expect(storage.shots.keys, [
+            for (var i = 0; i < shotCount; i++)
+              if (!skippedIndexes.contains(i)) idAt(i),
+          ]);
+          expect(storage.shots.keys, containsAll([idAt(49), idAt(50)]));
+
+          final merged = storage.shots[idAt(mergedIndex)]!;
+          expect(merged.annotations?.drinkTds, 9.5);
+          expect(merged.annotations?.enjoyment, isNotNull);
+
+          expect(grinders.grinders, hasLength(3));
+          expect(beans.beans, hasLength(12));
+          for (var i = 0; i < shotCount; i++) {
+            if (skippedIndexes.contains(i)) continue;
+            final meta = SyntheticShotMeta.forIndex(i);
+            final context = storage.shots[idAt(i)]!.workflow.context!;
+            expect(context.coffeeRoaster, meta.beanBrand, reason: idAt(i));
+            expect(context.coffeeName, meta.beanType, reason: idAt(i));
+            expect(
+              grinders.grinders[context.grinderId]?.model,
+              meta.grinderModel,
+              reason: idAt(i),
+            );
+            final batch = beans.batches[context.beanBatchId]!;
+            final bean = beans.beans[batch.beanId]!;
+            expect(
+              (bean.roaster, bean.name),
+              (meta.beanBrand, meta.beanType),
+              reason: idAt(i),
+            );
+          }
+        },
+      );
     });
 
     group('merges DYE grinder specs when available', () {
