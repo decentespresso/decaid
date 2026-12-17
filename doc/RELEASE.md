@@ -11,11 +11,15 @@ Use `events.shots` and refresh derived views once per batch. Keep handling
 `shotStored` for live shots, Settings JSON imports, backup restores and older
 hosts. See [the plugin migration guide](Plugins.md) for the payload.
 
-**Before shipping:** DYE2 v0.1.49 ignores the batch and can leave the index
-stale until a rescan. Confirm that the bundled DYE2 release handles
-`shotsImported` without decrementing inventory, and name its version in the
-release notes. Verify index recovery after upgrade, older-host compatibility,
-the 2,000-shot benchmark and the tablet scenarios in #1388.
+**Minimum compatible bundle:** [DYE2 v0.1.50](https://github.com/decentespresso/dye2/releases/tag/v0.1.50)
+refreshes the index once per batch without decrementing bean inventory.
+Upgrade before importing. DYE2 v0.1.49 ignores the batch, and upgrading
+later may leave older shots missing from the index until a rescan. A
+retry that only skips duplicates does not trigger a rescan.
+
+Before shipping, name the bundled version in the release notes and verify
+index recovery, older-host compatibility, the 2,000-shot benchmark and the
+physical tablet scenarios in #1388.
 
 ## 0.9.3 upgrade: extension-management protection becomes opt-in
 
