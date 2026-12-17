@@ -134,11 +134,42 @@ class De1appImporter {
 
     final existingIds = (await controller.storageService.getShotIds()).toSet();
 
-    for (var i = 0; i < parsedShots.length; i++) {
-      final shot = linkedShots[i];
+    try {
+      for (var i = 0; i < parsedShots.length; i++) {
+        final shot = linkedShots[i];
 
-      if (existingIds.contains(shot.id)) {
-        shotsSkipped++;
+        if (existingIds.contains(shot.id)) {
+          shotsSkipped++;
+          onProgress?.call(
+            ImportProgress(
+              current: i + 1,
+              total: parsedShots.length,
+              phase: 'storing shots',
+              beansCreated: entities.beansCreated,
+              grindersCreated: entities.grindersCreated,
+            ),
+          );
+          continue;
+        }
+
+        try {
+          await controller.storeShot(
+            shot,
+            notifyApplication: false,
+            notifyPlugins: false,
+          );
+          importedShotIds.add(shot.id);
+        } catch (e, st) {
+          _log.warning('Failed to store shot ${shot.id}', e, st);
+          errors.add(
+            ImportError(
+              filename: shot.id,
+              reason: 'Storage error',
+              details: e.toString(),
+            ),
+          );
+        }
+
         onProgress?.call(
           ImportProgress(
             current: i + 1,
@@ -148,41 +179,12 @@ class De1appImporter {
             grindersCreated: entities.grindersCreated,
           ),
         );
-        continue;
       }
-
-      try {
-        await controller.storeShot(
-          shot,
-          notifyApplication: false,
-          notifyPlugins: false,
-        );
-        importedShotIds.add(shot.id);
-      } catch (e, st) {
-        _log.warning('Failed to store shot ${shot.id}', e, st);
-        errors.add(
-          ImportError(
-            filename: shot.id,
-            reason: 'Storage error',
-            details: e.toString(),
-          ),
-        );
+    } finally {
+      if (importedShotIds.isNotEmpty) {
+        controller.notifyShotsImported(importedShotIds);
+        controller.notifyShotsChanged();
       }
-
-      onProgress?.call(
-        ImportProgress(
-          current: i + 1,
-          total: parsedShots.length,
-          phase: 'storing shots',
-          beansCreated: entities.beansCreated,
-          grindersCreated: entities.grindersCreated,
-        ),
-      );
-    }
-
-    if (importedShotIds.isNotEmpty) {
-      controller.notifyShotsImported(importedShotIds);
-      controller.notifyShotsChanged();
     }
 
     final profileFiles = (await _mergedFiles(

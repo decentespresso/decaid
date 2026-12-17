@@ -51,7 +51,8 @@ class FakeStorageService implements StorageService {
   }
 
   @override
-  Future<List<String>> getShotIds() async => List.unmodifiable(_existingIds);
+  Future<List<String>> getShotIds() async =>
+      List.unmodifiable({..._existingIds, ...shots.keys});
 
   @override
   Future<void> updateShot(ShotRecord record) => throw UnimplementedError();
@@ -1994,6 +1995,44 @@ void main() {
         expect(events.stored, isEmpty);
         expect(events.batches, [
           ['de1app-1710510623', 'de1app-1710510624'],
+        ]);
+        expect(events.changes(), 1);
+      });
+
+      test('interrupted import still sends one batch and retry skips persisted shots', () async {
+        final storage = FakeStorageService();
+        final events = recordEvents(storage);
+        final importer = makeImporter(controller: events.controller);
+        final interrupted = StateError('progress interrupted');
+
+        await expectLater(
+          importer.import(
+            scanResult,
+            onProgress: (progress) {
+              if (progress.phase == 'storing shots') throw interrupted;
+            },
+          ),
+          throwsA(same(interrupted)),
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        expect(storage.shots.keys, ['de1app-1710510622']);
+        expect(events.stored, isEmpty);
+        expect(events.batches, [
+          ['de1app-1710510622'],
+        ]);
+        expect(events.changes(), 1);
+
+        final retry = await importer.import(scanResult);
+        await Future<void>.delayed(Duration.zero);
+
+        expect(retry.shotsImported, 0);
+        expect(retry.shotsSkipped, 1);
+        expect(retry.errors, isEmpty);
+        expect(storage.shots.keys, ['de1app-1710510622']);
+        expect(events.stored, isEmpty);
+        expect(events.batches, [
+          ['de1app-1710510622'],
         ]);
         expect(events.changes(), 1);
       });
