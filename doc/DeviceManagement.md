@@ -24,6 +24,11 @@ suppress or demote it in the background. Without a usable address the watch
 keeps its unfiltered scan and logs why. A sighting still passes plugin and
 native ownership arbitration before any connection (#1335).
 
+Changing the preferred scale in Settings or through the settings API stops the
+old watch before reacquiring the new preference. Changes received while the
+scan is stopping use the latest preference. Clearing the preference stops the
+watch; restarting still follows the existing machine, power and ownership rules.
+
 When a Bengle is primary, automatic external primary-scale selection remains
 disabled and the integrated Bengle scale remains the ScaleController scale.
 Explicit auxiliary discovery and connection still use the normal device scanner
