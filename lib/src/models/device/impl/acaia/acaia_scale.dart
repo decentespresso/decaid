@@ -13,9 +13,13 @@ import 'package:reaprime/src/models/device/transport/data_transport.dart';
 import 'package:reaprime/src/models/errors.dart';
 import 'package:rxdart/subjects.dart';
 
+import 'acaia_frame_assembler.dart';
+
 enum AcaiaProtocol { ips, pyxis }
 
 enum _AcaiaFrameResult { accepted, ignored, malformed }
+
+typedef _AcaiaModelPolicy = ({bool frameScaled, int? statusUnitOffset});
 
 /// Hardware settle delays used during Acaia initialization.
 ///
@@ -60,7 +64,6 @@ class AcaiaScale implements Scale {
   static const _metadataLength = 5;
   static const _checksumLength = 2;
   static const _weightBodyLength = 6;
-  static const _maxPayloadLength = 64;
   static const _recordBodyLengths = <int, int>{5: 6, 6: 1, 7: 3, 8: 1, 11: 2};
   static const _identPayload = [
     0x30,
@@ -94,11 +97,12 @@ class AcaiaScale implements Scale {
   static final _settingsRequestPayload = List<int>.unmodifiable(
     List<int>.filled(16, 0),
   );
-  static const _statusUnitOffset = 5;
+  static const _statusOffset2 = 5;
+  static const _statusOffset4 = 7;
   static const _unknownUnitWarningDelay = Duration(seconds: 10);
   static const _ouncesToGrams = 28.349523125;
-  static final _frameScaledWeightPattern = RegExp(
-    r'^(?:ACAIAL|ACAIAP|INFOS|LUNAR-|PEARL|PROCHBT)',
+  static final _modelPolicyPattern = RegExp(
+    r'^(?:(?<onyx>ACAIAM-O)|(?<offset4>ACAIAS|COSMO|UMBRA)|(?<offset2>ACAIAL|ACAIAP|INFOS|LUNAR-|PEARL|PROCHBT))',
     caseSensitive: false,
   );
   static const _units = <int, ({String name, double grams})>{
@@ -120,8 +124,7 @@ class AcaiaScale implements Scale {
   Timer? _maintenanceTimer;
   Timer? _watchdogTimer;
   Timer? _unknownUnitTimer;
-  List<int> _buffer = [];
-  bool _partialFramePending = false;
+  final AcaiaFrameAssembler _assembler = AcaiaFrameAssembler();
   DateTime _lastValidFrame = clock.now();
   int _batteryLevel = 0;
   int _generation = 0;
@@ -130,8 +133,13 @@ class AcaiaScale implements Scale {
   bool _statusReceived = false;
   int? _unitCode;
   int? _unrecognisedUnitCode;
+  int? _latestStatusUnitCode;
+  bool _statusUnitMismatchLogged = false;
   double _gramsPerUnit = 1;
-  bool _weightUnitFromFrame = false;
+  _AcaiaModelPolicy _modelPolicy = (
+    frameScaled: false,
+    statusUnitOffset: _statusOffset2,
+  );
 
   AcaiaScale({
     required BLETransport transport,
@@ -145,8 +153,19 @@ class AcaiaScale implements Scale {
 
   static DateTime _defaultNow() => clock.now();
 
-  static bool _usesFrameWeightUnit(String name) =>
-      _frameScaledWeightPattern.hasMatch(name);
+  static _AcaiaModelPolicy _modelPolicyFor(String rawName) {
+    final match = _modelPolicyPattern.firstMatch(rawName);
+    if (match == null) {
+      return (frameScaled: false, statusUnitOffset: _statusOffset2);
+    }
+    if (match.namedGroup('onyx') != null) {
+      return (frameScaled: true, statusUnitOffset: null);
+    }
+    if (match.namedGroup('offset4') != null) {
+      return (frameScaled: true, statusUnitOffset: _statusOffset4);
+    }
+    return (frameScaled: true, statusUnitOffset: _statusOffset2);
+  }
 
   @override
   Stream<ScaleSnapshot> get currentSnapshot => _streamController.stream;
@@ -239,16 +258,21 @@ class AcaiaScale implements Scale {
   }
 
   Future<void> _initialize(int generation) async {
-    _weightUnitFromFrame = _usesFrameWeightUnit(_transport.name);
+    final rawName = _transport.rawName;
+    _modelPolicy = _modelPolicyFor(rawName);
+    if (rawName.isEmpty) {
+      _log.info('Acaia advertised name missing; using status weight unit');
+    }
     _hasValidWeight = false;
     _badBatteryLogged = false;
     _statusReceived = false;
     _unitCode = null;
     _unrecognisedUnitCode = null;
+    _latestStatusUnitCode = null;
+    _statusUnitMismatchLogged = false;
     _gramsPerUnit = 1;
-    _buffer = [];
+    _assembler.reset();
     _scheduleUnknownUnitWarning(generation);
-    _partialFramePending = false;
     await _transport.subscribe(
       _serviceUuid,
       _notifyCharacteristic,
@@ -284,7 +308,9 @@ class AcaiaScale implements Scale {
     if (!_hasValidWeight) {
       throw StateError('Acaia scale produced no valid weight');
     }
-    if (!_weightUnitFromFrame && _unitCode == null) await _requestSettings();
+    if (!_modelPolicy.frameScaled && _unitCode == null) {
+      await _requestSettings();
+    }
   }
 
   Future<void> _requestSettings() async {
@@ -300,7 +326,7 @@ class AcaiaScale implements Scale {
   void _scheduleUnknownUnitWarning(int generation) {
     _unknownUnitTimer?.cancel();
     _unknownUnitTimer = null;
-    if (_weightUnitFromFrame) return;
+    if (_modelPolicy.frameScaled) return;
     _unknownUnitTimer = Timer(_unknownUnitWarningDelay, () {
       if (generation != _generation || _unitCode != null) return;
       final cause = _statusReceived
@@ -332,22 +358,14 @@ class AcaiaScale implements Scale {
   }
 
   static Uint8List _encode(int messageType, List<int> payload) {
-    var evenChecksum = 0;
-    var oddChecksum = 0;
-    for (var i = 0; i < payload.length; i++) {
-      if (i.isEven) {
-        evenChecksum = (evenChecksum + payload[i]) & 0xFF;
-      } else {
-        oddChecksum = (oddChecksum + payload[i]) & 0xFF;
-      }
-    }
+    final checksum = AcaiaFrameAssembler.checksum(payload, 0, payload.length);
     return Uint8List.fromList([
       _header1,
       _header2,
       messageType,
       ...payload,
-      evenChecksum,
-      oddChecksum,
+      checksum.even,
+      checksum.odd,
     ]);
   }
 
@@ -390,7 +408,7 @@ class AcaiaScale implements Scale {
     }
     try {
       if (_unitCode == null &&
-          !_weightUnitFromFrame &&
+          !_modelPolicy.frameScaled &&
           _isCurrent(generation)) {
         await _requestSettings();
       }
@@ -474,82 +492,20 @@ class AcaiaScale implements Scale {
   Future<void> resetTimer() async {}
 
   void _parseNotification(List<int> data) {
-    final continuationBoundary = _partialFramePending ? _buffer.length : null;
-    _buffer = [..._buffer, ...data];
-    while (true) {
-      final headerIndex = _findHeader(_buffer);
-
-      if (headerIndex < 0) {
-        _buffer = _buffer.isNotEmpty && _buffer.last == _header1
-            ? [_header1]
-            : [];
-        return;
-      }
-      if (headerIndex > 0) _buffer = _buffer.sublist(headerIndex);
-      if (_buffer.length < _metadataLength) return;
-
-      final messageType = _buffer[2];
-      final declaredLength = _buffer[3];
-      final eventType = _buffer[4];
-      final lengthReason = _knownLengthError(
-        messageType,
-        declaredLength,
-        eventType,
-      );
-      if (declaredLength > _maxPayloadLength || lengthReason != null) {
-        _logRejectedFrame(
-          command: messageType,
-          declaredLength: declaredLength,
-          eventType: eventType,
-          reason: lengthReason ?? 'declared length exceeds maximum',
-        );
-        _buffer = _buffer.sublist(2);
+    for (final report in _assembler.feed(data)) {
+      final frame = report.frame;
+      if (frame == null) {
+        _log.fine('Rejected Acaia frame: ${report.error}');
         continue;
       }
-
-      final frameLength = _metadataLength + declaredLength;
-      if (_buffer.length < frameLength) {
-        if (_resyncPartialWeightFrame(messageType, eventType)) {
-          _partialFramePending = false;
-          continue;
-        }
-        _partialFramePending = true;
-        return;
-      }
-      final frame = List<int>.unmodifiable(_buffer.sublist(0, frameLength));
-      final partialWeightHeader = _partialFramePending
-          ? _partialWeightHeader(
-              _buffer,
-              messageType,
-              eventType,
-              continuationBoundary,
-            )
-          : null;
-      _buffer = _buffer.sublist(frameLength);
-      if (partialWeightHeader != null) {
-        _partialFramePending = false;
-        _buffer = [...frame.sublist(partialWeightHeader), ..._buffer];
-        continue;
-      }
-      _partialFramePending = false;
       final result = _processFrame(frame);
-      if (result == _AcaiaFrameResult.malformed) {
-        _resyncMalformedFrame(frame);
-      } else if (result == _AcaiaFrameResult.accepted) {
-        _lastValidFrame = _now();
-        if (_protocol == AcaiaProtocol.pyxis &&
-            _connectionStateController.value == ConnectionState.connected) {
-          _scheduleWatchdog(_generation);
-        }
+      if (result != _AcaiaFrameResult.accepted) continue;
+      _lastValidFrame = _now();
+      if (_protocol == AcaiaProtocol.pyxis &&
+          _connectionStateController.value == ConnectionState.connected) {
+        _scheduleWatchdog(_generation);
       }
     }
-  }
-
-  int _findHeader(List<int> data, {int start = 0}) {
-    for (var i = start; i + 1 < data.length; i++) {
-      if (data[i] == _header1 && data[i + 1] == _header2) return i;
-    }
-    return -1;
   }
 
   String? _knownLengthError(
@@ -569,79 +525,6 @@ class AcaiaScale implements Scale {
     return declaredLength >= minimumLength
         ? null
         : 'declared length is below the minimum for event type $eventType';
-  }
-
-  bool _resyncPartialWeightFrame(int messageType, int eventType) {
-    if (messageType != 0x0C) return false;
-    final weightOffset = _weightBodyOffset(_buffer, eventType);
-    if (weightOffset < 0 || !_hasValidWeightBody(_buffer, weightOffset)) {
-      final bodyEnd = weightOffset + _weightBodyLength;
-      if (weightOffset >= 0 && _buffer.length >= bodyEnd) {
-        final nextHeader = _findHeader(_buffer, start: 2);
-        if (nextHeader >= 0 && nextHeader < bodyEnd) {
-          _logRejectedFrame(
-            command: messageType,
-            declaredLength: _buffer[3],
-            eventType: eventType,
-            innerTag: eventType == 11 ? _buffer[7] : null,
-            reason: 'invalid weight body before the next frame',
-          );
-          _buffer = _buffer.sublist(nextHeader);
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-
-  int _weightBodyOffset(List<int> frame, int eventType) {
-    return switch (eventType) {
-      5 => _metadataLength,
-      11
-          when frame.length > _metadataLength + 2 &&
-              frame[_metadataLength + 2] == 5 =>
-        _metadataLength + 3,
-      _ => -1,
-    };
-  }
-
-  int? _partialWeightHeader(
-    List<int> frame,
-    int messageType,
-    int eventType,
-    int? continuationBoundary,
-  ) {
-    if (messageType != 0x0C || continuationBoundary == null) return null;
-    final weightOffset = _weightBodyOffset(frame, eventType);
-    if (weightOffset < 0) return null;
-    final bodyEnd = weightOffset + _weightBodyLength;
-    if (continuationBoundary == bodyEnd - 1) {
-      return frame[continuationBoundary] == _header1 &&
-              continuationBoundary + 1 < frame.length &&
-              frame[continuationBoundary + 1] == _header2
-          ? continuationBoundary
-          : null;
-    }
-    if (continuationBoundary < bodyEnd) return null;
-    for (final headerIndex in [
-      continuationBoundary,
-      continuationBoundary - 1,
-    ]) {
-      if (headerIndex >= 2 &&
-          headerIndex + 1 < frame.length &&
-          frame[headerIndex] == _header1 &&
-          frame[headerIndex + 1] == _header2) {
-        return headerIndex;
-      }
-    }
-    return null;
-  }
-
-  void _resyncMalformedFrame(List<int> frame) {
-    final nextHeader = _findHeader(frame, start: 2);
-    if (nextHeader >= 0) {
-      _buffer = [...frame.sublist(nextHeader), ..._buffer];
-    }
   }
 
   void _logRejectedFrame({
@@ -676,9 +559,9 @@ class AcaiaScale implements Scale {
 
   _AcaiaFrameResult _processFrame(List<int> frame) {
     final messageType = frame[2];
-    final eventType = frame[4];
-
     if (messageType == 0x08) {
+      final lengthError = _knownLengthError(messageType, frame[3], frame[4]);
+      if (lengthError != null) return _rejectFrame(frame, lengthError);
       final battery = frame[4] & 0x7F;
       if (battery <= 100) {
         _batteryLevel = battery;
@@ -687,12 +570,21 @@ class AcaiaScale implements Scale {
         _log.warning('Ignoring out-of-range Acaia battery value $battery');
       }
       _statusReceived = true;
-      if (!_weightUnitFromFrame) {
-        _applyUnit(frame[_statusUnitOffset] & 0x7F);
+      if (!_modelPolicy.frameScaled) {
+        _applyUnit(frame[_statusOffset2] & 0x7F);
+      } else {
+        final unitOffset = _modelPolicy.statusUnitOffset;
+        _latestStatusUnitCode =
+            unitOffset != null && unitOffset < frame.length - _checksumLength
+            ? frame[unitOffset] & 0x7F
+            : null;
       }
       return _AcaiaFrameResult.accepted;
     }
     if (messageType != 0x0C) return _AcaiaFrameResult.ignored;
+    final eventType = frame[4];
+    final lengthError = _knownLengthError(messageType, frame[3], eventType);
+    if (lengthError != null) return _rejectFrame(frame, lengthError);
 
     final payload = frame.sublist(
       _metadataLength,
@@ -755,8 +647,9 @@ class AcaiaScale implements Scale {
 
   bool _hasValidWeightBody(List<int> payload, int offset) {
     if (offset + _weightBodyLength > payload.length) return false;
-    final unit = payload[offset + 4];
-    return unit >= 1 && unit <= 4;
+    final exponent = payload[offset + 4];
+    if (_modelPolicy.frameScaled) return exponent >= 0 && exponent <= 5;
+    return exponent >= 1 && exponent <= 4;
   }
 
   bool _hasCompleteRecordChain(List<int> payload, int offset) {
@@ -775,8 +668,9 @@ class AcaiaScale implements Scale {
     final exponent = body[4];
     _hasValidWeight = true;
     var weight = magnitude / pow(10, exponent);
-    if (_weightUnitFromFrame) {
+    if (_modelPolicy.frameScaled) {
       if (exponent >= 3) weight *= _ouncesToGrams;
+      _diagnoseStatusUnit(exponent);
     } else {
       if (_unitCode == null) return;
       weight *= _gramsPerUnit;
@@ -788,6 +682,21 @@ class AcaiaScale implements Scale {
         weight: weight,
         batteryLevel: _batteryLevel,
       ),
+    );
+  }
+
+  void _diagnoseStatusUnit(int exponent) {
+    final code = _latestStatusUnitCode;
+    if (code == null || _statusUnitMismatchLogged) return;
+    final statusOunces = code == 1 || code == 5;
+    final frameOunces = exponent >= 3;
+    if (statusOunces == frameOunces) return;
+    _statusUnitMismatchLogged = true;
+    final statusUnit = statusOunces ? 'ounces' : 'grams';
+    final frameUnit = frameOunces ? 'ounces' : 'grams';
+    _log.warning(
+      'Acaia status unit code $code indicates $statusUnit '
+      'but weight frame exponent $exponent indicates $frameUnit',
     );
   }
 }

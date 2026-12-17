@@ -550,6 +550,9 @@ class UniversalBleTransport extends BLETransport {
   String get name => _device.name ?? "Unknown";
 
   @override
+  String get rawName => _device.rawName ?? '';
+
+  @override
   TransportType get transportType => TransportType.ble;
 
   @override

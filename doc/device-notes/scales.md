@@ -39,31 +39,76 @@ WiFi HDS uses JSON over WebSocket:
 
 ## Acaia
 
-Parsing is frame-bounded. Payloads over 64 bytes and impossible lengths for
-known settings or weight events trigger `EF DD` header resynchronization.
-Complete unsupported frames are consumed whole. Only accepted settings,
-weight, or timer frames refresh liveness.
+The native driver follows [Acaia's receive algorithm](https://github.com/acaia/AcaiaSDK/blob/0078229745e62d36adbc32174f65abb1811af2a3/protocol/acaia-open-protocol.md#32-receiving-frames).
+Status (`08`) and event (`0C`) payload lengths include the length byte
+and range from 1 to 255. Standalone timer messages (`0D`) have exactly
+two payload bytes, not a length byte. Incomplete frames wait for more
+bytes, up to 260 bytes for a whole frame. Reconnecting clears partial input.
+
+On an unknown type, zero length or checksum failure the driver discards
+only the opening `EF DD` and scans again. This can reveal a valid event
+inside an unrecognised message. A matching checksum consumes the whole
+frame before item validation, even if it ends in `EF`. Neither rejected
+frames nor standalone timers establish readiness or refresh the watchdog.
+
+**Compatibility and limits.** This replaces the 64-byte limit and rejects
+incorrect checksums even on otherwise plausible readings. Verify older
+firmware on hardware. If a truncated frame borrows the first byte of the
+next header and its checksum happens to match, the next reading is lost.
+A wrong length can also delay later readings. See the [framing decision](../plans/archive/acaia-frame-recovery/design.md)
+for examples and the distinction between framing and weight validation.
 
 Event 11 selector 5 carries weight; selector 7 carries timer data. Readiness
 requires a valid decoded weight frame, not an arbitrary notification.
 
-The native driver publishes weights in grams. For advertised names starting
-with `ACAIAL`, `ACAIAP`, `INFOS`, `LUNAR-`, `PEARL` or `PROCHBT` (ASCII
-case-insensitive, no trimming), each valid weight supplies its own unit.
-The driver accepts 1–2 decimal places as grams and 3–4 as ounces, preserving
-the existing exponent limits. It publishes the first valid weight without
-requesting status. Status still updates battery level, not the unit.
-`PROCHBT` and `INFOS` can mean Pearl or Lunar; both use this rule. The BLE
-service alone does not identify a model. See [Acaia protocol §§2.1, 6.2,
-6.7 and 7](https://github.com/acaia/AcaiaSDK/blob/main/protocol/acaia-open-protocol.md).
+The native driver publishes weights in grams. On each connection it checks
+`BLETransport.rawName` by prefix (ASCII case-insensitive, no trimming).
+The BLE service alone does not identify a model. `rawName` preserves the
+name before the BLE library sanitises it for display. It is not proof of a
+fresh advertisement: the OS can supply a cached name, and quick-connect can
+use a remembered name. A missing name is logged and selects the legacy path.
 
-All other names, including original Pyxis, Cinco and missing names, keep the
-legacy status gate. It reads frame byte 5 of message `0x08`, masked with
-`0x7F`: 1 kilograms, 2 grams, 5 ounces. On this path, no weight is published
-until a recognised unit arrives in the connection. Readiness still needs only a
-valid weight frame, so the scale connects, stays connected and accepts tare
-while weight is withheld. Battery level is published with weight, so it is
-withheld too. If no recognised unit has arrived by the end of
+**Frame-scaled models.** The first valid weight is published without
+requesting status. Each item's decimal places indicate grams (0–2) or
+ounces (3–5); higher values are invalid. Decaid retains its low 24-bit
+magnitude decoding, not the SDK's full 32-bit value. The table lists status
+payload offsets for diagnostics only, not for conversion.
+
+| Prefix | Model | Status unit | Physical service verification for #1442 |
+| --- | --- | --- | --- |
+| `ACAIAL`, `LUNAR-`, `ACAIAP`, `PEARL` (including `PEARLS`), `INFOS`, `PROCHBT` | Lunar, Pearl, Pearl S | 2 | Not tested |
+| `ACAIAS-P` | Pyxis2 / Pyxis Black | 4 | Not tested |
+| `ACAIAS` (other), `UMBRA` | Umbra family / Umbra Duo | 4 | Not tested |
+| `COSMO` | Cosmo | 4 | Not tested |
+| `ACAIAM-O` | Onyx | None | Not tested |
+
+`PROCHBT` and `INFOS` can mean Pearl or Lunar. The two `ACAIAS` prefixes
+share the same weight policy. Status updates battery on all these routes.
+The driver compares subsequent weights with the latest status unit when
+present (bits 0–6: `01` or `05` means ounces, otherwise grams). Short
+statuses and Onyx provide no comparison. The first mismatch per connection
+logs a warning with both values. Status can lag a unit switch; a warning
+never changes weight. See [Acaia protocol §§2.1, 3.1–3.2, 6.2, 6.5, 6.7–6.8 and 7](https://github.com/acaia/AcaiaSDK/blob/0078229745e62d36adbc32174f65abb1811af2a3/protocol/acaia-open-protocol.md).
+
+**Checksum collision risk.** A truncated direct event can combine with
+the start of the next message to form a checksum-valid weight. In a
+synthetic replay, a 20.68 g event after a truncated prefix produced
+239.06 g instead. The resulting exponent was 5, which is valid on this
+path. This could trigger stop-at-weight early. It is not evidence that
+a physical scale sends this sequence. See the [replay](../plans/archive/acaia-frame-units/design.md).
+
+**Legacy compatibility, not protocol compliance.** For other or unidentified
+models the driver still accepts only 1–4 decimal places and reads frame byte 5
+of message `0x08`, masked with `0x7F`. Decaid treats code `1` as kilograms,
+`2` as grams and `5` as ounces. This differs from §6.5. Original Pyxis and
+Cinco still use the frame exponent here, whereas §6.7 specifies two decimal
+places for grams and four for ounces from status, defaulting to grams before
+status. These models need separate validation before changing conversion.
+
+On the legacy path, weight can stay silent indefinitely if no recognised
+unit arrives. Readiness still needs only a valid weight frame, so the scale
+connects, stays connected and accepts tare while weight is withheld.
+Battery level is published with weight, so it is withheld too. If no recognised unit has arrived by the end of
 initialization, the driver requests one with message `0x06` and 16 zero bytes,
 and repeats the request on every heartbeat (3 s) until one arrives; a failed
 write is retried on the next heartbeat. If none has arrived 10 s into the
@@ -78,6 +123,12 @@ reaches the flow estimator as a step. Once a unit is known the driver stops
 requesting status, so how long that takes depends on when the scale next
 sends one unprompted, which has not been measured. Set the unit before
 starting a shot.
+
+**Reachability.** Decoder coverage does not add BLE discovery or service
+support. The native driver uses the existing `1820` and `49535343-…` service
+families, not `FE40`. `COSMO` and `UMBRA` alone do not match the existing
+native name predicates. Record the advertised name prefix, discovered service,
+firmware, host and build SHA on hardware before claiming connectivity.
 
 ## AtomHeart Eclair
 
