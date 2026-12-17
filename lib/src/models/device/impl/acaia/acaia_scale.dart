@@ -96,10 +96,15 @@ class AcaiaScale implements Scale {
   );
   static const _statusUnitOffset = 5;
   static const _unknownUnitWarningDelay = Duration(seconds: 10);
+  static const _ouncesToGrams = 28.349523125;
+  static final _frameScaledWeightPattern = RegExp(
+    r'^(?:ACAIAL|ACAIAP|INFOS|LUNAR-|PEARL|PROCHBT)',
+    caseSensitive: false,
+  );
   static const _units = <int, ({String name, double grams})>{
     1: (name: 'kilograms', grams: 1000),
     2: (name: 'grams', grams: 1),
-    5: (name: 'ounces', grams: 28.349523125),
+    5: (name: 'ounces', grams: _ouncesToGrams),
   };
 
   final Logger _log = Logger('AcaiaScale');
@@ -126,6 +131,7 @@ class AcaiaScale implements Scale {
   int? _unitCode;
   int? _unrecognisedUnitCode;
   double _gramsPerUnit = 1;
+  bool _weightUnitFromFrame = false;
 
   AcaiaScale({
     required BLETransport transport,
@@ -138,6 +144,9 @@ class AcaiaScale implements Scale {
   final DateTime Function() _now;
 
   static DateTime _defaultNow() => clock.now();
+
+  static bool _usesFrameWeightUnit(String name) =>
+      _frameScaledWeightPattern.hasMatch(name);
 
   @override
   Stream<ScaleSnapshot> get currentSnapshot => _streamController.stream;
@@ -230,6 +239,7 @@ class AcaiaScale implements Scale {
   }
 
   Future<void> _initialize(int generation) async {
+    _weightUnitFromFrame = _usesFrameWeightUnit(_transport.name);
     _hasValidWeight = false;
     _badBatteryLogged = false;
     _statusReceived = false;
@@ -274,7 +284,7 @@ class AcaiaScale implements Scale {
     if (!_hasValidWeight) {
       throw StateError('Acaia scale produced no valid weight');
     }
-    if (_unitCode == null) await _requestSettings();
+    if (!_weightUnitFromFrame && _unitCode == null) await _requestSettings();
   }
 
   Future<void> _requestSettings() async {
@@ -289,6 +299,8 @@ class AcaiaScale implements Scale {
 
   void _scheduleUnknownUnitWarning(int generation) {
     _unknownUnitTimer?.cancel();
+    _unknownUnitTimer = null;
+    if (_weightUnitFromFrame) return;
     _unknownUnitTimer = Timer(_unknownUnitWarningDelay, () {
       if (generation != _generation || _unitCode != null) return;
       final cause = _statusReceived
@@ -377,7 +389,9 @@ class AcaiaScale implements Scale {
       _log.warning('Acaia heartbeat failed', error, stackTrace);
     }
     try {
-      if (_unitCode == null && _isCurrent(generation)) {
+      if (_unitCode == null &&
+          !_weightUnitFromFrame &&
+          _isCurrent(generation)) {
         await _requestSettings();
       }
     } finally {
@@ -673,7 +687,9 @@ class AcaiaScale implements Scale {
         _log.warning('Ignoring out-of-range Acaia battery value $battery');
       }
       _statusReceived = true;
-      _applyUnit(frame[_statusUnitOffset] & 0x7F);
+      if (!_weightUnitFromFrame) {
+        _applyUnit(frame[_statusUnitOffset] & 0x7F);
+      }
       return _AcaiaFrameResult.accepted;
     }
     if (messageType != 0x0C) return _AcaiaFrameResult.ignored;
@@ -758,8 +774,13 @@ class AcaiaScale implements Scale {
     final magnitude = (body[2] << 16) | (body[1] << 8) | body[0];
     final exponent = body[4];
     _hasValidWeight = true;
-    if (_unitCode == null) return;
-    var weight = magnitude / pow(10, exponent) * _gramsPerUnit;
+    var weight = magnitude / pow(10, exponent);
+    if (_weightUnitFromFrame) {
+      if (exponent >= 3) weight *= _ouncesToGrams;
+    } else {
+      if (_unitCode == null) return;
+      weight *= _gramsPerUnit;
+    }
     if ((body[5] & 0x02) != 0) weight *= -1;
     _streamController.add(
       ScaleSnapshot(

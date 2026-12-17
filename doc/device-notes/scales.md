@@ -47,12 +47,20 @@ weight, or timer frames refresh liveness.
 Event 11 selector 5 carries weight; selector 7 carries timer data. Readiness
 requires a valid decoded weight frame, not an arbitrary notification.
 
-Weights arrive in the unit shown on the scale's display. The status message
-(`0x08`) carries it in frame byte 5, masked with `0x7F`: 1 kilograms, 2 grams,
-5 ounces. Weights are converted to grams before they are published.
+The native driver publishes weights in grams. For advertised names starting
+with `ACAIAL`, `ACAIAP`, `INFOS`, `LUNAR-`, `PEARL` or `PROCHBT` (ASCII
+case-insensitive, no trimming), each valid weight supplies its own unit.
+The driver accepts 1–2 decimal places as grams and 3–4 as ounces, preserving
+the existing exponent limits. It publishes the first valid weight without
+requesting status. Status still updates battery level, not the unit.
+`PROCHBT` and `INFOS` can mean Pearl or Lunar; both use this rule. The BLE
+service alone does not identify a model. See [Acaia protocol §§2.1, 6.2,
+6.7 and 7](https://github.com/acaia/AcaiaSDK/blob/main/protocol/acaia-open-protocol.md).
 
-No weight is published until a status message with a recognised unit arrives
-in the connection, whatever unit the scale shows. Readiness still needs only a
+All other names, including original Pyxis, Cinco and missing names, keep the
+legacy status gate. It reads frame byte 5 of message `0x08`, masked with
+`0x7F`: 1 kilograms, 2 grams, 5 ounces. On this path, no weight is published
+until a recognised unit arrives in the connection. Readiness still needs only a
 valid weight frame, so the scale connects, stays connected and accepts tare
 while weight is withheld. Battery level is published with weight, so it is
 withheld too. If no recognised unit has arrived by the end of
@@ -63,8 +71,8 @@ connection, `Acaia weight withheld: unit unknown` is logged once at WARNING
 with the cause: no reply, or the unrecognised code. An unknown unit code never
 replaces a recognised one. Every connection starts with the unit unknown.
 
-Changing the unit on the scale during a shot is not supported. Weight frames
-carry no unit, so frames in the new unit are converted with the old factor
+Changing the unit on the scale during a shot is not supported. On the legacy
+path, frames in the new unit are converted with the old factor
 until a status message reports the change, and the corrected weight then
 reaches the flow estimator as a step. Once a unit is known the driver stops
 requesting status, so how long that takes depends on when the scale next

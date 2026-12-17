@@ -34,6 +34,21 @@ const _realWeightFrame = <int>[
   0x0D,
 ];
 const _secondWeightBody = <int>[0xA4, 0x01, 0x00, 0x00, 0x01, 0x00];
+const _gram295Point6Body = <int>[0x8C, 0x0B, 0x00, 0x00, 0x01, 0x00];
+const _legacyOuncesBody = <int>[0x7F, 0x00, 0x00, 0x00, 0x02, 0x00];
+
+List<int> _weightBodyFor(
+  int magnitude,
+  int exponent, {
+  bool negative = false,
+}) => [
+  magnitude & 0xFF,
+  (magnitude >> 8) & 0xFF,
+  (magnitude >> 16) & 0xFF,
+  0x00,
+  exponent,
+  negative ? 0x02 : 0x00,
+];
 const _realSettingsFrame = <int>[
   0xEF,
   0xDD,
@@ -82,12 +97,15 @@ List<int> _settingsFrame(int battery) => _frame(0x08, [battery, 0]);
 class _AcaiaTransport extends BLETransport {
   _AcaiaTransport({
     required this.services,
+    this.name = 'UNKNOWN-TEST',
     this.emitWeightDuringInit = true,
     this.initializationFrame = _realWeightFrame,
     this.settingsReply = _realSettingsFrame,
   });
 
   final List<String> services;
+  @override
+  final String name;
   final bool emitWeightDuringInit;
   final List<int> initializationFrame;
   List<int>? settingsReply;
@@ -103,9 +121,6 @@ class _AcaiaTransport extends BLETransport {
 
   @override
   String get id => 'acaia-test';
-
-  @override
-  String get name => 'LUNAR-TEST';
 
   @override
   Stream<ConnectionState> get connectionState =>
@@ -206,6 +221,44 @@ Future<(AcaiaScale, _AcaiaTransport)> _connected({
   final scale = AcaiaScale(transport: transport, timings: timings);
   await scale.onConnect();
   return (scale, transport);
+}
+
+typedef _ScaleFixture = ({
+  AcaiaScale scale,
+  _AcaiaTransport transport,
+  List<ScaleSnapshot> snapshots,
+  StreamSubscription<ScaleSnapshot> subscription,
+});
+
+Future<_ScaleFixture> _connectFixture({
+  required String name,
+  required List<String> services,
+  List<int> initializationFrame = _realWeightFrame,
+  List<int>? settingsReply,
+}) async {
+  final transport = _AcaiaTransport(
+    services: services,
+    name: name,
+    initializationFrame: initializationFrame,
+    settingsReply: settingsReply,
+  );
+  final scale = AcaiaScale(transport: transport, timings: _zeroTimings);
+  final snapshots = <ScaleSnapshot>[];
+  final subscription = scale.currentSnapshot.listen(snapshots.add);
+  await scale.onConnect();
+  await pumpEventQueue();
+  return (
+    scale: scale,
+    transport: transport,
+    snapshots: snapshots,
+    subscription: subscription,
+  );
+}
+
+Future<void> _closeFixture(_ScaleFixture fixture) async {
+  await fixture.subscription.cancel();
+  await fixture.scale.disconnect();
+  await fixture.transport.dispose();
 }
 
 void main() {
@@ -1253,5 +1306,280 @@ void main() {
       await scale.disconnect();
       await transport.dispose();
     });
+  });
+
+  group('documented Lunar and Pearl frame scaling', () {
+    List<int> statusFrame(int unit, {int battery = 0x5D}) =>
+        _frame(0x08, [battery, unit, 0x02]);
+
+    List<List<int>> settingsRequests(_AcaiaTransport transport) =>
+        transport.writes.where((write) => write[2] == 0x06).toList();
+
+    Future<void> expectFrameScaledWeight(
+      String name, {
+      List<String> services = _ipsServices,
+      List<int> initializationFrame = _realWeightFrame,
+    }) async {
+      final fixture = await _connectFixture(
+        name: name,
+        services: services,
+        initializationFrame: initializationFrame,
+      );
+      expect(
+        await fixture.scale.connectionState.first,
+        ConnectionState.connected,
+        reason: name,
+      );
+      expect(fixture.snapshots.map((s) => s.weight), [175.9], reason: name);
+      expect(settingsRequests(fixture.transport), isEmpty, reason: name);
+      await _closeFixture(fixture);
+    }
+
+    Future<void> expectLegacyGate(String name, List<String> services) async {
+      final fixture = await _connectFixture(name: name, services: services);
+      final reason = '$name $services';
+      expect(
+        await fixture.scale.connectionState.first,
+        ConnectionState.connected,
+        reason: reason,
+      );
+      expect(fixture.snapshots, isEmpty, reason: reason);
+      expect(settingsRequests(fixture.transport), hasLength(1), reason: reason);
+
+      fixture.transport.emit(statusFrame(5));
+      fixture.transport.emit(_eventFrame(5, _legacyOuncesBody));
+      await pumpEventQueue();
+      expect(fixture.snapshots.map((s) => s.weight), [
+        closeTo(36.0, 0.01),
+      ], reason: reason);
+      await _closeFixture(fixture);
+    }
+
+    test('LUNAR- on the Pyxis service publishes without status', () async {
+      final fixture = await _connectFixture(
+        name: 'LUNAR-1234',
+        services: _pyxisServices,
+      );
+      expect(
+        await fixture.scale.connectionState.first,
+        ConnectionState.connected,
+      );
+      expect(fixture.snapshots.map((s) => s.weight), [175.9]);
+      expect(settingsRequests(fixture.transport), isEmpty);
+
+      fixture.transport.emit(statusFrame(0));
+      fixture.transport.emit(_eventFrame(5, _gram295Point6Body));
+      await pumpEventQueue();
+      expect(fixture.snapshots.map((s) => s.weight), [175.9, 295.6]);
+
+      await _closeFixture(fixture);
+    });
+
+    test(
+      'PROCHBT001 publishes signed ounces then 295.6 g despite status code 1',
+      () async {
+        final fixture = await _connectFixture(
+          name: 'PROCHBT001',
+          services: _ipsServices,
+        );
+        expect(fixture.snapshots.map((s) => s.weight), [175.9]);
+
+        fixture.transport.emit(statusFrame(1));
+        final cases = <({List<int> body, double grams})>[
+          (body: _weightBodyFor(5, 3), grams: 0.141747615625),
+          (body: _weightBodyFor(5, 3, negative: true), grams: -0.141747615625),
+          (body: _weightBodyFor(5, 4), grams: 0.0141747615625),
+          (body: _weightBodyFor(5, 4, negative: true), grams: -0.0141747615625),
+        ];
+        for (final entry in cases) {
+          fixture.transport.emit(_eventFrame(5, entry.body));
+        }
+        fixture.transport.emit(_eventFrame(5, _gram295Point6Body));
+        await pumpEventQueue();
+        expect(fixture.snapshots.map((s) => s.weight), [
+          175.9,
+          ...cases.map((entry) => closeTo(entry.grams, 1e-9)),
+          295.6,
+        ]);
+        expect(settingsRequests(fixture.transport), isEmpty);
+        await _closeFixture(fixture);
+      },
+    );
+
+    test('exponent 2 remains grams under misleading status code 1', () async {
+      final fixture = await _connectFixture(
+        name: 'PROCHBT001',
+        services: _ipsServices,
+      );
+      fixture.transport.emit(statusFrame(1));
+      fixture.transport.emit(_eventFrame(5, _weightBodyFor(2956, 2)));
+      await pumpEventQueue();
+      expect(fixture.snapshots.last.weight, closeTo(29.56, 1e-9));
+      await _closeFixture(fixture);
+    });
+
+    test('documented names match by case-insensitive prefix', () async {
+      for (final name in [
+        'ACAIAL-TEST',
+        'acaial-test',
+        'ACAIAP-TEST',
+        'AcaiaP-1',
+        'INFOS-TEST',
+        'infos-1',
+        'LUNAR-TEST',
+        'lunar-1',
+        'PEARL-TEST',
+        'pearl-1',
+        'PEARLS-TEST',
+        'PROCHBT-TEST',
+        'prochbt001',
+      ]) {
+        await expectFrameScaledWeight(name);
+      }
+    });
+
+    test(
+      'original Pyxis and Cinco names keep the status gate on both services',
+      () async {
+        for (final name in ['PYXIS', 'pyxis-1', 'CINCO', 'cinco-1']) {
+          for (final services in [_ipsServices, _pyxisServices]) {
+            await expectLegacyGate(name, services);
+          }
+        }
+      },
+    );
+
+    test('ambiguous and unknown names keep the status gate', () async {
+      for (final name in [
+        '',
+        ' LUNAR-TEST',
+        'XLUNAR-TEST',
+        'LUNAR_TEST',
+        'LUNAR',
+        'ACAIA',
+        'ACAIAX',
+        'PEAR',
+        'PROCHB',
+        'ACAIAS',
+        'ACAIAS-P123',
+        'COSMO',
+        'UMBRA',
+        'ACAIAM-O',
+        'INFO\u017F-TEST',
+        'LUNAR\u2010TEST',
+      ]) {
+        await expectLegacyGate(name, _ipsServices);
+      }
+    });
+
+    test(
+      'status code 0 before the first weight does not block publishing',
+      () async {
+        final fixture = await _connectFixture(
+          name: 'LUNAR-1',
+          services: _ipsServices,
+          initializationFrame: [...statusFrame(0), ..._realWeightFrame],
+        );
+        expect(
+          await fixture.scale.connectionState.first,
+          ConnectionState.connected,
+        );
+        expect(fixture.snapshots.map((s) => s.weight), [175.9]);
+        expect(settingsRequests(fixture.transport), isEmpty);
+        await _closeFixture(fixture);
+      },
+    );
+
+    test(
+      'frame-scaled connection keeps battery, skips settings and warns nothing',
+      () {
+        fakeAsync((async) {
+          final warnings = <LogRecord>[];
+          final logSubscription = Logger.root.onRecord
+              .where((record) => record.level >= Level.WARNING)
+              .listen(warnings.add);
+          final transport = _AcaiaTransport(
+            services: _pyxisServices,
+            name: 'PROCHBT001',
+            settingsReply: null,
+          );
+          final scale = AcaiaScale(transport: transport);
+          final snapshots = <ScaleSnapshot>[];
+          final states = <ConnectionState>[];
+          scale.currentSnapshot.listen(snapshots.add);
+          scale.connectionState.listen(states.add);
+          scale.onConnect();
+          async.elapse(const Duration(seconds: 2));
+          async.flushMicrotasks();
+
+          transport.emit(statusFrame(2, battery: 93));
+          transport.emit(_eventFrame(5, _gram295Point6Body));
+          async.flushMicrotasks();
+          expect(snapshots.last.batteryLevel, 93);
+          expect(snapshots.last.weight, 295.6);
+
+          for (var second = 0; second < 10; second++) {
+            async.elapse(const Duration(seconds: 1));
+            transport.emit(_eventFrame(5, _gram295Point6Body));
+          }
+          async.flushMicrotasks();
+
+          expect(warnings, isEmpty);
+          expect(settingsRequests(transport), isEmpty);
+          expect(states.last, ConnectionState.connected);
+          expect(transport.disconnectCalls, 0);
+          logSubscription.cancel();
+          scale.disconnect();
+          async.flushMicrotasks();
+          transport.dispose();
+        });
+      },
+    );
+
+    test('frame-scaled weights keep frame and exponent checks', () async {
+      final fixture = await _connectFixture(
+        name: 'PROCHBT001',
+        services: _ipsServices,
+      );
+      fixture.snapshots.clear();
+
+      for (final exponent in [0, 5]) {
+        fixture.transport.emit(_eventFrame(5, _weightBodyFor(1234, exponent)));
+      }
+      fixture.transport.emit(_eventFrame(5, _weightBody.sublist(0, 5)));
+      await pumpEventQueue();
+      expect(fixture.snapshots, isEmpty);
+
+      fixture.transport.emit(_eventFrame(5, _gram295Point6Body));
+      await pumpEventQueue();
+      expect(fixture.snapshots.map((s) => s.weight), [295.6]);
+
+      await _closeFixture(fixture);
+    });
+
+    test(
+      'frame-scaled connection keeps tare and disconnect behavior',
+      () async {
+        final fixture = await _connectFixture(
+          name: 'LUNAR-TEST',
+          services: _pyxisServices,
+        );
+        fixture.transport.writes.clear();
+
+        await fixture.scale.tare();
+        expect(
+          fixture.transport.writes.where((write) => write[2] == 0x04),
+          hasLength(3),
+        );
+
+        await fixture.scale.disconnect();
+        expect(
+          await fixture.scale.connectionState.first,
+          ConnectionState.disconnected,
+        );
+        await fixture.subscription.cancel();
+        await fixture.transport.dispose();
+      },
+    );
   });
 }

@@ -1,0 +1,5 @@
+# Native Acaia weight units (#1439)
+
+The 0.9.5 status gate can hide the first weight or multiply a gram reading by 1,000. Use the advertised model prefixes from [Acaia sections 2.1, 6.2, 6.7 and 7](https://github.com/acaia/AcaiaSDK/blob/main/protocol/acaia-open-protocol.md) rather than the service UUID. Both possible models under PROCHBT and INFOS use frame scaling. Keep the existing status path when identification is insufficient or the model is an exception. Do not change discovery, timing, frame validity, controller or plugin contracts.
+
+Test at the native BLE transport fixture and emitted gram stream: first valid weight with absent/late/misleading status, signed ounces followed by grams, invalid frames, status requests and battery, including fallback models on shared services. Run focused tests, analysis, full suite, counterexample probes and independent review. Gate real-world acceptance separately on affected Lunar and original Pearl: record build SHA, host and firmware, known weights, reconnect, tare and water-only stop-at-weight with safeguards intact. #1414 remains unconfirmed.
