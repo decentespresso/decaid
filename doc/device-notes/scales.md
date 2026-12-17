@@ -39,10 +39,24 @@ WiFi HDS uses JSON over WebSocket:
 
 ## Acaia
 
-Parsing is frame-bounded. Payloads over 64 bytes and impossible lengths for
-known settings or weight events trigger `EF DD` header resynchronization.
-Complete unsupported frames are consumed whole. Only accepted settings,
-weight, or timer frames refresh liveness.
+The native driver follows [Acaia's receive algorithm](https://github.com/acaia/AcaiaSDK/blob/0078229745e62d36adbc32174f65abb1811af2a3/protocol/acaia-open-protocol.md#32-receiving-frames).
+Status (`08`) and event (`0C`) payload lengths include the length byte
+and range from 1 to 255. Standalone timer messages (`0D`) have exactly
+two payload bytes, not a length byte. Incomplete frames wait for more
+bytes, up to 260 bytes for a whole frame. Reconnecting clears partial input.
+
+On an unknown type, zero length or checksum failure the driver discards
+only the opening `EF DD` and scans again. This can reveal a valid event
+inside an unrecognised message. A matching checksum consumes the whole
+frame before item validation, even if it ends in `EF`. Neither rejected
+frames nor standalone timers establish readiness or refresh the watchdog.
+
+**Compatibility and limits.** This replaces the 64-byte limit and rejects
+incorrect checksums even on otherwise plausible readings. Verify older
+firmware on hardware. If a truncated frame borrows the first byte of the
+next header and its checksum happens to match, the next reading is lost.
+A wrong length can also delay later readings. See the [framing decision](../plans/archive/acaia-frame-recovery/design.md)
+for examples and the distinction between framing and weight validation.
 
 Event 11 selector 5 carries weight; selector 7 carries timer data. Readiness
 requires a valid decoded weight frame, not an arbitrary notification.

@@ -208,6 +208,48 @@ Future<(AcaiaScale, _AcaiaTransport)> _connected({
   return (scale, transport);
 }
 
+List<int> _corruptChecksum(List<int> frame, {int offset = 0}) {
+  final copy = [...frame];
+  copy[copy.length - 2 + offset] ^= 0x01;
+  return copy;
+}
+
+Future<List<double>> _weightsFor(List<List<int>> chunks) async {
+  final (scale, transport) = await _connected();
+  final snapshots = <ScaleSnapshot>[];
+  final subscription = scale.currentSnapshot.listen(snapshots.add);
+  for (final chunk in chunks) {
+    transport.emit(chunk);
+  }
+  await pumpEventQueue();
+  await subscription.cancel();
+  await scale.disconnect();
+  await transport.dispose();
+  return snapshots.map((snapshot) => snapshot.weight).toList();
+}
+
+Future<void> _expectStreamWeights(
+  List<int> stream,
+  List<double> expected,
+  String reason,
+) async {
+  expect(await _weightsFor([stream]), expected, reason: '$reason whole');
+  for (var split = 1; split < stream.length; split++) {
+    expect(
+      await _weightsFor([stream.sublist(0, split), stream.sublist(split)]),
+      expected,
+      reason: '$reason split=$split',
+    );
+  }
+  expect(
+    await _weightsFor([
+      for (final byte in stream) [byte],
+    ]),
+    expected,
+    reason: '$reason bytewise',
+  );
+}
+
 void main() {
   test('detects IPS and Pyxis services', () async {
     for (final services in [
@@ -522,30 +564,50 @@ void main() {
     },
   );
 
-  test(
-    'short and oversized frames cannot consume the following weight frame',
-    () async {
-      for (final prefix in [
-        [0xEF, 0xDD, 0x0C, 0x02, 0x05, 0xAA, 0xBB],
-        [0xEF, 0xDD, 0x0C, 0x0C, 0x05, ..._weightBody.sublist(0, 2)],
-        [0xEF, 0xDD, 0x0C, 0xFF, 0x05, 0x00],
-      ]) {
-        final (scale, transport) = await _connected();
-        final snapshots = <ScaleSnapshot>[];
-        final subscription = scale.currentSnapshot.listen(snapshots.add);
+  test('short frames cannot consume the following weight frame', () async {
+    for (final prefix in [
+      [0xEF, 0xDD, 0x0C, 0x02, 0x05, 0xAA, 0xBB],
+      [0xEF, 0xDD, 0x0C, 0x0C, 0x05, ..._weightBody.sublist(0, 2)],
+    ]) {
+      final (scale, transport) = await _connected();
+      final snapshots = <ScaleSnapshot>[];
+      final subscription = scale.currentSnapshot.listen(snapshots.add);
 
-        transport.emit([...prefix, ..._realWeightFrame]);
-        await Future<void>.delayed(Duration.zero);
+      transport.emit([...prefix, ..._realWeightFrame]);
+      await Future<void>.delayed(Duration.zero);
 
-        expect(snapshots.map((snapshot) => snapshot.weight), [175.9]);
-        await subscription.cancel();
-        await scale.disconnect();
-        await transport.dispose();
-      }
-    },
-  );
+      expect(snapshots.map((snapshot) => snapshot.weight), [175.9]);
+      await subscription.cancel();
+      await scale.disconnect();
+      await transport.dispose();
+    }
+  });
 
-  test('unsupported frames isolate embedded headers', () async {
+  test('oversized declared length waits for 260 bytes then recovers', () async {
+    final (scale, transport) = await _connected();
+    final snapshots = <ScaleSnapshot>[];
+    final subscription = scale.currentSnapshot.listen(snapshots.add);
+    const prefix = [0xEF, 0xDD, 0x0C, 0xFF, 0x05, 0x00];
+
+    transport.emit(prefix);
+    transport.emit(_minimalWeightFrame());
+    await Future<void>.delayed(Duration.zero);
+    expect(snapshots, isEmpty);
+
+    transport.emit(List<int>.filled(240, 0));
+    await Future<void>.delayed(Duration.zero);
+    expect(snapshots, isEmpty);
+
+    transport.emit(const [0]);
+    await Future<void>.delayed(Duration.zero);
+    expect(snapshots.map((snapshot) => snapshot.weight), [175.9]);
+
+    await subscription.cancel();
+    await scale.disconnect();
+    await transport.dispose();
+  });
+
+  test('unlisted type header rescan reveals a nested event', () async {
     final (scale, transport) = await _connected();
     final snapshots = <ScaleSnapshot>[];
     final subscription = scale.currentSnapshot.listen(snapshots.add);
@@ -556,7 +618,7 @@ void main() {
     ]);
     await Future<void>.delayed(Duration.zero);
 
-    expect(snapshots.map((snapshot) => snapshot.weight), [175.9]);
+    expect(snapshots.map((snapshot) => snapshot.weight), [175.9, 175.9]);
     await subscription.cancel();
     await scale.disconnect();
     await transport.dispose();
@@ -854,6 +916,196 @@ void main() {
     transport.writes.clear();
     await scale.tare();
     expect(transport.writes.where((write) => write[2] == 0x04), hasLength(3));
+    await scale.disconnect();
+    await transport.dispose();
+  });
+
+  test('wrapped weights preserve header bytes in acknowledgements', () async {
+    final successor = _eventFrame(5, _secondWeightBody);
+    for (final (body, expected) in [
+      ([0, 0, 0, 0, 1, 0], 0.0),
+      ([1, 1, 0, 0, 1, 0], 25.7),
+    ]) {
+      for (final embedded in [false, true]) {
+        final frame = _eventFrame(11, [
+          0xEF,
+          0xDD,
+          5,
+          ...body,
+          if (embedded) ...[11, ..._minimalWeightFrame()],
+        ]);
+        await _expectStreamWeights(
+          [...frame, ...successor],
+          [expected, 42.0],
+          'body=$body embedded=$embedded',
+        );
+      }
+    }
+  });
+
+  test('checksum-valid borrowed EF consumes the following frame', () async {
+    final successor = _eventFrame(5, _secondWeightBody);
+    final streams = <(String, List<int>, List<double>)>[
+      (
+        'direct invalid exponent',
+        [0xEF, 0xDD, 12, 8, 5, 0, 0xEA, 0, 0, 6, 0, 14],
+        [],
+      ),
+      (
+        'wrapped invalid exponent',
+        [0xEF, 0xDD, 12, 11, 11, 0, 0, 5, 0xDE, 1, 0, 0, 6, 0, 17],
+        [],
+      ),
+      (
+        'wrapped valid exponent',
+        [0xEF, 0xDD, 12, 11, 11, 0, 0, 5, 0xE3, 1, 0, 0, 1, 0, 17],
+        [48.3],
+      ),
+    ];
+    for (final (label, prefix, expected) in streams) {
+      await _expectStreamWeights([...prefix, ...successor], expected, label);
+    }
+  });
+
+  test(
+    'genuine checksum failure recovers the next frame across chunks',
+    () async {
+      final corrupt = _corruptChecksum(
+        _eventFrame(5, _secondWeightBody),
+        offset: 1,
+      );
+      await _expectStreamWeights(
+        [...corrupt, ..._minimalWeightFrame()],
+        [175.9],
+        'checksum failure',
+      );
+    },
+  );
+
+  test('invalid checksum status leaves the unit unknown', () async {
+    final transport = _ips(settingsReply: null);
+    final scale = AcaiaScale(transport: transport, timings: _zeroTimings);
+    final snapshots = <ScaleSnapshot>[];
+    final subscription = scale.currentSnapshot.listen(snapshots.add);
+
+    await scale.onConnect();
+    expect(await scale.connectionState.first, ConnectionState.connected);
+    transport.emit(_corruptChecksum(_frame(0x08, [72, 5])));
+    transport.emit(_minimalWeightFrame());
+    await pumpEventQueue();
+
+    expect(snapshots, isEmpty);
+    await subscription.cancel();
+    await scale.disconnect();
+    await transport.dispose();
+  });
+
+  test('invalid checksum weight does not establish readiness', () {
+    fakeAsync((async) {
+      final transport = _ips(emitWeightDuringInit: false);
+      transport.writeBehavior = (data) async {
+        if (data[2] == 0x0C) {
+          scheduleMicrotask(
+            () => transport.emit(_corruptChecksum(_minimalWeightFrame())),
+          );
+        }
+      };
+      final scale = AcaiaScale(transport: transport);
+      final states = <ConnectionState>[];
+      scale.connectionState.listen(states.add);
+      scale.onConnect();
+      async.elapse(const Duration(seconds: 9));
+      async.flushMicrotasks();
+
+      expect(states, isNot(contains(ConnectionState.connected)));
+      scale.disconnect();
+      async.flushMicrotasks();
+      transport.dispose();
+    });
+  });
+
+  test(
+    'invalid checksums and standalone timers do not refresh Pyxis liveness',
+    () {
+      for (final frame in [
+        _corruptChecksum(_minimalWeightFrame()),
+        const [0xEF, 0xDD, 0x0D, 0x00, 0x02, 0x00, 0x02],
+      ]) {
+        fakeAsync((async) {
+          final transport = _AcaiaTransport(services: _pyxisServices);
+          final scale = AcaiaScale(transport: transport);
+          scale.onConnect();
+          async.elapse(const Duration(milliseconds: 1200));
+          async.flushMicrotasks();
+          expect(transport.disconnectCalls, 0);
+
+          for (var i = 0; i < 13; i++) {
+            transport.emit(frame);
+            async.elapse(const Duration(milliseconds: 500));
+            async.flushMicrotasks();
+          }
+
+          expect(transport.disconnectCalls, 1);
+          scale.disconnect();
+          async.flushMicrotasks();
+          transport.dispose();
+        });
+      }
+    },
+  );
+
+  test(
+    'timer frames use a fixed two-byte payload and have no side effects',
+    () async {
+      final (scale, transport) = await _connected();
+      final snapshots = <ScaleSnapshot>[];
+      final subscription = scale.currentSnapshot.listen(snapshots.add);
+
+      transport.emit(const [0xEF, 0xDD, 0x0D, 0x05, 0x02, 0x05, 0x02]);
+      transport.emit(_minimalWeightFrame());
+      await Future<void>.delayed(Duration.zero);
+
+      expect(snapshots.map((snapshot) => snapshot.weight), [175.9]);
+      await subscription.cancel();
+      await scale.disconnect();
+      await transport.dispose();
+    },
+  );
+
+  test('short timer frame checksum failure rescans across chunks', () async {
+    await _expectStreamWeights(
+      [0xEF, 0xDD, 0x0D, 0x00, 0x02, ..._eventFrame(5, _secondWeightBody)],
+      [42.0],
+      'short timer',
+    );
+  });
+
+  test('reconnect resets incomplete input', () async {
+    final (scale, transport) = await _connected();
+    final snapshots = <ScaleSnapshot>[];
+    var subscription = scale.currentSnapshot.listen(snapshots.add);
+    final frame = _eventFrame(5, [..._secondWeightBody, ...List.filled(90, 0)]);
+
+    transport.emit(frame.sublist(0, 10));
+    await Future<void>.delayed(Duration.zero);
+    expect(snapshots, isEmpty);
+    await subscription.cancel();
+    await scale.disconnect();
+
+    transport.writes.clear();
+    transport._initWeightSent = false;
+    await scale.onConnect();
+    subscription = scale.currentSnapshot.listen(snapshots.add);
+
+    transport.emit(frame.sublist(10));
+    await Future<void>.delayed(Duration.zero);
+    expect(snapshots, isEmpty);
+
+    transport.emit(_minimalWeightFrame());
+    await Future<void>.delayed(Duration.zero);
+    expect(snapshots.map((snapshot) => snapshot.weight), [175.9]);
+
+    await subscription.cancel();
     await scale.disconnect();
     await transport.dispose();
   });
