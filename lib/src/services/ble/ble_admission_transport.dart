@@ -26,6 +26,8 @@ class BleAdmissionTransport extends BLETransport {
   @override
   String get name => transport.name;
   @override
+  String get rawName => transport.rawName;
+  @override
   Stream<ConnectionState> get connectionState => transport.connectionState;
 
   @override

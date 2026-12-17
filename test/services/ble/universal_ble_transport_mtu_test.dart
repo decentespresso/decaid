@@ -405,4 +405,31 @@ void main() {
     expect(platform.physicalConnectCalls, 1);
     await value.dispose();
   });
+
+  test('rawName preserves the untrimmed advertised name', () async {
+    final value = UniversalBleTransport(
+      device: BleDevice(
+        deviceId: deviceId,
+        name: ' \u00A0LUNAR-1\u2010TEST\t ',
+      ),
+      isAndroidOverride: false,
+      isLinuxOverride: false,
+    );
+
+    expect(value.rawName, ' \u00A0LUNAR-1\u2010TEST\t ');
+    expect(value.name, 'LUNAR-1TEST');
+    await value.dispose();
+  });
+
+  test('rawName is empty when the advertised name is absent', () async {
+    final value = UniversalBleTransport(
+      device: BleDevice(deviceId: deviceId, name: null),
+      isAndroidOverride: false,
+      isLinuxOverride: false,
+    );
+
+    expect(value.rawName, isEmpty);
+    expect(value.name, 'Unknown');
+    await value.dispose();
+  });
 }

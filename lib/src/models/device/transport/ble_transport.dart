@@ -7,6 +7,8 @@ abstract class BLETransport extends DataTransport {
   @override
   TransportType get transportType => TransportType.ble;
 
+  String get rawName => name;
+
   Future<List<String>> discoverServices();
 
   Future<ConnectionState> getConnectionState();

@@ -34,6 +34,8 @@ const _realWeightFrame = <int>[
   0x0D,
 ];
 const _secondWeightBody = <int>[0xA4, 0x01, 0x00, 0x00, 0x01, 0x00];
+const _gram295Point6Body = <int>[0x8C, 0x0B, 0x00, 0x00, 0x01, 0x00];
+const _legacyOuncesBody = <int>[0x7F, 0x00, 0x00, 0x00, 0x02, 0x00];
 const _realSettingsFrame = <int>[
   0xEF,
   0xDD,
@@ -49,6 +51,19 @@ const _realSettingsFrame = <int>[
   0x00,
   0x0D,
   0x60,
+];
+
+List<int> _weightBodyFor(
+  int magnitude,
+  int exponent, {
+  bool negative = false,
+}) => [
+  magnitude & 0xFF,
+  (magnitude >> 8) & 0xFF,
+  (magnitude >> 16) & 0xFF,
+  0x00,
+  exponent,
+  negative ? 0x02 : 0x00,
 ];
 
 List<int> _frame(int command, List<int> payload) {
@@ -82,12 +97,19 @@ List<int> _settingsFrame(int battery) => _frame(0x08, [battery, 0]);
 class _AcaiaTransport extends BLETransport {
   _AcaiaTransport({
     required this.services,
+    this.name = 'UNKNOWN-TEST',
+    String? rawName,
     this.emitWeightDuringInit = true,
     this.initializationFrame = _realWeightFrame,
     this.settingsReply = _realSettingsFrame,
-  });
+  }) : rawNameOverride = rawName;
 
   final List<String> services;
+  @override
+  String name;
+  String? rawNameOverride;
+  @override
+  String get rawName => rawNameOverride ?? name;
   final bool emitWeightDuringInit;
   final List<int> initializationFrame;
   List<int>? settingsReply;
@@ -103,9 +125,6 @@ class _AcaiaTransport extends BLETransport {
 
   @override
   String get id => 'acaia-test';
-
-  @override
-  String get name => 'LUNAR-TEST';
 
   @override
   Stream<ConnectionState> get connectionState =>
@@ -206,6 +225,46 @@ Future<(AcaiaScale, _AcaiaTransport)> _connected({
   final scale = AcaiaScale(transport: transport, timings: timings);
   await scale.onConnect();
   return (scale, transport);
+}
+
+typedef _ScaleFixture = ({
+  AcaiaScale scale,
+  _AcaiaTransport transport,
+  List<ScaleSnapshot> snapshots,
+  StreamSubscription<ScaleSnapshot> subscription,
+});
+
+Future<_ScaleFixture> _connectFixture({
+  required String name,
+  required List<String> services,
+  String? rawName,
+  List<int> initializationFrame = _realWeightFrame,
+  List<int>? settingsReply,
+}) async {
+  final transport = _AcaiaTransport(
+    services: services,
+    name: name,
+    rawName: rawName,
+    initializationFrame: initializationFrame,
+    settingsReply: settingsReply,
+  );
+  final scale = AcaiaScale(transport: transport, timings: _zeroTimings);
+  final snapshots = <ScaleSnapshot>[];
+  final subscription = scale.currentSnapshot.listen(snapshots.add);
+  await scale.onConnect();
+  await pumpEventQueue();
+  return (
+    scale: scale,
+    transport: transport,
+    snapshots: snapshots,
+    subscription: subscription,
+  );
+}
+
+Future<void> _closeFixture(_ScaleFixture fixture) async {
+  await fixture.subscription.cancel();
+  await fixture.scale.disconnect();
+  await fixture.transport.dispose();
 }
 
 List<int> _corruptChecksum(List<int> frame, {int offset = 0}) {
@@ -1505,5 +1564,726 @@ void main() {
       await scale.disconnect();
       await transport.dispose();
     });
+  });
+
+  group('documented Acaia frame scaling', () {
+    List<int> statusFrame(int unit, {int battery = 0x5D}) =>
+        _frame(0x08, [battery, unit, 0x02]);
+
+    List<int> offset4StatusFrame(
+      int unit, {
+      int battery = 0x5A,
+      int reserved2 = 0,
+      int reserved3 = 1,
+    }) => _frame(0x08, [battery, reserved2, reserved3, unit]);
+
+    Future<({List<double> weights, List<String> warnings, int? battery})>
+    emitAndCollect(String name, List<List<int>> frames) async {
+      final warnings = <String>[];
+      final logSubscription = Logger.root.onRecord
+          .where((record) => record.level >= Level.WARNING)
+          .listen((record) => warnings.add(record.message));
+      final fixture = await _connectFixture(name: name, services: _ipsServices);
+      fixture.snapshots.clear();
+      for (final frame in frames) {
+        fixture.transport.emit(frame);
+      }
+      await pumpEventQueue();
+      final weights = fixture.snapshots.map((s) => s.weight).toList();
+      final battery = fixture.snapshots.isEmpty
+          ? -1
+          : fixture.snapshots.last.batteryLevel;
+      await logSubscription.cancel();
+      await _closeFixture(fixture);
+      return (weights: weights, warnings: warnings, battery: battery);
+    }
+
+    List<List<int>> settingsRequests(_AcaiaTransport transport) =>
+        transport.writes.where((write) => write[2] == 0x06).toList();
+
+    Future<void> expectFrameScaledWeight(
+      String name, {
+      List<String> services = _ipsServices,
+      List<int> initializationFrame = _realWeightFrame,
+    }) async {
+      final fixture = await _connectFixture(
+        name: name,
+        services: services,
+        initializationFrame: initializationFrame,
+      );
+      expect(
+        await fixture.scale.connectionState.first,
+        ConnectionState.connected,
+        reason: name,
+      );
+      expect(fixture.snapshots.map((s) => s.weight), [175.9], reason: name);
+      expect(settingsRequests(fixture.transport), isEmpty, reason: name);
+      await _closeFixture(fixture);
+    }
+
+    Future<void> expectLegacyGate(String name, List<String> services) async {
+      final fixture = await _connectFixture(name: name, services: services);
+      final reason = '$name $services';
+      expect(
+        await fixture.scale.connectionState.first,
+        ConnectionState.connected,
+        reason: reason,
+      );
+      expect(fixture.snapshots, isEmpty, reason: reason);
+      expect(settingsRequests(fixture.transport), hasLength(1), reason: reason);
+
+      fixture.transport.emit(statusFrame(5));
+      fixture.transport.emit(_eventFrame(5, _weightBodyFor(1234, 0)));
+      fixture.transport.emit(_eventFrame(5, _weightBodyFor(1234, 5)));
+      await pumpEventQueue();
+      expect(fixture.snapshots, isEmpty, reason: reason);
+
+      fixture.transport.emit(_eventFrame(5, _legacyOuncesBody));
+      await pumpEventQueue();
+      expect(fixture.snapshots.map((s) => s.weight), [
+        closeTo(36.0, 0.01),
+      ], reason: reason);
+      await _closeFixture(fixture);
+    }
+
+    test('LUNAR- on the Pyxis service publishes without status', () async {
+      final fixture = await _connectFixture(
+        name: 'LUNAR-1234',
+        services: _pyxisServices,
+      );
+      expect(
+        await fixture.scale.connectionState.first,
+        ConnectionState.connected,
+      );
+      expect(fixture.snapshots.map((s) => s.weight), [175.9]);
+      expect(settingsRequests(fixture.transport), isEmpty);
+
+      fixture.transport.emit(statusFrame(0));
+      fixture.transport.emit(_eventFrame(5, _gram295Point6Body));
+      await pumpEventQueue();
+      expect(fixture.snapshots.map((s) => s.weight), [175.9, 295.6]);
+
+      await _closeFixture(fixture);
+    });
+
+    test(
+      'PROCHBT001 publishes signed ounces then 295.6 g despite status code 1',
+      () async {
+        final warnings = <LogRecord>[];
+        final logSubscription = Logger.root.onRecord
+            .where((record) => record.level >= Level.WARNING)
+            .listen(warnings.add);
+        final fixture = await _connectFixture(
+          name: 'PROCHBT001',
+          services: _ipsServices,
+        );
+        expect(fixture.snapshots.map((s) => s.weight), [175.9]);
+
+        fixture.transport.emit(statusFrame(1));
+        final cases = <({List<int> body, double grams})>[
+          (body: _weightBodyFor(5, 3), grams: 0.141747615625),
+          (body: _weightBodyFor(5, 3, negative: true), grams: -0.141747615625),
+          (body: _weightBodyFor(5, 4), grams: 0.0141747615625),
+          (body: _weightBodyFor(5, 4, negative: true), grams: -0.0141747615625),
+        ];
+        for (final entry in cases) {
+          fixture.transport.emit(_eventFrame(5, entry.body));
+        }
+        fixture.transport.emit(_eventFrame(5, _gram295Point6Body));
+        await pumpEventQueue();
+        expect(fixture.snapshots.map((s) => s.weight), [
+          175.9,
+          ...cases.map((entry) => closeTo(entry.grams, 1e-9)),
+          295.6,
+        ]);
+        expect(settingsRequests(fixture.transport), isEmpty);
+        expect(warnings.map((record) => record.message), [
+          'Acaia status unit code 1 indicates ounces '
+              'but weight frame exponent 1 indicates grams',
+        ]);
+        logSubscription.cancel();
+        await _closeFixture(fixture);
+      },
+    );
+
+    test('exponent 2 remains grams under misleading status code 1', () async {
+      final fixture = await _connectFixture(
+        name: 'PROCHBT001',
+        services: _ipsServices,
+      );
+      fixture.transport.emit(statusFrame(1));
+      fixture.transport.emit(_eventFrame(5, _weightBodyFor(2956, 2)));
+      await pumpEventQueue();
+      expect(fixture.snapshots.last.weight, closeTo(29.56, 1e-9));
+      await _closeFixture(fixture);
+    });
+
+    test('documented names match by case-insensitive prefix', () async {
+      for (final name in [
+        'ACAIAL-TEST',
+        'acaial-test',
+        'ACAIAP-TEST',
+        'AcaiaP-1',
+        'INFOS-TEST',
+        'infos-1',
+        'LUNAR-TEST',
+        'lunar-1',
+        'PEARL-TEST',
+        'pearl-1',
+        'PEARLS-TEST',
+        'PROCHBT-TEST',
+        'prochbt001',
+        'ACAIAS',
+        'ACAIAS-TEST',
+        'acaias-1',
+        'ACAIAS-P123',
+        'acaias-p1',
+        'COSMO',
+        'COSMO-TEST',
+        'cosmo-1',
+        'UMBRA',
+        'UMBRA-TEST',
+        'umbra-1',
+        'ACAIAM-O',
+        'ACAIAM-O-TEST',
+        'acaiam-o1',
+      ]) {
+        await expectFrameScaledWeight(name);
+      }
+    });
+
+    test(
+      'original Pyxis and Cinco names keep the status gate on both services',
+      () async {
+        for (final name in ['PYXIS', 'pyxis-1', 'CINCO', 'cinco-1']) {
+          for (final services in [_ipsServices, _pyxisServices]) {
+            await expectLegacyGate(name, services);
+          }
+        }
+      },
+    );
+
+    test('ambiguous and unknown names keep the status gate', () async {
+      for (final name in [
+        '',
+        ' LUNAR-TEST',
+        'XLUNAR-TEST',
+        'LUNAR_TEST',
+        'LUNAR',
+        ' ACAIAS',
+        'ACAIA',
+        'ACAIAX',
+        'ACAIAM',
+        'ACAIAM-',
+        'ACAIAM-X',
+        'COSM',
+        'cosm',
+        'UMBR',
+        'umbr',
+        'XUMBRA',
+        'XACAIAS',
+        'PEAR',
+        'PROCHB',
+        'INFO\u017F-TEST',
+        'LUNAR\u2010TEST',
+      ]) {
+        await expectLegacyGate(name, _ipsServices);
+      }
+    });
+
+    test(
+      'status code 0 before the first weight does not block publishing',
+      () async {
+        final fixture = await _connectFixture(
+          name: 'LUNAR-1',
+          services: _ipsServices,
+          initializationFrame: [...statusFrame(0), ..._realWeightFrame],
+        );
+        expect(
+          await fixture.scale.connectionState.first,
+          ConnectionState.connected,
+        );
+        expect(fixture.snapshots.map((s) => s.weight), [175.9]);
+        expect(settingsRequests(fixture.transport), isEmpty);
+        await _closeFixture(fixture);
+      },
+    );
+
+    test(
+      'frame-scaled connection keeps battery, skips settings and warns nothing',
+      () {
+        fakeAsync((async) {
+          final warnings = <LogRecord>[];
+          final logSubscription = Logger.root.onRecord
+              .where((record) => record.level >= Level.WARNING)
+              .listen(warnings.add);
+          final transport = _AcaiaTransport(
+            services: _pyxisServices,
+            name: 'PROCHBT001',
+            settingsReply: null,
+          );
+          final scale = AcaiaScale(transport: transport);
+          final snapshots = <ScaleSnapshot>[];
+          final states = <ConnectionState>[];
+          scale.currentSnapshot.listen(snapshots.add);
+          scale.connectionState.listen(states.add);
+          scale.onConnect();
+          async.elapse(const Duration(seconds: 2));
+          async.flushMicrotasks();
+
+          transport.emit(statusFrame(2, battery: 93));
+          transport.emit(_eventFrame(5, _gram295Point6Body));
+          async.flushMicrotasks();
+          expect(snapshots.last.batteryLevel, 93);
+          expect(snapshots.last.weight, 295.6);
+
+          for (var second = 0; second < 10; second++) {
+            async.elapse(const Duration(seconds: 1));
+            transport.emit(_eventFrame(5, _gram295Point6Body));
+          }
+          async.flushMicrotasks();
+
+          expect(warnings, isEmpty);
+          expect(settingsRequests(transport), isEmpty);
+          expect(states.last, ConnectionState.connected);
+          expect(transport.disconnectCalls, 0);
+          logSubscription.cancel();
+          scale.disconnect();
+          async.flushMicrotasks();
+          transport.dispose();
+        });
+      },
+    );
+
+    test('frame-scaled weights accept exponents 0 through 5', () async {
+      for (final name in [
+        'PROCHBT001',
+        'ACAIAS-P123',
+        'ACAIAS',
+        'COSMO-1',
+        'UMBRA-2',
+        'ACAIAM-O-1',
+      ]) {
+        final fixture = await _connectFixture(
+          name: name,
+          services: _ipsServices,
+        );
+        fixture.snapshots.clear();
+
+        const magnitude = 1234;
+        final cases = <({int exponent, bool negative, double grams})>[
+          (exponent: 0, negative: false, grams: 1234),
+          (exponent: 1, negative: false, grams: 123.4),
+          (exponent: 2, negative: false, grams: 12.34),
+          (exponent: 3, negative: false, grams: 1234 / 1000 * 28.349523125),
+          (exponent: 4, negative: false, grams: 1234 / 10000 * 28.349523125),
+          (exponent: 5, negative: false, grams: 1234 / 100000 * 28.349523125),
+          (exponent: 0, negative: true, grams: -1234),
+          (exponent: 5, negative: true, grams: -1234 / 100000 * 28.349523125),
+        ];
+        for (final entry in cases) {
+          final body = _weightBodyFor(
+            magnitude,
+            entry.exponent,
+            negative: entry.negative,
+          );
+          fixture.transport.emit(_eventFrame(5, body));
+          fixture.transport.emit(_eventFrame(11, [0, 0, 5, ...body]));
+        }
+        for (final exponent in [6, 255]) {
+          final body = _weightBodyFor(magnitude, exponent);
+          fixture.transport.emit(_eventFrame(5, body));
+          fixture.transport.emit(_eventFrame(11, [0, 0, 5, ...body]));
+        }
+        fixture.transport.emit(_eventFrame(5, _weightBody.sublist(0, 5)));
+        fixture.transport.emit(
+          _eventFrame(11, [0, 0, 5, ..._weightBody.sublist(0, 5)]),
+        );
+        fixture.transport.emit(_eventFrame(5, _gram295Point6Body));
+        await pumpEventQueue();
+        expect(fixture.snapshots.map((s) => s.weight), [
+          for (final entry in cases) ...[
+            closeTo(entry.grams, 1e-9),
+            closeTo(entry.grams, 1e-9),
+          ],
+          295.6,
+        ], reason: name);
+        expect(settingsRequests(fixture.transport), isEmpty, reason: name);
+        await _closeFixture(fixture);
+      }
+    });
+
+    test(
+      'corrupt checksum before a genuine weight publishes on identified names',
+      () async {
+        final corrupt = _corruptChecksum(
+          _eventFrame(5, _secondWeightBody),
+          offset: 1,
+        );
+        final fixture = await _connectFixture(
+          name: 'LUNAR-1',
+          services: _ipsServices,
+        );
+        fixture.snapshots.clear();
+        fixture.transport.emit(corrupt);
+        await pumpEventQueue();
+        expect(fixture.snapshots, isEmpty);
+        fixture.transport.emit(_eventFrame(5, _gram295Point6Body));
+        await pumpEventQueue();
+        expect(fixture.snapshots.map((s) => s.weight), [295.6]);
+        expect(settingsRequests(fixture.transport), isEmpty);
+        await _closeFixture(fixture);
+      },
+    );
+
+    test(
+      'offset-4 diagnostics use offset 4 without changing weights',
+      () async {
+        for (final name in ['ACAIAS-P123', 'acaias-1', 'COSMO-1', 'umbra-1']) {
+          final exact = await emitAndCollect(name, [
+            offset4StatusFrame(
+              0x02,
+              battery: 0x5A,
+              reserved2: 0,
+              reserved3: 0x01,
+            ),
+            _eventFrame(5, _weightBodyFor(1234, 1)),
+          ]);
+          expect(exact.weights, [closeTo(123.4, 1e-9)], reason: name);
+          expect(exact.warnings, isEmpty, reason: name);
+          expect(exact.battery, 0x5A, reason: name);
+
+          final conflicting = await emitAndCollect(name, [
+            offset4StatusFrame(0x02, reserved2: 0x05),
+            _eventFrame(5, _weightBodyFor(1234, 1)),
+            offset4StatusFrame(0x05, reserved2: 0x01),
+            _eventFrame(5, _weightBodyFor(1234, 3)),
+          ]);
+          expect(conflicting.weights, [
+            closeTo(123.4, 1e-9),
+            closeTo(1234 / 1000 * 28.349523125, 1e-9),
+          ], reason: name);
+          expect(conflicting.warnings, isEmpty, reason: name);
+
+          final wrong = await emitAndCollect(name, [
+            offset4StatusFrame(0x05),
+            _eventFrame(5, _weightBodyFor(1234, 1)),
+          ]);
+          expect(wrong.weights, [closeTo(123.4, 1e-9)], reason: name);
+          expect(wrong.warnings, [
+            'Acaia status unit code 5 indicates ounces '
+                'but weight frame exponent 1 indicates grams',
+          ], reason: name);
+
+          final matching = await emitAndCollect(name, [
+            offset4StatusFrame(0x05),
+            _eventFrame(5, _weightBodyFor(1234, 3)),
+          ]);
+          expect(matching.weights, [
+            closeTo(1234 / 1000 * 28.349523125, 1e-9),
+          ], reason: name);
+          expect(matching.warnings, isEmpty, reason: name);
+
+          for (final shortStatus in [
+            _frame(0x08, [0x05, 0x02]),
+            _frame(0x08, [0x5A, 0x01, 0x00]),
+          ]) {
+            final short = await emitAndCollect(name, [
+              offset4StatusFrame(0x05),
+              shortStatus,
+              _eventFrame(5, _weightBodyFor(1234, 1)),
+            ]);
+            expect(short.weights, [closeTo(123.4, 1e-9)], reason: name);
+            expect(short.warnings, isEmpty, reason: name);
+          }
+        }
+      },
+    );
+
+    test('Onyx status has no unit and preserves battery', () async {
+      for (final name in ['ACAIAM-O', 'acaiam-o1']) {
+        final result = await emitAndCollect(name, [
+          offset4StatusFrame(
+            0x05,
+            battery: 0x5A,
+            reserved2: 0x01,
+            reserved3: 0x04,
+          ),
+          _eventFrame(5, _weightBodyFor(1234, 1)),
+          offset4StatusFrame(0x02, battery: 0x32),
+          _eventFrame(5, _weightBodyFor(1234, 3)),
+        ]);
+        expect(result.weights, [
+          closeTo(123.4, 1e-9),
+          closeTo(1234 / 1000 * 28.349523125, 1e-9),
+        ], reason: name);
+        expect(result.warnings, isEmpty, reason: name);
+        expect(result.battery, 0x32, reason: name);
+      }
+    });
+
+    test('Lunar and Pearl diagnostics keep offset 2', () async {
+      for (final name in ['LUNAR-1', 'PROCHBT001', 'pearl-1']) {
+        final conflicting = await emitAndCollect(name, [
+          _frame(0x08, [0x5A, 0x05, 0x01, 0x02]),
+          _eventFrame(5, _weightBodyFor(1234, 1)),
+        ]);
+        expect(conflicting.weights, [closeTo(123.4, 1e-9)], reason: name);
+        expect(conflicting.warnings, [
+          'Acaia status unit code 5 indicates ounces '
+              'but weight frame exponent 1 indicates grams',
+        ], reason: name);
+
+        final matching = await emitAndCollect(name, [
+          _frame(0x08, [0x5A, 0x02, 0x04, 0x05]),
+          _eventFrame(5, _weightBodyFor(1234, 1)),
+        ]);
+        expect(matching.weights, [closeTo(123.4, 1e-9)], reason: name);
+        expect(matching.warnings, isEmpty, reason: name);
+      }
+    });
+
+    test(
+      'status agreement and unit switches never log weight mismatches',
+      () async {
+        final warnings = <LogRecord>[];
+        final logSubscription = Logger.root.onRecord
+            .where((record) => record.level >= Level.WARNING)
+            .listen(warnings.add);
+        final fixture = await _connectFixture(
+          name: 'LUNAR-1',
+          services: _ipsServices,
+        );
+        fixture.snapshots.clear();
+
+        fixture.transport.emit(_eventFrame(5, _weightBodyFor(1000, 0)));
+        fixture.transport.emit(statusFrame(5));
+        fixture.transport.emit(_eventFrame(5, _weightBodyFor(1000, 3)));
+        fixture.transport.emit(statusFrame(2));
+        fixture.transport.emit(_eventFrame(5, _weightBodyFor(1000, 2)));
+        fixture.transport.emit(statusFrame(0));
+        fixture.transport.emit(_eventFrame(5, _weightBodyFor(1000, 0)));
+        await pumpEventQueue();
+
+        expect(fixture.snapshots.map((s) => s.weight), [
+          1000,
+          closeTo(28.349523125, 1e-9),
+          10,
+          1000,
+        ]);
+        expect(warnings, isEmpty);
+        logSubscription.cancel();
+        await _closeFixture(fixture);
+      },
+    );
+
+    test(
+      'status unit mismatch warns once per connection without changing weights',
+      () {
+        fakeAsync((async) {
+          final warnings = <LogRecord>[];
+          final logSubscription = Logger.root.onRecord
+              .where((record) => record.level >= Level.WARNING)
+              .listen(warnings.add);
+          final transport = _AcaiaTransport(
+            services: _ipsServices,
+            name: 'LUNAR-1',
+            settingsReply: null,
+          );
+          final scale = AcaiaScale(transport: transport);
+          final snapshots = <ScaleSnapshot>[];
+          scale.currentSnapshot.listen(snapshots.add);
+          scale.onConnect();
+          async.elapse(const Duration(seconds: 1));
+          async.flushMicrotasks();
+
+          transport.emit(statusFrame(0x85, battery: 93));
+          transport.emit(_eventFrame(5, _weightBodyFor(2956, 1)));
+          transport.emit(_eventFrame(5, _weightBodyFor(2956, 0)));
+          async.flushMicrotasks();
+
+          expect(snapshots.map((s) => s.weight), [175.9, 295.6, 2956]);
+          expect(snapshots.last.batteryLevel, 93);
+          expect(settingsRequests(transport), isEmpty);
+          expect(warnings.map((record) => record.message), [
+            'Acaia status unit code 5 indicates ounces '
+                'but weight frame exponent 1 indicates grams',
+          ]);
+          logSubscription.cancel();
+          scale.disconnect();
+          async.flushMicrotasks();
+          transport.dispose();
+        });
+      },
+    );
+
+    test('status unit mismatch diagnostic resets on reconnect', () {
+      fakeAsync((async) {
+        final warnings = <LogRecord>[];
+        final logSubscription = Logger.root.onRecord
+            .where((record) => record.level >= Level.WARNING)
+            .listen(warnings.add);
+        final transport = _AcaiaTransport(
+          services: _ipsServices,
+          name: 'PROCHBT001',
+          settingsReply: null,
+        );
+        final scale = AcaiaScale(transport: transport);
+        scale.currentSnapshot.listen((_) {});
+        scale.onConnect();
+        async.elapse(const Duration(seconds: 1));
+        async.flushMicrotasks();
+        transport.emit(statusFrame(1));
+        transport.emit(_eventFrame(5, _weightBodyFor(2956, 1)));
+        transport.emit(_eventFrame(5, _weightBodyFor(2956, 0)));
+        async.flushMicrotasks();
+        expect(warnings, hasLength(1));
+
+        scale.disconnect();
+        async.flushMicrotasks();
+        transport.writes.clear();
+        transport._initWeightSent = false;
+        scale.onConnect();
+        async.elapse(const Duration(seconds: 1));
+        async.flushMicrotasks();
+        expect(warnings, hasLength(1));
+
+        transport.emit(_eventFrame(5, _weightBodyFor(2956, 0)));
+        async.flushMicrotasks();
+        expect(warnings, hasLength(1));
+
+        transport.emit(statusFrame(0));
+        transport.emit(_eventFrame(5, _weightBodyFor(2956, 3)));
+        transport.emit(_eventFrame(5, _weightBodyFor(2956, 5)));
+        async.flushMicrotasks();
+        expect(warnings.map((record) => record.message), [
+          'Acaia status unit code 1 indicates ounces '
+              'but weight frame exponent 1 indicates grams',
+          'Acaia status unit code 0 indicates grams '
+              'but weight frame exponent 3 indicates ounces',
+        ]);
+        logSubscription.cancel();
+        scale.disconnect();
+        async.flushMicrotasks();
+        transport.dispose();
+      });
+    });
+
+    test('raw name, not display name, selects frame scaling', () async {
+      final displayWins = await _connectFixture(
+        name: 'LUNAR-1',
+        rawName: ' LUNAR-1',
+        services: _ipsServices,
+      );
+      expect(
+        await displayWins.scale.connectionState.first,
+        ConnectionState.connected,
+      );
+      expect(displayWins.snapshots, isEmpty);
+      expect(settingsRequests(displayWins.transport), hasLength(1));
+      await _closeFixture(displayWins);
+
+      final rawWins = await _connectFixture(
+        name: 'Acaia Scale',
+        rawName: 'LUNAR-1',
+        services: _ipsServices,
+      );
+      expect(
+        await rawWins.scale.connectionState.first,
+        ConnectionState.connected,
+      );
+      expect(rawWins.snapshots.map((s) => s.weight), [175.9]);
+      expect(settingsRequests(rawWins.transport), isEmpty);
+      await _closeFixture(rawWins);
+    });
+
+    test(
+      'reconnect uses the name and falls back when the raw name is missing',
+      () async {
+        final logs = <LogRecord>[];
+        final logSubscription = Logger.root.onRecord.listen(logs.add);
+        final fixture = await _connectFixture(
+          name: 'LUNAR-1',
+          services: _ipsServices,
+        );
+        expect(fixture.snapshots.map((s) => s.weight), [175.9]);
+        expect(settingsRequests(fixture.transport), isEmpty);
+
+        fixture.transport.name = 'Unknown';
+        fixture.transport.rawNameOverride = '';
+        fixture.snapshots.clear();
+        fixture.transport.emit(_eventFrame(5, _weightBodyFor(1234, 0)));
+        await pumpEventQueue();
+        expect(fixture.snapshots.map((s) => s.weight), [1234]);
+        expect(settingsRequests(fixture.transport), isEmpty);
+
+        await fixture.scale.disconnect();
+        fixture.transport.writes.clear();
+        fixture.transport._initWeightSent = false;
+        fixture.transport.name = 'LUNAR-1';
+        fixture.transport.rawNameOverride = null;
+        fixture.snapshots.clear();
+        await fixture.scale.onConnect();
+        await pumpEventQueue();
+        expect(fixture.snapshots.map((s) => s.weight), [175.9]);
+        expect(settingsRequests(fixture.transport), isEmpty);
+
+        await fixture.scale.disconnect();
+        fixture.transport.writes.clear();
+        fixture.transport._initWeightSent = false;
+        fixture.transport.name = 'DisplayName-123';
+        fixture.transport.rawNameOverride = '';
+        fixture.snapshots.clear();
+        logs.clear();
+        await fixture.scale.onConnect();
+        await pumpEventQueue();
+        expect(settingsRequests(fixture.transport), hasLength(1));
+        expect(fixture.snapshots, isEmpty);
+        expect(
+          logs.map((record) => record.message),
+          contains('Acaia advertised name missing; using status weight unit'),
+        );
+        expect(
+          logs.any(
+            (record) =>
+                record.message.contains(fixture.transport.id) ||
+                record.message.contains(fixture.transport.name),
+          ),
+          isFalse,
+        );
+
+        fixture.transport.emit(statusFrame(5));
+        fixture.transport.emit(_eventFrame(5, _legacyOuncesBody));
+        await pumpEventQueue();
+        expect(fixture.snapshots.map((s) => s.weight), [closeTo(36.0, 0.01)]);
+        logSubscription.cancel();
+        await _closeFixture(fixture);
+      },
+    );
+
+    test(
+      'frame-scaled connection keeps tare and disconnect behavior',
+      () async {
+        final fixture = await _connectFixture(
+          name: 'LUNAR-TEST',
+          services: _pyxisServices,
+        );
+        fixture.transport.writes.clear();
+
+        await fixture.scale.tare();
+        expect(
+          fixture.transport.writes.where((write) => write[2] == 0x04),
+          hasLength(3),
+        );
+
+        await fixture.scale.disconnect();
+        expect(
+          await fixture.scale.connectionState.first,
+          ConnectionState.disconnected,
+        );
+        await fixture.subscription.cancel();
+        await fixture.transport.dispose();
+      },
+    );
   });
 }
