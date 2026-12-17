@@ -25,6 +25,7 @@ final _reportPath = _env['DE1APP_IMPORT_BENCH_REPORT'];
 
 const _stallThreshold = Duration(milliseconds: 16);
 const _probeInterval = Duration(milliseconds: 4);
+const _summaryPageSize = 10;
 
 class _Stack {
   final AppDatabase db;
@@ -107,13 +108,30 @@ Future<Map<String, Object>> _runImport(
   _Stack stack,
   String sourcePath,
   int shotCount, {
-  void Function(String id)? onShotStored,
-  Future<void> Function()? drain,
+  bool refreshSummaries = false,
 }) async {
   var shotStoredEvents = 0;
-  stack.controller.onShotStored = (id) {
-    shotStoredEvents++;
-    onShotStored?.call(id);
+  final batches = <List<String>>[];
+  final encodedPages = <String>[];
+  Future<void> refresh(List<String> ids) async {
+    for (var offset = 0; offset < ids.length; offset += _summaryPageSize) {
+      final shots = await stack.storage.getShotsPaginated(
+        limit: _summaryPageSize,
+        offset: offset,
+      );
+      encodedPages.add(
+        jsonEncode(
+          shots.map((shot) => shot.toJsonWithoutMeasurements()).toList(),
+        ),
+      );
+    }
+  }
+
+  final pending = <Future<void>>[];
+  stack.controller.onShotStored = (_) => shotStoredEvents++;
+  stack.controller.onShotsImported = (ids) {
+    batches.add(ids);
+    if (refreshSummaries) pending.add(refresh(ids));
   };
   final phases = _PhaseClock();
   final probe = _EventLoopProbe()..start();
@@ -130,8 +148,32 @@ Future<Map<String, Object>> _runImport(
     onProgress: phases.onProgress,
   );
   final importDone = watch.elapsed;
-  await drain?.call();
+  await Future.wait(pending);
   final total = watch.elapsed;
+  final eventLoop = probe.stop();
+  final persistedIds = await stack.storage.getShotIds();
+  final summaries = [
+    for (final page in encodedPages)
+      for (final shot in jsonDecode(page) as List) shot['id'] as String,
+  ];
+  final pages = encodedPages.length;
+
+  expect(shotStoredEvents, 0);
+  expect(batches, hasLength(result.shotsImported == 0 ? 0 : 1));
+  expect(persistedIds, hasLength(result.shotsImported));
+  if (batches.isNotEmpty) {
+    expect(batches.single, hasLength(result.shotsImported));
+    expect(batches.single.toSet(), hasLength(result.shotsImported));
+    expect(batches.single, unorderedEquals(persistedIds));
+  }
+  if (refreshSummaries) {
+    expect(summaries, hasLength(result.shotsImported));
+    expect(pages, (result.shotsImported / _summaryPageSize).ceil());
+    if (batches.isNotEmpty) expect(summaries, unorderedEquals(batches.single));
+  } else {
+    expect(summaries, isEmpty);
+    expect(pages, 0);
+  }
 
   return {
     'shotsImported': result.shotsImported,
@@ -140,10 +182,14 @@ Future<Map<String, Object>> _runImport(
     'grindersCreated': result.grindersCreated,
     'errors': result.errors.length,
     'shotStoredEvents': shotStoredEvents,
+    'shotsImportedEvents': batches.length,
+    'batchIds': batches.isEmpty ? 0 : batches.single.length,
+    'summaryPages': pages,
+    'summariesEncoded': summaries.length,
     'importMs': importDone.inMicroseconds / 1000,
     'totalMs': total.inMicroseconds / 1000,
     'phasesMs': phases.phasesMs(importDone),
-    'eventLoop': probe.stop(),
+    'eventLoop': eventLoop,
   };
 }
 
@@ -242,24 +288,21 @@ Future<_BenchmarkRun> _benchmark(
   _requireUsableShots(sourcePath, baselineRun);
 
   final withListener = await _Stack.open(File('${scratch.path}/plugin.db'));
-  final pending = <Future<void>>[];
   final listenerRun = await _runImport(
     withListener,
     sourcePath,
     _shotCount,
-    onShotStored: (id) => pending.add(() async {
-      final shot = await withListener.storage.getShot(id);
-      jsonEncode(shot!.toJson());
-    }()),
-    drain: () => Future.wait(pending),
+    refreshSummaries: true,
   );
   await withListener.db.close();
+  expect(listenerRun['shotsImported'], baselineRun['shotsImported']);
+  expect(listenerRun['errors'], baselineRun['errors']);
 
   return (
     report: <String, Object>{
       'dataset': dataset,
       'importNoListener': baselineRun,
-      'importWithShotFetchListener': listenerRun,
+      'importWithBatchSummaryListener': listenerRun,
       'insertStrategies': await _insertStrategies(scratch, imported),
     },
     baseline: baselineRun,
@@ -325,12 +368,19 @@ void main() {
     if (realSource == null) {
       expect(run.baseline['shotsImported'], _shotCount);
       expect(run.baseline['errors'], 0);
-      expect(
-        run.baseline['shotStoredEvents'],
-        _shotCount,
-        reason: 'bulk import currently fires one shotStored event per shot',
-      );
+      expect(run.baseline['shotStoredEvents'], 0);
+      expect(run.baseline['shotsImportedEvents'], 1);
+      expect(run.baseline['batchIds'], _shotCount);
+      expect(run.baseline['summaryPages'], 0);
       expect(run.listener['shotsImported'], _shotCount);
+      expect(run.listener['shotStoredEvents'], 0);
+      expect(run.listener['shotsImportedEvents'], 1);
+      expect(run.listener['batchIds'], _shotCount);
+      expect(
+        run.listener['summaryPages'],
+        (_shotCount / _summaryPageSize).ceil(),
+      );
+      expect(run.listener['summariesEncoded'], _shotCount);
     }
     expect(run.storedShots, run.baseline['shotsImported']);
   }, timeout: const Timeout(Duration(minutes: 30)));
@@ -378,7 +428,16 @@ void main() {
 
     expect(run.baseline['shotsImported'], 3);
     expect(run.baseline['errors'], greaterThan(0));
+    expect(run.baseline['shotStoredEvents'], 0);
+    expect(run.baseline['shotsImportedEvents'], 1);
+    expect(run.baseline['batchIds'], 3);
+    expect(run.baseline['summaryPages'], 0);
     expect(run.listener['shotsImported'], 3);
+    expect(run.listener['shotStoredEvents'], 0);
+    expect(run.listener['shotsImportedEvents'], 1);
+    expect(run.listener['batchIds'], 3);
+    expect(run.listener['summaryPages'], 1);
+    expect(run.listener['summariesEncoded'], 3);
     expect(run.storedShots, 3);
   });
 }
