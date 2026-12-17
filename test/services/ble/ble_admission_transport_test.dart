@@ -8,7 +8,51 @@ import 'package:reaprime/src/services/ble/ble_admission_transport.dart';
 
 import '../../helpers/plugin_ble_fixture.dart';
 
+class _RawNameFixtureTransport extends PluginBleFixtureTransport {
+  _RawNameFixtureTransport(super.physicalId, {required this.rawName});
+
+  @override
+  final String rawName;
+}
+
 void main() {
+  test('admission transport forwards the raw advertised name', () async {
+    final registry = PluginBleRegistry();
+    final raw = _RawNameFixtureTransport(
+      'AA:BB',
+      rawName: ' LUNAR-1\u2010TEST ',
+    );
+    final transport = BleAdmissionTransport(
+      transport: raw,
+      reserve: () => registry.reserveNative(raw.id),
+      release: (claim) => registry.releaseNative(raw.id, claim),
+    );
+    addTearDown(() async {
+      await transport.dispose();
+      await registry.dispose();
+    });
+
+    expect(transport.name, 'FakeBle');
+    expect(transport.rawName, ' LUNAR-1\u2010TEST ');
+  });
+
+  test('admission transport raw name defaults to the transport name', () async {
+    final registry = PluginBleRegistry();
+    final raw = PluginBleFixtureTransport('AA:BB');
+    final transport = BleAdmissionTransport(
+      transport: raw,
+      reserve: () => registry.reserveNative(raw.id),
+      release: (claim) => registry.releaseNative(raw.id, claim),
+    );
+    addTearDown(() async {
+      await transport.dispose();
+      await registry.dispose();
+    });
+
+    expect(raw.rawName, raw.name);
+    expect(transport.rawName, 'FakeBle');
+  });
+
   test(
     'native exclusion lasts until confirmed teardown and stale writes fail',
     () async {

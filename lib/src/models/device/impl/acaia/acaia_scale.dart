@@ -17,6 +17,8 @@ enum AcaiaProtocol { ips, pyxis }
 
 enum _AcaiaFrameResult { accepted, ignored, malformed }
 
+typedef _AcaiaModelPolicy = ({bool frameScaled, int? statusUnitOffset});
+
 /// Hardware settle delays used during Acaia initialization.
 ///
 /// Production keeps the real hardware-safe defaults; unit tests that only
@@ -94,12 +96,18 @@ class AcaiaScale implements Scale {
   static final _settingsRequestPayload = List<int>.unmodifiable(
     List<int>.filled(16, 0),
   );
-  static const _statusUnitOffset = 5;
+  static const _statusOffset2 = 5;
+  static const _statusOffset4 = 7;
   static const _unknownUnitWarningDelay = Duration(seconds: 10);
+  static const _ouncesToGrams = 28.349523125;
+  static final _modelPolicyPattern = RegExp(
+    r'^(?:(?<onyx>ACAIAM-O)|(?<offset4>ACAIAS|COSMO|UMBRA)|(?<offset2>ACAIAL|ACAIAP|INFOS|LUNAR-|PEARL|PROCHBT))',
+    caseSensitive: false,
+  );
   static const _units = <int, ({String name, double grams})>{
     1: (name: 'kilograms', grams: 1000),
     2: (name: 'grams', grams: 1),
-    5: (name: 'ounces', grams: 28.349523125),
+    5: (name: 'ounces', grams: _ouncesToGrams),
   };
 
   final Logger _log = Logger('AcaiaScale');
@@ -125,7 +133,13 @@ class AcaiaScale implements Scale {
   bool _statusReceived = false;
   int? _unitCode;
   int? _unrecognisedUnitCode;
+  int? _latestStatusUnitCode;
+  bool _statusUnitMismatchLogged = false;
   double _gramsPerUnit = 1;
+  _AcaiaModelPolicy _modelPolicy = (
+    frameScaled: false,
+    statusUnitOffset: _statusOffset2,
+  );
 
   AcaiaScale({
     required BLETransport transport,
@@ -138,6 +152,20 @@ class AcaiaScale implements Scale {
   final DateTime Function() _now;
 
   static DateTime _defaultNow() => clock.now();
+
+  static _AcaiaModelPolicy _modelPolicyFor(String rawName) {
+    final match = _modelPolicyPattern.firstMatch(rawName);
+    if (match == null) {
+      return (frameScaled: false, statusUnitOffset: _statusOffset2);
+    }
+    if (match.namedGroup('onyx') != null) {
+      return (frameScaled: true, statusUnitOffset: null);
+    }
+    if (match.namedGroup('offset4') != null) {
+      return (frameScaled: true, statusUnitOffset: _statusOffset4);
+    }
+    return (frameScaled: true, statusUnitOffset: _statusOffset2);
+  }
 
   @override
   Stream<ScaleSnapshot> get currentSnapshot => _streamController.stream;
@@ -230,11 +258,18 @@ class AcaiaScale implements Scale {
   }
 
   Future<void> _initialize(int generation) async {
+    final rawName = _transport.rawName;
+    _modelPolicy = _modelPolicyFor(rawName);
+    if (rawName.isEmpty) {
+      _log.info('Acaia advertised name missing; using status weight unit');
+    }
     _hasValidWeight = false;
     _badBatteryLogged = false;
     _statusReceived = false;
     _unitCode = null;
     _unrecognisedUnitCode = null;
+    _latestStatusUnitCode = null;
+    _statusUnitMismatchLogged = false;
     _gramsPerUnit = 1;
     _buffer = [];
     _scheduleUnknownUnitWarning(generation);
@@ -274,7 +309,9 @@ class AcaiaScale implements Scale {
     if (!_hasValidWeight) {
       throw StateError('Acaia scale produced no valid weight');
     }
-    if (_unitCode == null) await _requestSettings();
+    if (!_modelPolicy.frameScaled && _unitCode == null) {
+      await _requestSettings();
+    }
   }
 
   Future<void> _requestSettings() async {
@@ -289,6 +326,8 @@ class AcaiaScale implements Scale {
 
   void _scheduleUnknownUnitWarning(int generation) {
     _unknownUnitTimer?.cancel();
+    _unknownUnitTimer = null;
+    if (_modelPolicy.frameScaled) return;
     _unknownUnitTimer = Timer(_unknownUnitWarningDelay, () {
       if (generation != _generation || _unitCode != null) return;
       final cause = _statusReceived
@@ -377,7 +416,9 @@ class AcaiaScale implements Scale {
       _log.warning('Acaia heartbeat failed', error, stackTrace);
     }
     try {
-      if (_unitCode == null && _isCurrent(generation)) {
+      if (_unitCode == null &&
+          !_modelPolicy.frameScaled &&
+          _isCurrent(generation)) {
         await _requestSettings();
       }
     } finally {
@@ -673,7 +714,15 @@ class AcaiaScale implements Scale {
         _log.warning('Ignoring out-of-range Acaia battery value $battery');
       }
       _statusReceived = true;
-      _applyUnit(frame[_statusUnitOffset] & 0x7F);
+      if (!_modelPolicy.frameScaled) {
+        _applyUnit(frame[_statusOffset2] & 0x7F);
+      } else {
+        final unitOffset = _modelPolicy.statusUnitOffset;
+        _latestStatusUnitCode =
+            unitOffset != null && unitOffset < frame.length - _checksumLength
+            ? frame[unitOffset] & 0x7F
+            : null;
+      }
       return _AcaiaFrameResult.accepted;
     }
     if (messageType != 0x0C) return _AcaiaFrameResult.ignored;
@@ -739,8 +788,11 @@ class AcaiaScale implements Scale {
 
   bool _hasValidWeightBody(List<int> payload, int offset) {
     if (offset + _weightBodyLength > payload.length) return false;
-    final unit = payload[offset + 4];
-    return unit >= 1 && unit <= 4;
+    final exponent = payload[offset + 4];
+    if (_modelPolicy.frameScaled) {
+      return payload[offset + 3] == 0 && exponent <= 5;
+    }
+    return exponent >= 1 && exponent <= 4;
   }
 
   bool _hasCompleteRecordChain(List<int> payload, int offset) {
@@ -758,8 +810,14 @@ class AcaiaScale implements Scale {
     final magnitude = (body[2] << 16) | (body[1] << 8) | body[0];
     final exponent = body[4];
     _hasValidWeight = true;
-    if (_unitCode == null) return;
-    var weight = magnitude / pow(10, exponent) * _gramsPerUnit;
+    var weight = magnitude / pow(10, exponent);
+    if (_modelPolicy.frameScaled) {
+      if (exponent >= 3) weight *= _ouncesToGrams;
+      _diagnoseStatusUnit(exponent);
+    } else {
+      if (_unitCode == null) return;
+      weight *= _gramsPerUnit;
+    }
     if ((body[5] & 0x02) != 0) weight *= -1;
     _streamController.add(
       ScaleSnapshot(
@@ -767,6 +825,21 @@ class AcaiaScale implements Scale {
         weight: weight,
         batteryLevel: _batteryLevel,
       ),
+    );
+  }
+
+  void _diagnoseStatusUnit(int exponent) {
+    final code = _latestStatusUnitCode;
+    if (code == null || _statusUnitMismatchLogged) return;
+    final statusOunces = code == 1 || code == 5;
+    final frameOunces = exponent >= 3;
+    if (statusOunces == frameOunces) return;
+    _statusUnitMismatchLogged = true;
+    final statusUnit = statusOunces ? 'ounces' : 'grams';
+    final frameUnit = frameOunces ? 'ounces' : 'grams';
+    _log.warning(
+      'Acaia status unit code $code indicates $statusUnit '
+      'but weight frame exponent $exponent indicates $frameUnit',
     );
   }
 }
