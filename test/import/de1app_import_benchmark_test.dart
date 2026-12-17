@@ -200,6 +200,80 @@ String _formatReport(Map<String, Object> report) {
   return buffer.toString();
 }
 
+Future<void> _requireSourceDirectory(String sourcePath) async {
+  if (!await Directory(sourcePath).exists()) {
+    throw StateError(
+      'de1app import benchmark source is not a directory: $sourcePath',
+    );
+  }
+}
+
+void _requireUsableShots(String sourcePath, Map<String, Object> run) {
+  if (run['shotsImported'] == 0) {
+    throw StateError(
+      'de1app import benchmark source yielded no usable shot: $sourcePath '
+      '(${run['errors']} parse errors)',
+    );
+  }
+}
+
+typedef _BenchmarkRun = ({
+  Map<String, Object> report,
+  Map<String, Object> baseline,
+  Map<String, Object> listener,
+  int storedShots,
+});
+
+Future<_BenchmarkRun> _benchmark(
+  Directory scratch,
+  String sourcePath,
+  Object dataset,
+) async {
+  await _requireSourceDirectory(sourcePath);
+
+  final baseline = await _Stack.open(File('${scratch.path}/baseline.db'));
+  final baselineRun = await _runImport(baseline, sourcePath, _shotCount);
+  final imported = await baseline.storage.getAllShots();
+  await baseline.db.close();
+  _requireUsableShots(sourcePath, baselineRun);
+
+  final withListener = await _Stack.open(File('${scratch.path}/plugin.db'));
+  final pending = <Future<void>>[];
+  final listenerRun = await _runImport(
+    withListener,
+    sourcePath,
+    _shotCount,
+    onShotStored: (id) => pending.add(() async {
+      final shot = await withListener.storage.getShot(id);
+      jsonEncode(shot!.toJson());
+    }()),
+    drain: () => Future.wait(pending),
+  );
+  await withListener.db.close();
+
+  return (
+    report: <String, Object>{
+      'dataset': dataset,
+      'importNoListener': baselineRun,
+      'importWithShotFetchListener': listenerRun,
+      'insertStrategies': await _insertStrategies(scratch, imported),
+    },
+    baseline: baselineRun,
+    listener: listenerRun,
+    storedShots: imported.length,
+  );
+}
+
+Future<String> _syntheticSource(Directory scratch, int shotCount) async {
+  final source = await Directory('${scratch.path}/de1plus').create();
+  await writeSyntheticHistory(
+    source,
+    shotCount: shotCount,
+    sampleCount: _sampleCount,
+  );
+  return source.path;
+}
+
 void main() {
   late Directory scratch;
 
@@ -233,50 +307,74 @@ void main() {
       };
     }
 
-    final baseline = await _Stack.open(File('${scratch.path}/baseline.db'));
-    final baselineRun = await _runImport(baseline, sourcePath, _shotCount);
-    final imported = await baseline.storage.getAllShots();
-    await baseline.db.close();
-
-    final withListener = await _Stack.open(File('${scratch.path}/plugin.db'));
-    final pending = <Future<void>>[];
-    final listenerRun = await _runImport(
-      withListener,
-      sourcePath,
-      _shotCount,
-      onShotStored: (id) => pending.add(() async {
-        final shot = await withListener.storage.getShot(id);
-        jsonEncode(shot!.toJson());
-      }()),
-      drain: () => Future.wait(pending),
-    );
-    await withListener.db.close();
-
-    final report = <String, Object>{
-      'dataset': dataset,
-      'importNoListener': baselineRun,
-      'importWithShotFetchListener': listenerRun,
-      'insertStrategies': await _insertStrategies(scratch, imported),
-    };
+    final run = await _benchmark(scratch, sourcePath, dataset);
 
     // ignore: avoid_print
-    print(_formatReport(report));
+    print(_formatReport(run.report));
     final reportPath = _reportPath;
     if (reportPath != null) {
-      await File(reportPath)
-          .writeAsString(const JsonEncoder.withIndent('  ').convert(report));
+      await File(
+        reportPath,
+      ).writeAsString(const JsonEncoder.withIndent('  ').convert(run.report));
     }
 
     if (realSource == null) {
-      expect(baselineRun['shotsImported'], _shotCount);
-      expect(baselineRun['errors'], 0);
+      expect(run.baseline['shotsImported'], _shotCount);
+      expect(run.baseline['errors'], 0);
       expect(
-        baselineRun['shotStoredEvents'],
+        run.baseline['shotStoredEvents'],
         _shotCount,
         reason: 'bulk import currently fires one shotStored event per shot',
       );
-      expect(listenerRun['shotsImported'], _shotCount);
+      expect(run.listener['shotsImported'], _shotCount);
     }
-    expect(imported, hasLength(baselineRun['shotsImported']));
+    expect(run.storedShots, run.baseline['shotsImported']);
   }, timeout: const Timeout(Duration(minutes: 30)));
+
+  test('a missing source fails before importing', () async {
+    final missing = '${scratch.path}/missing';
+    await expectLater(
+      _benchmark(scratch, missing, const {}),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          'de1app import benchmark source is not a directory: $missing',
+        ),
+      ),
+    );
+    expect(File('${scratch.path}/baseline.db').existsSync(), isFalse);
+  });
+
+  test(
+    'a source with no usable shot fails after the baseline import',
+    () async {
+      final empty = (await Directory('${scratch.path}/empty').create()).path;
+      await expectLater(
+        _benchmark(scratch, empty, const {}),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            'de1app import benchmark source yielded no usable shot: $empty '
+                '(0 parse errors)',
+          ),
+        ),
+      );
+      expect(File('${scratch.path}/plugin.db').existsSync(), isFalse);
+    },
+  );
+
+  test('a mixed history runs and reports its parse errors', () async {
+    final source = await _syntheticSource(scratch, 3);
+    await File('$source/history/20990101T000000.shot')
+        .writeAsString('not a de1app shot {');
+
+    final run = await _benchmark(scratch, source, const {});
+
+    expect(run.baseline['shotsImported'], 3);
+    expect(run.baseline['errors'], greaterThan(0));
+    expect(run.listener['shotsImported'], 3);
+    expect(run.storedShots, 3);
+  });
 }
