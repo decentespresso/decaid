@@ -515,8 +515,8 @@ async function loadDe1() {
   const plugin = loadPlugin(now, emitted, { model: 'DE1Pro' });
   plugin.onLoad({});
   await settle();
-  const send = (temperature, substate = 'preparingForShot') => {
-    plugin.onEvent(de1Frame(temperature, substate));
+  const send = (temperature, substate = 'preparingForShot', target = 94) => {
+    plugin.onEvent(de1Frame(temperature, substate, target));
     now.value += 1000;
     return estimates(emitted).at(-1);
   };
@@ -569,6 +569,13 @@ test('a DE1 leaving preparingForShot is reached while the group head keeps climb
     assert.equal(value.remainingTimeMs, 0);
   }
   assert.notEqual(send(70).status, 'reached');
+});
+
+test('raising the target of a ready DE1 drops reached on the first update', async () => {
+  const { send } = await loadDe1();
+  send(83.6);
+  assert.equal(send(83.7, 'idle').status, 'reached');
+  assert.equal(send(83.7, 'idle', 98).status, 'insufficient_data');
 });
 
 test('a sleeping DE1 is not reported as ready below its target', async () => {
