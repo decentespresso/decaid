@@ -1739,21 +1739,65 @@ void main() {
       });
     });
 
-    test('truncated notifications preserve the next genuine weight', () async {
+    test(
+      'legacy models still decode the low 24 bits with a nonzero high byte',
+      () async {
+        final body = _weightBodyFor(0x010001A4, 1);
+        for (final name in ['UNKNOWN-TEST', 'PYXIS', 'CINCO', 'LUNAR-1']) {
+          final result = await emitAndCollect(name, [
+            statusFrame(2),
+            _eventFrame(5, body),
+            _eventFrame(11, [0, 0, 5, ...body]),
+          ]);
+          expect(
+            result.weights,
+            name == 'LUNAR-1' ? <double>[] : [42.0, 42.0],
+            reason: name,
+          );
+        }
+      },
+    );
+
+    test('truncated notifications preserve the next genuine weight after an incomplete body', () async {
       final next = _eventFrame(5, [20, 8, 0, 0, 2, 0, 6, 93]);
       for (final prefix in [
         _minimalWeightFrame().sublist(0, 5),
         _heartbeatWeightFrame().sublist(0, 8),
       ]) {
-        final result = await emitAndCollect('LUNAR-1', [prefix, next]);
-        expect(result.weights, [20.68], reason: 'prefix=$prefix');
+        final stream = [...prefix, ...next];
+        for (final chunks in [
+          [prefix, next],
+          [stream],
+          [
+            for (final byte in stream) [byte],
+          ],
+        ]) {
+          final result = await emitAndCollect('LUNAR-1', chunks);
+          expect(result.weights, [20.68], reason: 'chunks=$chunks');
+        }
       }
-      final wrapped = _eventFrame(11, [0, 0, 5, ..._weightBodyFor(483, 1)]);
-      final result = await emitAndCollect('LUNAR-1', [
-        wrapped.sublist(0, wrapped.length - 1),
-        _eventFrame(5, _secondWeightBody),
-      ]);
-      expect(result.weights, [42.0]);
+    });
+
+    test('missing final checksum byte: 42 g recovery depends on the notification boundary', () async {
+      final next = _eventFrame(5, _secondWeightBody);
+      for (final (frame, knownLoss) in [
+        (_eventFrame(5, _weightBodyFor(0xEA00, 6)), <double>[]),
+        (_eventFrame(11, [0, 0, 5, ..._weightBodyFor(478, 6)]), <double>[]),
+        (_eventFrame(11, [0, 0, 5, ..._weightBodyFor(483, 1)]), [48.3]),
+      ]) {
+        expect(frame.last, 0xEF);
+        final prefix = frame.sublist(0, frame.length - 1);
+        final split = await emitAndCollect('LUNAR-1', [prefix, next]);
+        expect(split.weights, [42.0], reason: 'split: $prefix');
+
+        final stream = [...prefix, ...next];
+        final whole = await emitAndCollect('LUNAR-1', [stream]);
+        final bytewise = await emitAndCollect('LUNAR-1', [
+          for (final byte in stream) [byte],
+        ]);
+        expect(whole.weights, knownLoss, reason: 'whole: $prefix');
+        expect(bytewise.weights, knownLoss, reason: 'bytewise: $prefix');
+      }
     });
 
     test(

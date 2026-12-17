@@ -10,8 +10,22 @@ Select a policy at connection time from the untrimmed raw device name, not servi
 
 The protocol carries an unsigned 32-bit magnitude. Decaid decodes 24 bits. On frame-scaled models reject a nonzero fourth byte before accepting the item, rather than wrapping the reading. This can discard a genuine large measurement (at five decimals the first unsupported magnitude is about 4756.26 g). This is a decoder limit, not a claim about hardware capacity.
 
-In separate notifications, a truncated direct prefix `EF DD 0C 08 05` followed by the 20.68 g packet `EF DD 0C 0A 05 14 08 00 00 02 00 06 5D 26 6A` can form an apparent weight `EF DD 0C 0A 05 14`. Its checksum matches, but ignoring the high byte would publish 239.06 g. Rejecting that body lets existing resynchronization recover 20.68 g. The tests also cover the wrapped prefix and a wrapped 48.3 g frame missing its final checksum byte before a 42 g event. This does not detect every possible corruption.
+The high-byte guard applies only to frame-scaled models. The legacy path already rejects exponent 5 in the example below. Applying the guard there would also reject samples that original Pyxis, Cinco and unknown models previously decoded from the low 24 bits at exponents 1–4.
+
+## Notification boundaries
+
+A truncated direct prefix `EF DD 0C 08 05` followed by the 20.68 g packet `EF DD 0C 0A 05 14 08 00 00 02 00 06 5D 26 6A` can form an apparent weight `EF DD 0C 0A 05 14`. Its checksum matches, but ignoring the high byte would publish 239.06 g. Rejecting that body lets existing resynchronization recover 20.68 g. The direct and wrapped incomplete-body examples recover 20.68 g when split at the prefix, concatenated or delivered bytewise.
+
+Recovery differs when only the last checksum byte is missing. In the following cases the missing byte is `EF`, also the start of the next 42 g frame (`EF DD 0C 08 05 A4 01 00 00 01 00 AD 06`). If the next notification starts with that full frame, `_partialWeightHeader` sees `EF DD` at the boundary and recovers 42 g. In one notification, or bytewise when `EF` arrives before `DD`, the parser can consume `EF` as part of the preceding frame and lose the next weight.
+
+| Prefix before the 42 g frame | Split at prefix | Single notification or bytewise |
+| --- | --- | --- |
+| `EF DD 0C 08 05 00 EA 00 00 06 00 0E` | 42 g | No reading |
+| `EF DD 0C 0B 0B 00 00 05 DE 01 00 00 06 00 11` | 42 g | No reading |
+| `EF DD 0C 0B 0B 00 00 05 E3 01 00 00 01 00 11` | 42 g | 48.3 g only |
+
+These are synthetic replays of a pre-existing limitation, not observations on hardware.
 
 ## Verification
 
-Check both native services, raw-name forwarding, per-frame transitions, warning resets, old status paths, short statuses and invalid frames. Exercise native checksum compatibility, magnitude boundaries, readiness, liveness and the three truncation replays. Verify focused BLE and controller tests, full suite, analysis, targeted counterexamples and independent review. Before recommending hardware release, collect firmware, host, service and build SHA for supervised checks on affected Lunar and original Pearl units: known weights, reconnect, tare, water-only stop-at-weight without bypassing safeguards. #1414 remains unconfirmed.
+Check both native services, raw-name forwarding, per-frame transitions, warning resets, old status paths, short statuses and invalid frames. Exercise native checksum compatibility, magnitude boundaries, readiness, liveness and the truncation replays above. Verify focused BLE and controller tests, full suite, analysis, targeted counterexamples and independent review. Before recommending hardware release, collect firmware, host, service and build SHA for supervised checks on affected Lunar and original Pearl units: known weights, reconnect, tare, water-only stop-at-weight without bypassing safeguards. #1414 remains unconfirmed.

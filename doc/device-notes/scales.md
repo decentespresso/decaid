@@ -39,10 +39,11 @@ WiFi HDS uses JSON over WebSocket:
 
 ## Acaia
 
-Parsing is frame-bounded. Payloads over 64 bytes and impossible lengths for
-known settings or weight events trigger `EF DD` header resynchronization.
-Complete unsupported frames are consumed whole. Only accepted settings,
-weight, or timer frames refresh liveness.
+Parsing is frame-bounded. A declared length over 64 bytes or an impossible
+length for a known settings or weight event triggers `EF DD` header
+resynchronization. The count includes the length byte and, for events,
+the event type. Complete unsupported frames are consumed whole. Only
+accepted frames refresh liveness.
 
 The driver retains the [existing compatibility policy](../plans/archive/scale-protocol-integrity/design.md):
 it does not reject received frames on checksum mismatch. This is not a
@@ -114,9 +115,12 @@ starting a shot.
 
 **Reachability.** Decoder coverage does not add BLE discovery or service
 support. The native driver uses the existing `1820` and `49535343-…` service
-families, not `FE40`. Bare `COSMO`, `UMBRA`, `INFOS` and `CINCO` names do not
-match the existing native name predicates. Record the advertised name prefix, discovered service,
-firmware, host and build SHA on hardware before claiming connectivity.
+families, not `FE40`. During discovery, `DeviceMatcher` does not select
+the native Acaia driver from the bare names `COSMO`, `UMBRA`, `INFOS` or
+`CINCO`. Once instantiated, `AcaiaScale` selects frame scaling for the first
+three prefixes and legacy conversion for `CINCO`. Record the advertised
+name prefix, discovered service, firmware, host and build SHA on hardware
+before claiming connectivity.
 
 ## AtomHeart Eclair
 
