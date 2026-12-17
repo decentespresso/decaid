@@ -42,9 +42,18 @@ enum SkinNavDecision {
   exitApp,
   switchSkin,
   allow,
+  openInApp,
   openExternal,
   block,
 }
+
+const _inAppBrowserHosts = {'decentespresso.com', 'www.decentespresso.com'};
+
+bool _isInAppBrowserUrl(Uri url) =>
+    url.scheme == 'https' &&
+    url.port == 443 &&
+    url.userInfo.isEmpty &&
+    _inAppBrowserHosts.contains(url.host);
 
 SkinNavDecision classifySkinNavigation(Uri? url, {int skinPort = 3000}) {
   if (url == null) return SkinNavDecision.block;
@@ -78,6 +87,7 @@ SkinNavDecision classifySkinNavigation(Uri? url, {int skinPort = 3000}) {
           (url.port == 8080 && url.path.startsWith('/api/v1/plugins/')))) {
     return SkinNavDecision.allow;
   }
+  if (_isInAppBrowserUrl(url)) return SkinNavDecision.openInApp;
   if (url.scheme == 'https' || url.scheme == 'http') {
     return SkinNavDecision.openExternal;
   }
@@ -784,6 +794,18 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _launchInApp(Uri uri) async {
+    try {
+      if (await supportsLaunchMode(LaunchMode.inAppBrowserView) &&
+          await launchUrl(uri, mode: LaunchMode.inAppBrowserView)) {
+        return;
+      }
+    } catch (e, st) {
+      _log.warning('In-app browser failed for $uri', e, st);
+    }
+    await _launchExternal(uri);
+  }
+
   Future<void> _openInExternalBrowser() async {
     final url = Uri.parse(
       'http://localhost:3000?_=${DateTime.now().millisecondsSinceEpoch}',
@@ -1064,6 +1086,10 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
           case SkinNavDecision.allow:
             _log.fine('Allowing navigation to: $uri');
             return NavigationActionPolicy.ALLOW;
+          case SkinNavDecision.openInApp:
+            _log.info('Opening Decent link in the in-app browser: $uri');
+            unawaited(_launchInApp(uri!));
+            return NavigationActionPolicy.CANCEL;
           case SkinNavDecision.openExternal:
             _log.info('Opening external link in system browser: $uri');
             unawaited(_launchExternal(uri!));
