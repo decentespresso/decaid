@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/controllers/device_controller.dart';
+import 'package:reaprime/src/controllers/presence_controller.dart';
 import 'package:reaprime/src/controllers/scan_state_guardian.dart';
 import 'package:reaprime/src/launcher/launcher_scan_page.dart';
 import 'package:reaprime/src/launcher/launcher_view.dart';
@@ -11,7 +12,9 @@ import 'package:reaprime/src/launcher/widgets/browser_hero_card.dart';
 import 'package:reaprime/src/launcher/widgets/connect_device_hero_card.dart';
 import 'package:reaprime/src/launcher/widgets/skin_unavailable_card.dart';
 import 'package:reaprime/src/models/device/device.dart' as device;
+import 'package:reaprime/src/settings/security_page.dart';
 import 'package:reaprime/src/settings/settings_controller.dart';
+import 'package:reaprime/src/settings/settings_view.dart';
 import 'package:reaprime/src/skin_feature/skin_view.dart';
 import 'package:reaprime/src/webui_support/webui_service.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
@@ -71,13 +74,16 @@ void main() {
     bool supportsWebView = true,
     bool isDegradedAndroid = false,
     List<String>? routeNames,
+    Map<String, WidgetBuilder> routes = const {},
   }) {
     return ShadApp(
       onGenerateRoute: (settings) {
         routeNames?.add(settings.name ?? '<unnamed>');
         return MaterialPageRoute<void>(
           settings: settings,
-          builder: (_) => Scaffold(body: Text(settings.name ?? 'route')),
+          builder:
+              routes[settings.name] ??
+              (_) => Scaffold(body: Text(settings.name ?? 'route')),
         );
       },
       home: LauncherView(
@@ -310,4 +316,38 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('Settings > Security opens natively while no skin is served', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1340, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final presenceController = PresenceController(
+      de1Controller: de1Controller,
+      settingsController: settingsController,
+    );
+
+    await tester.pumpWidget(
+      buildSubject(
+        webUIService: _FakeWebUIService(serving: false),
+        routes: {
+          SettingsView.routeName: (_) => SettingsView(
+            controller: settingsController,
+            presenceController: presenceController,
+          ),
+        },
+      ),
+    );
+    await tester.pump();
+    expect(find.byType(SkinUnavailableCard), findsOneWidget);
+
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Security'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(SecurityPage), findsOneWidget);
+    expect(find.byKey(const Key('allowedHostNames')), findsOneWidget);
+    expect(find.text('API tokens'), findsOneWidget);
+  });
 }

@@ -45,6 +45,60 @@ temporary real-hardware tuning builds where debug endpoints must be reachable.
 
 **Supported platforms:** Android (primary), macOS, Linux, Windows, iOS.
 
+### Windows CI and native toolchain
+
+Windows development, release and PR jobs run on explicit `windows-2025`, not rolling `windows-latest`; the
+previous `windows-2022` job configuration on `main` is the documented rollback in `doc/RELEASE.md`. The PR
+`windows-bootstrap` job is the cold full build with caches disabled; development `platform=windows` and
+release dry-run dispatches use the cached setup and exercise packaging. Windows builds resolve the actual
+CMake-selected Visual Studio instance, toolset, compiler and CMake version from `build/windows/x64`, map the
+matching x64 CRT through that instance's `vcvarsall.bat` in `scripts/ci/package_windows.py`, and fail closed
+on missing, mismatched or ambiguous toolchain/runtime evidence. Release packages the app-local runtime DLLs;
+development keeps its no-CRT artifact. Packaging tests live in `tool/ci/test_windows.py` and run in the
+Windows PR `windows-bootstrap` job and the Ubuntu `tools` job.
+
+### Windows native plugin coroutine compatibility
+
+`flutter_inappwebview_windows` stays at `0.7.0-beta.3`; only its `flutter_inappwebview_windows_plugin` target
+gets the private `_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS` definition when
+`CMAKE_CXX_COMPILER_ID` is exactly `MSVC` and `MSVC_VERSION` is 1951+. The threshold follows
+microsoft/STL#5804 (the `<experimental/coroutine>` STL1011 error ships in 14.51; 14.50 only warned on
+`/await`) and upstream flutter_inappwebview#2869/#2937; the hosted cold build failed on 14.52.37025, and no
+earlier compiler failure is evidenced. The guard skips absent targets, clang-cl, older or non-MSVC compilers
+and adds no interface definition. Remove it once the plugin builds as C++20 `<coroutine>` or ships a fix.
+
+`permission_handler_windows` moves from `0.2.1` to official hosted `0.2.3` (SHA-256
+`f411872409a099a7f4826f80cb98cb903317be890cbf8a2e6d062024cd88e4fb`), the only lockfile change; it drops
+`/await` but keeps C++20 (baseflow/flutter-permission-handler#1569, verified against the pub.dev archive).
+`flutter pub get --enforce-lockfile` resolves with no drift. Local tests prove only the lock pins and CMake
+target/compiler/toolset/absent-target configuration; hosted Windows 2025 cold/cached builds, plugin
+compilation, WebView/skin and permission smoke, and clean Windows 10/11 release-ZIP runs remain merge gates.
+
+### Apple builds use Swift Package Manager only
+
+macOS and iOS resolve every native plugin and Firebase through the
+Flutter-generated Swift package (`FlutterGeneratedPluginSwiftPackage`) and
+Xcode Swift Package Manager. No CocoaPods installation, `pod install`, Podfile,
+or Ruby/CocoaPods setup is required or invoked by `flutter pub get` or clean
+builds. `pubspec.lock`, `ios/Runner.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`,
+`macos/Runner.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`,
+and `macos/Runner.xcworkspace/xcshareddata/swiftpm/Package.resolved` carry the
+pins; keep them updated only with a justified dependency change. The first
+clean build resolves remote packages into `build/ios/SourcePackages` or
+`build/macos/SourcePackages` and needs network access; later builds reuse them.
+
+Crashlytics symbol delivery stays SPM-only. The Xcode build phases call
+`scripts/upload_crashlytics_symbols.sh` (Debug skips) and the iOS release dSYM
+step reads
+`build/ios/SourcePackages/checkouts/firebase-ios-sdk/Crashlytics/upload-symbols`;
+the helper discovers `SourcePackages/checkouts/firebase-ios-sdk/Crashlytics/run`.
+Do not add CocoaPods paths or fallbacks.
+
+Release checks that need signing credentials, notarization or physical devices
+remain external gates: signed/notarized macOS ZIP/DMG with signature, Sparkle,
+updater and packaged serial enumeration smoke; signed iOS archive/IPA with
+symbol upload, TestFlight and real-device camera/plugin/BLE smoke.
+
 macOS PATs use a separate AES-256-GCM file while the existing account backend is unchanged; standard `flutter build macos --debug --no-pub` is supported without a new capability.
 
 - `flutter_with_commit.sh` injects the git commit hash as a compile-time constant via `--dart-define`.
@@ -55,9 +109,17 @@ macOS PATs use a separate AES-256-GCM file while the existing account backend is
 
 ## Skin Camera Permissions on Apple Platforms
 
-iOS uses the existing permission handler after per-skin consent. Swift Package
-Manager derives camera support from `NSCameraUsageDescription`; the CocoaPods
-build defines `PERMISSION_CAMERA=1`. macOS uses the
+iOS uses the existing permission handler after per-skin consent. The pinned
+`permission_handler_apple` 9.4.10 Swift package derives its per-permission
+defines from `ios/Runner/Info.plist`; the existing `NSCameraUsageDescription`
+produces `PERMISSION_CAMERA=1` without a Podfile or xcconfig define. The same
+manifest also enables the handler strategies for other existing usage keys
+(`NSMicrophoneUsageDescription`, `NSPhotoLibraryUsageDescription`,
+`NSBluetoothAlwaysUsageDescription` and the location keys); notifications is
+enabled by the package default. Those defines do not add usage descriptions or
+entitlements. Leave the plist unchanged unless the permission policy changes,
+and clear DerivedData/package resolution after editing it so the package
+manifest re-evaluates. macOS uses the
 `com.reaprime/skin_camera` method channel in `MainFlutterWindow` because the
 installed permission handler does not provide a macOS backend. Keep
 `NSCameraUsageDescription` and the camera entitlement in both Debug/Profile

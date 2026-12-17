@@ -69,6 +69,84 @@ void main() {
     },
   );
 
+  test('a plugin driver never owns a machine advertisement', () {
+    final registry = PluginBleRegistry();
+    addTearDown(registry.dispose);
+    for (final (id, match) in [
+      (
+        'de1',
+        {
+          'name': {'prefix': 'DE1'},
+        },
+      ),
+      (
+        'bengle',
+        {
+          'name': {'contains': 'engle'},
+        },
+      ),
+      (
+        'nrf',
+        {
+          'name': {'exact': 'nRF5x'},
+        },
+      ),
+      (
+        'advertised',
+        {
+          'serviceUuids': ['ffff'],
+        },
+      ),
+      (
+        'gatt',
+        {
+          'serviceUuids': ['0000a000-0000-1000-8000-00805f9b34fb'],
+        },
+      ),
+    ]) {
+      registry.register(
+        pluginId: id,
+        generation: 1,
+        declaration: driver(id, match),
+        permissions: {PluginPermissions.transportBle},
+        factoryHandle: id,
+      );
+    }
+
+    for (final evidence in [
+      BleAdvertisementEvidence(name: 'DE1', serviceUuids: const []),
+      BleAdvertisementEvidence(name: 'de1plus', serviceUuids: const []),
+      BleAdvertisementEvidence(name: 'Bengle', serviceUuids: const []),
+      BleAdvertisementEvidence(name: 'nRF5x', serviceUuids: const []),
+      BleAdvertisementEvidence(name: 'Coffee', serviceUuids: const ['FFFF']),
+      BleAdvertisementEvidence(name: 'Coffee', serviceUuids: const ['a000']),
+      BleAdvertisementEvidence(
+        name: 'DE1',
+        nameComplete: false,
+        servicesComplete: false,
+        source: BleEvidenceSource.system,
+      ),
+    ]) {
+      final decision = registry.decide(evidence);
+      expect(
+        decision.kind,
+        PluginBleOwnership.native,
+        reason: '${evidence.name} ${evidence.serviceUuids}',
+      );
+      expect(decision.drivers, isEmpty);
+    }
+    expect(
+      registry
+          .decide(
+            BleAdvertisementEvidence(name: 'Gengle', serviceUuids: const []),
+          )
+          .drivers
+          .single
+          .pluginId,
+      'bengle',
+    );
+  });
+
   test('name completeness reaches ownership decisions', () {
     final registry = PluginBleRegistry();
     addTearDown(registry.dispose);

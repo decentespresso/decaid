@@ -28,8 +28,7 @@ function createPlugin(host) {
   const MIN_CONTINUING_WARMED_CELSIUS =
     (STALL_GAIN_CELSIUS * RATE_WINDOW_SECONDS) / STALL_WINDOW_SECONDS;
   const MIN_RESUMED_HALF_WINDOW_RISE_CELSIUS = MIN_CONTINUING_WARMED_CELSIUS / 2;
-  const DECELERATION_TRIGGER = 0.8;
-  const MAX_DECELERATION_FACTOR = 1.4;
+  const DE1_READY_OFFSET_CELSIUS = 10;
 
   function createState() {
     return {
@@ -38,7 +37,8 @@ function createPlugin(host) {
       heatStartTime: null,
       heatStartTemp: null,
       maximumRemainingTimeSeconds: null,
-      peakRate: null,
+      machineReady: false,
+      lastPreparing: false,
       lastEstimation: null,
       lastMachineState: null,
       lastTargetTemp: null,
@@ -133,7 +133,7 @@ function createPlugin(host) {
     detectMachineModel();
   }
 
-  function deceleratingMachine() {
+  function isDe1() {
     if (machineModel == null) return false;
     return !/bengle/i.test(machineModel);
   }
@@ -146,7 +146,6 @@ function createPlugin(host) {
     state.heatStartTime = null;
     state.heatStartTemp = null;
     state.maximumRemainingTimeSeconds = null;
-    state.peakRate = null;
     state.published = false;
     state.resumable = false;
     state.temperatureSamples = [];
@@ -157,7 +156,6 @@ function createPlugin(host) {
     state.heatStartTime = now;
     state.heatStartTemp = temperature;
     state.maximumRemainingTimeSeconds = null;
-    state.peakRate = null;
     state.published = false;
     state.resumable = false;
     state.temperatureSamples = [];
@@ -195,7 +193,21 @@ function createPlugin(host) {
     );
   }
 
+  function trackReadiness(payload) {
+    const machineState = payload && payload.state && payload.state.state;
+    const substate = payload && payload.state && payload.state.substate;
+    const preparing = machineState === 'heating' || machineState === 'preheating' ||
+      (machineState === 'idle' && substate === 'preparingForShot');
+    if (preparing || machineState === 'sleeping') {
+      state.machineReady = false;
+    } else if (state.lastPreparing && machineState === 'idle' && substate) {
+      state.machineReady = true;
+    }
+    state.lastPreparing = preparing;
+  }
+
   function handleStateUpdate(payload) {
+    trackReadiness(payload);
     state.ticksSeen++;
 
     const machineState = payload && payload.state && payload.state.state;
@@ -214,16 +226,22 @@ function createPlugin(host) {
     refreshMachineModel(now);
 
     if (state.lastTargetTemp !== null && state.lastTargetTemp !== targetTemp) {
+      state.machineReady = false;
       resetHeatStart();
     }
     state.lastTargetTemp = targetTemp;
 
+    const readyTemp = isDe1() && machineState !== 'sleeping'
+      ? targetTemp - DE1_READY_OFFSET_CELSIUS
+      : targetTemp;
+    const machineReady = isDe1() && state.machineReady;
+    const finished = machineReady ||
+      (currentTemp >= readyTemp && !(isDe1() && state.lastPreparing));
+
     if (machineState === 'sleeping') {
       resetHeatStart();
-    } else if (currentTemp >= targetTemp) {
+    } else if (finished) {
       resetHeatStart();
-    } else if (machineState === 'ready') {
-      startHeatSession(now, currentTemp);
     } else if (state.heatStartTime !== null &&
       currentTemp < state.heatStartTemp - 2) {
       const { stallSamples, resumable } = state;
@@ -232,14 +250,16 @@ function createPlugin(host) {
       state.resumable = resumable;
     }
     if (state.heatStartTime === null && machineState !== 'sleeping' &&
-      currentTemp < targetTemp) {
+      !finished) {
       startHeatSession(now, currentTemp);
     }
-    if (state.heatStartTime !== null && currentTemp < targetTemp) {
+    if (state.heatStartTime !== null && !finished) {
       recordTemperature(now, currentTemp);
     }
 
-    const estimation = estimateRemainingTime(currentTemp, targetTemp, now);
+    const estimation = finished
+      ? reachedEstimation()
+      : estimateRemainingTime(currentTemp, readyTemp, now);
 
     state.lastEstimation = estimation;
     state.lastMachineState = machineState || null;
@@ -270,21 +290,24 @@ function createPlugin(host) {
     log("Shutdown requested");
   }
 
-  function estimateRemainingTime(currentTemp, targetTemp, now) {
-    if (currentTemp >= targetTemp) {
-      return {
-        remainingTimeMs: 0,
-        heatingRate: 0,
-        status: 'reached',
-        message: 'Target temperature reached',
-      };
+  function reachedEstimation() {
+    return {
+      remainingTimeMs: 0,
+      heatingRate: 0,
+      status: 'reached',
+      message: 'Target temperature reached',
+    };
+  }
+
+  function estimateRemainingTime(currentTemp, readyTemp, now) {
+    if (currentTemp >= readyTemp) {
+      return heatingEstimation(5, 0);
     }
 
     if (state.heatStartTime !== null && !isHeating(now, STALL_WINDOW_SECONDS)) {
       state.resumable = state.resumable || state.published;
       state.published = false;
       state.maximumRemainingTimeSeconds = null;
-      state.peakRate = null;
       return {
         remainingTimeMs: null,
         heatingRate: 0,
@@ -303,38 +326,20 @@ function createPlugin(host) {
       };
     }
 
-    state.peakRate = state.peakRate === null
-      ? heatingRate
-      : Math.max(state.peakRate, heatingRate);
+    const remaining = Math.max(readyTemp - currentTemp, 0);
+    const estimatedSeconds = clamp(roundToTens(remaining / heatingRate), 5, 300);
 
-    const remaining = Math.max(targetTemp - currentTemp, 0);
-    let effectiveRate = heatingRate;
-    let decelerating = false;
-    if (deceleratingMachine() && state.peakRate > 0 &&
-      heatingRate < state.peakRate * DECELERATION_TRIGGER) {
-      const factor = clamp(
-        state.peakRate / heatingRate,
-        1,
-        MAX_DECELERATION_FACTOR,
-      );
-      effectiveRate = heatingRate / factor;
-      decelerating = factor > 1;
-    }
-    const rawSeconds = remaining / effectiveRate;
-    const estimatedSeconds = clamp(roundToTens(rawSeconds), 5, 300);
-
-    if (state.maximumRemainingTimeSeconds === null || decelerating) {
-      state.maximumRemainingTimeSeconds = estimatedSeconds;
-    } else {
-      state.maximumRemainingTimeSeconds = Math.min(
-        state.maximumRemainingTimeSeconds,
-        estimatedSeconds,
-      );
-    }
+    state.maximumRemainingTimeSeconds =
+      state.maximumRemainingTimeSeconds === null || isDe1()
+        ? estimatedSeconds
+        : Math.min(state.maximumRemainingTimeSeconds, estimatedSeconds);
 
     state.published = true;
     state.resumable = false;
-    const remainingTimeSeconds = state.maximumRemainingTimeSeconds;
+    return heatingEstimation(state.maximumRemainingTimeSeconds, heatingRate);
+  }
+
+  function heatingEstimation(remainingTimeSeconds, heatingRate) {
     const remainingTimeMs = remainingTimeSeconds * 1000;
     return {
       remainingTimeMs,

@@ -96,7 +96,7 @@ function payload(temperature, target = 70, machineState = 'heating') {
 }
 
 function ready(plugin, temperature, target = 70) {
-  plugin.onEvent({ name: 'stateUpdate', payload: payload(temperature, target, 'ready') });
+  plugin.onEvent({ name: 'stateUpdate', payload: payload(temperature, target, 'idle') });
 }
 
 function replay(plugin, now, temperatures, cadenceMs, target = 70) {
@@ -486,37 +486,111 @@ test('a recorded Bengle ramp tracks the real remaining time', async () => {
   );
 });
 
-test('a recorded DE1 ramp uses the deceleration allowance', async () => {
+test('a recorded DE1 ramp counts down to ten kelvin below target', async () => {
   const fixture = recordedFixtures.find((entry) => entry.name === 'de1_cold_start.json');
-  const series = fixture.data.series;
   const target = fixture.data.target;
-  const reached = series.find((sample) => sample.temp >= target - 0.5);
-  const reachedAt = (reached ? reached.t : series.at(-1).t) * 1000;
-
   const { values } = await replayRecorded(fixture.data, { model: 'DE1Pro' });
-  const heating = values.filter(
-    (value) => value.status === 'heating' && value.timestamp <= reachedAt,
-  );
+  const heating = values.filter((value) => value.status === 'heating');
   assert.ok(heating.length > 0, 'the DE1 recording published no countdown');
+  assert.ok(heating.every((value) => value.currentTemp < target - 10));
+  const firstReached = values.find((value) => value.status === 'reached');
+  assert.ok(firstReached.currentTemp >= target - 10);
+  assert.ok(firstReached.currentTemp < target - 5);
+});
 
-  for (const fraction of [0.25, 0.5, 0.75]) {
-    const estimate = heating[Math.floor((heating.length - 1) * fraction)];
-    const trueRemaining = Math.max(0, (reachedAt - estimate.timestamp) / 1000);
-    const error = estimate.remainingTimeMs / 1000 - trueRemaining;
-    assert.ok(
-      Math.abs(error) <= 20,
-      'DE1 estimate at ' + fraction * 100 + '% was ' + error.toFixed(0) + ' s off',
-    );
+function de1Frame(temperature, substate, target = 94) {
+  return {
+    name: 'stateUpdate',
+    payload: {
+      state: substate === 'sleeping' ? { state: 'sleeping' } : { state: 'idle', substate },
+      groupTemperature: temperature,
+      targetGroupTemperature: target,
+    },
+  };
+}
+
+async function loadDe1() {
+  const now = { value: 0 };
+  const emitted = [];
+  const plugin = loadPlugin(now, emitted, { model: 'DE1Pro' });
+  plugin.onLoad({});
+  await settle();
+  const send = (temperature, substate = 'preparingForShot', target = 94) => {
+    plugin.onEvent(de1Frame(temperature, substate, target));
+    now.value += 1000;
+    return estimates(emitted).at(-1);
+  };
+  return { send };
+}
+
+test('a two-rate DE1 warm-up tracks the ready point after the bend', async () => {
+  const { send } = await loadDe1();
+  const bend = 53;
+  const readyAt = bend + Math.round((83.8 - (19 + 0.8 * bend)) / 0.3);
+  for (let second = 0; second < readyAt; second++) {
+    const temperature = second < bend
+      ? 19 + 0.8 * second
+      : 19 + 0.8 * bend + 0.3 * (second - bend);
+    const value = send(temperature);
+    if (second >= bend + 20) {
+      assert.equal(value.status, 'heating', 'no countdown at ' + second + ' s');
+      const error = value.remainingTimeMs / 1000 - (readyAt - second);
+      assert.ok(Math.abs(error) <= 10, 'estimate at ' + second + ' s was ' + error.toFixed(0) + ' s off');
+    }
   }
+});
 
-  const rises = heating.filter(
-    (value, index) => index > 0 &&
-      value.remainingTimeMs > heating[index - 1].remainingTimeMs,
-  );
-  assert.ok(
-    rises.length < heating.length * 0.05,
-    'the deceleration allowance raised the countdown too often: ' + rises.length,
-  );
+test('a DE1 countdown can rise when the group head slows down', async () => {
+  const { send } = await loadDe1();
+  let lowest = Infinity;
+  for (let second = 0; second < 50; second++) {
+    const value = send(19 + second);
+    if (value.status === 'heating') lowest = Math.min(lowest, value.remainingTimeMs);
+  }
+  let last;
+  for (let second = 1; second <= 40; second++) last = send(68 + 0.2 * second);
+  assert.equal(last.status, 'heating');
+  assert.ok(last.remainingTimeMs > lowest);
+});
+
+test('a DE1 still preparing past the offset keeps a short countdown', async () => {
+  const { send } = await loadDe1();
+  const value = send(86);
+  assert.equal(value.status, 'heating');
+  assert.equal(value.remainingTimeMs, 5000);
+});
+
+test('a DE1 leaving preparingForShot is reached while the group head keeps climbing', async () => {
+  const { send } = await loadDe1();
+  for (let second = 0; second < 60; second++) send(50 + 0.3 * second);
+  for (let second = 0; second < 90; second++) {
+    const value = send(68 + 0.15 * second, 'idle');
+    assert.equal(value.status, 'reached');
+    assert.equal(value.remainingTimeMs, 0);
+  }
+  assert.notEqual(send(70).status, 'reached');
+});
+
+test('raising the target of a ready DE1 drops reached on the first update', async () => {
+  const { send } = await loadDe1();
+  send(83.6);
+  assert.equal(send(83.7, 'idle').status, 'reached');
+  assert.equal(send(83.7, 'idle', 98).status, 'insufficient_data');
+});
+
+test('a sleeping DE1 is not reported as ready below its target', async () => {
+  const { send } = await loadDe1();
+  assert.equal(send(82, 'sleeping').status, 'insufficient_data');
+  assert.equal(send(86, 'sleeping').status, 'insufficient_data');
+  assert.equal(send(94, 'sleeping').status, 'reached');
+});
+
+test('a DE1 going to sleep forgets that it was ready', async () => {
+  const { send } = await loadDe1();
+  send(80);
+  assert.equal(send(80, 'idle').status, 'reached');
+  send(30, 'sleeping');
+  assert.notEqual(send(30, 'idle').status, 'reached');
 });
 
 test('a Bengle never receives the deceleration allowance', async () => {

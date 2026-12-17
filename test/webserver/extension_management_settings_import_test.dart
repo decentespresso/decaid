@@ -30,8 +30,6 @@ const _trustedPagePort = 25707;
 const _trustedDeviceAddress = '192.168.12.64';
 const _trustedOrigin = 'http://localhost:$_trustedPagePort';
 const _untrustedOrigin = 'https://evil.example';
-const _originRefused =
-    'Extension management is not allowed from this browser origin';
 const _skinWarning =
     'defaultSkinId was not imported: changing the default skin requires '
     'extensions:manage authorization.';
@@ -351,7 +349,10 @@ void main() {
           },
         );
         expect(reply.status, 401);
-        expect(reply.json, {'error': 'Missing or malformed bearer token'});
+        expect(reply.json, {
+          'error': 'Missing or malformed bearer token',
+          'remedy': missingTokenRemedy,
+        });
         expect(settingsState(), before);
       });
 
@@ -366,6 +367,7 @@ void main() {
         expect(reply.status, 403);
         expect(reply.json, {
           'error': 'Token is not scoped for extensions:manage',
+          'remedy': unscopedTokenRemedy,
         });
         expect(settingsState(), before);
       });
@@ -379,7 +381,10 @@ void main() {
           json: {'gatewayMode': 'full', key: value},
         );
         expect(reply.status, 401);
-        expect(reply.json, {'error': 'Invalid token'});
+        expect(reply.json, {
+          'error': 'Invalid token',
+          'remedy': invalidTokenRemedy,
+        });
         expect(settingsState(), before);
       });
     }
@@ -437,7 +442,10 @@ void main() {
         json: {'gatewayMode': 'full', 'automaticUpdateCheck': true},
       );
       expect(reply.status, 401);
-      expect(reply.json, {'error': 'Missing or malformed bearer token'});
+      expect(reply.json, {
+        'error': 'Missing or malformed bearer token',
+        'remedy': missingTokenRemedy,
+      });
       expect(settings.automaticUpdateCheck, isFalse);
       expect(settings.gatewayMode, isNot(GatewayMode.full));
     });
@@ -667,6 +675,12 @@ void main() {
           '/api/v1/data/sync',
           json: syncBody(mode),
         );
+        if (mode == 'two_way') {
+          expect(reply.status, 401, reason: 'its push phase needs a token');
+          expect(pullRequests, isEmpty);
+          expect(settings.defaultSkinId, _currentSkinId);
+          return;
+        }
         expect(reply.status, 200, reason: '$reply');
         final section = reply.json['pull']['settings'] as Map<String, dynamic>;
         expect(section['warnings'], [_skinWarning]);
@@ -709,9 +723,15 @@ void main() {
   ];
 
   Map<String, Object?> refusalBody(String kind) => switch (kind) {
-    'unknown' => {'error': 'Invalid token'},
-    'wrong-scope' => {'error': 'Token is not scoped for extensions:manage'},
-    _ => {'error': 'Missing or malformed bearer token'},
+    'unknown' => {'error': 'Invalid token', 'remedy': invalidTokenRemedy},
+    'wrong-scope' => {
+      'error': 'Token is not scoped for extensions:manage',
+      'remedy': unscopedTokenRemedy,
+    },
+    _ => {
+      'error': 'Missing or malformed bearer token',
+      'remedy': missingTokenRemedy,
+    },
   };
 
   group('POST /api/v1/settings body-dependent keys in both modes', () {
@@ -788,7 +808,95 @@ void main() {
             expect(settings.automaticUpdateCheck, isTrue);
             expect(settings.gatewayMode, GatewayMode.full);
           });
+
+          test('changing allowedHostNames $label $outcome', () async {
+            final reply = await send(
+              'POST',
+              '/api/v1/settings',
+              authorization: credentialHeader(kind),
+              json: {
+                'allowedHostNames': ['Decent.LAN.', 'proxy.home.arpa'],
+              },
+            );
+            if (!admitted) {
+              expect(reply.status, refusal, reason: '$reply');
+              expect(reply.json, refusalBody(kind), reason: '$reply');
+              expect(settings.allowedHostNames, isEmpty);
+              return;
+            }
+            expect(reply.status, 200, reason: '$reply');
+            expect(settings.allowedHostNames, [
+              'decent.lan',
+              'proxy.home.arpa',
+            ]);
+          });
         }
+
+        test(
+          'allowedHostNames is validated and the current value is free',
+          () async {
+            for (final bad in [
+              'decent.lan',
+              ['evil example'],
+              ['192.168.1.5'],
+              [1],
+              List.filled(33, 'a.lan'),
+            ]) {
+              final reply = await send(
+                'POST',
+                '/api/v1/settings',
+                authorization: credentialHeader('manager'),
+                json: {'allowedHostNames': bad},
+              );
+              expect(reply.status, 400, reason: '$bad');
+            }
+            final same = await send(
+              'POST',
+              '/api/v1/settings',
+              json: {'allowedHostNames': <String>[]},
+            );
+            expect(same.status, 200);
+            final foreign = await send(
+              'POST',
+              '/api/v1/settings',
+              authorization: credentialHeader('manager'),
+              origin: 'http://evil.example',
+              json: {
+                'allowedHostNames': ['evil.example'],
+              },
+            );
+            expect(foreign.status, 403);
+            expect(settings.allowedHostNames, isEmpty);
+          },
+        );
+
+        test(
+          'an unchanged allowedHostNames does not undo a concurrent removal',
+          () async {
+            await settings.setAllowedHostNames(['decent.lan', 'stale.lan']);
+            final gatewayWriteStarted = settingsService.pauseNextGatewayWrite();
+            final pending = send(
+              'POST',
+              '/api/v1/settings',
+              json: {
+                'gatewayMode': 'full',
+                'allowedHostNames': ['decent.lan', 'stale.lan'],
+              },
+            );
+            await gatewayWriteStarted;
+
+            await settings.setAllowedHostNames(['decent.lan']);
+            settingsService.resumeGatewayWrite();
+
+            final reply = await pending;
+            expect(reply.status, 200, reason: '$reply');
+            expect(settings.gatewayMode, GatewayMode.full);
+            expect(
+              settings.allowedHostNames,
+              protect ? ['decent.lan'] : ['decent.lan', 'stale.lan'],
+            );
+          },
+        );
 
         test('a default skin already in effect stays legacy', () async {
           final reply = await send(
@@ -950,6 +1058,24 @@ void main() {
           });
         });
 
+        test('a push needs a token only in protected mode', () async {
+          final tokenless = await send(
+            'POST',
+            '/api/v1/data/sync',
+            json: {'target': 'http://192.168.1.50:8080', 'mode': 'push'},
+          );
+          expect(tokenless.status, protect ? 401 : 200, reason: '$tokenless');
+          expect(pushedBodies, hasLength(protect ? 0 : 1));
+          final authorized = await send(
+            'POST',
+            '/api/v1/data/sync',
+            authorization: 'Bearer $managerToken',
+            json: {'target': 'http://192.168.1.50:8080', 'mode': 'push'},
+          );
+          expect(authorized.status, 200, reason: '$authorized');
+          expect(pushedBodies, hasLength(protect ? 1 : 2));
+        });
+
         for (final mode in ['pull', 'two_way']) {
           test('$mode applies both keys in compatibility mode and skips both '
               'in protected mode', () async {
@@ -958,6 +1084,12 @@ void main() {
               '/api/v1/data/sync',
               json: {'target': 'http://192.168.1.50:8080', 'mode': mode},
             );
+            if (protect && mode == 'two_way') {
+              expect(reply.status, 401, reason: 'a push needs a token');
+              expect(pullRequests, isEmpty);
+              expect(pushedBodies, isEmpty);
+              return;
+            }
             expect(reply.status, 200, reason: '$reply');
             final section =
                 reply.json['pull']['settings'] as Map<String, dynamic>;
@@ -1027,7 +1159,10 @@ void main() {
               origin: _untrustedOrigin,
             );
             expect(reply.status, 403, reason: '$body -> $reply');
-            expect(reply.json, {'error': _originRefused});
+            expect(reply.json, {
+              'error': crossOriginRequestError,
+              'remedy': crossOriginRequestRemedy,
+            });
             expect(settingsState(), before, reason: '$body');
           }
           expect(settings.automaticUpdateCheck, isFalse);
@@ -1035,71 +1170,40 @@ void main() {
           expect(webUi.calls, isEmpty);
         });
 
-        test('safe settings from an untrusted origin still apply', () async {
-          final ordinary = await send(
-            'POST',
-            '/api/v1/settings',
-            json: {'gatewayMode': 'full', 'weightFlowMultiplier': 2.5},
-            origin: _untrustedOrigin,
-          );
-          expect(ordinary.status, 200, reason: '$ordinary');
-          expect(settings.gatewayMode, GatewayMode.full);
-          expect(settings.weightFlowMultiplier, 2.5);
+        for (final origin in [_trustedOrigin, null]) {
+          final caller = origin == null
+              ? 'an originless caller'
+              : 'a trusted page';
+          test('an unchanged skin from $caller does not override a '
+              'concurrent skin change', () async {
+            final gatewayWriteStarted = settingsService.pauseNextGatewayWrite();
+            final pending = send(
+              'POST',
+              '/api/v1/settings',
+              json: {'gatewayMode': 'full', 'defaultSkinId': _currentSkinId},
+              origin: origin,
+            );
+            await gatewayWriteStarted;
 
-          await settings.setAutomaticUpdateCheck(true);
-          final turningOff = await send(
-            'POST',
-            '/api/v1/settings',
-            json: {'automaticUpdateCheck': false},
-            origin: _untrustedOrigin,
-          );
-          expect(turningOff.status, 200, reason: '$turningOff');
-          expect(settings.automaticUpdateCheck, isFalse);
+            await settings.setDefaultSkinId(_otherSkinId);
+            settingsService.resumeGatewayWrite();
 
-          final unchangedSkin = await send(
-            'POST',
-            '/api/v1/settings',
-            json: {'defaultSkinId': _currentSkinId},
-            origin: _untrustedOrigin,
-          );
-          expect(unchangedSkin.status, 200, reason: '$unchangedSkin');
-          expect(settings.defaultSkinId, _currentSkinId);
-        });
+            final reply = await pending;
+            expect(reply.status, 200, reason: '$reply');
+            expect(settings.gatewayMode, GatewayMode.full);
+            expect(settings.defaultSkinId, _otherSkinId);
+            if (protect) expect(storage.calls, isEmpty);
+          });
 
-        test('an unchanged skin from an untrusted origin is not written back '
-            'when the state moves during the request', () async {
-          final gatewayWriteStarted = settingsService.pauseNextGatewayWrite();
-          final pending = send(
-            'POST',
-            '/api/v1/settings',
-            authorization: protect ? 'Bearer $managerToken' : null,
-            json: {'gatewayMode': 'full', 'defaultSkinId': _currentSkinId},
-            origin: _untrustedOrigin,
-          );
-          await gatewayWriteStarted;
-
-          await settings.setDefaultSkinId(_otherSkinId);
-          settingsService.resumeGatewayWrite();
-
-          final reply = await pending;
-          expect(reply.status, 200, reason: '$reply');
-          expect(settings.gatewayMode, GatewayMode.full);
-          expect(settings.defaultSkinId, _otherSkinId);
-          expect(storage.calls, isEmpty);
-        });
-
-        test(
-          'an already-on automatic update check from an untrusted origin '
-          'is not written back when the state moves during the request',
-          () async {
+          test('an already-on automatic update check from $caller is written '
+              'back only when no token is needed', () async {
             await settings.setAutomaticUpdateCheck(true);
             final gatewayWriteStarted = settingsService.pauseNextGatewayWrite();
             final pending = send(
               'POST',
               '/api/v1/settings',
-              authorization: protect ? 'Bearer $managerToken' : null,
               json: {'gatewayMode': 'full', 'automaticUpdateCheck': true},
-              origin: _untrustedOrigin,
+              origin: origin,
             );
             await gatewayWriteStarted;
 
@@ -1109,7 +1213,32 @@ void main() {
             final reply = await pending;
             expect(reply.status, 200, reason: '$reply');
             expect(settings.gatewayMode, GatewayMode.full);
-            expect(settings.automaticUpdateCheck, isFalse);
+            expect(settings.automaticUpdateCheck, !protect);
+          });
+        }
+
+        test(
+          'safe settings from an untrusted origin are refused too',
+          () async {
+            final before = settingsState();
+            for (final body in <Map<String, Object?>>[
+              {'gatewayMode': 'full', 'weightFlowMultiplier': 2.5},
+              {'automaticUpdateCheck': false},
+              {'defaultSkinId': _currentSkinId},
+            ]) {
+              final reply = await send(
+                'POST',
+                '/api/v1/settings',
+                json: body,
+                origin: _untrustedOrigin,
+              );
+              expect(reply.status, 403, reason: '$body -> $reply');
+              expect(reply.json, {
+                'error': crossOriginRequestError,
+                'remedy': crossOriginRequestRemedy,
+              });
+            }
+            expect(settingsState(), before);
           },
         );
 
@@ -1144,7 +1273,10 @@ void main() {
             origin: _untrustedOrigin,
           );
           expect(reply.status, 403, reason: '$reply');
-          expect(reply.json, {'error': _originRefused});
+          expect(reply.json, {
+            'error': crossOriginRequestError,
+            'remedy': crossOriginRequestRemedy,
+          });
           expect(settingsState(), before);
           expect(storage.calls, isEmpty);
         });
@@ -1191,7 +1323,10 @@ void main() {
                 origin: _untrustedOrigin,
               );
               expect(reply.status, 403, reason: '$body -> $reply');
-              expect(reply.json, {'error': _originRefused});
+              expect(reply.json, {
+                'error': crossOriginRequestError,
+                'remedy': crossOriginRequestRemedy,
+              });
             }
             expect(pullRequests, isEmpty);
             expect(pushedBodies, isEmpty);
@@ -1199,20 +1334,19 @@ void main() {
           });
         }
 
-        test('a push from an untrusted origin still works', () async {
+        test('a push from an untrusted origin is refused', () async {
           final reply = await send(
             'POST',
             '/api/v1/data/sync',
             json: {'target': 'http://192.168.1.50:8080', 'mode': 'push'},
             origin: _untrustedOrigin,
           );
-          expect(reply.status, 200, reason: '$reply');
-          expect(pushedBodies, hasLength(1));
+          expect(reply.status, 403, reason: '$reply');
+          expect(pushedBodies, isEmpty);
           expect(pullRequests, isEmpty);
         });
 
-        test('handler-level origin refusals carry no affirmative CORS '
-            'headers', () async {
+        test('origin refusals carry no affirmative CORS headers', () async {
           await settings.setAutomaticUpdateCheck(false);
           pullArchive = _settingsArchive({'gatewayMode': 'full'});
           final refusals = <_Reply>[
@@ -1240,7 +1374,10 @@ void main() {
           ];
           for (final reply in refusals) {
             expect(reply.status, 403, reason: '$reply');
-            expect(reply.json, {'error': _originRefused}, reason: '$reply');
+            expect(reply.json, {
+              'error': crossOriginRequestError,
+              'remedy': crossOriginRequestRemedy,
+            }, reason: '$reply');
             expect(
               reply.headers.keys.where(
                 (name) => name.startsWith('access-control-'),
@@ -1259,12 +1396,12 @@ void main() {
             json: {'gatewayMode': 'full'},
             origin: _untrustedOrigin,
           );
-          expect(safe.status, 200, reason: '$safe');
-          expect(settings.gatewayMode, GatewayMode.full);
+          expect(safe.status, 403, reason: '$safe');
+          expect(settings.gatewayMode, GatewayMode.disabled);
           expect(
             safe.headers['access-control-allow-origin'],
-            _untrustedOrigin,
-            reason: 'safe writes keep their pre-existing CORS: $safe',
+            isNull,
+            reason: '$safe',
           );
 
           final trusted = await send(
@@ -1330,6 +1467,10 @@ void main() {
           200,
         );
         expect(settings.automaticUpdateCheck, isFalse);
+        expect(settingsService.requireExtensionManagementAuthorizationReads, 0);
+      });
+
+      test('a push reads it exactly once', () async {
         expect(
           (await send(
             'POST',
@@ -1339,7 +1480,7 @@ void main() {
           200,
         );
         expect(pushedBodies, hasLength(1));
-        expect(settingsService.requireExtensionManagementAuthorizationReads, 0);
+        expect(settingsService.requireExtensionManagementAuthorizationReads, 1);
       });
 
       test('an origin refusal short-circuits before the read', () async {
@@ -1497,7 +1638,10 @@ void main() {
       observer.dispose();
 
       expect(reply.status, 401, reason: '$reply');
-      expect(reply.json, {'error': 'Missing or malformed bearer token'});
+      expect(reply.json, {
+        'error': 'Missing or malformed bearer token',
+        'remedy': missingTokenRemedy,
+      });
       expect(settingsState(), before);
       expect(settingsService.requireExtensionManagementAuthorizationWrites, 1);
       expect(
@@ -1659,6 +1803,9 @@ void main() {
               final reply = await send(
                 'POST',
                 '/api/v1/data/sync',
+                authorization: protect && mode == 'two_way'
+                    ? 'Bearer $managerToken'
+                    : null,
                 json: {'target': 'http://192.168.1.50:8080', 'mode': mode},
               );
               expect(reply.status, 200, reason: '$reply');
@@ -1714,6 +1861,7 @@ void main() {
           final reply = await send(
             'POST',
             '/api/v1/data/sync',
+            authorization: protect ? 'Bearer $managerToken' : null,
             json: {'target': 'http://192.168.1.50:8080', 'mode': 'push'},
           );
           expect(reply.status, 200, reason: '$reply');

@@ -130,7 +130,7 @@ class FlutterTestShardsTest(unittest.TestCase):
             files = [f"test/{name}_test.dart" for name in "abcdef"]
             for path in files:
                 (root / path).write_text("", encoding="utf-8")
-            for plugin_id, version in (("dye2.reaplugin", "1.2.3"), ("shot-upload.reaplugin", "0.2.4"), ("dcamp.reaplugin", "0.1.2")):
+            for plugin_id, version in (("dye2.reaplugin", "1.2.3"), ("shot-upload.reaplugin", "0.2.4"), ("dcamp.reaplugin", "0.1.2"), ("auto-flow-cal.reaplugin", "2.1.1")):
                 plugin = root / "assets/plugins" / plugin_id
                 plugin.mkdir(parents=True)
                 (plugin / "manifest.json").write_text(json.dumps({"id": plugin_id, "version": version}), encoding="utf-8")
@@ -138,6 +138,10 @@ class FlutterTestShardsTest(unittest.TestCase):
             manifest = flutter_ci_provenance.attach_manifest_provenance(
                 flutter_test_shards.build_manifest(files, {}, 6, self.source_sha),
                 root, self.source_sha, "workflow", "c" * 40, 42, 1, "b" * 40)
+            self.assertIn(
+                "auto-flow-cal.reaplugin",
+                manifest["provenance"]["dependencies"],
+            )
             statuses = {name: "success" for name in ("contribution-policy", "manifest", "static", "shard-matrix")}
             valid_static = flutter_ci_provenance.build_receipt(manifest, "static", True, root=root)
             valid_receipts = [valid_static]
@@ -233,6 +237,54 @@ class FlutterTestShardsTest(unittest.TestCase):
         for name in ("contribution-policy", "static", "manifest", "shard-matrix"):
             self.assertIn(f'--status "{name}=', aggregate)
 
+    def test_private_aggregate_reads_all_attempts_without_passing_auth_to_tests(self):
+        workflow = Path(".github/workflows/pr-checks.yml").read_text(encoding="utf-8")
+        aggregate = workflow.split("  flutter-aggregate:\n", 1)[1].split("  build-smoke:\n", 1)[0]
+        self.assertIn("      actions: read", aggregate)
+        self.assertIn("      contents: read", aggregate)
+        self.assertIn("persist-credentials: false", aggregate)
+        fetch, enforce = aggregate.split("      - name: Enforce complete Flutter aggregate", 1)
+        self.assertIn("if: github.event.repository.private", fetch)
+        self.assertIn("GH_TOKEN: ${{ github.token }}", fetch)
+        self.assertNotIn("GH_TOKEN", enforce)
+        self.assertIn("PRIVATE_REPOSITORY: ${{ github.event.repository.private }}", enforce)
+        self.assertIn('if [[ "$PRIVATE_REPOSITORY" == true ]]; then', enforce)
+        self.assertIn('jobs=(--jobs-file "$RUNNER_TEMP/flutter-jobs.json")', enforce)
+        self.assertIn('"${jobs[@]}"', enforce)
+
+    def test_private_job_snapshot_pagination(self):
+        workflow = Path(".github/workflows/pr-checks.yml").read_text(encoding="utf-8")
+        step = workflow.split("      - name: Read private workflow jobs\n", 1)[1].split("      - name:", 1)[0]
+        script = step.split("        run: |\n", 1)[1]
+        with tempfile.TemporaryDirectory() as directory:
+            snapshot = Path(directory) / "flutter-jobs.json"
+            env = {
+                "PATH": os.environ["PATH"], "RUNNER_TEMP": directory,
+                "GITHUB_REPOSITORY": "owner/private", "GITHUB_RUN_ID": "42",
+            }
+
+            def fetch(pages, exit_code=0):
+                stub = """gh() {
+                    [[ "$*" == "api --paginate repos/owner/private/actions/runs/42/jobs?filter=all&per_page=100" ]] || return 2
+                    printf '%s' "$PAGES"
+                    return "$EXIT_CODE"
+                }
+                """
+                return subprocess.run(
+                    ["bash", "-eo", "pipefail", "-c", stub + script],
+                    env={**env, "PAGES": "\n".join(map(json.dumps, pages)), "EXIT_CODE": str(exit_code)},
+                    capture_output=True, text=True,
+                )
+
+            pages = [{"total_count": 2, "jobs": [{"id": i}]} for i in (12, 13)]
+            result = fetch(pages)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(snapshot.read_text()), {"total_count": 2, "jobs": [{"id": 12}, {"id": 13}]})
+            self.assertNotEqual(fetch(pages, exit_code=1).returncode, 0)
+            self.assertNotEqual(fetch(pages[:1]).returncode, 0)
+            self.assertNotEqual(fetch([pages[0], {"total_count": 3, "jobs": [{"id": 13}]}]).returncode, 0)
+            self.assertNotEqual(fetch([]).returncode, 0)
+
     def test_manifest_artifact_layout_is_fail_closed_and_attempt_exact(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -316,7 +368,7 @@ class FlutterTestShardsTest(unittest.TestCase):
             files = [f"test/{name}_test.dart" for name in "abcdef"]
             for path in files:
                 (root / path).write_text("", encoding="utf-8")
-            for plugin_id, version in (("dye2.reaplugin", "1.2.3"), ("shot-upload.reaplugin", "0.2.4"), ("dcamp.reaplugin", "0.1.2")):
+            for plugin_id, version in (("dye2.reaplugin", "1.2.3"), ("shot-upload.reaplugin", "0.2.4"), ("dcamp.reaplugin", "0.1.2"), ("auto-flow-cal.reaplugin", "2.1.1")):
                 plugin = root / "assets/plugins" / plugin_id
                 plugin.mkdir(parents=True)
                 (plugin / "manifest.json").write_text(json.dumps({"id": plugin_id, "version": version}), encoding="utf-8")

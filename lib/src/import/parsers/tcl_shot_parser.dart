@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:reaprime/src/controllers/scale_controller.dart';
+import 'package:reaprime/src/import/parsers/de1app_serial.dart';
 import 'package:reaprime/src/import/parsers/enjoyment_scale.dart';
 import 'package:reaprime/src/import/parsers/shot_v2_json_parser.dart';
 import 'package:reaprime/src/import/parsers/state_change_frames.dart';
@@ -27,7 +28,13 @@ class TclShotParser {
         : content.replaceRange(profileJson.start, profileJson.end, '');
     if (metadataOnly) tclSource = _withoutSamples(tclSource);
 
-    final map = TclParser.parse(tclSource);
+    final duplicateKeys = <String>{};
+    final duplicateTopLevelKeys = <String>{};
+    final map = TclParser.parse(
+      tclSource,
+      duplicateKeys: duplicateKeys,
+      duplicateTopLevelKeys: duplicateTopLevelKeys,
+    );
 
     final clock = int.parse(map['clock'] as String);
     final baseTimestamp = DateTime.fromMillisecondsSinceEpoch(
@@ -35,7 +42,16 @@ class TclShotParser {
       isUtc: true,
     );
 
-    final settings = map['settings'] as Map<String, dynamic>? ?? {};
+    final settings = _block(map['settings']);
+    final machine = _block(map['machine']);
+    final serial =
+        duplicateTopLevelKeys.contains('clock') ||
+            duplicateKeys.any(const {'machine', 'settings', 'sn'}.contains)
+        ? De1appSerial.ambiguous
+        : De1appSerial.fromBlock(
+            machine,
+            firmware: true,
+          ).merge(De1appSerial.fromBlock(settings));
 
     final beanBrand = _str(settings['bean_brand']);
     final beanType = _str(settings['bean_type']);
@@ -103,6 +119,7 @@ class TclShotParser {
     final workflow = Workflow(
       id: const Uuid().v4(),
       name: embeddedProfile?.title ?? profileTitle,
+      machine: serial.machine,
       profile: profile,
       context: context,
       steamSettings: SteamSettings.defaults(),
@@ -123,6 +140,7 @@ class TclShotParser {
     );
 
     return ParsedShot(
+      serial: serial,
       shot: shot,
       beanBrand: beanBrand,
       beanType: beanType,
@@ -132,6 +150,14 @@ class TclShotParser {
       grinderModel: grinderModel,
       grinderSetting: grinderSetting,
     );
+  }
+
+  static Map<String, dynamic> _block(Object? value) {
+    if (value is Map<String, dynamic>) return value;
+    if (value is String && value.startsWith('sn ')) {
+      return TclParser.parse(value);
+    }
+    return const {};
   }
 
   static _ProfileBlock? _profileBlock(String content) {

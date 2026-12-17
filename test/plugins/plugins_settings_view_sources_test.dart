@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:logging/logging.dart';
 import 'package:reaprime/src/plugins/plugin_loader_service.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
+import 'package:reaprime/src/plugins/plugin_replacement.dart';
 import 'package:reaprime/src/plugins/plugin_source.dart';
 import 'package:reaprime/src/plugins/plugin_source_service.dart';
 import 'package:reaprime/src/settings/plugins_settings_view.dart';
@@ -39,6 +40,16 @@ class _FakeLoader extends Fake implements PluginLoaderService {
   Future<void>? initialization;
   int initializeCalls = 0;
   int autoLoadChanges = 0;
+  final Set<String> machineControl = {};
+
+  @override
+  bool machineControlGranted(String pluginId) =>
+      machineControl.contains(pluginId);
+
+  @override
+  Future<void> setMachineControlGrant(String pluginId, bool granted) async {
+    granted ? machineControl.add(pluginId) : machineControl.remove(pluginId);
+  }
 
   @override
   Future<void> initialize() async {
@@ -85,9 +96,12 @@ class _FakeSourceService extends PluginSourceService {
   final ValueNotifier<Future<void>?> updateCheck = ValueNotifier(null);
   int updateCalls = 0;
   int approvals = 0;
+  final List<bool?> keptSecureSettings = [];
   Object? approvalError;
   int installCalls = 0;
   Object? installError;
+  PluginReplacement? replacement;
+  PluginReplacementDecision? decision;
   String? installedRepo;
   String? installedAsset;
 
@@ -97,9 +111,13 @@ class _FakeSourceService extends PluginSourceService {
     String? assetName,
     bool includePrerelease = false,
     ExtensionManagementApproval? approveExtensionManagement,
+    PluginReplacementApprover? approveReplacement,
   }) async {
     installCalls++;
     if (installError != null) throw installError!;
+    if (replacement != null) {
+      decision = await approveReplacement!(replacement!);
+    }
     installedRepo = repo;
     installedAsset = assetName;
     return manifest();
@@ -109,8 +127,10 @@ class _FakeSourceService extends PluginSourceService {
   PluginSource? sourceFor(String pluginId) => source;
 
   @override
-  Future<void> updateAllPlugins() => updateCheck.value ??= _updateAllPlugins()
-      .whenComplete(() => updateCheck.value = null);
+  Future<void> updateAllPlugins({bool automatic = false}) =>
+      updateCheck.value ??= _updateAllPlugins().whenComplete(
+        () => updateCheck.value = null,
+      );
 
   Future<void> _updateAllPlugins() async {
     updateCalls++;
@@ -118,8 +138,14 @@ class _FakeSourceService extends PluginSourceService {
   }
 
   @override
-  Future<PluginManifest> approvePendingUpdate(String pluginId) async {
+  Future<PluginManifest> approvePendingUpdate(
+    String pluginId, {
+    bool? keepSecureSettings,
+    void Function(List<String>)? onSecureSettingsCleared,
+  }) async {
     approvals++;
+    keptSecureSettings.add(keepSecureSettings);
+    if (keepSecureSettings == true) onSecureSettingsCleared?.call(['oldToken']);
     if (approvalError != null) throw approvalError!;
     return PluginManifest(
       id: pluginId,
@@ -153,12 +179,13 @@ void main() {
     WidgetTester tester, {
     required _FakeSourceService sourceService,
     List<PluginManifest> plugins = const [],
+    _FakeLoader? loader,
   }) async {
     await tester.pumpWidget(
       ShadApp(
         home: ScaffoldMessenger(
           child: PluginsSettingsView(
-            pluginLoaderService: _FakeLoader(plugins),
+            pluginLoaderService: loader ?? _FakeLoader(plugins),
             pluginSourceService: sourceService,
           ),
         ),
@@ -236,6 +263,47 @@ void main() {
     expect(find.textContaining('private'), findsNothing);
   });
 
+  testWidgets('an api plugin can be allowed and forbidden machine control', (
+    tester,
+  ) async {
+    final loader = _FakeLoader([
+      manifest(permissions: {PluginPermissions.api}),
+    ]);
+    await pumpView(
+      tester,
+      sourceService: _FakeSourceService(loader),
+      loader: loader,
+    );
+    final toggle = find.ancestor(
+      of: find.textContaining('Allow machine control'),
+      matching: find.byType(Row),
+    );
+    expect(toggle, findsWidgets);
+
+    await tester.tap(
+      find.descendant(of: toggle.first, matching: find.byType(ShadSwitch)),
+    );
+    await tester.pumpAndSettle();
+    expect(loader.machineControl, {'source.reaplugin'});
+
+    await tester.tap(
+      find.descendant(of: toggle.first, matching: find.byType(ShadSwitch)),
+    );
+    await tester.pumpAndSettle();
+    expect(loader.machineControl, isEmpty);
+  });
+
+  testWidgets('a plugin without api offers no machine control switch', (
+    tester,
+  ) async {
+    await pumpView(
+      tester,
+      sourceService: _FakeSourceService(_FakeLoader(const [])),
+      plugins: [manifest()],
+    );
+    expect(find.textContaining('Allow machine control'), findsNothing);
+  });
+
   testWidgets('plugin removal failure hides filesystem diagnostics', (
     tester,
   ) async {
@@ -261,6 +329,39 @@ void main() {
     expect(find.textContaining('FileSystemException'), findsNothing);
     expect(find.text('Sourced plugin'), findsOneWidget);
   });
+
+  testWidgets(
+    'manual recovery requires explicit reset, not a password choice',
+    (tester) async {
+      final service = _FakeSourceService(_FakeLoader(const []))
+        ..replacement = PluginReplacement(
+          installed: manifest(),
+          candidate: manifest(),
+          addedPermissions: const [],
+          codeChanged: true,
+          sourceChanged: false,
+          holdsSecureSettings: true,
+          requiresSettingsReset: true,
+        );
+      await pumpView(tester, sourceService: service);
+      await tester.tap(find.byTooltip('Plugin actions'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Install plugin'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('GitHub Release'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, 'acme/plugin');
+      await tester.tap(find.text('Install'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('keep-secure-settings')), findsNothing);
+      expect(find.byKey(const Key('clear-secure-settings')), findsNothing);
+      expect(service.decision, isNull);
+      await tester.tap(find.text('Replace and clear all settings'));
+      await tester.pumpAndSettle();
+      expect(service.decision?.clearAllSettings, isTrue);
+      expect(service.decision?.keepSecureSettings, isNull);
+    },
+  );
 
   testWidgets('offline plugin installation retries with the original options', (
     tester,
@@ -702,6 +803,79 @@ void main() {
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
       expect(service.approvals, 1);
+    },
+  );
+
+  testWidgets('a pending update reaching stored secrets asks to choose', (
+    tester,
+  ) async {
+    final service = _FakeSourceService(
+      _FakeLoader(const []),
+      source: PluginSource(
+        kind: PluginSourceKind.githubRelease,
+        repo: 'acme/plugin',
+        installedAt: DateTime(2026),
+        pendingUpdate: PluginPendingUpdate(
+          version: '1.1.0',
+          addedPermissions: const [],
+          handsOverSecureSettings: true,
+          detectedAt: DateTime(2026),
+        ),
+      ),
+    );
+    await pumpView(tester, sourceService: service, plugins: [manifest()]);
+
+    expect(
+      find.textContaining('the plugin holds stored passwords or tokens'),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.text('Review'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('requests new permissions'), findsNothing);
+    expect(find.text('Approve and update'), findsNothing);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(service.approvals, 0);
+
+    await tester.tap(find.text('Review'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('clear-secure-settings')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Review'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('keep-secure-settings')));
+    await tester.pumpAndSettle();
+
+    expect(service.keptSecureSettings, [false, true]);
+    expect(find.textContaining('Removed settings: oldToken'), findsOneWidget);
+  });
+
+  testWidgets(
+    'managed recovery directs users to manual reinstall without retry',
+    (tester) async {
+      final service = _FakeSourceService(
+        _FakeLoader(const []),
+        source: PluginSource(
+          kind: PluginSourceKind.githubRelease,
+          repo: 'acme/plugin',
+          installedAt: DateTime(2026),
+          pendingUpdate: PluginPendingUpdate(
+            version: '1.1.0',
+            addedPermissions: const ['api'],
+            detectedAt: DateTime(2026),
+          ),
+        ),
+      )..approvalError = const PluginManualRecoveryRequiredException();
+      await pumpView(tester, sourceService: service, plugins: [manifest()]);
+      await tester.tap(find.text('Review'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Approve and update'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('reinstall'), findsOneWidget);
+      expect(find.text('Retry'), findsNothing);
+      expect(find.text('Replace and clear all settings'), findsNothing);
     },
   );
 

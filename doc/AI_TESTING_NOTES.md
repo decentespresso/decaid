@@ -4,7 +4,7 @@ Read this when writing tests, choosing test tiers, debugging widget tests, or ad
 
 ## Test Commands
 
-The six-shard workflow creates one attempt-qualified manifest from the checked-out revision. The manifest job resolves the latest DYE2 release once, fetches all three official bundles, and records their installed versions and canonical content digests. Static analysis and each shard fetch the exact manifest-selected DYE2 tag independently, verify all three dependency fingerprints before work, and remeasure them in success receipts. Manifest, receipts, and machine streams use immutable run/attempt-qualified artifact names. The aggregate downloads all same-run attempts and resolves the complete public jobs snapshot before reading artifacts: GitHub may expose a successful prior execution as a newer copied job row, so a row created after its unchanged execution range is accepted only with a contiguous, matching predecessor chain to the original row. Every producer must have a current attempt view; missing or ambiguous history fails closed, and artifacts never identify the selected execution. A successful real rerun selects its own attempt and requires its exact artifacts. A full rerun creates a new manifest generation. A failed-only rerun may reuse a selected successful producer only when its job, receipt, checkout, PR head, workflow ref/SHA, generation, and dependency context all match; an older successful receipt cannot mask a newer failed, cancelled, skipped, missing, or mismatched execution.
+The six-shard workflow creates one attempt-qualified manifest from the checked-out revision. The manifest job resolves the latest DYE2 release once, fetches all four official bundles, and records their installed versions and canonical content digests. Static analysis and each shard fetch the exact manifest-selected DYE2 tag independently, verify all four dependency fingerprints before work, and remeasure them in success receipts. Manifest, receipts, and machine streams use immutable run/attempt-qualified artifact names. The aggregate downloads all same-run attempts and resolves the complete public jobs snapshot before reading artifacts: GitHub may expose a successful prior execution as a newer copied job row, so a row created after its unchanged execution range is accepted only with a contiguous, matching predecessor chain to the original row. Every producer must have a current attempt view; missing or ambiguous history fails closed, and artifacts never identify the selected execution. A successful real rerun selects its own attempt and requires its exact artifacts. A full rerun creates a new manifest generation. A failed-only rerun may reuse a selected successful producer only when its job, receipt, checkout, PR head, workflow ref/SHA, generation, and dependency context all match; an older successful receipt cannot mask a newer failed, cancelled, skipped, missing, or mismatched execution.
 
 Flutter CI runs the checked-out `test/**/*_test.dart` inventory as six deterministic
 largest-first shards. `tool/ci/flutter_test_timings.json` is scheduling data only: it
@@ -30,11 +30,14 @@ for each of the six shard indices; missing, duplicate, malformed, or cross-run r
 fail closed. Paths containing `?` are rejected because Flutter treats it as a test
 name/line/column selector even when passed as a separate argv item.
 
-Local helper and workflow checks:
+In a fresh worktree, acquire the pinned Auto Flow Calibration bundle with
+`python3 scripts/fetch_auto_flow_cal_plugin.py` before running plugin tests. Its
+validation suite runs offline:
 
 ```bash
 python3 tool/ci/flutter_test_shards_test.py
 python3 tool/ci/summarize_flutter_tests_test.py
+python3 tool/ci/fetch_auto_flow_cal_plugin_test.py
 actionlint .github/workflows/pr-checks.yml
 python3 tool/ci/flutter_test_shards.py manifest \
   --timings tool/ci/flutter_test_timings.json --source-sha "$(git rev-parse HEAD)" \

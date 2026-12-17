@@ -13,6 +13,8 @@ This is an Agent Skills-compatible bundle. Codex discovers repository skills und
 
 ## Routing
 
+[Prepare the bundled assets](../../../README.md#development-build) before using any direct Flutter build or run recipe in this skill.
+
 Read only the routing target(s) needed for the current task. Do not preload unrelated references or scenarios.
 
 | Task | File |

@@ -324,7 +324,14 @@ void main() {
             value: 'old-ordinary',
           );
           final body = await sync(mode: mode, token: fixture.token);
-          final expectedStatus = fixture.authorized ? 200 : 502;
+          // two_way also pushes, so protected mode refuses it up front.
+          final expectedStatus = fixture.authorized
+              ? 200
+              : mode == 'pull'
+              ? 502
+              : fixture.name == 'wrong-scope'
+              ? 403
+              : 401;
           expect(
             body['_httpStatus'],
             expectedStatus,
@@ -339,15 +346,12 @@ void main() {
             expect(body['phases']['pull']['status'], 'complete');
             expect(body['pull']['ordinary']['status'], 'complete');
           }
-          if (!fixture.authorized) {
+          if (!fixture.authorized && mode == 'pull') {
             expect(body['complete'], isFalse);
-            if (mode == 'two_way') {
-              expect(
-                body['phases']['push']['status'],
-                'skipped',
-                reason: '$mode/${fixture.name} pushed after denied pull',
-              );
-            }
+          }
+          if (!fixture.authorized && mode == 'two_way') {
+            expect(body['phases'], isNull, reason: '$mode/${fixture.name}');
+            expect(body['remedy'], isA<String>());
           }
         }
       }

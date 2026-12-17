@@ -134,6 +134,34 @@ void main() {
     });
   });
 
+  group('allowed host names', () {
+    testWidgets('valid names are saved normalized, invalid ones are not', (
+      tester,
+    ) async {
+      await useStoredMode(requireAuthorization: true);
+      await pumpSecurityPage(tester);
+      final field = find.byKey(const Key('allowedHostNames'));
+      final save = find.text('Save host names');
+      expect(find.textContaining('trusts browser pages'), findsOneWidget);
+      expect(find.textContaining('same host name'), findsOneWidget);
+
+      await tester.enterText(field, 'not a/name');
+      await tester.ensureVisible(save);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(controller.allowedHostNames, isEmpty);
+
+      await tester.enterText(field, 'Decent.LAN., proxy.home.arpa');
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(controller.allowedHostNames, ['decent.lan', 'proxy.home.arpa']);
+      expect(await settingsService.allowedHostNames(), [
+        'decent.lan',
+        'proxy.home.arpa',
+      ]);
+    });
+  });
+
   group('mode display', () {
     testWidgets('compatibility mode states the risk and the upgrade notice', (
       tester,
@@ -192,6 +220,12 @@ void main() {
       expect(find.textContaining('#1135'), findsOneWidget);
       expect(
         find.textContaining('not covered by this setting'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining(
+          'raw machine access, firmware updates, calibration',
+        ),
         findsOneWidget,
       );
       expect(find.text('Compatibility mode (OFF)'), findsNothing);

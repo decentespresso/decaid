@@ -287,8 +287,7 @@ void main() {
         harness.manager.hasLiveRestorationSession({affectedId, unrelatedId}),
         isTrue,
       );
-      harness.manager.js.evaluate('globalThis.releaseDisconnect();');
-      while (harness.manager.js.executePendingJob() > 0) {}
+      harness.evaluate(affectedId, 'globalThis.releaseDisconnect();');
       await reload;
     },
   );

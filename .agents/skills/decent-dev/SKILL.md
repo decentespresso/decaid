@@ -75,8 +75,8 @@ the keystore rules; read it rather than working from memory. What it means in th
 
 - A fresh worktree checks out tracked files only, so `assets/plugins/*.reaplugin` (except the tracked
   `time-to-ready`) and `assets/bundled_skins` are missing. Their `flutter analyze` asset warnings and
-  the bundled-plugin test failures are baseline noise you did not cause. Copy the untracked inputs
-  from the primary checkout when you need a green run.
+  the bundled-plugin test failures are baseline noise you did not cause. Fetch the pinned Auto Flow bundle as described there;
+  copy the other untracked inputs from the primary checkout when you need a green run.
 - Copy `android/app/debug.keystore` only when a debug build needs it, and never overwrite a keystore
   that is already there.
 - Never commit the copies: no gitignored build inputs, no bundled plugin binaries, no keystores.
