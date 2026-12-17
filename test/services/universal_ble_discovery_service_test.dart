@@ -6,6 +6,8 @@ import 'package:fake_async/fake_async.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:logging/logging.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:reaprime/src/controllers/connection_manager.dart';
+import 'package:reaprime/src/controllers/device_controller.dart';
 import 'package:reaprime/src/models/device/de1_interface.dart';
 import 'package:reaprime/src/models/device/device.dart' as domain;
 import 'package:reaprime/src/models/device/ble_scan_state.dart';
@@ -27,6 +29,9 @@ import 'package:reaprime/src/plugins/plugin_manifest.dart';
 import 'package:reaprime/src/plugins/plugin_ble_matcher.dart';
 
 import '../helpers/fake_ble_transport.dart';
+import '../helpers/mock_connection_manager.dart' show FakeDe1;
+import '../helpers/mock_de1_controller.dart';
+import '../helpers/mock_scale_controller.dart';
 import '../helpers/mock_settings_service.dart';
 import '../plugins/plugin_test_helpers.dart';
 
@@ -2878,6 +2883,129 @@ void main() {
         )
         .map((r) => r.message)
         .toList();
+
+    group('settings preference changes', () {
+      late SettingsController settings;
+      late DeviceController scanner;
+      late MockDe1Controller machineController;
+      late ConnectionManager manager;
+
+      setUp(() async {
+        settings = SettingsController(MockSettingsService());
+        await settings.loadSettings();
+        await settings.setPreferredScaleId('AA:BB:CC:DD:EE:01');
+        scanner = DeviceController([service]);
+        await scanner.initialize();
+        machineController = MockDe1Controller(controller: scanner);
+        manager = ConnectionManager(
+          deviceScanner: scanner,
+          de1Controller: machineController,
+          scaleController: MockScaleController(),
+          settingsController: settings,
+        );
+      });
+
+      tearDown(() async {
+        await manager.dispose();
+        scanner.dispose();
+        settings.dispose();
+      });
+
+      Future<void> connectMachine() async {
+        machineController.de1Subject.add(FakeDe1());
+        await pump();
+      }
+
+      test(
+        'updates the OS address filter through SettingsController',
+        () async {
+          await connectMachine();
+          expect(lastStart().filter?.withDeviceIds, ['AA:BB:CC:DD:EE:01']);
+          final stops = platform.stopScanCalls;
+
+          await settings.setPreferredScaleId(
+            'plugin:acaia-scale.reaplugin:acaia:AA:BB:CC:DD:EE:02',
+          );
+          await pump();
+
+          expect(platform.stopScanCalls, stops + 1);
+          expect(platform.startScanCalls, hasLength(2));
+          expect(lastStart().filter?.withDeviceIds, ['AA:BB:CC:DD:EE:02']);
+          expect(manager.scaleWatchDiagnostics['armed'], isTrue);
+        },
+      );
+
+      test('coalesces changes while the old OS scan is stopping', () async {
+        await connectMachine();
+        final stop = Completer<void>();
+        platform.holdNextStopScan = stop;
+        await settings.setPreferredScaleId('AA:BB:CC:DD:EE:02');
+        await pump();
+        await settings.setPreferredScaleId('AA:BB:CC:DD:EE:03');
+        await pump();
+        expect(platform.startScanCalls, hasLength(1));
+
+        stop.complete();
+        await pump();
+
+        expect(platform.startScanCalls, hasLength(2));
+        expect(lastStart().filter?.withDeviceIds, ['AA:BB:CC:DD:EE:03']);
+        expect(manager.scaleWatchDiagnostics['armed'], isTrue);
+      });
+
+      test('replaces a preference while its OS scan is starting', () async {
+        final start = Completer<void>();
+        platform.holdNextStartScan = start;
+        await connectMachine();
+        await settings.setPreferredScaleId('AA:BB:CC:DD:EE:02');
+        await pump();
+
+        start.complete();
+        await pump();
+
+        expect(lastStart().filter?.withDeviceIds, ['AA:BB:CC:DD:EE:02']);
+        expect(manager.scaleWatchDiagnostics['armed'], isTrue);
+      });
+
+      test(
+        'clearing the preference stops the watch without restarting',
+        () async {
+          await connectMachine();
+          await settings.setPreferredScaleId(null);
+          await pump();
+
+          expect(platform.nativeScanning, isFalse);
+          expect(platform.startScanCalls, hasLength(1));
+          expect(manager.scaleWatchDiagnostics['requested'], isFalse);
+        },
+      );
+
+      test('unrelated settings do not restart the watch', () async {
+        await connectMachine();
+        await settings.setPreferredScaleId('AA:BB:CC:DD:EE:01');
+        await settings.setPreferredMachineId('other-machine');
+        await pump();
+
+        expect(platform.startScanCalls, hasLength(1));
+        expect(platform.stopScanCalls, 0);
+      });
+
+      test('shutdown cancels a pending preference restart', () async {
+        await connectMachine();
+        final stop = Completer<void>();
+        platform.holdNextStopScan = stop;
+        await settings.setPreferredScaleId('AA:BB:CC:DD:EE:02');
+        await pump();
+        final shutdown = manager.shutdown();
+        stop.complete();
+        await shutdown;
+        await settings.setPreferredScaleId('AA:BB:CC:DD:EE:03');
+        await pump();
+
+        expect(platform.nativeScanning, isFalse);
+        expect(platform.startScanCalls, hasLength(1));
+      });
+    });
 
     test('a native preferred scale filters the watch to its address', () async {
       await service.startDeviceWatch(
