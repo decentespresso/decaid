@@ -183,6 +183,96 @@ String _uploadFetchSource(
       };
     ''';
 
+String _batchesHandler(Map<String, Map<String, dynamic>> batches) =>
+    '''
+      const batches = ${jsonEncode(batches)};
+      const batchId = decodeURIComponent(url.slice(url.lastIndexOf('/') + 1));
+      if (Object.prototype.hasOwnProperty.call(batches, batchId)) {
+        return { ok: true, status: 200, json: async () => batches[batchId] };
+      }
+      return { ok: false, status: 404, statusText: 'Not Found', text: async () => '' };
+    ''';
+
+// A mock that serves [batches] by id (404 otherwise), or runs [batchHandler]
+// for every batch request, and records each batch request and upload.
+String _roastUploadFetchSource(
+  Map<String, dynamic> shot, {
+  Map<String, Map<String, dynamic>> batches = const {},
+  String? batchHandler,
+}) =>
+    '''
+      globalThis.__batchRequests = [];
+      globalThis.__uploadCount = 0;
+      globalThis.fetch = async (url, init = {}) => {
+        if (url.endsWith('/shots/latest')) {
+          return { ok: true, json: async () => ({ id: 'shot-1' }) };
+        }
+        if (url.endsWith('/shots/shot-1') && (!init.method || init.method === 'GET')) {
+          return {
+            ok: true,
+            json: async () => (${jsonEncode(shot)}),
+            text: async () => ${jsonEncode(jsonEncode(shot))},
+          };
+        }
+        if (url.includes('/bean-batches/')) {
+          globalThis.__batchRequests.push(url);
+          ${batchHandler ?? _batchesHandler(batches)}
+        }
+        if (url.endsWith('/shots/upload')) {
+          const start = init.body.indexOf('\\r\\n\\r\\n') + 4;
+          const end = init.body.lastIndexOf('\\r\\n--');
+          globalThis.__upload = JSON.parse(init.body.slice(start, end));
+          globalThis.__uploadCount += 1;
+          return { ok: true, json: async () => ({ id: 'visualizer-1' }) };
+        }
+        if (url.endsWith('/shots/shot-1') && init.method === 'PUT') {
+          return { ok: true, json: async () => ({}) };
+        }
+        if (url.endsWith('/shots/visualizer-1?essentials=1')) {
+          return { ok: true, json: async () => ({ id: 'visualizer-1', tags: [] }) };
+        }
+        if (url.endsWith('/shots/visualizer-1') && init.method === 'PATCH') {
+          return { ok: true, json: async () => ({ id: 'visualizer-1', updated_at: 1 }) };
+        }
+        throw new Error('Unexpected URL: ' + url + ' ' + (init.method || 'GET'));
+      };
+    ''';
+
+Future<Map<String, dynamic>> _autoUploadedSettings(
+  PluginManager manager,
+) async {
+  _startAutoUpload(manager);
+  final upload =
+      await _waitForJs(manager, 'globalThis.__upload') as Map<String, dynamic>;
+  return ((upload['app'] as Map)['data'] as Map)['settings']
+      as Map<String, dynamic>;
+}
+
+Future<Map<String, dynamic>> _manuallyUploadedSettings(
+  PluginManager manager,
+) async {
+  final response = await _callApi(manager, 'upload', {'shotId': 'shot-1'});
+  expect(response['status'], 202, reason: response['body'] as String?);
+  final upload =
+      await _waitForJs(manager, 'globalThis.__upload') as Map<String, dynamic>;
+  return ((upload['app'] as Map)['data'] as Map)['settings']
+      as Map<String, dynamic>;
+}
+
+int _jsInt(PluginManager manager, String expression) {
+  while (_js(manager).executePendingJob() > 0) {}
+  final result = _js(manager).evaluate('JSON.stringify($expression)');
+  expect(result.isError, isFalse, reason: result.stringResult);
+  return jsonDecode(result.stringResult) as int;
+}
+
+List<String> _batchRequests(PluginManager manager) {
+  final result = _js(manager)
+      .evaluate('JSON.stringify(globalThis.__batchRequests)');
+  expect(result.isError, isFalse, reason: result.stringResult);
+  return (jsonDecode(result.stringResult) as List).cast<String>();
+}
+
 // Upload a shot and then let back-sync see Visualizer report
 // [remoteGrinderModel] for it, so one test covers upload, edit and back-sync.
 String _uploadThenBackSyncFetchSource(
@@ -1864,6 +1954,185 @@ void main() {
       );
     },
   );
+
+  test(
+    'automatic upload sends roast date and level from the shot bean batch',
+    () async {
+      final shot = _shot(
+        context: {
+          'beanBatchId': 'batch-1',
+          'coffeeRoaster': 'Onyx',
+          'coffeeName': 'Aponte Village',
+        },
+      );
+      final manager = await _loadPlugin(
+        _roastUploadFetchSource(
+          shot,
+          batches: {
+            'batch-1': {
+              'id': 'batch-1',
+              'roastDate': '2026-11-27T00:00:00.000',
+              'roastLevel': 'Medium',
+            },
+          },
+        ),
+      );
+
+      final settings = await _autoUploadedSettings(manager);
+
+      expect(settings['roast_date'], '2026-11-27');
+      expect(settings['roast_level'], 'Medium');
+      expect(settings['bean_brand'], 'Onyx');
+      expect(settings['bean_type'], 'Aponte Village');
+      expect(_batchRequests(manager), [
+        'http://localhost:8080/api/v1/bean-batches/batch-1',
+      ]);
+      expect(_jsInt(manager, 'globalThis.__uploadCount'), 1);
+    },
+  );
+
+  test('manual upload of an older shot uses that shot bean batch, not the current one', () async {
+    final shot = _shot(context: {'beanBatchId': 'batch-old'});
+    final manager = await _loadPlugin(
+      _roastUploadFetchSource(
+        shot,
+        batches: {
+          'batch-old': {
+            'id': 'batch-old',
+            'roastDate': '2026-10-02T00:00:00.000Z',
+            'roastLevel': 'Light',
+          },
+          'batch-current': {
+            'id': 'batch-current',
+            'roastDate': '2026-12-10T00:00:00.000Z',
+            'roastLevel': 'Dark',
+          },
+        },
+      ),
+    );
+
+    final settings = await _manuallyUploadedSettings(manager);
+
+    expect(settings['roast_date'], '2026-10-02');
+    expect(settings['roast_level'], 'Light');
+    expect(_batchRequests(manager), [
+      'http://localhost:8080/api/v1/bean-batches/batch-old',
+    ]);
+    expect(_jsInt(manager, 'globalThis.__uploadCount'), 1);
+  });
+
+  for (final (roastDate, expected) in [
+    ('2026-11-27T00:00:00+01:00', '2026-11-27'),
+    ('2026-11-27T00:30:00.000+14:00', '2026-11-27'),
+    ('2026-11-27T23:30:00-08:00', '2026-11-27'),
+    ('2026-03-04T23:59:59.999999-12:00', '2026-03-04'),
+  ]) {
+    test('upload keeps the calendar date of roast date $roastDate', () async {
+      final shot = _shot(context: {'beanBatchId': 'batch-1'});
+      final manager = await _loadPlugin(
+        _roastUploadFetchSource(
+          shot,
+          batches: {
+            'batch-1': {'id': 'batch-1', 'roastDate': roastDate},
+          },
+        ),
+      );
+
+      final settings = await _manuallyUploadedSettings(manager);
+
+      expect(settings['roast_date'], expected);
+    });
+  }
+
+  for (final (description, batch, expected) in [
+    (
+      'only a roast date',
+      {'roastDate': '2026-11-27T00:00:00.000'},
+      {'roast_date': '2026-11-27'},
+    ),
+    ('only a roast level', {'roastLevel': 'Medium'}, {'roast_level': 'Medium'}),
+    (
+      'an invalid roast date and a roast level',
+      {'roastDate': '2026-02-30T00:00:00.000', 'roastLevel': 'Medium'},
+      {'roast_level': 'Medium'},
+    ),
+    (
+      'a roast date and a blank roast level',
+      {'roastDate': '2026-11-27T00:00:00.000', 'roastLevel': '   '},
+      {'roast_date': '2026-11-27'},
+    ),
+  ]) {
+    test(
+      'upload of a batch with $description sends only the valid field',
+      () async {
+        final shot = _shot(context: {'beanBatchId': 'batch-1'});
+        final manager = await _loadPlugin(
+          _roastUploadFetchSource(
+            shot,
+            batches: {
+              'batch-1': {'id': 'batch-1', ...batch},
+            },
+          ),
+        );
+
+        final settings = await _autoUploadedSettings(manager);
+
+        expect({
+          for (final key in ['roast_date', 'roast_level'])
+            if (settings.containsKey(key)) key: settings[key],
+        }, expected);
+      },
+    );
+  }
+
+  test('upload of a shot without a bean batch skips the lookup', () async {
+    final shot = _shot(context: {'coffeeRoaster': 'Onyx'});
+    final manager = await _loadPlugin(_roastUploadFetchSource(shot));
+
+    final settings = await _autoUploadedSettings(manager);
+
+    expect(settings.containsKey('roast_date'), isFalse);
+    expect(settings.containsKey('roast_level'), isFalse);
+    expect(settings['bean_brand'], 'Onyx');
+    expect(_batchRequests(manager), isEmpty);
+    expect(_jsInt(manager, 'globalThis.__uploadCount'), 1);
+  });
+
+  for (final (description, batchHandler) in [
+    ('is missing', null),
+    (
+      'fails with a server error',
+      "return { ok: false, status: 500, statusText: 'Internal Server Error' };",
+    ),
+    ('throws', "throw new Error('connection refused');"),
+  ]) {
+    for (final manual in [false, true]) {
+      final path = manual ? 'manual' : 'automatic';
+      test(
+        '$path upload proceeds without roast fields when the batch lookup $description',
+        () async {
+          final shot = _shot(
+            context: {'beanBatchId': 'batch-gone', 'coffeeRoaster': 'Onyx'},
+          );
+          final manager = await _loadPlugin(
+            _roastUploadFetchSource(shot, batchHandler: batchHandler),
+          );
+
+          final settings = manual
+              ? await _manuallyUploadedSettings(manager)
+              : await _autoUploadedSettings(manager);
+
+          expect(settings.containsKey('roast_date'), isFalse);
+          expect(settings.containsKey('roast_level'), isFalse);
+          expect(settings['bean_brand'], 'Onyx');
+          expect(_batchRequests(manager), [
+            'http://localhost:8080/api/v1/bean-batches/batch-gone',
+          ]);
+          expect(_jsInt(manager, 'globalThis.__uploadCount'), 1);
+        },
+      );
+    }
+  }
 
   test('plugin source and manifest versions match', () {
     final sourceVersion = RegExp(r'version:\s*"([^"]+)"')
