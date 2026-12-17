@@ -471,6 +471,8 @@ class ConnectionManager {
   late final DisconnectSupervisor _disconnectSupervisor;
   late final ScanOrchestrator _scanOrchestrator;
   late final ScaleWatch _scaleWatch;
+  String? _observedPreferredScaleId;
+  Future<void>? _scalePreferenceRefresh;
 
   StreamSubscription<AdapterState>? _adapterSub;
   AttachReconnectCoordinator? _attachReconnectCoordinator;
@@ -619,6 +621,7 @@ class ConnectionManager {
       scanner: deviceScanner,
       shouldWatch: () =>
           supportsBackgroundScaleWatch &&
+          _scalePreferenceRefresh == null &&
           !_isConnecting &&
           _shouldRetryPreferredScale() &&
           _disconnectSupervisor.latestMachine is! BengleInterface,
@@ -626,6 +629,8 @@ class ConnectionManager {
       connectScale: _connectScaleFromWatch,
       onWatchUnavailable: _maybeSchedulePreferredScaleReconnect,
     );
+    _observedPreferredScaleId = settingsController.preferredScaleId;
+    settingsController.addListener(_onSettingsChanged);
     _scanOrchestrator = ScanOrchestrator(
       scanner: deviceScanner,
       statusPublisher: _statusPublisher,
@@ -1930,7 +1935,7 @@ class ConnectionManager {
   }
 
   void _ensureScaleReacquisition() {
-    if (_shuttingDown) return;
+    if (_shuttingDown || _scalePreferenceRefresh != null) return;
     if (supportsBackgroundScaleWatch) {
       unawaited(_scaleWatch.arm());
     } else {
@@ -1942,6 +1947,27 @@ class ConnectionManager {
       );
       _maybeSchedulePreferredScaleReconnect();
     }
+  }
+
+  void _onSettingsChanged() {
+    if (_shuttingDown) return;
+    final preferredScaleId = settingsController.preferredScaleId;
+    if (preferredScaleId == _observedPreferredScaleId) return;
+    _observedPreferredScaleId = preferredScaleId;
+    _scalePreferenceRefresh ??= _refreshScalePreference();
+  }
+
+  Future<void> _refreshScalePreference() async {
+    _cancelPreferredScaleReconnect();
+    try {
+      await _scaleWatch.disarm();
+    } catch (error, stackTrace) {
+      _log.warning('Scale preference watch restart failed', error, stackTrace);
+      return;
+    } finally {
+      _scalePreferenceRefresh = null;
+    }
+    _ensureScaleReacquisition();
   }
 
   void _cancelScaleReacquisition({bool resetFailures = true}) {
@@ -1960,6 +1986,8 @@ class ConnectionManager {
     required bool resetFailures,
   }) async {
     _cancelPreferredScaleReconnect(resetFailures: resetFailures);
+    final preferenceRefresh = _scalePreferenceRefresh;
+    if (preferenceRefresh != null) await preferenceRefresh;
     if (_scaleWatch.hasPendingRequest) await _scaleWatch.disarm();
   }
 
@@ -1975,6 +2003,7 @@ class ConnectionManager {
   }
 
   void _maybeSchedulePreferredScaleReconnect({bool reschedulePending = false}) {
+    if (_scalePreferenceRefresh != null) return;
     if (reschedulePending
         ? _preferredScaleReconnect == null
         : _preferredScaleReconnect != null) {
@@ -2939,6 +2968,7 @@ class ConnectionManager {
     if (existing != null) return existing;
 
     _shuttingDown = true;
+    settingsController.removeListener(_onSettingsChanged);
     _invalidateMachineAttempt();
     _invalidateScaleAttempt();
     final shutdown = _performShutdown();
@@ -2985,6 +3015,7 @@ class ConnectionManager {
       _log.warning('Attach recovery shutdown failed', error, stackTrace);
     }
     try {
+      await _scalePreferenceRefresh;
       await _scaleWatch.dispose();
     } catch (error, stackTrace) {
       _log.warning('Scale watch shutdown failed', error, stackTrace);
