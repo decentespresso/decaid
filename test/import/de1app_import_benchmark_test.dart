@@ -69,7 +69,11 @@ class _EventLoopProbe {
     final stalls = _gaps.where((g) => g > _stallThreshold).toList();
     final worst = _gaps.fold(Duration.zero, (a, b) => b > a ? b : a);
     final stalled = stalls.fold(Duration.zero, (a, b) => a + b);
+    final busy = _gaps
+        .where((g) => g > Duration.zero)
+        .fold(Duration.zero, (a, b) => a + b);
     return {
+      'busyMs': busy.inMicroseconds / 1000,
       'worstStallMs': worst.inMicroseconds / 1000,
       'stallsOver16ms': stalls.length,
       'stalledMs': stalled.inMicroseconds / 1000,
