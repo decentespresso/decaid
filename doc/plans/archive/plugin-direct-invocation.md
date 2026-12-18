@@ -13,7 +13,8 @@ realm instead of evaluating generated JavaScript source on every machine snapsho
 - Enabled only for the proven production combinations: Android with
   `QuickJsRuntime2`, and macOS with `JavascriptCoreRuntime`. Unsupported target
   platforms, injected runtimes, and an unavailable binding retain the existing
-  `evaluate` path before any delivery.
+  `evaluate` path before any delivery. iOS shares JavaScriptCore but has no
+  device parity or lifecycle evidence for this binding yet.
 - QuickJS calls the cached callable with an ordinary event map. JavaScriptCore
   protects the cached function pointer and builds a protected native event value from
   serialized JSON in that realm.
@@ -23,7 +24,12 @@ realm instead of evaluating generated JavaScript source on every machine snapsho
 - Payloads are validated before direct delivery so direct conversion cannot broaden
   the previous source-evaluation semantics. Unsupported types, aliases/cycles,
   `__proto__` keys, non-finite numbers, QuickJS nulls, and non-portable strings fall
-  back to `evaluate`. A direct attempt is never retried through `evaluate`.
+  back to `evaluate`. Repeated containers are intentional fallbacks because
+  source evaluation duplicates them, whereas QuickJS can preserve identity.
+  The key check preserves object-literal semantics, not plugin trust.
+- A direct attempt is never retried. Returned engine errors log the plugin ID
+  at `FINE`, not the payload or engine message. Native throws propagate as
+  with evaluation; the JavaScriptCore argument is released even on a throw.
 - Handles are released on realm setup failure, unload, reload, disposal, and before a
   realm is retained for a timed-out device invocation. No handle survives realm
   disposal.
