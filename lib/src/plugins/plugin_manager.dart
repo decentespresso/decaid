@@ -754,6 +754,8 @@ class PluginManager {
           if (raw is! JSInvokable) return;
           realm._quickJsStateUpdateDispatch = raw;
           if (!_createJsRuntimeInjected) {
+            // dart_js d6e8849 sends only unused #eval/#call notices here.
+            // We drain jobs synchronously. Recheck port ownership on upgrades.
             (realm.js as QuickJsRuntime2).port.close();
           }
         case _DirectStateUpdateDispatch.javascriptCore:
@@ -821,6 +823,8 @@ class PluginManager {
     }
     if (value is double) return value.isFinite;
     if (value is TypedData) return false;
+    // JSON duplicates shared containers; QuickJS would preserve their identity.
+    // Keep every visited container, not just ancestors on the current path.
     if (value is List) {
       if (!seen.add(value)) return false;
       for (final item in value) {
@@ -838,6 +842,7 @@ class PluginManager {
       if (!seen.add(value)) return false;
       for (final entry in value.entries) {
         final key = entry.key;
+        // Only __proto__ has special semantics in the legacy object literal.
         if (key is! String ||
             key == '__proto__' ||
             !_isDirectStateUpdateStringPortable(key)) {
@@ -856,6 +861,16 @@ class PluginManager {
     return false;
   }
 
+  void _invokeStateUpdate(_PluginRealm realm, Object fn, Object argument) {
+    // As with evaluate(), native throws propagate. Never replay a delivery.
+    final result = realm.js.callFunction(fn, argument);
+    while (realm.js.executePendingJob() > 0) {}
+    if (result.isError) {
+      // Engine error text may include plugin data.
+      _log.fine('Direct stateUpdate failed for ${realm.pluginId}');
+    }
+  }
+
   bool _dispatchStateUpdateDirect(_PluginRealm realm, dynamic payload) {
     final quickJs = realm._quickJsStateUpdateDispatch;
     final jsc = realm._jscStateUpdateDispatch;
@@ -869,11 +884,10 @@ class PluginManager {
       return false;
     }
     if (quickJs != null) {
-      realm.js.callFunction(quickJs, <String, dynamic>{
+      _invokeStateUpdate(realm, quickJs, <String, dynamic>{
         'name': 'stateUpdate',
         'payload': payload,
       });
-      while (realm.js.executePendingJob() > 0) {}
       return true;
     }
     final jscHandle = jsc;
@@ -887,8 +901,7 @@ class PluginManager {
     if (argument.pointer == nullptr) return false;
     runtime.retainValue(argument.pointer);
     try {
-      runtime.callFunction(jscHandle, argument.pointer);
-      while (runtime.executePendingJob() > 0) {}
+      _invokeStateUpdate(realm, jscHandle, argument.pointer);
     } finally {
       runtime.releaseValue(argument.pointer);
     }

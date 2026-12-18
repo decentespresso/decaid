@@ -8,6 +8,7 @@ import 'package:flutter_js/flutter_js.dart';
 import 'package:flutter_js/javascriptcore/flutter_jscore.dart';
 import 'package:flutter_js/javascriptcore/jscore_runtime.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:logging/logging.dart';
 import 'package:reaprime/src/models/device/machine.dart';
 import 'package:reaprime/src/plugins/plugin_manager.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
@@ -68,6 +69,7 @@ class _InstrumentedJscRuntime extends JavascriptCoreRuntime {
 
   final bool failBindingEvaluate;
   final bool failDirectCall;
+  bool throwOnCall = false;
   final List<String> evaluated = [];
   final List<dynamic> callFunctions = [];
   final List<dynamic> callArguments = [];
@@ -89,6 +91,7 @@ class _InstrumentedJscRuntime extends JavascriptCoreRuntime {
   JsEvalResult callFunction(dynamic fn, dynamic obj) {
     callFunctions.add(fn);
     callArguments.add(obj);
+    if (throwOnCall) throw StateError('native call failed');
     if (failDirectCall) {
       return JsEvalResult(
         'ERROR: direct invocation failed',
@@ -396,6 +399,25 @@ class _Harness {
       if (emit['pluginId'] == pluginId && emit['event'] == event)
         emit['payload'],
   ];
+}
+
+List<LogRecord> _captureDispatchFailures() {
+  final level = Logger.root.level;
+  Logger.root.level = Level.FINE;
+  final failures = <LogRecord>[];
+  final subscription = Logger.root.onRecord
+      .where(
+        (r) =>
+            r.loggerName == 'PluginManager' &&
+            r.level == Level.FINE &&
+            r.message.contains('Direct stateUpdate failed for $_pluginId'),
+      )
+      .listen(failures.add);
+  addTearDown(() async {
+    Logger.root.level = level;
+    await subscription.cancel();
+  });
+  return failures;
 }
 
 void main() {
@@ -925,7 +947,9 @@ void main() {
           );
           runtime.evaluated.clear();
           runtime.callFunctions.clear();
+          final failures = _captureDispatchFailures();
           harness.manager.dispatchEvent(_pluginId, 'stateUpdate', {'value': 6});
+          expect(failures, hasLength(1));
           expect(runtime.callFunctions, hasLength(1));
           expect(runtime.evaluatedEventSource, isFalse);
           expect(
@@ -938,6 +962,29 @@ void main() {
           harness.manager.dispatchEvent(_pluginId, 'stateUpdate', {'value': 7});
           expect(runtime.callFunctions, hasLength(2));
           expect(runtime.evaluatedEventSource, isFalse);
+        },
+      );
+
+      test(
+        'a thrown native call propagates once and releases the JSC argument',
+        () async {
+          final runtime = _InstrumentedJscRuntime();
+          final harness = _Harness(createRuntime: () => runtime);
+          addTearDown(harness.dispose);
+          await harness.load(_pluginId, body: 'onEvent(event) {}');
+          runtime.evaluated.clear();
+          runtime.callFunctions.clear();
+          final retained = runtime.outstandingProtected;
+          runtime.throwOnCall = true;
+          expect(
+            () => harness.manager.dispatchEvent(_pluginId, 'stateUpdate', {
+              'value': 1,
+            }),
+            throwsStateError,
+          );
+          expect(runtime.callFunctions, hasLength(1));
+          expect(runtime.evaluatedEventSource, isFalse);
+          expect(runtime.outstandingProtected, retained);
         },
       );
 
@@ -1275,8 +1322,8 @@ void main() {
         await manager.dispose();
         expect(manager.liveRealmCount, 0);
       },
-      skip: !Platform.isLinux
-          ? 'Default QuickJS factory requires a Linux host'
+      skip: !Platform.isLinux && !Platform.isAndroid
+          ? 'Default QuickJS factory requires Linux or Android here'
           : false,
     );
 
@@ -1579,7 +1626,10 @@ void main() {
         );
         runtime.evaluated.clear();
         runtime.callFunctions.clear();
+        final failures = _captureDispatchFailures();
         harness.manager.dispatchEvent(_pluginId, 'stateUpdate', {'value': 9});
+        expect(failures, hasLength(1));
+        expect(failures.single.message, isNot(contains('ERROR:')));
         expect(runtime.callFunctions, hasLength(1));
         expect(runtime.evaluatedEventSource, isFalse);
         expect(
