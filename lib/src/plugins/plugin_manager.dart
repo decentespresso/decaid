@@ -1,10 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' show Pointer, nullptr;
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data' show TypedData;
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, visibleForTesting;
 import 'package:flutter_js/flutter_js.dart';
+import 'package:flutter_js/javascriptcore/flutter_jscore.dart' show JSValue;
+import 'package:flutter_js/javascriptcore/jscore_runtime.dart'
+    show JavascriptCoreRuntime;
 import 'package:logging/logging.dart';
 import 'package:shelf/shelf.dart' as shelf;
 
@@ -47,6 +53,10 @@ bool _noMachineControl(String _) => false;
 
 enum PluginManagerLifecycle { active, disposing, disposed }
 
+enum _DirectStateUpdateDispatch { quickJs, javascriptCore }
+
+const _maxSafeDirectStateUpdateInteger = 9007199254740991;
+
 class _PendingOp {
   _PendingOp({
     required this.kind,
@@ -86,6 +96,8 @@ final class _PluginRealm {
   final int generation;
   final String bridgeToken;
   final JavascriptRuntime js;
+  JSInvokable? _quickJsStateUpdateDispatch;
+  Pointer? _jscStateUpdateDispatch;
 
   JsEvalResult evaluate(String code) {
     final result = js.evaluate(code);
@@ -176,8 +188,11 @@ class PluginManager {
   /// its admission lease. A retained realm can send nothing else.
   final Set<_PluginRealm> _retainedRealms = {};
   final JavascriptRuntime Function() _createJsRuntime;
+  final bool _createJsRuntimeInjected;
   @visibleForTesting
   final void Function(String pluginId, JavascriptRuntime js)? debugPrepareRealm;
+  @visibleForTesting
+  final bool debugAllowInjectedRuntimeDirectStateUpdate;
   final KeyValueStoreService kvStore;
   final StorageOperationCoordinator storageCoordinator;
   final DeviceOperationAdmission admission;
@@ -312,6 +327,7 @@ class PluginManager {
     this.localApiTimeout = const Duration(seconds: 60),
     JavascriptRuntime Function()? createJsRuntime,
     @visibleForTesting this.debugPrepareRealm,
+    @visibleForTesting this.debugAllowInjectedRuntimeDirectStateUpdate = false,
     WebSocketConnector? connectWebSocket,
     SocketConnector? connectSocket,
     SecureSocketConnector? connectSecureSocket,
@@ -326,6 +342,7 @@ class PluginManager {
        admission = admission ?? DeviceOperationAdmission(),
        _createJsRuntime =
            createJsRuntime ?? (() => getJavascriptRuntime(xhr: false)),
+       _createJsRuntimeInjected = createJsRuntime != null,
        deviceService = deviceService ?? PluginDeviceService() {
     this.deviceService.admission = this.admission;
     _decentProxyBridge = PluginDecentProxyBridge(
@@ -684,21 +701,212 @@ class PluginManager {
         throw StateError('Plugin realm is not usable: ${probe.stringResult}');
       }
       _bootstrapRealm(realm);
+      _bindDirectStateUpdateDispatch(realm);
       debugPrepareRealm?.call(pluginId, realm.js);
       final lock = realm.js.evaluate('globalThis.__lockPluginHostBridge();');
       if (lock.isError) {
         throw StateError('Plugin realm lock failed: ${lock.stringResult}');
       }
     } catch (_) {
+      try {
+        _releaseDirectStateUpdateDispatch(realm);
+      } catch (error, stackTrace) {
+        _log.warning(
+          'Could not release plugin stateUpdate dispatcher',
+          error,
+          stackTrace,
+        );
+      }
       realm.js.dispose();
       rethrow;
     }
     return realm;
   }
 
+  _DirectStateUpdateDispatch? _directStateUpdateDispatchFor(
+    JavascriptRuntime js,
+  ) {
+    if (_createJsRuntimeInjected &&
+        !debugAllowInjectedRuntimeDirectStateUpdate) {
+      return null;
+    }
+    if (defaultTargetPlatform == TargetPlatform.android &&
+        js is QuickJsRuntime2) {
+      return _DirectStateUpdateDispatch.quickJs;
+    }
+    if (defaultTargetPlatform == TargetPlatform.macOS &&
+        js is JavascriptCoreRuntime) {
+      return _DirectStateUpdateDispatch.javascriptCore;
+    }
+    return null;
+  }
+
+  void _bindDirectStateUpdateDispatch(_PluginRealm realm) {
+    final mode = _directStateUpdateDispatchFor(realm.js);
+    if (mode == null) return;
+    var retainedJsc = false;
+    try {
+      final result = realm.js.evaluate('globalThis.__dispatchToPlugin');
+      if (result.isError) return;
+      final raw = result.rawResult;
+      switch (mode) {
+        case _DirectStateUpdateDispatch.quickJs:
+          if (raw is! JSInvokable) return;
+          realm._quickJsStateUpdateDispatch = raw;
+          if (!_createJsRuntimeInjected) {
+            (realm.js as QuickJsRuntime2).port.close();
+          }
+        case _DirectStateUpdateDispatch.javascriptCore:
+          if (raw is! Pointer || raw == nullptr) return;
+          final runtime = realm.js as JavascriptCoreRuntime;
+          if (!JSValue(runtime.context, raw).isObject) return;
+          runtime.retainValue(raw);
+          retainedJsc = true;
+          realm._jscStateUpdateDispatch = raw;
+      }
+    } catch (error, stackTrace) {
+      if (retainedJsc) {
+        try {
+          (realm.js as JavascriptCoreRuntime).releaseValue(
+            realm._jscStateUpdateDispatch!,
+          );
+        } catch (_) {}
+        realm._jscStateUpdateDispatch = null;
+      }
+      _log.fine('Direct stateUpdate dispatch unavailable', error, stackTrace);
+    }
+  }
+
+  void _releaseDirectStateUpdateDispatch(_PluginRealm realm) {
+    final quickJs = realm._quickJsStateUpdateDispatch;
+    realm._quickJsStateUpdateDispatch = null;
+    try {
+      quickJs?.free();
+    } finally {
+      final jsc = realm._jscStateUpdateDispatch;
+      realm._jscStateUpdateDispatch = null;
+      if (jsc != null) {
+        (realm.js as JavascriptCoreRuntime).releaseValue(jsc);
+      }
+    }
+  }
+
+  bool _isDirectStateUpdateStringPortable(String value) {
+    for (var i = 0; i < value.length; i++) {
+      final codeUnit = value.codeUnitAt(i);
+      if (codeUnit == 0) return false;
+      if (codeUnit >= 0xD800 && codeUnit <= 0xDBFF) {
+        if (i + 1 >= value.length) return false;
+        final next = value.codeUnitAt(i + 1);
+        if (next < 0xDC00 || next > 0xDFFF) return false;
+        i += 1;
+      } else if (codeUnit >= 0xDC00 && codeUnit <= 0xDFFF) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool _isDirectStateUpdateValueSafe(
+    dynamic value, {
+    required bool allowNull,
+    required Set<Object> seen,
+  }) {
+    if (value == null) return allowNull;
+    if (value is bool) return true;
+    if (value is String) return _isDirectStateUpdateStringPortable(value);
+    if (value is int) {
+      return value >= -_maxSafeDirectStateUpdateInteger &&
+          value <= _maxSafeDirectStateUpdateInteger;
+    }
+    if (value is double) return value.isFinite;
+    if (value is TypedData) return false;
+    if (value is List) {
+      if (!seen.add(value)) return false;
+      for (final item in value) {
+        if (!_isDirectStateUpdateValueSafe(
+          item,
+          allowNull: allowNull,
+          seen: seen,
+        )) {
+          return false;
+        }
+      }
+      return true;
+    }
+    if (value is Map) {
+      if (!seen.add(value)) return false;
+      for (final entry in value.entries) {
+        final key = entry.key;
+        if (key is! String ||
+            key == '__proto__' ||
+            !_isDirectStateUpdateStringPortable(key)) {
+          return false;
+        }
+        if (!_isDirectStateUpdateValueSafe(
+          entry.value,
+          allowNull: allowNull,
+          seen: seen,
+        )) {
+          return false;
+        }
+      }
+      return true;
+    }
+    return false;
+  }
+
+  bool _dispatchStateUpdateDirect(_PluginRealm realm, dynamic payload) {
+    final quickJs = realm._quickJsStateUpdateDispatch;
+    final jsc = realm._jscStateUpdateDispatch;
+    if (quickJs == null && jsc == null) return false;
+    final allowNull = jsc != null;
+    if (!_isDirectStateUpdateValueSafe(
+      payload,
+      allowNull: allowNull,
+      seen: <Object>{},
+    )) {
+      return false;
+    }
+    if (quickJs != null) {
+      realm.js.callFunction(quickJs, <String, dynamic>{
+        'name': 'stateUpdate',
+        'payload': payload,
+      });
+      while (realm.js.executePendingJob() > 0) {}
+      return true;
+    }
+    final jscHandle = jsc;
+    if (jscHandle == null) return false;
+    final runtime = realm.js as JavascriptCoreRuntime;
+    final text = jsonEncode(<String, dynamic>{
+      'name': 'stateUpdate',
+      'payload': payload,
+    });
+    final argument = JSValue.makeFromJSONString(runtime.context, text);
+    if (argument.pointer == nullptr) return false;
+    runtime.retainValue(argument.pointer);
+    try {
+      runtime.callFunction(jscHandle, argument.pointer);
+      while (runtime.executePendingJob() > 0) {}
+    } finally {
+      runtime.releaseValue(argument.pointer);
+    }
+    return true;
+  }
+
   void _disposeRealm(_PluginRealm realm) {
     if (identical(_realms[realm.pluginId], realm)) {
       _realms.remove(realm.pluginId);
+    }
+    try {
+      _releaseDirectStateUpdateDispatch(realm);
+    } catch (error, stackTrace) {
+      _log.warning(
+        'Could not release plugin stateUpdate dispatcher',
+        error,
+        stackTrace,
+      );
     }
     if (_hasTimedOutDeviceInvocations(realm.pluginId, realm.generation)) {
       _retainedRealms.add(realm);
@@ -3671,6 +3879,9 @@ class PluginManager {
         );'''
         : '';
 
+    if (name == 'stateUpdate' && _dispatchStateUpdateDirect(realm, payload)) {
+      return;
+    }
     realm.evaluate('''
     globalThis.__dispatchToPlugin({
       name: ${jsonEncode(name)},
