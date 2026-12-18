@@ -11,8 +11,8 @@ extension UnifiedDe1Profile on UnifiedDe1 {
     Profile profile,
     _ProfileUploadPolicy policy,
   ) async {
-    final shaper = profile.curveShaper;
-    CurveShaper? verifiedShaper;
+    final shaper = profile.pumpShaping;
+    PumpShaping? verifiedShaper;
     if (shaper != null &&
         implementation == DeviceImplementation.bengle &&
         policy == _ProfileUploadPolicy.standard) {
@@ -60,7 +60,7 @@ extension UnifiedDe1Profile on UnifiedDe1 {
     return (response[7] & _kCurveShaperLatchedV2Mask) != 0;
   }
 
-  Future<void> _writeCurveShaper(CurveShaper shaper) async {
+  Future<void> _writeCurveShaper(PumpShaping shaper) async {
     final encoded = _encodeCurveShaper(shaper);
     for (var slot = 0; slot < 4; slot++) {
       final data = Uint8List(8);
@@ -70,7 +70,7 @@ extension UnifiedDe1Profile on UnifiedDe1 {
     }
   }
 
-  Uint8List _encodeCurveShaper(CurveShaper shaper) {
+  Uint8List _encodeCurveShaper(PumpShaping shaper) {
     final smoothing = shaper.smoothing;
     final points = shaper.pumpCurve.points;
     final data = Uint8List(28);
@@ -91,10 +91,10 @@ extension UnifiedDe1Profile on UnifiedDe1 {
     return data;
   }
 
-  int _directionBits(CurveDirection direction) => switch (direction) {
-    CurveDirection.both => 0,
-    CurveDirection.rise => 1,
-    CurveDirection.fall => 2,
+  int _directionBits(SmoothingDirection direction) => switch (direction) {
+    SmoothingDirection.both => 0,
+    SmoothingDirection.rise => 1,
+    SmoothingDirection.fall => 2,
   };
 
   Future<void> _writeHeader(Profile profile) async {

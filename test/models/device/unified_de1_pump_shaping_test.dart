@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:reaprime/src/models/data/curve_shaper.dart';
+import 'package:reaprime/src/models/data/pump_shaping.dart';
 import 'package:reaprime/src/models/data/profile.dart';
 import 'package:reaprime/src/models/device/impl/bengle/bengle.dart';
 import 'package:reaprime/src/models/device/impl/de1/de1.models.dart';
@@ -110,8 +110,8 @@ const List<ProfileStep> _pressureSteps = [
 ];
 
 Profile _profile({
-  CurveShaper? curveShaper,
-  String title = 'CurveShaper upload test',
+  PumpShaping? pumpShaping,
+  String title = 'PumpShaping upload test',
   List<ProfileStep> steps = _pressureSteps,
 }) => Profile(
   version: '2',
@@ -122,18 +122,18 @@ Profile _profile({
   steps: steps,
   targetVolumeCountStart: 0,
   tankTemperature: 93,
-  curveShaper: curveShaper,
+  pumpShaping: pumpShaping,
 );
 
-CurveShaper _canaryShaper() => CurveShaper(
+PumpShaping _canaryShaper() => PumpShaping(
   pumpCurve: PumpCurve([
-    CurvePoint(pressure: 1, flow: 20),
-    CurvePoint(pressure: 3, flow: 12),
-    CurvePoint(pressure: 6, flow: 6),
-    CurvePoint(pressure: 9, flow: 5),
-    CurvePoint(pressure: 12, flow: 4),
+    PumpCurvePoint(pressure: 1, flow: 20),
+    PumpCurvePoint(pressure: 3, flow: 12),
+    PumpCurvePoint(pressure: 6, flow: 6),
+    PumpCurvePoint(pressure: 9, flow: 5),
+    PumpCurvePoint(pressure: 12, flow: 4),
   ]),
-  smoothing: CurveSmoothing(
+  smoothing: StepSmoothing(
     fastFlowTimeConstant: 0.5,
     fastPressureTimeConstant: 0.5,
     extraFastPressureFilter: 0,
@@ -205,7 +205,7 @@ void main() {
       final bengle = await _connectBengle(transport);
       _queueProbeFlags(transport, 0x02);
 
-      await bengle.setProfile(_profile(curveShaper: _canaryShaper()));
+      await bengle.setProfile(_profile(pumpShaping: _canaryShaper()));
 
       final probeReads = _probeReads(transport);
       expect(probeReads, hasLength(1));
@@ -282,7 +282,7 @@ void main() {
         addTearDown(shapedTransport.dispose);
         final shapedBengle = await _connectBengle(shapedTransport);
         _queueProbeFlags(shapedTransport, 0x02);
-        await shapedBengle.setProfile(_profile(curveShaper: _canaryShaper()));
+        await shapedBengle.setProfile(_profile(pumpShaping: _canaryShaper()));
         final shaped = bleProfilePayloads(shapedTransport);
 
         final shapedWithoutSlots = [
@@ -311,7 +311,7 @@ void main() {
         final bengle = await _connectBengle(transport);
         _queueProbeFlags(transport, entry.key);
 
-        await bengle.setProfile(_profile(curveShaper: _canaryShaper()));
+        await bengle.setProfile(_profile(pumpShaping: _canaryShaper()));
 
         final reason = 'flags byte 0x${entry.key.toRadixString(16)}';
         expect(_probeReads(transport), hasLength(1), reason: reason);
@@ -352,11 +352,11 @@ void main() {
       }
     });
 
-    test('DE1 shaped and Bengle unshaped uploads never probe or write curve shaper slots', () async {
+    test('DE1 shaped and Bengle unshaped uploads never probe or write pump shaping slots', () async {
       final de1Transport = ProfileUploadBleTransport();
       addTearDown(de1Transport.dispose);
       final de1 = await _connectDe1(de1Transport);
-      await de1.setProfile(_profile(curveShaper: _canaryShaper()));
+      await de1.setProfile(_profile(pumpShaping: _canaryShaper()));
       expect(_probeReads(de1Transport), isEmpty);
       expect(_slotPayloads(de1Transport), isEmpty);
       expect(bleProfilePayloads(de1Transport).first.bytes[0], 1);
@@ -376,7 +376,7 @@ void main() {
       final transport = ProfileUploadBleTransport();
       addTearDown(transport.dispose);
       final bengle = await _connectBengle(transport);
-      final shaped = _profile(curveShaper: _canaryShaper());
+      final shaped = _profile(pumpShaping: _canaryShaper());
       transport.failMmrReadsForAddresses.add(_probe.address);
 
       await expectLater(bengle.setProfile(shaped), throwsA(isA<StateError>()));
@@ -403,7 +403,7 @@ void main() {
       final bengle = await _connectBengle(transport);
 
       await expectLater(
-        bengle.setProfile(_profile(curveShaper: _canaryShaper())),
+        bengle.setProfile(_profile(pumpShaping: _canaryShaper())),
         throwsA(isA<MmrTimeoutException>()),
       );
 
@@ -424,7 +424,7 @@ void main() {
         final bengle = await _connectBengle(transport);
 
         await expectLater(
-          bengle.setProfile(_profile(curveShaper: _canaryShaper())),
+          bengle.setProfile(_profile(pumpShaping: _canaryShaper())),
           throwsA(isA<StateError>()),
         );
 
@@ -447,7 +447,7 @@ void main() {
         final bengle = await _connectBengle(transport);
 
         await expectLater(
-          bengle.setProfile(_profile(curveShaper: _canaryShaper())),
+          bengle.setProfile(_profile(pumpShaping: _canaryShaper())),
           throwsA(
             isA<StateError>().having(
               (error) => error.message.toString(),
@@ -478,8 +478,8 @@ void main() {
           _slotPayloads(transport),
           isEmpty,
           reason:
-              'malformed-length: declared $declared must not send curve '
-              'shaper slots',
+              'malformed-length: declared $declared must not send pump '
+              'shaping slots',
         );
       }
     });
@@ -498,7 +498,7 @@ void main() {
         addTearDown(transport.dispose);
         final bengle = await _connectBengle(transport);
 
-        await bengle.setProfile(_profile(curveShaper: _canaryShaper()));
+        await bengle.setProfile(_profile(pumpShaping: _canaryShaper()));
 
         expect(
           _probeReads(transport),
@@ -512,7 +512,7 @@ void main() {
           isEmpty,
           reason:
               'trailing-padding: 0x02 beyond the declared payload word '
-              'must not enable curve shaper slots',
+              'must not enable pump shaping slots',
         );
         expect(
           _frameIndices(transport),
@@ -532,7 +532,7 @@ void main() {
         addTearDown(transport.dispose);
         final bengle = await _connectBengle(transport);
 
-        await bengle.setProfile(_profile(curveShaper: _canaryShaper()));
+        await bengle.setProfile(_profile(pumpShaping: _canaryShaper()));
 
         expect(_slotPayloads(transport), [
           [0x15, 0x02, 0x05, 0x19, 0x19, 0x19, 0x0a, 0xc8],
@@ -550,18 +550,18 @@ void main() {
 
       final first = _profile(
         title: 'Shape change',
-        curveShaper: _canaryShaper(),
+        pumpShaping: _canaryShaper(),
       );
       _queueProbeFlags(transport, 0x02);
       await bengle.setProfile(first);
       expect(_slotPayloads(transport), hasLength(4));
       final payloadCountAfterFirst = bleProfilePayloads(transport).length;
 
-      final secondShaper = CurveShaper(
-        pumpCurve: PumpCurve([CurvePoint(pressure: 2, flow: 15)]),
-        smoothing: CurveSmoothing(
-          flowDirection: CurveDirection.rise,
-          pressureDirection: CurveDirection.fall,
+      final secondShaper = PumpShaping(
+        pumpCurve: PumpCurve([PumpCurvePoint(pressure: 2, flow: 15)]),
+        smoothing: StepSmoothing(
+          flowDirection: SmoothingDirection.rise,
+          pressureDirection: SmoothingDirection.fall,
           fastFlowTimeConstant: 1.0,
           fastPressureTimeConstant: 0.5,
           extraFastPressureFilter: 0.24,
@@ -569,7 +569,7 @@ void main() {
           smoothFlowRamp: 1.5,
         ),
       );
-      final second = _profile(title: 'Shape change', curveShaper: secondShaper);
+      final second = _profile(title: 'Shape change', pumpShaping: secondShaper);
       _queueProbeFlags(transport, 0x02);
       await bengle.setProfile(second);
 
@@ -603,7 +603,7 @@ void main() {
       );
 
       final payloadCountAfterSecond = payloadsAfterSecond.length;
-      await bengle.setProfile(first.copyWith(clearCurveShaper: true));
+      await bengle.setProfile(first.copyWith(clearPumpShaping: true));
 
       final clearPayloads = bleProfilePayloads(transport)
           .sublist(payloadCountAfterSecond);
@@ -640,7 +640,7 @@ void main() {
             _profile(
               title: 'Slot bounds $stepCount',
               steps: steps,
-              curveShaper: _canaryShaper(),
+              pumpShaping: _canaryShaper(),
             ),
           ),
           throwsA(
@@ -673,7 +673,7 @@ void main() {
           _slotPayloads(transport),
           isEmpty,
           reason:
-              'slot-bounds: $stepCount steps must not send curve shaper '
+              'slot-bounds: $stepCount steps must not send pump shaping '
               'slots',
         );
         expect(
@@ -700,7 +700,7 @@ void main() {
           _profile(
             title: 'Unsupported $stepCount',
             steps: steps,
-            curveShaper: _canaryShaper(),
+            pumpShaping: _canaryShaper(),
           ),
         );
 
@@ -753,7 +753,7 @@ void main() {
           _profile(
             title: 'Twenty steps',
             steps: steps,
-            curveShaper: _canaryShaper(),
+            pumpShaping: _canaryShaper(),
           ),
         );
 
@@ -818,14 +818,14 @@ void main() {
       () async {
         const cases = [
           (
-            flow: CurveDirection.rise,
-            pressure: CurveDirection.fall,
+            flow: SmoothingDirection.rise,
+            pressure: SmoothingDirection.fall,
             points: 3,
             expected: 0x63,
           ),
           (
-            flow: CurveDirection.fall,
-            pressure: CurveDirection.rise,
+            flow: SmoothingDirection.fall,
+            pressure: SmoothingDirection.rise,
             points: 1,
             expected: 0x91,
           ),
@@ -837,11 +837,11 @@ void main() {
           _queueProbeFlags(transport, 0x02);
           final points = [
             for (var i = 0; i < entry.points; i++)
-              CurvePoint(pressure: 0.5 + i * 0.5, flow: 20.0 - i),
+              PumpCurvePoint(pressure: 0.5 + i * 0.5, flow: 20.0 - i),
           ];
-          final shaper = CurveShaper(
+          final shaper = PumpShaping(
             pumpCurve: PumpCurve(points),
-            smoothing: CurveSmoothing(
+            smoothing: StepSmoothing(
               flowDirection: entry.flow,
               pressureDirection: entry.pressure,
             ),
@@ -849,7 +849,7 @@ void main() {
           await bengle.setProfile(
             _profile(
               title: 'Directions 0x${entry.expected.toRadixString(16)}',
-              curveShaper: shaper,
+              pumpShaping: shaper,
             ),
           );
           final slots = _slotPayloads(transport);
@@ -871,10 +871,10 @@ void main() {
       final bengle = await _connectBengle(transport);
       _queueProbeFlags(transport, 0x02);
 
-      final shaper = CurveShaper(
-        smoothing: CurveSmoothing(
-          flowDirection: CurveDirection.rise,
-          pressureDirection: CurveDirection.fall,
+      final shaper = PumpShaping(
+        smoothing: StepSmoothing(
+          flowDirection: SmoothingDirection.rise,
+          pressureDirection: SmoothingDirection.fall,
           fastFlowTimeConstant: 0.5,
           fastPressureTimeConstant: 1.0,
           extraFastPressureFilter: 1.5,
@@ -882,7 +882,7 @@ void main() {
           smoothFlowRamp: 2.5,
         ),
       );
-      await bengle.setProfile(_profile(curveShaper: shaper));
+      await bengle.setProfile(_profile(pumpShaping: shaper));
 
       final slots = _slotPayloads(transport);
       expect(slots, hasLength(4));
@@ -904,13 +904,13 @@ void main() {
         final bengle = await _connectBengle(transport);
         _queueProbeFlags(transport, 0x02);
 
-        final shaper = CurveShaper(
+        final shaper = PumpShaping(
           pumpCurve: PumpCurve([
             for (var i = 0; i < 8; i++)
-              CurvePoint(pressure: 5.0 + i * 0.5, flow: 20.0 - i),
+              PumpCurvePoint(pressure: 5.0 + i * 0.5, flow: 20.0 - i),
           ]),
         );
-        await bengle.setProfile(_profile(curveShaper: shaper));
+        await bengle.setProfile(_profile(pumpShaping: shaper));
 
         final slots = _slotPayloads(transport);
         expect(slots, hasLength(4));
@@ -949,7 +949,7 @@ void main() {
         final bengle = await _connectBengle(transport);
         _queueProbeFlags(transport, 0x02);
 
-        await bengle.setProfile(_profile(curveShaper: CurveShaper()));
+        await bengle.setProfile(_profile(pumpShaping: PumpShaping()));
 
         expect(_probeReads(transport), hasLength(1));
         expect(_slotPayloads(transport), [
@@ -965,7 +965,7 @@ void main() {
       final transport = ProfileUploadBleTransport();
       addTearDown(transport.dispose);
       final bengle = await _connectBengle(transport);
-      final shaped = _profile(curveShaper: _canaryShaper());
+      final shaped = _profile(pumpShaping: _canaryShaper());
       _queueProbeFlags(transport, 0x02);
       transport.failProfileWriteAt = 8;
 

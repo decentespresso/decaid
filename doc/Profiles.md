@@ -645,9 +645,9 @@ exempt and keeps its pre-existing wire frames. The exemption follows that
 internal upload path, not a profile title or beverage type: a user profile
 named `onestep_cold` is defaulted.
 
-#### Curve shaper slots on Bengle
+#### Pump shaping slots on Bengle
 
-A non-null in-memory `CurveShaper` is written as four extra slot frames after
+A non-null in-memory `PumpShaping` is written as four extra slot frames after
 every step and limiter extension frame and before the tail frame. Slots use
 frame indices 21-24, so a shaped upload to a capable Bengle requires 1 to 20
 steps; shaped uploads outside that range abort before the header.
@@ -658,8 +658,8 @@ the profile uploads unchanged without slot frames and the omission is logged.
 If the probe fails or returns a malformed response, the upload aborts before
 the header so no speculative slots are sent.
 
-An ordinary profile upload with a valid header clears all shaper slots;
-clearing a shape means uploading a profile with no `CurveShaper`. The shaper
+An ordinary profile upload with a valid header clears all pump shaping slots;
+clearing a shape means uploading a profile with no `PumpShaping`. `PumpShaping`
 is strictly in-memory and is not part of profile JSON, the REST or WebSocket
 API, or stored profile records.
 
