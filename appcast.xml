@@ -6,6 +6,36 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Decaid</title>
         <item>
+            <title>0.9.6</title>
+            <pubDate>Fri, 18 Dec 2026 07:07:32 +0000</pubDate>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>3591</sparkle:version>
+            <sparkle:shortVersionString>0.9.6</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+            <description sparkle:format="markdown"><![CDATA[## What's Changed
+* build(apple): remove CocoaPods from iOS and macOS hosts by @tadelv in https://github.com/decentespresso/decaid/pull/1401
+* Fix skin redirects when the device cannot resolve an admitted hostname by @tadelv in https://github.com/decentespresso/decaid/pull/1403
+* fix(import): import de1app steam duration from steam_timeout and steam flow from steam_flow by @lgladdy in https://github.com/decentespresso/decaid/pull/1384
+* feat(plugins): bundle Auto Flow Calibration 2.1.1 (#1291) by @tadelv in https://github.com/decentespresso/decaid/pull/1402
+* fix(devices): show the full device ID instead of its last 8 characters by @tadelv in https://github.com/decentespresso/decaid/pull/1365
+* feat(plugins): accept a list of BLE name predicates by @zshenker in https://github.com/decentespresso/decaid/pull/1357
+* fix(import): preserve recorded machine serials in de1app history by @tadelv in https://github.com/decentespresso/decaid/pull/1415
+* ci(windows): migrate builds to Windows Server 2025 by @tadelv in https://github.com/decentespresso/decaid/pull/1408
+* fix(plugins): count DE1 time-to-ready down to the machine's ready point by @allofmeng in https://github.com/decentespresso/decaid/pull/1406
+* test(import): add a de1app import benchmark harness - #1388 by @zshenker in https://github.com/decentespresso/decaid/pull/1389
+* perf(import): parse de1app shot files on worker isolates - #1388 by @zshenker in https://github.com/decentespresso/decaid/pull/1392
+* feat(import)!: batch de1app history notifications for plugins — #1388 by @tadelv in https://github.com/decentespresso/decaid/pull/1435
+* feat(ble): filter the background scale watch by the preferred address - #1335 by @zshenker in https://github.com/decentespresso/decaid/pull/1358
+* fix(acaia): restore Lunar and Pearl weights and decode frame units across supported models by @tadelv in https://github.com/decentespresso/decaid/pull/1442
+* fix(ble): discover DiFluid Microbalance by advertised name by @tadelv in https://github.com/decentespresso/decaid/pull/1449
+
+
+**Full Changelog**: https://github.com/decentespresso/decaid/compare/v0.9.5...v0.9.6-beta.1
+
+]]></description>
+            <enclosure url="https://github.com/decentespresso/decaid/releases/download/v0.9.6-beta.1/decaid-macos-v0.9.6-beta.1.zip" length="76030896" type="application/octet-stream" sparkle:edSignature="XHTvdJUr9IZLELHPb205Q7Lgb0quMUjkY4v/QCIsGLa5Xzv2ROcXWBdHmI7+Ukw9tzw9QLtkOjI471AbDj99CQ=="/>
+        </item>
+        <item>
             <title>0.9.5</title>
             <pubDate>Mon, 14 Dec 2026 20:26:40 +0000</pubDate>
             <sparkle:version>3551</sparkle:version>
@@ -1104,6 +1134,6 @@ See `doc/RELEASE.md` for install and verification instructions.
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: tcC2rLFqJOQJXoBadZSvz5mZjP+NkbKRUKYQE4BlCBFrID9ZQlvH3oXTgkd6CQ4RaLTU8XXvhfkqWUN0e/gZAA==
-length: 102472
+edSignature: 1KxW4IjoHsX6Oqt/GMUZ6qAzUQ4Sb7W412iP2R3oqCk9Jy/vpwq9lKfNlgQiYQ+HMyIN2B4+PfSqs0LUzFUWCA==
+length: 105373
 -->
