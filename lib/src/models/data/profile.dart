@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 import 'package:equatable/equatable.dart';
 
+import 'curve_shaper.dart';
 import 'utils.dart';
 
 @immutable
@@ -15,6 +16,7 @@ class Profile extends Equatable {
   final double? targetWeight;
   final int targetVolumeCountStart;
   final double tankTemperature;
+  final CurveShaper? curveShaper;
 
   const Profile({
     required this.version,
@@ -27,6 +29,7 @@ class Profile extends Equatable {
     this.targetWeight,
     required this.targetVolumeCountStart,
     required this.tankTemperature,
+    this.curveShaper,
   });
 
   @override
@@ -41,6 +44,7 @@ class Profile extends Equatable {
     targetWeight,
     targetVolumeCountStart,
     tankTemperature,
+    curveShaper,
   ];
 
   static const unknownTitle = 'Unknown profile';
@@ -117,6 +121,8 @@ class Profile extends Equatable {
     double? targetWeight,
     int? targetVolumeCountStart,
     double? tankTemperature,
+    CurveShaper? curveShaper,
+    bool clearCurveShaper = false,
   }) {
     return Profile(
       version: version ?? this.version,
@@ -130,6 +136,7 @@ class Profile extends Equatable {
       targetVolumeCountStart:
           targetVolumeCountStart ?? this.targetVolumeCountStart,
       tankTemperature: tankTemperature ?? this.tankTemperature,
+      curveShaper: clearCurveShaper ? null : curveShaper ?? this.curveShaper,
     );
   }
 
