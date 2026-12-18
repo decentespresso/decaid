@@ -219,11 +219,41 @@ void main() {
 
     test('opens external https links in the browser', () {
       expect(
-        classifySkinNavigation(
-          Uri.parse('https://decentespresso.com/doc/quickstart/'),
-        ),
+        classifySkinNavigation(Uri.parse('https://example.com/page')),
         SkinNavDecision.openExternal,
       );
+    });
+
+    test('opens decentespresso.com https links in the in-app browser', () {
+      for (final url in [
+        'https://decentespresso.com/dcamp',
+        'https://decentespresso.com/doc/quickstart/',
+        'https://www.decentespresso.com/dcamp',
+        'https://decentespresso.com:443/dcamp',
+      ]) {
+        expect(
+          classifySkinNavigation(Uri.parse(url)),
+          SkinNavDecision.openInApp,
+          reason: url,
+        );
+      }
+    });
+
+    test('keeps look-alike and non-https Decent hosts in the browser', () {
+      for (final url in [
+        'http://decentespresso.com/dcamp',
+        'https://decentespresso.com:8443/dcamp',
+        'https://user@decentespresso.com/dcamp',
+        'https://shop.decentespresso.com/',
+        'https://decentespresso.com.example.com/',
+        'https://notdecentespresso.com/',
+      ]) {
+        expect(
+          classifySkinNavigation(Uri.parse(url)),
+          SkinNavDecision.openExternal,
+          reason: url,
+        );
+      }
     });
 
     test('opens external (non-localhost) http links in the browser', () {

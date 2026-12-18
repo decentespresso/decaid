@@ -669,6 +669,28 @@ flutter test test/unit/services/webserver/api_docs_server_port_test.dart
 flutter test test/unit/ui/webserver_port_conflict_app_test.dart
 ```
 
+## Skin In-App Browser Links (PR #1437)
+
+`classifySkinNavigation` sends `https://decentespresso.com` and
+`https://www.decentespresso.com` (port 443, no user info) to
+`launchInAppBrowser` in `lib/src/skin_feature/skin_view.dart`. It falls back
+to the system browser only when `supportsLaunchMode(inAppBrowserView)` is
+false or `launchUrl` throws. A `false` result is not a failure:
+
+- `url_launcher_ios` 6.4.1 returns `false` only for `InAppLoadResult.dismissed`
+  (the user closed the Safari view before the first load finished); load,
+  presentation and invalid-URL failures throw. Falling back on `false` would
+  open Safari after the user had already closed the page.
+- `url_launcher_android` 6.3.32 throws `ACTIVITY_NOT_FOUND` instead of
+  returning `false`. If the Custom Tab launch fails after the capability
+  check, `openUrlInApp` opens the plugin's own `WebViewActivity` and reports
+  success, so Decaid's system-browser fallback does not run on that path.
+  This is accepted; no native handling is added for it.
+- Desktop platforms report `inAppBrowserView` unsupported and go straight to
+  the system browser.
+
+Focused test: `test/unit/skin_feature/skin_in_app_browser_test.dart`.
+
 ## Keeping Notes Fresh
 
 Add protocol compatibility rules, API versioning decisions, and endpoint design rationale. Prune when specs are updated.

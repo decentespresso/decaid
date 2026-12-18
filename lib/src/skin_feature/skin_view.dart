@@ -42,8 +42,33 @@ enum SkinNavDecision {
   exitApp,
   switchSkin,
   allow,
+  openInApp,
   openExternal,
   block,
+}
+
+const _inAppBrowserHosts = {'decentespresso.com', 'www.decentespresso.com'};
+
+bool _isInAppBrowserUrl(Uri url) =>
+    url.scheme == 'https' &&
+    url.port == 443 &&
+    url.userInfo.isEmpty &&
+    _inAppBrowserHosts.contains(url.host);
+
+@visibleForTesting
+Future<void> launchInAppBrowser(
+  Uri uri, {
+  required Future<void> Function(Uri) fallback,
+}) async {
+  try {
+    if (await supportsLaunchMode(LaunchMode.inAppBrowserView)) {
+      await launchUrl(uri, mode: LaunchMode.inAppBrowserView);
+      return;
+    }
+  } catch (e, st) {
+    Logger('SkinView').warning('In-app browser failed for $uri', e, st);
+  }
+  await fallback(uri);
 }
 
 SkinNavDecision classifySkinNavigation(Uri? url, {int skinPort = 3000}) {
@@ -78,6 +103,7 @@ SkinNavDecision classifySkinNavigation(Uri? url, {int skinPort = 3000}) {
           (url.port == 8080 && url.path.startsWith('/api/v1/plugins/')))) {
     return SkinNavDecision.allow;
   }
+  if (_isInAppBrowserUrl(url)) return SkinNavDecision.openInApp;
   if (url.scheme == 'https' || url.scheme == 'http') {
     return SkinNavDecision.openExternal;
   }
@@ -1064,6 +1090,10 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
           case SkinNavDecision.allow:
             _log.fine('Allowing navigation to: $uri');
             return NavigationActionPolicy.ALLOW;
+          case SkinNavDecision.openInApp:
+            _log.info('Opening Decent link in the in-app browser: $uri');
+            unawaited(launchInAppBrowser(uri!, fallback: _launchExternal));
+            return NavigationActionPolicy.CANCEL;
           case SkinNavDecision.openExternal:
             _log.info('Opening external link in system browser: $uri');
             unawaited(_launchExternal(uri!));
