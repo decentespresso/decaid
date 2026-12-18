@@ -3,14 +3,14 @@ import 'package:flutter/widgets.dart';
 
 const double _gridTolerance = 1e-9;
 
-enum CurveDirection { both, rise, fall }
+enum SmoothingDirection { both, rise, fall }
 
 @immutable
-class CurvePoint extends Equatable {
+class PumpCurvePoint extends Equatable {
   final double pressure;
   final double flow;
 
-  CurvePoint({required double pressure, required double flow})
+  PumpCurvePoint({required double pressure, required double flow})
     : pressure = _canonicalGridValue(
         pressure,
         name: 'pressure',
@@ -36,9 +36,10 @@ class CurvePoint extends Equatable {
 class PumpCurve extends Equatable {
   static const int _maxPoints = 8;
 
-  final List<CurvePoint> points;
+  final List<PumpCurvePoint> points;
 
-  PumpCurve(Iterable<CurvePoint> points) : points = _snapshotPoints(points) {
+  PumpCurve(Iterable<PumpCurvePoint> points)
+    : points = _snapshotPoints(points) {
     for (var index = 1; index < this.points.length; index++) {
       final previous = this.points[index - 1];
       final current = this.points[index];
@@ -57,7 +58,7 @@ class PumpCurve extends Equatable {
     }
   }
 
-  static List<CurvePoint> _snapshotPoints(Iterable<CurvePoint> points) {
+  static List<PumpCurvePoint> _snapshotPoints(Iterable<PumpCurvePoint> points) {
     final snapshot = points.take(_maxPoints + 1).toList(growable: false);
     if (snapshot.length > _maxPoints) {
       throw ArgumentError.value(
@@ -66,7 +67,7 @@ class PumpCurve extends Equatable {
         'must contain at most $_maxPoints points',
       );
     }
-    return List<CurvePoint>.unmodifiable(snapshot);
+    return List<PumpCurvePoint>.unmodifiable(snapshot);
   }
 
   @override
@@ -74,18 +75,18 @@ class PumpCurve extends Equatable {
 }
 
 @immutable
-class CurveSmoothing extends Equatable {
-  final CurveDirection flowDirection;
-  final CurveDirection pressureDirection;
+class StepSmoothing extends Equatable {
+  final SmoothingDirection flowDirection;
+  final SmoothingDirection pressureDirection;
   final double fastFlowTimeConstant;
   final double fastPressureTimeConstant;
   final double extraFastPressureFilter;
   final double smoothPressureRamp;
   final double smoothFlowRamp;
 
-  CurveSmoothing({
-    this.flowDirection = CurveDirection.both,
-    this.pressureDirection = CurveDirection.both,
+  StepSmoothing({
+    this.flowDirection = SmoothingDirection.both,
+    this.pressureDirection = SmoothingDirection.both,
     double fastFlowTimeConstant = 0,
     double fastPressureTimeConstant = 0,
     double extraFastPressureFilter = 0,
@@ -122,13 +123,13 @@ class CurveSmoothing extends Equatable {
 }
 
 @immutable
-class CurveShaper extends Equatable {
+class PumpShaping extends Equatable {
   final PumpCurve pumpCurve;
-  final CurveSmoothing smoothing;
+  final StepSmoothing smoothing;
 
-  CurveShaper({PumpCurve? pumpCurve, CurveSmoothing? smoothing})
+  PumpShaping({PumpCurve? pumpCurve, StepSmoothing? smoothing})
     : pumpCurve = pumpCurve ?? PumpCurve(const []),
-      smoothing = smoothing ?? CurveSmoothing();
+      smoothing = smoothing ?? StepSmoothing();
 
   @override
   List<Object?> get props => [pumpCurve, smoothing];

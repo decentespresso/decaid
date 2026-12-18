@@ -1,19 +1,19 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:reaprime/src/models/data/curve_shaper.dart';
+import 'package:reaprime/src/models/data/pump_shaping.dart';
 import 'package:reaprime/src/models/data/profile.dart';
 import 'package:reaprime/src/models/data/profile_hash.dart';
 
-CurveSmoothing _sampleSmoothing({
-  CurveDirection flowDirection = CurveDirection.rise,
-  CurveDirection pressureDirection = CurveDirection.fall,
+StepSmoothing _sampleSmoothing({
+  SmoothingDirection flowDirection = SmoothingDirection.rise,
+  SmoothingDirection pressureDirection = SmoothingDirection.fall,
   double fastFlowTimeConstant = 0.4,
   double fastPressureTimeConstant = 0.6,
   double extraFastPressureFilter = 0.1,
   double smoothPressureRamp = 1.2,
   double smoothFlowRamp = 0.8,
-}) => CurveSmoothing(
+}) => StepSmoothing(
   flowDirection: flowDirection,
   pressureDirection: pressureDirection,
   fastFlowTimeConstant: fastFlowTimeConstant,
@@ -23,10 +23,10 @@ CurveSmoothing _sampleSmoothing({
   smoothFlowRamp: smoothFlowRamp,
 );
 
-CurveShaper _sampleShaper() => CurveShaper(
+PumpShaping _sampleShaper() => PumpShaping(
   pumpCurve: PumpCurve([
-    CurvePoint(pressure: 6.0, flow: 4.0),
-    CurvePoint(pressure: 9.0, flow: 2.0),
+    PumpCurvePoint(pressure: 6.0, flow: 4.0),
+    PumpCurvePoint(pressure: 9.0, flow: 2.0),
   ]),
   smoothing: _sampleSmoothing(),
 );
@@ -63,25 +63,24 @@ Profile _sampleProfile() => Profile(
   tankTemperature: 93,
 );
 
-Map<String, CurveSmoothing Function(double)> _timeFieldBuilders() => {
-  'fastFlowTimeConstant': (value) =>
-      CurveSmoothing(fastFlowTimeConstant: value),
+Map<String, StepSmoothing Function(double)> _timeFieldBuilders() => {
+  'fastFlowTimeConstant': (value) => StepSmoothing(fastFlowTimeConstant: value),
   'fastPressureTimeConstant': (value) =>
-      CurveSmoothing(fastPressureTimeConstant: value),
+      StepSmoothing(fastPressureTimeConstant: value),
   'extraFastPressureFilter': (value) =>
-      CurveSmoothing(extraFastPressureFilter: value),
-  'smoothPressureRamp': (value) => CurveSmoothing(smoothPressureRamp: value),
-  'smoothFlowRamp': (value) => CurveSmoothing(smoothFlowRamp: value),
+      StepSmoothing(extraFastPressureFilter: value),
+  'smoothPressureRamp': (value) => StepSmoothing(smoothPressureRamp: value),
+  'smoothFlowRamp': (value) => StepSmoothing(smoothFlowRamp: value),
 };
 
 void main() {
-  group('CurveShaper defaults', () {
+  group('PumpShaping defaults', () {
     test('defaults to both directions, zero times and no curve points', () {
-      final shaper = CurveShaper();
+      final shaper = PumpShaping();
 
       expect(shaper.pumpCurve.points, isEmpty);
-      expect(shaper.smoothing.flowDirection, CurveDirection.both);
-      expect(shaper.smoothing.pressureDirection, CurveDirection.both);
+      expect(shaper.smoothing.flowDirection, SmoothingDirection.both);
+      expect(shaper.smoothing.pressureDirection, SmoothingDirection.both);
       expect(shaper.smoothing.fastFlowTimeConstant, 0.0);
       expect(shaper.smoothing.fastPressureTimeConstant, 0.0);
       expect(shaper.smoothing.extraFastPressureFilter, 0.0);
@@ -90,15 +89,15 @@ void main() {
       expect(
         shaper,
         equals(
-          CurveShaper(
+          PumpShaping(
             pumpCurve: PumpCurve(const []),
-            smoothing: CurveSmoothing(),
+            smoothing: StepSmoothing(),
           ),
         ),
       );
     });
 
-    test('Profile defaults curveShaper to absent with const constructor', () {
+    test('Profile defaults pumpShaping to absent with const constructor', () {
       const profile = Profile(
         version: '2',
         title: 'Default',
@@ -110,16 +109,16 @@ void main() {
         tankTemperature: 93,
       );
 
-      expect(profile.curveShaper, isNull);
+      expect(profile.pumpShaping, isNull);
     });
 
-    test('Profile equality includes curveShaper', () {
+    test('Profile equality includes pumpShaping', () {
       final base = _sampleProfile();
-      final shaped = base.copyWith(curveShaper: _sampleShaper());
-      final sameShaper = base.copyWith(curveShaper: _sampleShaper());
+      final shaped = base.copyWith(pumpShaping: _sampleShaper());
+      final sameShaper = base.copyWith(pumpShaping: _sampleShaper());
       final otherShaper = base.copyWith(
-        curveShaper: CurveShaper(
-          pumpCurve: PumpCurve([CurvePoint(pressure: 6.0, flow: 4.0)]),
+        pumpShaping: PumpShaping(
+          pumpCurve: PumpCurve([PumpCurvePoint(pressure: 6.0, flow: 4.0)]),
         ),
       );
 
@@ -129,54 +128,54 @@ void main() {
     });
   });
 
-  group('CurveShaper components', () {
+  group('PumpShaping components', () {
     test('PumpCurve defensively snapshots the supplied point list', () {
-      final source = [CurvePoint(pressure: 6.0, flow: 4.0)];
+      final source = [PumpCurvePoint(pressure: 6.0, flow: 4.0)];
       final curve = PumpCurve(source);
 
-      source.add(CurvePoint(pressure: 9.0, flow: 2.0));
-      source[0] = CurvePoint(pressure: 7.0, flow: 3.0);
+      source.add(PumpCurvePoint(pressure: 9.0, flow: 2.0));
+      source[0] = PumpCurvePoint(pressure: 7.0, flow: 3.0);
 
-      expect(curve.points, equals([CurvePoint(pressure: 6.0, flow: 4.0)]));
+      expect(curve.points, equals([PumpCurvePoint(pressure: 6.0, flow: 4.0)]));
       expect(curve.points, hasLength(1));
     });
 
     test('PumpCurve exposes an unmodifiable points list', () {
-      final curve = PumpCurve([CurvePoint(pressure: 6.0, flow: 4.0)]);
+      final curve = PumpCurve([PumpCurvePoint(pressure: 6.0, flow: 4.0)]);
 
       expect(
-        () => curve.points.add(CurvePoint(pressure: 9.0, flow: 2.0)),
+        () => curve.points.add(PumpCurvePoint(pressure: 9.0, flow: 2.0)),
         throwsUnsupportedError,
       );
       expect(
-        () => curve.points[0] = CurvePoint(pressure: 9.0, flow: 2.0),
+        () => curve.points[0] = PumpCurvePoint(pressure: 9.0, flow: 2.0),
         throwsUnsupportedError,
       );
     });
 
-    test('CurvePoint equality compares pressure and flow', () {
+    test('PumpCurvePoint equality compares pressure and flow', () {
       expect(
-        CurvePoint(pressure: 9.0, flow: 2.0),
-        equals(CurvePoint(pressure: 9.0, flow: 2.0)),
+        PumpCurvePoint(pressure: 9.0, flow: 2.0),
+        equals(PumpCurvePoint(pressure: 9.0, flow: 2.0)),
       );
       expect(
-        CurvePoint(pressure: 9.0, flow: 2.0),
-        isNot(equals(CurvePoint(pressure: 9.1, flow: 2.0))),
+        PumpCurvePoint(pressure: 9.0, flow: 2.0),
+        isNot(equals(PumpCurvePoint(pressure: 9.1, flow: 2.0))),
       );
       expect(
-        CurvePoint(pressure: 9.0, flow: 2.0),
-        isNot(equals(CurvePoint(pressure: 9.0, flow: 2.1))),
+        PumpCurvePoint(pressure: 9.0, flow: 2.0),
+        isNot(equals(PumpCurvePoint(pressure: 9.0, flow: 2.1))),
       );
     });
 
     test(
-      'CurveShaper equality compares pump curve and every smoothing field',
+      'PumpShaping equality compares pump curve and every smoothing field',
       () {
         final baseCurve = PumpCurve([
-          CurvePoint(pressure: 6.0, flow: 4.0),
-          CurvePoint(pressure: 9.0, flow: 2.0),
+          PumpCurvePoint(pressure: 6.0, flow: 4.0),
+          PumpCurvePoint(pressure: 9.0, flow: 2.0),
         ]);
-        final shaper = CurveShaper(
+        final shaper = PumpShaping(
           pumpCurve: baseCurve,
           smoothing: _sampleSmoothing(),
         );
@@ -184,50 +183,52 @@ void main() {
         expect(
           shaper,
           equals(
-            CurveShaper(
+            PumpShaping(
               pumpCurve: PumpCurve([
-                CurvePoint(pressure: 6.0, flow: 4.0),
-                CurvePoint(pressure: 9.0, flow: 2.0),
+                PumpCurvePoint(pressure: 6.0, flow: 4.0),
+                PumpCurvePoint(pressure: 9.0, flow: 2.0),
               ]),
               smoothing: _sampleSmoothing(),
             ),
           ),
         );
 
-        final variants = <String, CurveShaper>{
-          'empty pump curve': CurveShaper(
+        final variants = <String, PumpShaping>{
+          'empty pump curve': PumpShaping(
             pumpCurve: PumpCurve(const []),
             smoothing: _sampleSmoothing(),
           ),
-          'pump curve point': CurveShaper(
-            pumpCurve: PumpCurve([CurvePoint(pressure: 6.0, flow: 4.0)]),
+          'pump curve point': PumpShaping(
+            pumpCurve: PumpCurve([PumpCurvePoint(pressure: 6.0, flow: 4.0)]),
             smoothing: _sampleSmoothing(),
           ),
-          'flow direction': CurveShaper(
+          'flow direction': PumpShaping(
             pumpCurve: baseCurve,
-            smoothing: _sampleSmoothing(flowDirection: CurveDirection.fall),
+            smoothing: _sampleSmoothing(flowDirection: SmoothingDirection.fall),
           ),
-          'pressure direction': CurveShaper(
+          'pressure direction': PumpShaping(
             pumpCurve: baseCurve,
-            smoothing: _sampleSmoothing(pressureDirection: CurveDirection.both),
+            smoothing: _sampleSmoothing(
+              pressureDirection: SmoothingDirection.both,
+            ),
           ),
-          'fast flow time': CurveShaper(
+          'fast flow time': PumpShaping(
             pumpCurve: baseCurve,
             smoothing: _sampleSmoothing(fastFlowTimeConstant: 0.42),
           ),
-          'fast pressure time': CurveShaper(
+          'fast pressure time': PumpShaping(
             pumpCurve: baseCurve,
             smoothing: _sampleSmoothing(fastPressureTimeConstant: 0.62),
           ),
-          'extra fast pressure filter': CurveShaper(
+          'extra fast pressure filter': PumpShaping(
             pumpCurve: baseCurve,
             smoothing: _sampleSmoothing(extraFastPressureFilter: 0.12),
           ),
-          'smooth pressure ramp': CurveShaper(
+          'smooth pressure ramp': PumpShaping(
             pumpCurve: baseCurve,
             smoothing: _sampleSmoothing(smoothPressureRamp: 1.22),
           ),
-          'smooth flow ramp': CurveShaper(
+          'smooth flow ramp': PumpShaping(
             pumpCurve: baseCurve,
             smoothing: _sampleSmoothing(smoothFlowRamp: 0.82),
           ),
@@ -237,18 +238,18 @@ void main() {
           expect(
             shaper,
             isNot(equals(entry.value)),
-            reason: '${entry.key} must affect CurveShaper equality',
+            reason: '${entry.key} must affect PumpShaping equality',
           );
         }
       },
     );
 
-    test('CurveShaper exposes each smoothing value in human units', () {
+    test('PumpShaping exposes each smoothing value in human units', () {
       final shaper = _sampleShaper();
 
       expect(shaper.pumpCurve.points, hasLength(2));
-      expect(shaper.smoothing.flowDirection, CurveDirection.rise);
-      expect(shaper.smoothing.pressureDirection, CurveDirection.fall);
+      expect(shaper.smoothing.flowDirection, SmoothingDirection.rise);
+      expect(shaper.smoothing.pressureDirection, SmoothingDirection.fall);
       expect(shaper.smoothing.fastFlowTimeConstant, 0.4);
       expect(shaper.smoothing.fastPressureTimeConstant, 0.6);
       expect(shaper.smoothing.extraFastPressureFilter, 0.1);
@@ -257,43 +258,43 @@ void main() {
     });
   });
 
-  group('CurveShaper independent options', () {
+  group('PumpShaping independent options', () {
     test('permits pump curve only with default smoothing', () {
-      final shaper = CurveShaper(
-        pumpCurve: PumpCurve([CurvePoint(pressure: 6.0, flow: 4.0)]),
+      final shaper = PumpShaping(
+        pumpCurve: PumpCurve([PumpCurvePoint(pressure: 6.0, flow: 4.0)]),
       );
 
       expect(shaper.pumpCurve.points, hasLength(1));
-      expect(shaper.smoothing, equals(CurveSmoothing()));
+      expect(shaper.smoothing, equals(StepSmoothing()));
     });
 
     test('permits smoothing only with no pump curve points', () {
-      final smoothing = CurveSmoothing(
-        flowDirection: CurveDirection.rise,
+      final smoothing = StepSmoothing(
+        flowDirection: SmoothingDirection.rise,
         fastFlowTimeConstant: 0.5,
       );
-      final shaper = CurveShaper(smoothing: smoothing);
+      final shaper = PumpShaping(smoothing: smoothing);
 
       expect(shaper.pumpCurve.points, isEmpty);
       expect(shaper.smoothing, equals(smoothing));
     });
 
     test('permits independent flow and pressure directions', () {
-      final shaper = CurveShaper(
+      final shaper = PumpShaping(
         smoothing: _sampleSmoothing(
-          flowDirection: CurveDirection.rise,
-          pressureDirection: CurveDirection.fall,
+          flowDirection: SmoothingDirection.rise,
+          pressureDirection: SmoothingDirection.fall,
         ),
       );
-      final reversed = CurveShaper(
+      final reversed = PumpShaping(
         smoothing: _sampleSmoothing(
-          flowDirection: CurveDirection.fall,
-          pressureDirection: CurveDirection.rise,
+          flowDirection: SmoothingDirection.fall,
+          pressureDirection: SmoothingDirection.rise,
         ),
       );
 
-      expect(shaper.smoothing.flowDirection, CurveDirection.rise);
-      expect(shaper.smoothing.pressureDirection, CurveDirection.fall);
+      expect(shaper.smoothing.flowDirection, SmoothingDirection.rise);
+      expect(shaper.smoothing.pressureDirection, SmoothingDirection.fall);
       expect(shaper, isNot(equals(reversed)));
     });
 
@@ -306,41 +307,41 @@ void main() {
   });
 
   group('Profile copy and clear', () {
-    test('copyWith preserves curveShaper when omitted', () {
+    test('copyWith preserves pumpShaping when omitted', () {
       final shaper = _sampleShaper();
-      final shaped = _sampleProfile().copyWith(curveShaper: shaper);
+      final shaped = _sampleProfile().copyWith(pumpShaping: shaper);
 
       final updated = shaped.copyWith(title: 'Renamed');
 
-      expect(updated.curveShaper, equals(shaper));
+      expect(updated.pumpShaping, equals(shaper));
       expect(updated.title, 'Renamed');
     });
 
-    test('copyWith replaces curveShaper explicitly', () {
-      final shaped = _sampleProfile().copyWith(curveShaper: _sampleShaper());
-      final replacement = CurveShaper(
-        smoothing: CurveSmoothing(smoothFlowRamp: 0.5),
+    test('copyWith replaces pumpShaping explicitly', () {
+      final shaped = _sampleProfile().copyWith(pumpShaping: _sampleShaper());
+      final replacement = PumpShaping(
+        smoothing: StepSmoothing(smoothFlowRamp: 0.5),
       );
 
-      final updated = shaped.copyWith(curveShaper: replacement);
+      final updated = shaped.copyWith(pumpShaping: replacement);
 
-      expect(updated.curveShaper, equals(replacement));
+      expect(updated.pumpShaping, equals(replacement));
     });
 
-    test('copyWith clears curveShaper with clearCurveShaper', () {
-      final shaped = _sampleProfile().copyWith(curveShaper: _sampleShaper());
+    test('copyWith clears pumpShaping with clearPumpShaping', () {
+      final shaped = _sampleProfile().copyWith(pumpShaping: _sampleShaper());
 
-      final cleared = shaped.copyWith(clearCurveShaper: true);
+      final cleared = shaped.copyWith(clearPumpShaping: true);
 
-      expect(cleared.curveShaper, isNull);
+      expect(cleared.pumpShaping, isNull);
     });
 
-    test('adjustTemperature preserves curveShaper and step transitions', () {
-      final shaped = _sampleProfile().copyWith(curveShaper: _sampleShaper());
+    test('adjustTemperature preserves pumpShaping and step transitions', () {
+      final shaped = _sampleProfile().copyWith(pumpShaping: _sampleShaper());
 
       final adjusted = shaped.adjustTemperature(-2);
 
-      expect(adjusted.curveShaper, equals(shaped.curveShaper));
+      expect(adjusted.pumpShaping, equals(shaped.pumpShaping));
       expect(
         adjusted.steps.map((step) => step.transition).toList(),
         equals([TransitionType.fast, TransitionType.smooth]),
@@ -352,7 +353,7 @@ void main() {
     });
   });
 
-  group('CurveSmoothing time validation', () {
+  group('StepSmoothing time validation', () {
     test('accepts finite times from 0 to 5 seconds on the 0.02 grid', () {
       final builders = _timeFieldBuilders();
       final validTimes = [0.0, 0.02, 0.06, 0.14, 0.3, 1.02, 4.98, 5.0];
@@ -361,7 +362,7 @@ void main() {
         for (final value in validTimes) {
           expect(
             entry.value(value),
-            isA<CurveSmoothing>(),
+            isA<StepSmoothing>(),
             reason: '${entry.key} accepts $value seconds',
           );
         }
@@ -417,7 +418,7 @@ void main() {
     });
 
     test('canonicalizes valid decimal boundaries to the 0.02 grid', () {
-      final smoothing = CurveSmoothing(
+      final smoothing = StepSmoothing(
         fastFlowTimeConstant: 0.1 + 0.2,
         fastPressureTimeConstant: 0.1 * 6,
         extraFastPressureFilter: 0.06,
@@ -428,7 +429,7 @@ void main() {
       expect(
         smoothing,
         equals(
-          CurveSmoothing(
+          StepSmoothing(
             fastFlowTimeConstant: 0.3,
             fastPressureTimeConstant: 0.6,
             extraFastPressureFilter: 0.06,
@@ -444,14 +445,14 @@ void main() {
     test('canonicalizes arithmetic at time bounds without rejecting', () {
       final lowerExpression = 0.3 - (0.1 + 0.2);
       final upperExpression = 0.08 + 4.48 + 0.44;
-      final lower = CurveSmoothing(
+      final lower = StepSmoothing(
         fastFlowTimeConstant: lowerExpression,
         fastPressureTimeConstant: lowerExpression,
         extraFastPressureFilter: lowerExpression,
         smoothPressureRamp: lowerExpression,
         smoothFlowRamp: lowerExpression,
       );
-      final upper = CurveSmoothing(
+      final upper = StepSmoothing(
         fastFlowTimeConstant: upperExpression,
         fastPressureTimeConstant: upperExpression,
         extraFastPressureFilter: upperExpression,
@@ -459,13 +460,13 @@ void main() {
         smoothFlowRamp: upperExpression,
       );
 
-      expect(lower, equals(CurveSmoothing()));
+      expect(lower, equals(StepSmoothing()));
       expect(lower.fastFlowTimeConstant, 0.0);
       expect(lower.smoothFlowRamp, 0.0);
       expect(
         upper,
         equals(
-          CurveSmoothing(
+          StepSmoothing(
             fastFlowTimeConstant: 5.0,
             fastPressureTimeConstant: 5.0,
             extraFastPressureFilter: 5.0,
@@ -508,15 +509,15 @@ void main() {
     });
   });
 
-  group('CurvePoint validation', () {
+  group('PumpCurvePoint validation', () {
     test(
       'accepts pressure from 0.5 to 13.5 bar and flow from 0 to 20 mL/s',
       () {
         final points = [
-          CurvePoint(pressure: 0.5, flow: 20.0),
-          CurvePoint(pressure: 0.7, flow: 0.0),
-          CurvePoint(pressure: 13.5, flow: 9.9),
-          CurvePoint(pressure: 9.0, flow: 20.0),
+          PumpCurvePoint(pressure: 0.5, flow: 20.0),
+          PumpCurvePoint(pressure: 0.7, flow: 0.0),
+          PumpCurvePoint(pressure: 13.5, flow: 9.9),
+          PumpCurvePoint(pressure: 9.0, flow: 20.0),
         ];
 
         expect(
@@ -533,7 +534,7 @@ void main() {
     test('rejects pressure outside 0.5 to 13.5 bar', () {
       for (final value in [-0.1, 0.0, 0.4, 13.6, 20.0]) {
         expect(
-          () => CurvePoint(pressure: value, flow: 10.0),
+          () => PumpCurvePoint(pressure: value, flow: 10.0),
           throwsArgumentError,
           reason: 'pressure $value is out of range',
         );
@@ -543,7 +544,7 @@ void main() {
     test('rejects flow outside 0 to 20 mL/s', () {
       for (final value in [-0.1, 20.1, 25.0]) {
         expect(
-          () => CurvePoint(pressure: 9.0, flow: value),
+          () => PumpCurvePoint(pressure: 9.0, flow: value),
           throwsArgumentError,
           reason: 'flow $value is out of range',
         );
@@ -555,13 +556,13 @@ void main() {
       () {
         for (final value in [0.55, 0.51, 9.05, 13.45]) {
           expect(
-            () => CurvePoint(pressure: value, flow: 10.0),
+            () => PumpCurvePoint(pressure: value, flow: 10.0),
             throwsArgumentError,
             reason: 'pressure $value is off grid',
           );
         }
         for (final value in [0.5, 0.6, 9.0, 9.1, 13.4, 13.5]) {
-          expect(CurvePoint(pressure: value, flow: 10.0).pressure, value);
+          expect(PumpCurvePoint(pressure: value, flow: 10.0).pressure, value);
         }
       },
     );
@@ -569,13 +570,13 @@ void main() {
     test('rejects flow off the 0.1 mL/s grid with adjacent valid controls', () {
       for (final value in [0.05, 9.95, 19.99]) {
         expect(
-          () => CurvePoint(pressure: 9.0, flow: value),
+          () => PumpCurvePoint(pressure: 9.0, flow: value),
           throwsArgumentError,
           reason: 'flow $value is off grid',
         );
       }
       for (final value in [0.0, 0.1, 9.9, 10.0, 19.9, 20.0]) {
-        expect(CurvePoint(pressure: 9.0, flow: value).flow, value);
+        expect(PumpCurvePoint(pressure: 9.0, flow: value).flow, value);
       }
     });
 
@@ -586,71 +587,77 @@ void main() {
         double.negativeInfinity,
       ]) {
         expect(
-          () => CurvePoint(pressure: value, flow: 10.0),
+          () => PumpCurvePoint(pressure: value, flow: 10.0),
           throwsArgumentError,
         );
         expect(
-          () => CurvePoint(pressure: 9.0, flow: value),
+          () => PumpCurvePoint(pressure: 9.0, flow: value),
           throwsArgumentError,
         );
       }
     });
 
     test('canonicalizes valid decimal boundaries to the 0.1 grid', () {
-      final point = CurvePoint(pressure: 0.1 * 6, flow: 0.1 * 3);
+      final point = PumpCurvePoint(pressure: 0.1 * 6, flow: 0.1 * 3);
 
-      expect(point, equals(CurvePoint(pressure: 0.6, flow: 0.3)));
+      expect(point, equals(PumpCurvePoint(pressure: 0.6, flow: 0.3)));
       expect(point.pressure, 0.6);
       expect(point.flow, 0.3);
     });
 
     test('accepts lower-bound arithmetic and rejects near invalid values', () {
-      final point = CurvePoint(pressure: 0.7 - 0.2, flow: 10.0);
+      final point = PumpCurvePoint(pressure: 0.7 - 0.2, flow: 10.0);
 
       expect(point.pressure, 0.5);
-      expect(point, equals(CurvePoint(pressure: 0.5, flow: 10.0)));
+      expect(point, equals(PumpCurvePoint(pressure: 0.5, flow: 10.0)));
       expect(
-        () => CurvePoint(pressure: 0.499, flow: 10.0),
+        () => PumpCurvePoint(pressure: 0.499, flow: 10.0),
         throwsArgumentError,
       );
       expect(
-        () => CurvePoint(pressure: 0.5001, flow: 10.0),
+        () => PumpCurvePoint(pressure: 0.5001, flow: 10.0),
         throwsArgumentError,
       );
 
-      final lowerFlow = CurvePoint(pressure: 9.0, flow: 0.3 - (0.1 + 0.2));
+      final lowerFlow = PumpCurvePoint(pressure: 9.0, flow: 0.3 - (0.1 + 0.2));
 
       expect(lowerFlow.flow, 0.0);
-      expect(lowerFlow, equals(CurvePoint(pressure: 9.0, flow: 0.0)));
+      expect(lowerFlow, equals(PumpCurvePoint(pressure: 9.0, flow: 0.0)));
       expect(
-        () => CurvePoint(pressure: 9.0, flow: -0.0001),
+        () => PumpCurvePoint(pressure: 9.0, flow: -0.0001),
         throwsArgumentError,
       );
-      expect(() => CurvePoint(pressure: 9.0, flow: 0.001), throwsArgumentError);
+      expect(
+        () => PumpCurvePoint(pressure: 9.0, flow: 0.001),
+        throwsArgumentError,
+      );
     });
 
     test('accepts upper-bound arithmetic and rejects near invalid values', () {
-      final point = CurvePoint(
+      final point = PumpCurvePoint(
         pressure: 0.3 + 8.3 + 4.9,
         flow: 0.1 + 16.1 + 3.8,
       );
 
       expect(point.pressure, 13.5);
       expect(point.flow, 20.0);
-      expect(point, equals(CurvePoint(pressure: 13.5, flow: 20.0)));
+      expect(point, equals(PumpCurvePoint(pressure: 13.5, flow: 20.0)));
       expect(
-        () => CurvePoint(pressure: 13.5001, flow: 10.0),
+        () => PumpCurvePoint(pressure: 13.5001, flow: 10.0),
         throwsArgumentError,
       );
       expect(
-        () => CurvePoint(pressure: 13.49, flow: 10.0),
+        () => PumpCurvePoint(pressure: 13.49, flow: 10.0),
         throwsArgumentError,
       );
       expect(
-        () => CurvePoint(pressure: 9.0, flow: 20.0001),
+        () => PumpCurvePoint(pressure: 9.0, flow: 20.0001),
         throwsArgumentError,
       );
-      expect(() => CurvePoint(pressure: 9.0, flow: 19.99), throwsArgumentError);
+      expect(
+        () => PumpCurvePoint(pressure: 9.0, flow: 19.99),
+        throwsArgumentError,
+      );
     });
 
     test('rejects huge finite pressure and flow without overflow', () {
@@ -661,12 +668,12 @@ void main() {
         -double.maxFinite,
       ]) {
         expect(
-          () => CurvePoint(pressure: value, flow: 10.0),
+          () => PumpCurvePoint(pressure: value, flow: 10.0),
           throwsArgumentError,
           reason: 'pressure $value must be rejected',
         );
         expect(
-          () => CurvePoint(pressure: 9.0, flow: value),
+          () => PumpCurvePoint(pressure: 9.0, flow: value),
           throwsArgumentError,
           reason: 'flow $value must be rejected',
         );
@@ -680,7 +687,7 @@ void main() {
 
       final eightPoints = [
         for (var i = 0; i < 8; i++)
-          CurvePoint(pressure: 0.5 + i * 0.5, flow: 20.0 - i),
+          PumpCurvePoint(pressure: 0.5 + i * 0.5, flow: 20.0 - i),
       ];
 
       expect(PumpCurve(eightPoints).points, hasLength(8));
@@ -689,7 +696,7 @@ void main() {
     test('rejects more than eight explicit points', () {
       final ninePoints = [
         for (var i = 0; i < 9; i++)
-          CurvePoint(pressure: 0.5 + i * 0.5, flow: 20.0 - i),
+          PumpCurvePoint(pressure: 0.5 + i * 0.5, flow: 20.0 - i),
       ];
 
       expect(() => PumpCurve(ninePoints), throwsArgumentError);
@@ -697,13 +704,13 @@ void main() {
 
     test('rejects oversized iterables after consuming max + 1 points', () {
       var consumed = 0;
-      Iterable<CurvePoint> points() sync* {
+      Iterable<PumpCurvePoint> points() sync* {
         for (var index = 0; index < 20; index++) {
           consumed++;
           if (consumed > 9) {
             throw StateError('PumpCurve consumed more than nine points');
           }
-          yield CurvePoint(
+          yield PumpCurvePoint(
             pressure: 0.5 + (index % 8) * 0.5,
             flow: 20.0 - index,
           );
@@ -717,13 +724,13 @@ void main() {
     test(
       'keeps only explicit points and rejects the implicit (0, 20) point',
       () {
-        final curve = PumpCurve([CurvePoint(pressure: 0.5, flow: 20.0)]);
+        final curve = PumpCurve([PumpCurvePoint(pressure: 0.5, flow: 20.0)]);
 
         expect(curve.points, hasLength(1));
         expect(curve.points.single.pressure, 0.5);
         expect(curve.points.single.flow, 20.0);
         expect(
-          () => CurvePoint(pressure: 0.0, flow: 20.0),
+          () => PumpCurvePoint(pressure: 0.0, flow: 20.0),
           throwsArgumentError,
         );
       },
@@ -731,11 +738,11 @@ void main() {
 
     test('accepts minimum 0.5 bar pressure rise and non-increasing flow', () {
       final curve = PumpCurve([
-        CurvePoint(pressure: 0.9, flow: 20.0),
-        CurvePoint(pressure: 1.4, flow: 20.0),
-        CurvePoint(pressure: 7.2, flow: 10.1),
-        CurvePoint(pressure: 7.7, flow: 10.0),
-        CurvePoint(pressure: 13.5, flow: 0.0),
+        PumpCurvePoint(pressure: 0.9, flow: 20.0),
+        PumpCurvePoint(pressure: 1.4, flow: 20.0),
+        PumpCurvePoint(pressure: 7.2, flow: 10.1),
+        PumpCurvePoint(pressure: 7.7, flow: 10.0),
+        PumpCurvePoint(pressure: 13.5, flow: 0.0),
       ]);
 
       expect(curve.points, hasLength(5));
@@ -744,15 +751,15 @@ void main() {
     test('rejects pressure gaps below 0.5 bar', () {
       expect(
         () => PumpCurve([
-          CurvePoint(pressure: 9.0, flow: 10.0),
-          CurvePoint(pressure: 9.4, flow: 9.0),
+          PumpCurvePoint(pressure: 9.0, flow: 10.0),
+          PumpCurvePoint(pressure: 9.4, flow: 9.0),
         ]),
         throwsArgumentError,
       );
       expect(
         () => PumpCurve([
-          CurvePoint(pressure: 9.0, flow: 10.0),
-          CurvePoint(pressure: 9.0, flow: 9.0),
+          PumpCurvePoint(pressure: 9.0, flow: 10.0),
+          PumpCurvePoint(pressure: 9.0, flow: 9.0),
         ]),
         throwsArgumentError,
       );
@@ -761,8 +768,8 @@ void main() {
     test('rejects decreasing pressure', () {
       expect(
         () => PumpCurve([
-          CurvePoint(pressure: 9.5, flow: 10.0),
-          CurvePoint(pressure: 9.0, flow: 9.0),
+          PumpCurvePoint(pressure: 9.5, flow: 10.0),
+          PumpCurvePoint(pressure: 9.0, flow: 9.0),
         ]),
         throwsArgumentError,
       );
@@ -771,15 +778,15 @@ void main() {
     test('rejects increasing flow with adjacent non-increasing control', () {
       expect(
         () => PumpCurve([
-          CurvePoint(pressure: 9.0, flow: 2.0),
-          CurvePoint(pressure: 9.5, flow: 2.1),
+          PumpCurvePoint(pressure: 9.0, flow: 2.0),
+          PumpCurvePoint(pressure: 9.5, flow: 2.1),
         ]),
         throwsArgumentError,
       );
       expect(
         PumpCurve([
-          CurvePoint(pressure: 9.0, flow: 2.0),
-          CurvePoint(pressure: 9.5, flow: 1.9),
+          PumpCurvePoint(pressure: 9.0, flow: 2.0),
+          PumpCurvePoint(pressure: 9.5, flow: 1.9),
         ]).points,
         hasLength(2),
       );
@@ -787,13 +794,13 @@ void main() {
   });
 
   group('Profile JSON and hash isolation', () {
-    test('toJson omits curveShaper even for an in-memory shaped profile', () {
+    test('toJson omits pumpShaping even for an in-memory shaped profile', () {
       final unshaped = _sampleProfile();
-      final shaped = unshaped.copyWith(curveShaper: _sampleShaper());
+      final shaped = unshaped.copyWith(pumpShaping: _sampleShaper());
 
       expect(shaped.toJson(), equals(unshaped.toJson()));
-      expect(shaped.toJson().containsKey('curveShaper'), isFalse);
-      expect(shaped.toJson().containsKey('curve_shaper'), isFalse);
+      expect(shaped.toJson().containsKey('pumpShaping'), isFalse);
+      expect(shaped.toJson().containsKey('pump_shaping'), isFalse);
       expect(
         jsonEncode(shaped.toJson()),
         equals(jsonEncode(unshaped.toJson())),
@@ -801,41 +808,41 @@ void main() {
     });
 
     test(
-      'fromJson and fromRecordedJson stay unchanged by curve shaper keys',
+      'fromJson and fromRecordedJson stay unchanged by pump shaping keys',
       () {
         final json = _sampleProfile().toJson();
         final parsed = Profile.fromJson(
           jsonDecode(jsonEncode(json)) as Map<String, dynamic>,
         );
 
-        expect(parsed.curveShaper, isNull);
+        expect(parsed.pumpShaping, isNull);
         expect(parsed.toJson(), equals(json));
 
         final withUnknownKeys = Profile.fromJson({
           ...json,
-          'curveShaper': {'pumpCurve': [], 'smoothing': {}},
-          'curve_shaper': {'pumpCurve': [], 'smoothing': {}},
+          'pumpShaping': {'pumpCurve': [], 'smoothing': {}},
+          'pump_shaping': {'pumpCurve': [], 'smoothing': {}},
         });
 
-        expect(withUnknownKeys.curveShaper, isNull);
+        expect(withUnknownKeys.pumpShaping, isNull);
         expect(withUnknownKeys.toJson(), equals(json));
 
         final recorded = Profile.fromRecordedJson({
           'title': 'Unknown profile',
           'steps': <Map<String, dynamic>>[],
-          'curveShaper': {'pumpCurve': []},
-          'curve_shaper': {'pumpCurve': []},
+          'pumpShaping': {'pumpCurve': []},
+          'pump_shaping': {'pumpCurve': []},
         });
 
-        expect(recorded.curveShaper, isNull);
-        expect(recorded.toJson().containsKey('curveShaper'), isFalse);
-        expect(recorded.toJson().containsKey('curve_shaper'), isFalse);
+        expect(recorded.pumpShaping, isNull);
+        expect(recorded.toJson().containsKey('pumpShaping'), isFalse);
+        expect(recorded.toJson().containsKey('pump_shaping'), isFalse);
       },
     );
 
-    test('ProfileHash identity is unchanged by an in-memory curveShaper', () {
+    test('ProfileHash identity is unchanged by an in-memory pumpShaping', () {
       final unshaped = _sampleProfile();
-      final shaped = unshaped.copyWith(curveShaper: _sampleShaper());
+      final shaped = unshaped.copyWith(pumpShaping: _sampleShaper());
 
       expect(
         ProfileHash.calculateProfileHash(shaped),
