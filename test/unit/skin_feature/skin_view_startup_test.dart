@@ -10,6 +10,7 @@ import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 import 'package:reaprime/src/controllers/device_controller.dart';
 import 'package:reaprime/src/controllers/display_controller.dart';
 import 'package:reaprime/src/launcher/launcher_view.dart';
+import 'package:reaprime/src/services/account/shot_publication_authorizer.dart';
 import 'package:reaprime/src/services/listener_recovery_coordinator.dart';
 import 'package:reaprime/src/services/webserver/api_listener.dart';
 import 'package:reaprime/src/services/webview_compatibility_checker.dart';
@@ -226,6 +227,7 @@ Future<void> _pumpSkin(
   Future<SkinSwitchOutcome> Function(String)? onSwitchSkin,
   Set<PlatformInAppWebViewControllerMethod> unsupported = const {},
   Widget Function(SkinView)? wrap,
+  SkinHostContextRegistry? hostContexts,
 }) async {
   final previous = InAppWebViewPlatform.instance;
   InAppWebViewPlatform.instance = _WebViewPlatform(
@@ -263,6 +265,7 @@ Future<void> _pumpSkin(
     onResumeListeners: onResumeListeners,
     onRetryListeners: onRetryListeners,
     onSwitchSkin: onSwitchSkin,
+    hostContexts: hostContexts,
     checkCompatibility:
         checkCompatibility ?? WebViewCompatibilityChecker.checkCompatibility,
   );
@@ -481,6 +484,25 @@ void main() {
     },
     variant: windows,
   );
+
+  testWidgets('registers the page nonce as the host context for its port', (
+    tester,
+  ) async {
+    final contexts = SkinHostContextRegistry();
+    await _pumpSkin(
+      tester,
+      checkCompatibility: () async => const CompatibilityResult.compatible(),
+      hostContexts: contexts,
+    );
+    final script = _params(tester).initialUserScripts!.first.source;
+    final nonce = RegExp(r'value: "([^"]+)"').firstMatch(script)!.group(1)!;
+
+    expect(contexts.isCurrent(nonce, 24800), isTrue);
+    expect(contexts.isCurrent(nonce, 24801), isFalse);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(contexts.isCurrent(nonce, 24800), isFalse);
+  });
 
   testWidgets('successful Windows load cancels the timeout', (tester) async {
     await _pumpSkin(tester);

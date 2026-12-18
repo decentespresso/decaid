@@ -677,6 +677,9 @@ class DecentAccountService {
     }
   }
 
+  Future<String?> currentAccountId() async =>
+      (await _currentCacheScope(mappings: false))?.account;
+
   Future<bool> _cacheMatchesCurrentAccount(
     Map<String, dynamic> decoded, {
     required bool mappings,

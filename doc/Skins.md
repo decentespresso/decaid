@@ -216,6 +216,40 @@ server stop and start endpoints) and then open the stable entry point on port
 (and none by default); see
 [Managing Plugins and Skins from a Skin](#managing-plugins-and-skins-from-a-skin).
 
+### Publishing a Shot from a Skin
+
+A shot that `shot-upload.reaplugin` uploaded is still private to the owner's
+Decent account. To make it public on decentespresso.com, call
+`window.decentApp.shareShot(serial, shotId)` from `/__decent/skin-api.js`:
+
+```javascript
+if (window.decentApp?.shareShot) {
+  const { status, body } = await window.decentApp.shareShot(serial, shotId);
+  if (status === 200) showLink(body.url); // url may be null
+}
+```
+
+It posts `{serial, shotId}` to `POST /api/v1/account/shots/share` on port 8080
+with the page's skin token. Inside the embedded skin view it also sends the
+page nonce in `X-Decent-Skin-Context`. Decaid then shows a native confirmation
+that names the skin and the shot and warns that the shot becomes public. In
+the embedded view the user can choose **Always allow**, after which later
+calls from this skin publish without a prompt until the grant is revoked on the
+Decent Account page or the account is unlinked. A browser on the network that
+loads the skin never has the nonce, so it gets a confirmation for every shot.
+
+Statuses to handle: `403 denied` (user declined or the prompt expired),
+`429 busy` (another confirmation is open, or the user just declined; wait and
+let the user retry), `404 shot_not_found` (not uploaded; Decaid does not
+upload it for you), `412 account_not_linked`, `503 confirmation_unavailable`
+(headless), and `502 outcome_unknown` (the request may or may not have
+succeeded; do not retry automatically). The full list is in
+`assets/api/rest_v1.yml`.
+
+Decaid versions without this feature have no `shareShot` and answer `404` or
+`405` for the route. Treat that as "not supported". Do not fall back to the
+account proxy: its skin token is read-only and cannot publish.
+
 ### Managing Plugins and Skins from a Skin
 
 The REST routes that install, replace, configure, enable, disable or remove
@@ -4386,7 +4420,7 @@ This shows "Back to MySkin" in the settings plugin's nav bar. When clicked, it n
 
 **External links:** When a skin runs inside the embedded webview (mobile/desktop app), navigations to the active skin origin, `localhost:3000`, and the settings plugin load in place; any other `http`/`https` link opens in the **system browser** while the skin stays loaded. A plain `<a href="https://…">` works, but the in-app webview blocks `target="_blank"` popups (`javaScriptCanOpenWindowsAutomatically: false`). For JS-driven links, use a delegated click handler with `window.open(url, '_blank')` and a `location.href` fallback so the navigation reaches `shouldOverrideUrlLoading` and is handed off to the OS.
 
-**Return to the dashboard:** Port 3000 is a stable no-store entry point that redirects to the selected skin's origin, normally retained across restarts as described in [Skin Origins and Browser Storage](#skin-origins-and-browser-storage). The active origin loads the tokenless `/__decent/skin-api.js` from an absolute same-origin URL, which exposes `window.decentApp.exitToDashboard()` and `window.decentApp.switchSkin(skinId)`, described in [Switching Skins from an Embedded Skin](#switching-skins-from-an-embedded-skin). ReaPrime stores a newly rotated, skin-bound account-proxy token in escaped page metadata that only the same-origin script reads; switching or stopping the server revokes it. Separate skin origins prevent a stale tab from reading another skin's token. Token injection accepts loopback and IP addresses currently assigned to the device, including Ethernet and secondary adapters; arbitrary hostnames and stale addresses are rejected. If local interface enumeration is unavailable, the WiFi address cached for the server link is used as a fallback. A hostname that resolves to one of those addresses — a router DNS record, an mDNS name, a hosts file entry — is redirected by the port 3000 entry point (and an inactive skin's alias port) to the device's numeric address (the address the name resolves to, or with several addresses of the client's family the one on the client's subnet; only when none fits is the name kept). Names other than `.local`, the device's own host name and `allowedHostNames` entries get `403` on every skin port, so `http://decent.local:3000` opens the skin on a working origin with the token; the API refuses browser pages opened by name. A page fetched from the skin port itself by name still receives the script tag but never the token, which stays restricted to loopback and literal device addresses so the DNS-rebinding boundary holds. The skin server reads the raw `Host` header and serves neither the script tag nor the token to a request carrying `Forwarded` or `X-Forwarded-*` headers. The script response also uses `Cross-Origin-Resource-Policy: same-origin`. In the embedded webview the callback closes the skin and reveals the Decent dashboard. In an external browser it is a no-op. The same script exposes `window.decentApp.exitApp()`, for example after asking the machine to sleep. It returns `false` and does nothing outside the embedded WebView. Like `switchSkin`, it navigates the top frame to `/__decent/exit-app?nonce=<nonce>` on its own origin, and Decaid accepts the request only with the active `SkinView`'s main-frame nonce, so a cross-origin subframe cannot trigger it. On Android it moves Decaid to the background like the Home button, so machine connections and wake schedules keep running and reopening Decaid returns to the skin. Desktop builds quit. iOS does not let apps close themselves, so the call does nothing there. The script works with `script-src 'self'`; policies that reject all same-origin scripts, such as `script-src 'none'` or nonce-only policies without `'self'`, also reject this API.
+**Return to the dashboard:** Port 3000 is a stable no-store entry point that redirects to the selected skin's origin, normally retained across restarts as described in [Skin Origins and Browser Storage](#skin-origins-and-browser-storage). The active origin loads the tokenless `/__decent/skin-api.js` from an absolute same-origin URL, which exposes `window.decentApp.exitToDashboard()` and `window.decentApp.switchSkin(skinId)`, described in [Switching Skins from an Embedded Skin](#switching-skins-from-an-embedded-skin), and `window.decentApp.shareShot(serial, shotId)`, described in [Publishing a Shot from a Skin](#publishing-a-shot-from-a-skin). ReaPrime stores a newly rotated, skin-bound account-proxy token in escaped page metadata that only the same-origin script reads; switching or stopping the server revokes it. Separate skin origins prevent a stale tab from reading another skin's token. Token injection accepts loopback and IP addresses currently assigned to the device, including Ethernet and secondary adapters; arbitrary hostnames and stale addresses are rejected. If local interface enumeration is unavailable, the WiFi address cached for the server link is used as a fallback. A hostname that resolves to one of those addresses — a router DNS record, an mDNS name, a hosts file entry — is redirected by the port 3000 entry point (and an inactive skin's alias port) to the device's numeric address (the address the name resolves to, or with several addresses of the client's family the one on the client's subnet; only when none fits is the name kept). Names other than `.local`, the device's own host name and `allowedHostNames` entries get `403` on every skin port, so `http://decent.local:3000` opens the skin on a working origin with the token; the API refuses browser pages opened by name. A page fetched from the skin port itself by name still receives the script tag but never the token, which stays restricted to loopback and literal device addresses so the DNS-rebinding boundary holds. The skin server reads the raw `Host` header and serves neither the script tag nor the token to a request carrying `Forwarded` or `X-Forwarded-*` headers. The script response also uses `Cross-Origin-Resource-Policy: same-origin`. In the embedded webview the callback closes the skin and reveals the Decent dashboard. In an external browser it is a no-op. The same script exposes `window.decentApp.exitApp()`, for example after asking the machine to sleep. It returns `false` and does nothing outside the embedded WebView. Like `switchSkin`, it navigates the top frame to `/__decent/exit-app?nonce=<nonce>` on its own origin, and Decaid accepts the request only with the active `SkinView`'s main-frame nonce, so a cross-origin subframe cannot trigger it. On Android it moves Decaid to the background like the Home button, so machine connections and wake schedules keep running and reopening Decaid returns to the skin. Desktop builds quit. iOS does not let apps close themselves, so the call does nothing there. The script works with `script-src 'self'`; policies that reject all same-origin scripts, such as `script-src 'none'` or nonce-only policies without `'self'`, also reject this API.
 
 The embedded webview also shows a platform-specific navigation guide when a skin opens. On Windows, choose **Back to Dashboard** from the system menu, available from the window icon or by right-clicking the title bar. Disable or restore the guide in **Settings** under **General** with **Skin navigation guide**.
 

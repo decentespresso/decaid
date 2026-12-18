@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:reaprime/src/account/app_log_upload_section.dart';
 import 'package:reaprime/src/account/decent_login_form.dart';
 import 'package:reaprime/src/account/account_tokens_section.dart';
+import 'package:reaprime/src/account/shot_publication_grants_section.dart';
 import 'package:reaprime/src/controllers/account_tokens_controller.dart';
 import 'package:reaprime/src/services/account/decent_account_service.dart';
+import 'package:reaprime/src/services/account/shot_publication_grant_store.dart';
 import 'package:reaprime/src/services/app_log_upload_service.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
@@ -13,6 +15,7 @@ class AccountPage extends StatefulWidget {
     required this.accountService,
     this.tokensController,
     this.appLogUploadService,
+    this.shotPublicationGrants,
   });
 
   static const routeName = '/account';
@@ -20,6 +23,7 @@ class AccountPage extends StatefulWidget {
   final DecentAccountService accountService;
   final AccountTokensController? tokensController;
   final AppLogUploadService? appLogUploadService;
+  final ShotPublicationGrantStore? shotPublicationGrants;
 
   @override
   State<AccountPage> createState() => _AccountPageState();
@@ -213,6 +217,23 @@ class _AccountPageState extends State<AccountPage> {
     );
   }
 
+  List<Widget> _shotPublicationCard() {
+    final store = widget.shotPublicationGrants;
+    if (store == null) return const [];
+    return [
+      const SizedBox(height: 16),
+      ShadCard(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: ShotPublicationGrantsSection(
+            store: store,
+            currentAccountId: widget.accountService.currentAccountId,
+          ),
+        ),
+      ),
+    ];
+  }
+
   List<Widget> _tokensCard() {
     final controller = widget.tokensController;
     if (controller == null) return const [];
@@ -303,6 +324,7 @@ class _AccountPageState extends State<AccountPage> {
                               const SizedBox(height: 16),
                               _appLogUploadCard(widget.appLogUploadService!),
                             ],
+                            ..._shotPublicationCard(),
                             ..._tokensCard(),
                           ],
                         );

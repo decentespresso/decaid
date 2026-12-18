@@ -60,6 +60,7 @@ import 'package:reaprime/src/services/webserver/data_export/bean_export_section.
 import 'package:reaprime/src/services/webserver/data_export/grinder_export_section.dart';
 import 'package:reaprime/src/services/webserver/beans_handler.dart';
 import 'package:reaprime/src/services/webserver/grinders_handler.dart';
+import 'package:reaprime/src/services/webserver/shot_publication_handler.dart';
 import 'package:reaprime/src/services/webserver/shots_handler.dart';
 import 'package:reaprime/src/services/webserver/steams_handler.dart';
 import 'package:reaprime/src/services/webserver/workflow_handler.dart';
@@ -102,6 +103,7 @@ import 'package:reaprime/src/services/installed_components.dart';
 import 'package:reaprime/src/services/account/decent_account_service.dart';
 import 'package:reaprime/src/services/account/decent_proxy_service.dart';
 import 'package:reaprime/src/services/account/proxy_token_service.dart';
+import 'package:reaprime/src/services/account/shot_publication_authorizer.dart';
 import 'package:reaprime/src/services/webserver/extension_management_auth.dart';
 import 'package:reaprime/src/services/webserver/proxy_auth_middleware.dart';
 import 'package:reaprime/src/controllers/battery_controller.dart';
@@ -194,6 +196,7 @@ Future<ApiListener> startWebServer(
   DecentAccountService? decentAccountService,
   DecentProxyService? decentProxyService,
   ProxyTokenService? proxyTokenService,
+  ShotPublicationAuthorizer? shotPublicationAuthorizer,
   UpdateCheckService? updateCheckService,
   FirmwareReleaseDiscoveryService? firmwareReleaseDiscovery,
   required PluginSourceService pluginSourceService,
@@ -285,6 +288,15 @@ Future<ApiListener> startWebServer(
   final accountProxyHandler = decentProxyService == null
       ? null
       : AccountProxyHandler(proxy: decentProxyService, enableWrites: true);
+  final shotPublicationHandler =
+      decentProxyService == null ||
+          shotPublicationAuthorizer == null ||
+          proxyTokenService == null
+      ? null
+      : ShotPublicationHandler(
+          proxy: decentProxyService,
+          authorizer: shotPublicationAuthorizer,
+        );
 
   final derekHandler = DerekHandler();
 
@@ -502,6 +514,7 @@ Future<ApiListener> startWebServer(
     debugHandler,
     wifiScaleHandler,
     updateHandler,
+    shotPublicationHandler,
   );
   pluginService.pluginManager.attachLocalApi(handler);
   final apiListener = ApiListener(
@@ -573,6 +586,7 @@ Handler _init(
   DebugHandler? debugHandler,
   WifiScaleHandler? wifiScaleHandler,
   UpdateHandler? updateHandler,
+  ShotPublicationHandler? shotPublicationHandler,
 ) {
   log.info("called _init");
   var app = createApiRouter();
@@ -608,6 +622,7 @@ Handler _init(
   if (accountProxyHandler != null) {
     accountProxyHandler.addRoutes(app);
   }
+  shotPublicationHandler?.addRoutes(app);
   derekHandler.addRoutes(app);
   dataExportHandler.addRoutes(app);
   dataSyncHandler.addRoutes(app);
@@ -836,6 +851,11 @@ Handler buildWebServerHandler(
         proxyTokenService == null
             ? (Handler h) => h
             : proxyAuthMiddleware(proxyTokenService),
+      )
+      .addMiddleware(
+        proxyTokenService == null
+            ? (Handler h) => h
+            : shotPublicationAuthMiddleware(proxyTokenService),
       )
       .addMiddleware(
         extensionManagementAuthMiddleware(

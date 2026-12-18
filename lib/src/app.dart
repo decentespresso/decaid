@@ -31,6 +31,8 @@ import 'package:reaprime/src/onboarding_feature/steps/login_step.dart';
 import 'package:reaprime/src/onboarding_feature/steps/shot_upload_step.dart';
 import 'package:reaprime/src/onboarding_feature/widgets/startup_discovery_recovery.dart';
 import 'package:reaprime/src/services/account/account_consent_store.dart';
+import 'package:reaprime/src/services/account/shot_publication_authorizer.dart';
+import 'package:reaprime/src/services/account/shot_publication_grant_store.dart';
 import 'package:reaprime/src/realtime_shot_feature/realtime_shot_feature.dart';
 import 'package:reaprime/src/realtime_steam_feature/realtime_steam_feature.dart';
 import 'package:reaprime/src/skin_feature/skin_switch_coordinator.dart';
@@ -288,6 +290,8 @@ class MyApp extends StatefulWidget {
     this.appLogUploadService,
     this.batteryController,
     this.accountConsentStore,
+    this.shotPublicationGrants,
+    this.skinHostContexts,
     required this.credentials,
     this.listenerRecoveryCoordinator,
     required this.startupCoordinator,
@@ -321,6 +325,8 @@ class MyApp extends StatefulWidget {
   final AppLogUploadService? appLogUploadService;
   final BatteryController? batteryController;
   final AccountConsentStore? accountConsentStore;
+  final ShotPublicationGrantStore? shotPublicationGrants;
+  final SkinHostContextRegistry? skinHostContexts;
   final GithubCredentialProvider credentials;
   final ListenerRecoveryCoordinator? listenerRecoveryCoordinator;
   final AppStartupCoordinator startupCoordinator;
@@ -742,6 +748,7 @@ class _MyAppState extends State<MyApp> {
                         accountService: widget.decentAccountService!,
                         tokensController: widget.accountTokensController,
                         appLogUploadService: widget.appLogUploadService,
+                        shotPublicationGrants: widget.shotPublicationGrants,
                       );
                     case LauncherScanPage.routeName:
                       return LauncherScanPage(
@@ -772,6 +779,7 @@ class _MyAppState extends State<MyApp> {
                           onRetryListeners:
                               widget.listenerRecoveryCoordinator?.retry,
                           onSwitchSkin: _skinSwitchCoordinator.switchTo,
+                          hostContexts: widget.skinHostContexts,
                           cameraTarget: () {
                             final service = widget.webUIService;
                             if (!service.isServing) return null;

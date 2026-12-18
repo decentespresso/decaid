@@ -79,6 +79,9 @@ import 'package:reaprime/src/services/account/account_consent_store.dart';
 import 'package:reaprime/src/services/account/decent_account_service.dart';
 import 'package:reaprime/src/services/account/decent_proxy_service.dart';
 import 'package:reaprime/src/services/account/proxy_token_service.dart';
+import 'package:reaprime/src/services/account/shot_publication_authorizer.dart';
+import 'package:reaprime/src/services/account/shot_publication_grant_store.dart';
+import 'package:reaprime/src/account/shot_publication_prompter.dart';
 import 'package:reaprime/src/services/account/proxy_token_store.dart';
 import 'package:reaprime/src/controllers/account_tokens_controller.dart';
 import 'package:reaprime/src/services/account/credential_store_factory.dart';
@@ -912,6 +915,9 @@ Future<void> startDecaidNormalServices({
   AccountConsentGate? consentGate;
   AccountConsentStore? accountConsentStore;
   final proxyTokenService = ProxyTokenService();
+  final skinHostContexts = SkinHostContextRegistry();
+  ShotPublicationGrantStore? shotPublicationGrants;
+  ShotPublicationAuthorizer? shotPublicationAuthorizer;
   final extensionsToken = cliArgs.extensionsToken;
   if (extensionsToken != null &&
       !proxyTokenService.registerProcessToken(
@@ -961,6 +967,8 @@ Future<void> startDecaidNormalServices({
       trustAllConsent: cliArgs.trustAllConsent,
     );
     consentGate = gate;
+    final grants = ShotPublicationGrantStore(credentialStore: credentialStore);
+    shotPublicationGrants = grants;
     final accountHttpClient = useDevelopmentIdentity
         ? DevelopmentIdentityHttpClient()
         : IOClient(
@@ -987,6 +995,20 @@ Future<void> startDecaidNormalServices({
       requireConsent: gate.requireConsent,
       baseUrl: decentBaseUrl,
     );
+    final accountService = decentAccountService;
+    shotPublicationAuthorizer = ShotPublicationAuthorizer(
+      grants: grants,
+      contexts: skinHostContexts,
+      prompt: ShotPublicationPrompter(
+        navigatorKey: NavigationService.navigatorKey,
+      ).prompt,
+      currentAccountId: accountService.currentAccountId,
+      activeSkinPort: () => webUIService.isServing ? webUIService.port : null,
+      resolveToken: proxyTokenService.validate,
+    );
+    accountService.identityAuthorityChanges.listen((_) async {
+      if (!await accountService.hasLinkedAccount()) await grants.clear();
+    });
     accountTokensController = AccountTokensController(
       tokenService: proxyTokenService,
       store: ProxyTokenStore(credentialStore: credentialStore),
@@ -1025,6 +1047,7 @@ Future<void> startDecaidNormalServices({
       ProxyCaller(
         id: skin.key,
         scopes: const {ProxyTokenService.scopeAccountProxy},
+        label: skin.name,
       ),
     );
   };
@@ -1221,6 +1244,7 @@ Future<void> startDecaidNormalServices({
             decentAccountService: decentAccountService,
             decentProxyService: decentProxyService,
             proxyTokenService: proxyTokenService,
+            shotPublicationAuthorizer: shotPublicationAuthorizer,
             updateCheckService: updateCheckService,
             firmwareReleaseDiscovery: firmwareReleaseDiscovery,
             credentials: githubCredentials,
@@ -1368,6 +1392,8 @@ Future<void> startDecaidNormalServices({
         batteryController: batteryController,
         displayController: displayController,
         accountConsentStore: accountConsentStore,
+        shotPublicationGrants: shotPublicationGrants,
+        skinHostContexts: skinHostContexts,
         credentials: githubCredentials,
         firmwareInstallBinding: firmwareInstaller?.bind,
         firmwareReleaseCheck: firmwareReleaseDiscovery == null
@@ -1530,6 +1556,8 @@ class AppRoot extends StatefulWidget {
   final BatteryController? batteryController;
   final DisplayController displayController;
   final AccountConsentStore? accountConsentStore;
+  final ShotPublicationGrantStore? shotPublicationGrants;
+  final SkinHostContextRegistry? skinHostContexts;
   final GithubCredentialProvider credentials;
   final FirmwareReleaseCheckRequest? firmwareReleaseCheck;
   final FirmwareManagedInstallBindingBuilder? firmwareInstallBinding;
@@ -1563,6 +1591,8 @@ class AppRoot extends StatefulWidget {
     this.batteryController,
     required this.displayController,
     this.accountConsentStore,
+    this.shotPublicationGrants,
+    this.skinHostContexts,
     required this.credentials,
     this.firmwareReleaseCheck,
     this.firmwareInstallBinding,
@@ -1670,6 +1700,8 @@ class _AppRootState extends State<AppRoot> {
         batteryController: widget.batteryController,
         displayController: widget.displayController,
         accountConsentStore: widget.accountConsentStore,
+        shotPublicationGrants: widget.shotPublicationGrants,
+        skinHostContexts: widget.skinHostContexts,
         credentials: widget.credentials,
         firmwareReleaseCheck: widget.firmwareReleaseCheck,
         firmwareInstallBinding: widget.firmwareInstallBinding,

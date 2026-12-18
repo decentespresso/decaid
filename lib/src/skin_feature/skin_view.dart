@@ -16,6 +16,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:logging/logging.dart';
 import 'package:reaprime/src/controllers/display_controller.dart';
+import 'package:reaprime/src/services/account/shot_publication_authorizer.dart';
 import 'package:reaprime/src/home_feature/widgets/quick_settings_widget.dart';
 import 'package:reaprime/src/launcher/launcher_view.dart';
 import 'package:reaprime/src/services/telemetry/boot_timing.dart';
@@ -238,6 +239,7 @@ class SkinView extends StatefulWidget {
     this.onResumeListeners,
     this.onRetryListeners,
     this.onSwitchSkin,
+    this.hostContexts,
     this.notificationCenter,
     this.notificationActions,
     this.checkCompatibility = WebViewCompatibilityChecker.checkCompatibility,
@@ -254,6 +256,7 @@ class SkinView extends StatefulWidget {
   final Future<bool> Function()? onResumeListeners;
   final Future<bool> Function()? onRetryListeners;
   final Future<SkinSwitchOutcome> Function(String skinId)? onSwitchSkin;
+  final SkinHostContextRegistry? hostContexts;
   final NotificationCenter? notificationCenter;
   final NotificationActions? notificationActions;
   final Future<CompatibilityResult> Function() checkCompatibility;
@@ -318,6 +321,7 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
     super.initState();
     _activeViews++;
     WidgetsBinding.instance.addObserver(this);
+    widget.hostContexts?.register(_switchNonce, widget.port);
     simulatedWebViewDevice.addListener(_resetWebView);
     if (Platform.isAndroid || Platform.isIOS) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
@@ -326,8 +330,19 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
   }
 
   @override
+  void didUpdateWidget(SkinView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.hostContexts != widget.hostContexts ||
+        oldWidget.port != widget.port) {
+      oldWidget.hostContexts?.unregister(_switchNonce);
+      widget.hostContexts?.register(_switchNonce, widget.port);
+    }
+  }
+
+  @override
   void dispose() {
     _log.fine("disposing");
+    widget.hostContexts?.unregister(_switchNonce);
     _resumeAttempt = Object();
     _webViewAttempt = Object();
     _activeViews--;
