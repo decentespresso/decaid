@@ -55,6 +55,22 @@ bool _isInAppBrowserUrl(Uri url) =>
     url.userInfo.isEmpty &&
     _inAppBrowserHosts.contains(url.host);
 
+@visibleForTesting
+Future<void> launchInAppBrowser(
+  Uri uri, {
+  required Future<void> Function(Uri) fallback,
+}) async {
+  try {
+    if (await supportsLaunchMode(LaunchMode.inAppBrowserView)) {
+      await launchUrl(uri, mode: LaunchMode.inAppBrowserView);
+      return;
+    }
+  } catch (e, st) {
+    Logger('SkinView').warning('In-app browser failed for $uri', e, st);
+  }
+  await fallback(uri);
+}
+
 SkinNavDecision classifySkinNavigation(Uri? url, {int skinPort = 3000}) {
   if (url == null) return SkinNavDecision.block;
   if (url.host == 'localhost' && url.path.startsWith('/__decent/')) {
@@ -794,18 +810,6 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _launchInApp(Uri uri) async {
-    try {
-      if (await supportsLaunchMode(LaunchMode.inAppBrowserView) &&
-          await launchUrl(uri, mode: LaunchMode.inAppBrowserView)) {
-        return;
-      }
-    } catch (e, st) {
-      _log.warning('In-app browser failed for $uri', e, st);
-    }
-    await _launchExternal(uri);
-  }
-
   Future<void> _openInExternalBrowser() async {
     final url = Uri.parse(
       'http://localhost:3000?_=${DateTime.now().millisecondsSinceEpoch}',
@@ -1088,7 +1092,7 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
             return NavigationActionPolicy.ALLOW;
           case SkinNavDecision.openInApp:
             _log.info('Opening Decent link in the in-app browser: $uri');
-            unawaited(_launchInApp(uri!));
+            unawaited(launchInAppBrowser(uri!, fallback: _launchExternal));
             return NavigationActionPolicy.CANCEL;
           case SkinNavDecision.openExternal:
             _log.info('Opening external link in system browser: $uri');
