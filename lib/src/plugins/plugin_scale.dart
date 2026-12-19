@@ -35,6 +35,7 @@ class PluginScale extends PluginProtocolDevice
     required Set<PluginScaleCapability> capabilities,
     super.transportType,
     super.prepareConnection,
+    super.onSessionDisposed,
     super.onReady,
     super.invocationTimeout,
   }) : capabilities = Set.unmodifiable(capabilities);

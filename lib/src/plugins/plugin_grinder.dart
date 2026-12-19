@@ -47,6 +47,7 @@ class PluginGrinder extends PluginProtocolDevice implements GrinderDevice {
     required Set<PluginGrinderCapability> capabilities,
     super.transportType,
     super.prepareConnection,
+    super.onSessionDisposed,
     super.onReady,
     super.invocationTimeout,
   }) : observations = Set.unmodifiable(observations),

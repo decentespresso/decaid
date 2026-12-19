@@ -25,6 +25,7 @@ class UniversalBleTransport extends BLETransport {
 
   bool _linkDeadDeclared = false;
   int _connectionGeneration = 0;
+  int _teardownEpoch = 0;
   int? _maintenanceGeneration;
   bool _disposed = false;
   int? _recoveringQueueGeneration;
@@ -347,12 +348,16 @@ class UniversalBleTransport extends BLETransport {
   @override
   Future<void> disconnect() {
     _connectionGeneration++;
+    _teardownEpoch++;
     return _lifecycleGate.run(_device.deviceId, _disconnectLocked);
   }
 
   @override
-  Future<void> disconnectConfirmed() =>
-      _lifecycleGate.run(_device.deviceId, _disconnectConfirmedLocked);
+  Future<void> disconnectConfirmed() {
+    _connectionGeneration++;
+    _teardownEpoch++;
+    return _lifecycleGate.run(_device.deviceId, _disconnectConfirmedLocked);
+  }
 
   Future<void> _disconnectConfirmedLocked() async {
     _connectionGeneration++;
@@ -442,10 +447,21 @@ class UniversalBleTransport extends BLETransport {
   }
 
   @override
-  Future<List<String>> discoverServices() =>
-      _lifecycleGate.run(_device.deviceId, _discoverServicesLocked);
+  Future<List<String>> discoverServices() {
+    final teardownEpoch = _teardownEpoch;
+    return _lifecycleGate.run(
+      _device.deviceId,
+      () => _discoverServicesLocked(teardownEpoch),
+    );
+  }
 
-  Future<List<String>> _discoverServicesLocked() async {
+  Future<List<String>> _discoverServicesLocked(int teardownEpoch) async {
+    if (teardownEpoch != _teardownEpoch || _disposed) {
+      throw UniversalBleException(
+        code: UniversalBleErrorCode.operationCancelled,
+        message: 'BLE service discovery was cancelled',
+      );
+    }
     if (!_isLinux) {
       final services = await UniversalBle.discoverServices(
         _device.deviceId,
@@ -885,6 +901,7 @@ class UniversalBleTransport extends BLETransport {
   @override
   Future<void> dispose() {
     _connectionGeneration++;
+    _teardownEpoch++;
     _disposed = true;
     return _lifecycleGate.run(_device.deviceId, _disposeLocked);
   }

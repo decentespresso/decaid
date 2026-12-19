@@ -464,6 +464,45 @@ The split exists because platform acquisition and recovery are transport policy:
 
 A plugin that creates a first-packet readiness promise must attach its own rejection handler when it creates it. Startup can fail before that promise is awaited, and a later disconnect or silence watchdog would otherwise reject an unobserved promise. The Bookoo reference plugin and `scripts/test_bookoo_readiness_rejection.mjs` show the pattern and its regression.
 
+## Plugin Peer Verification (#1407)
+
+Shared `ffff` is not positive machine evidence, despite also being the DE1
+advertisement identifier. `PluginBleRegistry` keeps recognised machine names
+(DE1, Bengle, nRF5x) and normalized `a000` native, but when an advertisement
+carries `ffff` only drivers with a matching name predicate are eligible; a
+service-only `ffff` matcher must not claim it. Normal conflict handling still
+applies among eligible drivers.
+
+`PluginBleSession.connect()` verifies the connected peer before granting GATT
+authority: the session stays `connecting` while the host calls
+`transport.discoverServices()` under its own bounded deadline, independent of
+`invocationTimeout`. Any normalized `a000`, malformed UUID, empty list, GAP/GATT
+(1800/1801)-only inventory, discovery error, timeout, link loss or revocation
+rejects the session. The verified list is stored per session and returned by
+the plugin's existing `discoverServices` call rather than calling the transport
+again, so plugin code cannot trigger a BlueZ maintenance reconnect after
+authority is granted. There is no cross-connection verdict cache.
+
+Rejected sessions retire without plugin connect or cleanup authority. Protocol
+cleanup authority is granted only when the exact session was handed off to the
+plugin connect handler; an abandoned verified session gets none. Direct
+adapter disposal aborts its exact prepared domain session through an internal
+binding callback instead of waiting for blocked native preparation, so disposal
+returns promptly while the physical claim stays held until confirmed teardown
+and queue drain. Pre-handoff sessions have no JavaScript session record or
+cleanup authority, so they emit no plugin terminal callback that could postpone
+the generation fence; an already-started native verification operation may
+settle, but stale verification cannot start further BlueZ recovery or grant
+authority. The physical
+claim keeps using the existing confirmed-teardown release, so a timeout alone
+never allows overlapping native and plugin access. Confirmed teardown
+invalidates the current connection generation before waiting for the lifecycle
+gate, so a pending Linux BlueZ service recovery cancels before its reconnect
+while the teardown still waits for the native disconnected confirmation and
+drained queue. `PluginBleSession` also independently rejects normalized `a000`
+at the GATT operation boundary for reads, writes, subscriptions and cleanup,
+without restricting the native transport.
+
 ## BLE Scanning
 
 - Device discovery uses unfiltered scans with name-based matching (`DeviceMatcher`).

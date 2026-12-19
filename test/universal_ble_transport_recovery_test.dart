@@ -892,6 +892,9 @@ void main() {
       () async {
         platform.updateConnectionStateOnLifecycle = true;
         final events = <Map<String, dynamic>>[];
+        platform.serviceDiscoveryResults.add([
+          BleService('0000180f-0000-1000-8000-00805f9b34fb', []),
+        ]);
         final session = PluginBleSession(
           transport: transport,
           authorized: () => true,
@@ -901,7 +904,10 @@ void main() {
           },
         );
         await session.connect();
-        final args = {'service': _serviceUuid, 'characteristic': _charUuid};
+        final args = {
+          'service': '0000180f-0000-1000-8000-00805f9b34fb',
+          'characteristic': _charUuid,
+        };
         final first = await session.call(session.id, 'subscribe', args);
         final second = await session.call(session.id, 'subscribe', args);
         await session.call(session.id, 'unsubscribe', {'subscription': first});
@@ -1243,6 +1249,156 @@ void main() {
       );
       await disconnect;
       expect(platform.connectCalls, connectCallsBeforeDiscovery);
+    });
+
+    test('confirmed disconnect cancels maintenance before reconnect', () async {
+      final (linux, states, subscription) = await createLinuxTransport();
+      addTearDown(subscription.cancel);
+      addTearDown(linux.dispose);
+      platform.clearGattCacheBlocker = Completer<void>();
+      platform.serviceDiscoveryResults.add(unresolved());
+      final connectCallsBeforeDiscovery = platform.connectCalls;
+
+      final discovery = linux.discoverServices();
+      while (platform.clearGattCacheCalls == 0) {
+        await pump(1);
+      }
+      final disconnect = linux.disconnectConfirmed();
+      platform.clearGattCacheBlocker!.complete();
+
+      await expectLater(
+        discovery,
+        throwsA(
+          isA<UniversalBleException>().having(
+            (error) => error.code,
+            'code',
+            UniversalBleErrorCode.operationCancelled,
+          ),
+        ),
+        reason: 'CONFIRMED_TEARDOWN_CANCELS_RECOVERY_BEFORE_RECONNECT',
+      );
+      await disconnect;
+      expect(
+        platform.connectCalls,
+        connectCallsBeforeDiscovery,
+        reason: 'CONFIRMED_TEARDOWN_CANCELS_RECOVERY_BEFORE_RECONNECT',
+      );
+      expect(platform.disconnectCalls, contains(linux.id));
+      await pump(10);
+      expect(states, contains(device.ConnectionState.disconnected));
+    });
+
+    test('queued discovery is cancelled before entry by pending confirmed '
+        'teardown', () async {
+      final (linux, states, subscription) = await createLinuxTransport();
+      addTearDown(subscription.cancel);
+      addTearDown(linux.dispose);
+      platform.serviceDiscoveryResults.add(unresolved());
+      final discoveryCallsBefore = platform.discoverServicesCalls;
+      final connectCallsBefore = platform.connectCalls;
+
+      final discovery = linux.discoverServices();
+      final disconnect = linux.disconnectConfirmed();
+
+      await expectLater(
+        discovery,
+        throwsA(
+          isA<UniversalBleException>().having(
+            (error) => error.code,
+            'code',
+            UniversalBleErrorCode.operationCancelled,
+          ),
+        ),
+        reason: 'QUEUED_DISCOVERY_CANCELLED_BY_CONFIRMED_TEARDOWN',
+      );
+      await disconnect;
+      expect(
+        platform.discoverServicesCalls,
+        discoveryCallsBefore,
+        reason: 'QUEUED_DISCOVERY_CANCELLED_BY_CONFIRMED_TEARDOWN',
+      );
+      expect(
+        platform.connectCalls,
+        connectCallsBefore,
+        reason: 'QUEUED_DISCOVERY_CANCELLED_BY_CONFIRMED_TEARDOWN',
+      );
+      expect(platform.disconnectCalls, contains(linux.id));
+      await pump(10);
+      expect(states, contains(device.ConnectionState.disconnected));
+    });
+
+    test(
+      'queued discovery is cancelled before entry by pending disposal',
+      () async {
+        final (linux, _, subscription) = await createLinuxTransport();
+        addTearDown(subscription.cancel);
+        addTearDown(linux.dispose);
+        platform.serviceDiscoveryResults.add(unresolved());
+        final discoveryCallsBefore = platform.discoverServicesCalls;
+        final connectCallsBefore = platform.connectCalls;
+
+        final discovery = linux.discoverServices();
+        final dispose = linux.dispose();
+
+        await expectLater(
+          discovery,
+          throwsA(
+            isA<UniversalBleException>().having(
+              (error) => error.code,
+              'code',
+              UniversalBleErrorCode.operationCancelled,
+            ),
+          ),
+          reason: 'QUEUED_DISCOVERY_CANCELLED_BY_DISPOSE',
+        );
+        await dispose;
+        expect(
+          platform.discoverServicesCalls,
+          discoveryCallsBefore,
+          reason: 'QUEUED_DISCOVERY_CANCELLED_BY_DISPOSE',
+        );
+        expect(
+          platform.connectCalls,
+          connectCallsBefore,
+          reason: 'QUEUED_DISCOVERY_CANCELLED_BY_DISPOSE',
+        );
+      },
+    );
+
+    test('queued discovery behind a healthy connect still recovers', () async {
+      final linux = UniversalBleTransport(
+        device: bleDevice('$deviceId-linux-queued'),
+        isLinuxOverride: true,
+        bluezPostConnectDelay: Duration.zero,
+        bluezScanSettleDelay: Duration.zero,
+        bluezCacheRefreshScan: Duration.zero,
+        faultRecoveryDisconnectTimeout: const Duration(milliseconds: 100),
+      );
+      final states = <device.ConnectionState>[];
+      final subscription = linux.connectionState.listen(states.add);
+      addTearDown(subscription.cancel);
+      addTearDown(linux.dispose);
+      platform.updateConnectionStateOnLifecycle = true;
+      platform.serviceDiscoveryResults.addAll([
+        unresolved(),
+        <BleService>[BleService(_serviceUuid, [])],
+      ]);
+      final connectCallsBefore = platform.connectCalls;
+
+      final connect = linux.connect();
+      final discovery = linux.discoverServices();
+      await connect;
+      final services = await discovery;
+
+      expect(services, [
+        _serviceUuid,
+      ], reason: 'QUEUED_DISCOVERY_AFTER_CONNECT_STILL_WORKS');
+      expect(
+        platform.connectCalls,
+        connectCallsBefore + 2,
+        reason: 'QUEUED_DISCOVERY_AFTER_CONNECT_STILL_WORKS',
+      );
+      expect(platform.clearGattCacheCalls, 1);
     });
 
     test('disconnect during initial discovery prevents reconnect', () async {
