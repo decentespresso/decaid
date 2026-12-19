@@ -18,6 +18,7 @@ function createPlugin(host) {
   const VISUALIZER_PROFILE_API = "https://visualizer.coffee/api/shots/%1/profile?format=json";
   const CANONICAL_ENJOYMENT_MAX = 10;
   const VISUALIZER_ENJOYMENT_SCALE = 10;
+  const BEAN_BATCH_LOOKUP_TIMEOUT_MS = 3000;
   const ISO_DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}(?::?\d{2})?)?)?$/;
 
   let shotFetchTimeoutId = null;
@@ -256,11 +257,7 @@ function createPlugin(host) {
     return isRealDate ? `${year}-${month}-${day}` : null;
   }
 
-  // The batch the shot itself recorded, never the current selection. See
-  // doc/AI_PLUGINS_NOTES.md.
-  async function fetchShotBeanBatch(shot) {
-    const batchId = shot?.workflow?.context?.beanBatchId;
-    if (typeof batchId !== "string" || batchId.trim() === "") return null;
+  async function requestBeanBatch(batchId) {
     try {
       const res = await fetch(`${LOCAL_API_URL}/bean-batches/${encodeURIComponent(batchId)}`);
       if (!res.ok) {
@@ -271,6 +268,26 @@ function createPlugin(host) {
     } catch (e) {
       log(`Error fetching bean batch ${batchId}: ${e.message}`);
       return null;
+    }
+  }
+
+  // The batch the shot itself recorded, never the current selection. The lookup
+  // is optional, so it gets a short deadline of its own and a late answer is
+  // ignored. See doc/AI_PLUGINS_NOTES.md.
+  async function fetchShotBeanBatch(shot) {
+    const batchId = shot?.workflow?.context?.beanBatchId;
+    if (typeof batchId !== "string" || batchId.trim() === "") return null;
+    let timeoutId = null;
+    const timedOut = new Promise((resolve) => {
+      timeoutId = setTimeout(() => {
+        log(`Bean batch ${batchId} lookup timed out after ${BEAN_BATCH_LOOKUP_TIMEOUT_MS} ms`);
+        resolve(null);
+      }, BEAN_BATCH_LOOKUP_TIMEOUT_MS);
+    });
+    try {
+      return await Promise.race([requestBeanBatch(batchId), timedOut]);
+    } finally {
+      clearTimeout(timeoutId);
     }
   }
 
