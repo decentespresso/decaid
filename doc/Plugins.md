@@ -1608,9 +1608,12 @@ Declare a BLE matcher and `transport.ble` permission, then bind its factory from
 `onLoad()`. Binding does not open a connection or register a synthetic device.
 The existing scanner selects physical candidates before invoking the factory.
 A driver never receives a machine: an advertisement the native matcher
-recognises as a DE1 or Bengle (by name, or by the machine's advertised `ffff` or
-`a000` service) always goes to the native driver, whatever the plugin's matcher
-says, so no plugin gets GATT access to the machine.
+recognises as a DE1, Bengle or nRF5x name/alias, or that advertises `a000`,
+always goes to the native driver, whatever the plugin's matcher says, so no
+plugin gets GATT access to the machine. Shared `ffff` is not machine
+identification, but an advertisement carrying it is plugin-eligible only when
+the plugin's matcher declares a matching name predicate; a service-only `ffff`
+matcher does not grant access.
 
 ```json
 {
@@ -1652,8 +1655,15 @@ These GATT methods are on `context.gatt`. UUID input accepts Bluetooth aliases
 but native calls always use 128-bit UUIDs. The host establishes the physical BLE
 session before `connect` runs. That acquisition and its platform recovery follow
 the transport's own policy and are not bounded by the plugin invocation timeout;
-the `connect` handler, and the readiness that resolves it, still are. Resolving
-`connect` declares protocol
+the `connect` handler, and the readiness that resolves it, still are. Before
+granting GATT authority, the host discovers services on the connected peer and
+rejects normalized `a000`, malformed, empty, GAP/GATT-only, failed or timed-out
+inventories. A rejected attempt never runs the plugin's `connect` or cleanup
+handlers and releases its physical claim only after confirmed teardown.
+`context.gatt.discoverServices()` returns that verified per-session inventory
+instead of running another native discovery. Reads, writes, subscriptions and
+cleanup independently refuse normalized `a000` before reaching the transport,
+and native machine access is unchanged. Resolving `connect` declares protocol
 readiness. The plugin owns that readiness: a plugin that creates a first-packet
 readiness promise must attach its own rejection handler when it creates it,
 because startup can fail before the promise is awaited and a later link loss or

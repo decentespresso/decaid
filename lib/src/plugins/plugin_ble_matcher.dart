@@ -1,6 +1,15 @@
 import 'package:reaprime/src/models/device/ble_service_identifier.dart';
+import 'package:reaprime/src/models/device/impl/de1/de1.models.dart';
 
 enum PluginBleMatch { match, noMatch, indeterminate }
+
+final String protectedMachineBleServiceUuid = normalizePluginBleUuid(
+  de1ServiceUUID,
+);
+final String sharedPluginBleServiceUuid = normalizePluginBleUuid('ffff');
+
+bool isProtectedMachineBleService(String normalizedUuid) =>
+    normalizedUuid == protectedMachineBleServiceUuid;
 
 String normalizePluginBleUuid(String value) {
   final lower = value.toLowerCase();

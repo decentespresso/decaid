@@ -24,6 +24,7 @@ abstract class PluginProtocolDevice extends PluginDeviceAdapter {
   final PluginDeviceInvoker invoke;
   final DeviceOperationAdmission? admission;
   final Future<void> Function(String session)? prepareConnection;
+  final void Function(String session)? onSessionDisposed;
   final void Function()? onReady;
   final Duration invocationTimeout;
   final BehaviorSubject<ConnectionState> _state = BehaviorSubject.seeded(
@@ -45,6 +46,7 @@ abstract class PluginProtocolDevice extends PluginDeviceAdapter {
     List<PluginDeviceSurface> surfaces = const [],
     this.transportType = TransportType.unknown,
     this.prepareConnection,
+    this.onSessionDisposed,
     this.onReady,
     this.invocationTimeout = const Duration(seconds: 5),
   }) : assert(pluginId != null || surfaces.isEmpty),
@@ -219,10 +221,12 @@ abstract class PluginProtocolDevice extends PluginDeviceAdapter {
   @override
   Future<void> dispose() async {
     if (_disposed) return;
+    final session = _session;
     _disposed = true;
     _session = null;
     final cancelled = _cancelled;
     if (cancelled != null && !cancelled.isCompleted) cancelled.complete();
+    if (session != null) onSessionDisposed?.call(session);
     await _state.close();
   }
 }

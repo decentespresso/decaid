@@ -1934,6 +1934,25 @@ Pending and conflict exclude native fallback and remain visible in BLE diagnosti
 through the normal scan deadline. Evidence is generation-scoped and replaced as
 whole observations, never merged across packets.
 
+Recognised machine names and aliases (DE1, Bengle, nRF5x) and advertised `a000`
+remain native even with a matching plugin. Shared `ffff` is not positive machine
+identification, but an advertisement carrying it is plugin-eligible only when a
+matching plugin name predicate is present; a service-only `ffff` matcher does not
+grant access.
+
+Before granting plugin GATT authority, the host discovers services on the
+connected device while the session is still connecting. It rejects normalized
+`a000` in the inventory and denies authority on discovery failure, timeout,
+malformed, empty or generic GAP/GATT-only evidence. A rejected attempt retires
+without plugin connect or cleanup authority and leaves native discovery and
+retry available once confirmed teardown releases the physical claim. The verified
+inventory answers the plugin session's `discoverServices` call, so a plugin
+request cannot start another native discovery or BlueZ maintenance reconnect;
+there is no persistent or cross-connection verdict cache. Plugin GATT reads,
+writes, subscriptions and cleanup independently reject normalized `a000` before
+the transport, regardless of discovery results. Native machine access is
+unchanged.
+
 Loading or unloading a driver re-evaluates unconnected candidates. Occupied links
 keep their ownership until teardown; native admission and plugin admission both
 reserve the normalized physical ID before connecting. A failed plugin handshake
