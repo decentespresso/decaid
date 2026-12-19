@@ -14,6 +14,7 @@ import 'package:flutter_js/javascriptcore/jscore_runtime.dart'
 import 'package:logging/logging.dart';
 import 'package:shelf/shelf.dart' as shelf;
 
+import 'plugin_dispatch_metrics.dart';
 import 'plugin_manifest.dart';
 import 'plugin_notifications.dart';
 import '../notifications/native_notification.dart';
@@ -96,6 +97,7 @@ final class _PluginRealm {
   final int generation;
   final String bridgeToken;
   final JavascriptRuntime js;
+  PluginDispatchMetrics? dispatchMetrics;
   JSInvokable? _quickJsStateUpdateDispatch;
   Pointer? _jscStateUpdateDispatch;
 
@@ -3850,12 +3852,49 @@ class PluginManager {
     }
   }
 
+  final _dispatchClock = Stopwatch();
+  PluginDispatchMetrics? _broadcastMetrics;
+
+  bool get dispatchMetricsEnabled => _broadcastMetrics != null;
+
+  set dispatchMetricsEnabled(bool enabled) {
+    if (enabled == dispatchMetricsEnabled) return;
+    if (enabled) {
+      _broadcastMetrics = PluginDispatchMetrics();
+      _dispatchClock.start();
+    } else {
+      _dispatchClock.stop();
+      _broadcastMetrics = null;
+      for (final realm in _realms.values) {
+        realm.dispatchMetrics = null;
+      }
+    }
+  }
+
+  Map<String, dynamic> dispatchMetricsSnapshot() => {
+    'enabled': dispatchMetricsEnabled,
+    if (_broadcastMetrics case final metrics?) ...{
+      'broadcast': metrics.toJson(),
+      'plugins': {
+        for (final realm in _realms.values)
+          if (realm.dispatchMetrics case final stats?)
+            realm.pluginId: stats.toJson(),
+      },
+    },
+  };
+
   void broadcastEvent(String name, dynamic payload) {
     _ensureActive();
-    for (final plugin in _plugins.values) {
-      if (plugin.isAlive) {
-        dispatchEvent(plugin.pluginId, name, payload);
+    final metrics = name == 'stateUpdate' ? _broadcastMetrics : null;
+    final start = metrics == null ? 0 : _dispatchClock.elapsedMicroseconds;
+    try {
+      for (final plugin in _plugins.values) {
+        if (plugin.isAlive) {
+          dispatchEvent(plugin.pluginId, name, payload);
+        }
       }
+    } finally {
+      metrics?.record(_dispatchClock.elapsedMicroseconds - start);
     }
   }
 
@@ -3892,16 +3931,24 @@ class PluginManager {
         );'''
         : '';
 
-    if (name == 'stateUpdate' && _dispatchStateUpdateDirect(realm, payload)) {
-      return;
-    }
-    realm.evaluate('''
+    final metrics = name == 'stateUpdate' && dispatchMetricsEnabled
+        ? (realm.dispatchMetrics ??= PluginDispatchMetrics())
+        : null;
+    final start = metrics == null ? 0 : _dispatchClock.elapsedMicroseconds;
+    try {
+      if (name == 'stateUpdate' && _dispatchStateUpdateDirect(realm, payload)) {
+        return;
+      }
+      realm.evaluate('''
     globalThis.__dispatchToPlugin({
       name: ${jsonEncode(name)},
       payload: ${jsonEncode(payload)}
     });
     $httpDispatch
   ''');
+    } finally {
+      metrics?.record(_dispatchClock.elapsedMicroseconds - start);
+    }
   }
 
   Future<void> _handleMessage(String pluginId, Map<String, dynamic> msg) async {

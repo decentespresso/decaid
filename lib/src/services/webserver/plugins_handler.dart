@@ -18,6 +18,11 @@ final class PluginsHandler {
            pluginSourceService ?? PluginSourceService(pluginService);
 
   void addRoutes(RouterPlus app) {
+    app.get(
+      '/api/v1/diagnostics/plugins',
+      (Request _) => jsonOk(pluginManager.dispatchMetricsSnapshot()),
+    );
+
     app.get('/api/v1/plugins', (Request req) async {
       final list = <Map<String, dynamic>>[];
       for (final manifest in pluginService.availablePlugins) {

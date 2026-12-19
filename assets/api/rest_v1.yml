@@ -7436,6 +7436,36 @@ paths:
                   - appStore
                   - fullVersion
                   - localIp
+  /api/v1/diagnostics/plugins:
+    get:
+      summary: Read synchronous plugin stateUpdate timings
+      description: >
+        Enable Plugin dispatch timing locally in Advanced. Off by default;
+        disabling or restarting clears the session. Reads never enable or
+        reset it. Broadcast covers the complete listener loop. Per-plugin
+        timings include permitted live attempts (including direct calls,
+        fallback, pending jobs and throws), not queue delay or asynchronous
+        work. Unloading a plugin clears its timings. No payloads are recorded.
+      tags: [System]
+      responses:
+        "200":
+          description: Only enabled=false when collection is off
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enabled]
+                properties:
+                  enabled:
+                    type: boolean
+                  broadcast:
+                    $ref: "#/components/schemas/PluginDispatchTiming"
+                  plugins:
+                    type: object
+                    description: Timings by loaded plugin ID since its first attempt
+                    additionalProperties:
+                      $ref: "#/components/schemas/PluginDispatchTiming"
+
   /api/v1/diagnostics/ble:
     get:
       summary: Read-only BLE reconnect diagnostics
@@ -8144,6 +8174,22 @@ components:
         code:
           type: string
           description: Optional plugin error code, including unsupported_operation.
+    PluginDispatchTiming:
+      type: object
+      description: >
+        Cumulative count, total and maximum microseconds, and count of
+        durations at least 10 ms. Nearest-rank percentiles in microseconds
+        cover the most recent 1024 samples and are null before the first.
+      required: [count, totalUs, maxUs, atLeast10ms, p50Us, p95Us, p99Us]
+      properties:
+        count: { type: integer, format: int64 }
+        totalUs: { type: integer, format: int64 }
+        maxUs: { type: integer, format: int64 }
+        atLeast10ms: { type: integer, format: int64 }
+        p50Us: { type: integer, format: int64, nullable: true }
+        p95Us: { type: integer, format: int64, nullable: true }
+        p99Us: { type: integer, format: int64, nullable: true }
+
     BleDiagnosticsSnapshot:
       type: object
       required: [timestamp, ble, connection]
