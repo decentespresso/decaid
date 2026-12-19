@@ -194,6 +194,7 @@ class _HandoffProbeTransport extends PluginBleFixtureTransport {
 
 Future<void> _waitFor(bool Function() condition) async {
   for (var attempt = 0; attempt < 400 && !condition(); attempt++) {
+    // real-time-test: connect phases settle on the real event loop; bounded 400x1ms poll for a condition with no future to await
     await Future<void>.delayed(const Duration(milliseconds: 1));
   }
 }

@@ -275,6 +275,7 @@ Future<String?> _settledDecision(
     final entry = (diagnostics['pluginOwnership'] as Map)[id];
     final decision = entry is Map ? entry['decision'] : null;
     if (decision != null && decision != 'pending') return decision as String?;
+    // real-time-test: discovery settles on the real event loop; bounded 100x5ms poll of diagnostics with no future to await
     await Future<void>.delayed(const Duration(milliseconds: 5));
   }
   return null;
@@ -452,6 +453,7 @@ void main() {
       'native',
       reason: 'PLUGIN_FFFF_UUID_ONLY_DENIED',
     );
+    // real-time-test: absence assertion over a real async scan window; 50ms settle lets any erroneous emission arrive first
     await Future<void>.delayed(const Duration(milliseconds: 50));
     expect(
       devices
@@ -476,6 +478,7 @@ void main() {
         reason: 'PLUGIN_MACHINE_EVIDENCE_NATIVE $name',
       );
     }
+    // real-time-test: absence assertion over a real async scan window; 50ms settle lets any erroneous emission arrive first
     await Future<void>.delayed(const Duration(milliseconds: 50));
     expect(
       devices
