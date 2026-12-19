@@ -66,8 +66,11 @@ Invariants to preserve when changing this:
   `2026-11-27T00:00:00+01:00` is `2026-11-27`, while a UTC conversion would yield the 26th.
 - **Each field stands alone.** An invalid date or blank level is omitted without dropping the
   other field.
-- **The lookup never blocks the upload.** No batch id skips it; a missing batch or a failed
-  request is logged and the shot uploads once, without either roast field.
+- **The lookup never blocks the upload.** No batch id skips it; a missing batch, a failed
+  request, or no answer within `BEAN_BATCH_LOOKUP_TIMEOUT_MS` (3 s) is logged and the shot
+  uploads once, without either roast field. A late answer is ignored. Without this deadline a
+  stalled lookup could take the whole plugin `fetch` timeout, which is as long as the host's
+  plugin HTTP deadline for the entire manual upload request (both 30 s by default).
 - **Roast values flow one way.** The plugin only reads bean batches. Back-sync mirrors
   Visualizer's `roast_date` and `roast_level` into `annotations.extras.visualizer`, so the echo
   of an uploaded value never reaches the batch.

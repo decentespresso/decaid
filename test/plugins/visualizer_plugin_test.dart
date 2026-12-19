@@ -239,20 +239,33 @@ String _roastUploadFetchSource(
     ''';
 
 Future<Map<String, dynamic>> _autoUploadedSettings(
-  PluginManager manager,
-) async {
+  PluginManager manager, {
+  bool expireLookup = false,
+}) async {
   _startAutoUpload(manager);
-  final upload =
-      await _waitForJs(manager, 'globalThis.__upload') as Map<String, dynamic>;
-  return ((upload['app'] as Map)['data'] as Map)['settings']
-      as Map<String, dynamic>;
+  if (expireLookup) await _expireBatchLookup(manager);
+  return _uploadedSettings(manager);
 }
 
 Future<Map<String, dynamic>> _manuallyUploadedSettings(
-  PluginManager manager,
-) async {
-  final response = await _callApi(manager, 'upload', {'shotId': 'shot-1'});
+  PluginManager manager, {
+  bool expireLookup = false,
+}) async {
+  final responseFuture = _callApi(manager, 'upload', {'shotId': 'shot-1'});
+  if (expireLookup) await _expireBatchLookup(manager);
+  final response = await responseFuture;
   expect(response['status'], 202, reason: response['body'] as String?);
+  return _uploadedSettings(manager);
+}
+
+// Fires the batch lookup's 3 s deadline once the plugin has requested the batch.
+Future<void> _expireBatchLookup(PluginManager manager) async {
+  await _waitForJs(manager, 'globalThis.__batchRequests.length || null');
+  _js(manager).evaluate('globalThis.__runTimers(3000)');
+  while (_js(manager).executePendingJob() > 0) {}
+}
+
+Future<Map<String, dynamic>> _uploadedSettings(PluginManager manager) async {
   final upload =
       await _waitForJs(manager, 'globalThis.__upload') as Map<String, dynamic>;
   return ((upload['app'] as Map)['data'] as Map)['settings']
@@ -1988,6 +2001,13 @@ void main() {
         'http://localhost:8080/api/v1/bean-batches/batch-1',
       ]);
       expect(_jsInt(manager, 'globalThis.__uploadCount'), 1);
+      expect(
+        _jsInt(
+          manager,
+          'globalThis.__testTimers.filter((timer) => timer.delay === 3000).length',
+        ),
+        0,
+      );
     },
   );
 
@@ -2132,6 +2152,48 @@ void main() {
         },
       );
     }
+  }
+
+  for (final manual in [false, true]) {
+    final path = manual ? 'manual' : 'automatic';
+    test(
+      '$path upload proceeds without roast fields when the batch lookup stalls',
+      () async {
+        final shot = _shot(
+          context: {'beanBatchId': 'batch-slow', 'coffeeRoaster': 'Onyx'},
+        );
+        final manager = await _loadPlugin(
+          _roastUploadFetchSource(
+            shot,
+            batchHandler: 'return new Promise((resolve) => { globalThis.__answerBatchLate = resolve; });',
+          ),
+        );
+
+        final settings = manual
+            ? await _manuallyUploadedSettings(manager, expireLookup: true)
+            : await _autoUploadedSettings(manager, expireLookup: true);
+
+        expect(settings.containsKey('roast_date'), isFalse);
+        expect(settings.containsKey('roast_level'), isFalse);
+        expect(settings['bean_brand'], 'Onyx');
+        expect(_jsInt(manager, 'globalThis.__uploadCount'), 1);
+
+        // The lookup answering after its deadline changes nothing.
+        final lateAnswer = _js(manager).evaluate('''
+          globalThis.__answerBatchLate({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              id: 'batch-slow',
+              roastDate: '2026-11-27T00:00:00.000',
+              roastLevel: 'Medium',
+            }),
+          });
+        ''');
+        expect(lateAnswer.isError, isFalse, reason: lateAnswer.stringResult);
+        expect(_jsInt(manager, 'globalThis.__uploadCount'), 1);
+      },
+    );
   }
 
   test('plugin source and manifest versions match', () {
