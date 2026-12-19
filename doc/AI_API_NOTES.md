@@ -669,6 +669,52 @@ flutter test test/unit/services/webserver/api_docs_server_port_test.dart
 flutter test test/unit/ui/webserver_port_conflict_app_test.dart
 ```
 
+## Skin Shot Publication (issue #1351)
+
+`POST /api/v1/account/shots/share` replaces the rejected #1352 design, which
+gave skin tokens `account:proxy:write`. Remembered consent is keyed by caller,
+not by operation, so widening the skin token would have turned every past
+"Allow" into silent permission to publish. The skin proxy stays read-only.
+
+- `DecentProxyService.publishShot` builds the fixed
+  `support/api/shot_share?action=share&sn=&id=` request and sends it through
+  the same linked, auth-valid and generation-fenced path as the proxy, with
+  the publication authorizer in place of `_requireConsent`. One attempt, no
+  retry.
+- `ShotPublicationAuthorizer` accepts only `skin:` callers and ignores
+  `--trust-consent` / `--trust-all-consent`. With no grant it shows one native
+  prompt at a time, then after the prompt checks again that the token still
+  maps to the same caller and that the account id is unchanged.
+- Host-verified context is `SkinView`'s main-frame nonce (the one
+  `switchSkin`/`exitApp` already use). `SkinView` registers it with
+  `SkinHostContextRegistry` for its port and unregisters on dispose. Only one
+  skin token exists at a time, so a valid skin token plus a nonce registered
+  for the serving port pins the request to the embedded active skin. A LAN
+  browser has the token but not the nonce.
+- `ShotPublicationGrantStore` uses its own credential-store key
+  (`shot_publication_grants`), so upgrades start with no grants and need no
+  migration. Grants are keyed by skin key and `DecentAccountService.currentAccountId`
+  (OAuth `accountId` or the normalized legacy email) and cleared when an
+  identity change leaves no linked account.
+- Verified live on 2026-12-18 against decentespresso.com (the linked account,
+  serial 10035, a "coffee sensor test" shot): the share `id` is the Decaid
+  shot UUID; success is 200 with JSON carrying
+  `url: https://decentespresso.com/shot/<serial>/<server ts>` (the page path
+  uses the server's shot second, not the id, so Decaid relays the upstream URL
+  rather than building one); sharing an already-shared shot answers 200 with
+  the same URL; an unknown id answers 404. The page was then readable without
+  authentication, and an unshared sibling shot stayed 404.
+- `extensionManagementAuthMiddleware` strips any `Authorization` header that
+  carries a host token before handlers run, so the share route resolves its
+  bearer in `shotPublicationAuthMiddleware`, which sits before it in
+  `buildWebServerHandler` and stores the token and caller in the request
+  context. A handler that reads the header itself always sees none.
+
+Focused tests: `test/services/account/shot_publication_*_test.dart`,
+`test/services/account/decent_proxy_publish_shot_test.dart`,
+`test/webserver/shot_publication_handler_test.dart`,
+`test/account/shot_publication_*_test.dart`.
+
 ## Keeping Notes Fresh
 
 Add protocol compatibility rules, API versioning decisions, and endpoint design rationale. Prune when specs are updated.

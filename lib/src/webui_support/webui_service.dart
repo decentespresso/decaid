@@ -152,6 +152,19 @@ String buildSkinApiJavaScript({int port = 3000}) {
       'window.location.assign(${jsonEncode(skinExitAppUrlForPort(port))}'
       '+"?nonce="+encodeURIComponent(nonce));'
       'return true;'
+      '};'
+      'window.decentApp.shareShot=function(serial,shotId){'
+      'var headers={"Content-Type":"application/json"};'
+      'var token=window.__REA_PROXY_TOKEN__;'
+      'if(token)headers["Authorization"]="Bearer "+token;'
+      'var nonce=window.$skinSwitchNonceGlobal;'
+      'if(window.__DECENT_HOST__&&typeof nonce==="string"&&nonce.length>0)'
+      'headers["X-Decent-Skin-Context"]=nonce;'
+      'return fetch(location.protocol+"//"+location.hostname'
+      '+":8080/api/v1/account/shots/share",{method:"POST",headers:headers,'
+      'body:JSON.stringify({serial:serial,shotId:shotId})})'
+      '.then(function(r){return r.json().then(function(body){'
+      'return{status:r.status,body:body};});});'
       '};';
 }
 

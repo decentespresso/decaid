@@ -473,6 +473,15 @@ void main() {
         expect(store.hasCredentials, isFalse);
       });
 
+      test('currentAccountId follows the linked account', () async {
+        expect(await service.currentAccountId(), isNull);
+        await service.login(' Test@Example.com ', 'hunter2');
+        expect(await service.currentAccountId(), 'test@example.com');
+
+        await service.logout();
+        expect(await service.currentAccountId(), isNull);
+      });
+
       test('isLoggedIn returns false after logout', () async {
         await service.login('test@example.com', 'hunter2');
         await service.logout();

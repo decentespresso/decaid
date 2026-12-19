@@ -30,7 +30,7 @@ const _corsAllowedMethods = 'DELETE, GET, OPTIONS, PATCH, POST, PUT';
 
 const _corsAllowedRequestHeaders =
     'Accept, Accept-Encoding, Authorization, Content-Type, DNT, Origin, '
-    'User-Agent, If-None-Match';
+    'User-Agent, If-None-Match, X-Decent-Skin-Context';
 
 const _corsPreflightMaxAgeSeconds = '86400';
 

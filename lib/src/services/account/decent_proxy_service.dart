@@ -189,17 +189,11 @@ class DecentProxyService {
       throw DecentProxyForbiddenPathException(normalizedPath);
     }
 
-    final account = _accountService;
-    final response = account != null
-        ? await _sendThroughAccount(
-            account: account,
-            callerId: callerId,
-            outbound: outbound,
-          )
-        : await _sendWithStoredCredential(
-            callerId: callerId,
-            outbound: outbound,
-          );
+    final response = await _send(
+      callerId: callerId,
+      outbound: outbound,
+      authorize: () => _requireConsent(callerId),
+    );
 
     _log.info(
       'caller=$callerId $normalizedMethod /$normalizedPath -> ${response.statusCode}',
@@ -210,6 +204,68 @@ class DecentProxyService {
       headers: _relayHeaders(response.headers),
       bodyBytes: response.bodyBytes,
     );
+  }
+
+  static final RegExp _shotShareSerial = RegExp(r'^[A-Za-z0-9-]{1,64}$');
+  static final RegExp _shotShareId = RegExp(r'^[A-Za-z0-9_.:-]{1,128}$');
+
+  Future<DecentProxyResponse> publishShot({
+    required String callerId,
+    required String serial,
+    required String shotId,
+    required Future<bool> Function() authorize,
+  }) async {
+    if (!_shotShareSerial.hasMatch(serial) || serial.startsWith('-')) {
+      throw ArgumentError.value(serial, 'serial');
+    }
+    if (!_shotShareId.hasMatch(shotId) || shotId.contains('..')) {
+      throw ArgumentError.value(shotId, 'shotId');
+    }
+    final outbound = _OutboundRequest(
+      method: 'POST',
+      uri: _buildUri(
+        'support/api/shot_share',
+        queryParameters: {'action': 'share', 'sn': serial, 'id': shotId},
+      ),
+      bodyBytes: const [],
+      hasBody: false,
+      contentType: null,
+      contentEncoding: null,
+    );
+    final response = await _send(
+      callerId: callerId,
+      outbound: outbound,
+      authorize: authorize,
+    );
+    _log.info(
+      'caller=$callerId POST /support/api/shot_share action=share '
+      '-> ${response.statusCode}',
+    );
+    return DecentProxyResponse(
+      statusCode: response.statusCode,
+      headers: _relayHeaders(response.headers),
+      bodyBytes: response.bodyBytes,
+    );
+  }
+
+  Future<DecentProxyResponse> _send({
+    required String callerId,
+    required _OutboundRequest outbound,
+    required Future<bool> Function() authorize,
+  }) {
+    final account = _accountService;
+    return account != null
+        ? _sendThroughAccount(
+            account: account,
+            callerId: callerId,
+            outbound: outbound,
+            authorize: authorize,
+          )
+        : _sendWithStoredCredential(
+            callerId: callerId,
+            outbound: outbound,
+            authorize: authorize,
+          );
   }
 
   Future<DecentProxyResponse> proxyGet({
@@ -283,6 +339,7 @@ class DecentProxyService {
     required DecentAccountService account,
     required String callerId,
     required _OutboundRequest outbound,
+    required Future<bool> Function() authorize,
   }) async {
     final generation = account.authenticationGeneration;
     if (!await account.hasLinkedAccount()) {
@@ -297,7 +354,7 @@ class DecentProxyService {
       );
       throw DecentAccountAuthInvalidException();
     }
-    if (!await _requireConsent(callerId)) {
+    if (!await authorize()) {
       _log.warning('caller=$callerId -> account consent denied');
       throw DecentProxyConsentDeniedException();
     }
@@ -340,6 +397,7 @@ class DecentProxyService {
   Future<DecentProxyResponse> _sendWithStoredCredential({
     required String callerId,
     required _OutboundRequest outbound,
+    required Future<bool> Function() authorize,
   }) async {
     if (await _credentials() == null) {
       throw DecentAccountNotLinkedException();
@@ -352,7 +410,7 @@ class DecentProxyService {
       throw DecentAccountAuthInvalidException();
     }
 
-    if (!await _requireConsent(callerId)) {
+    if (!await authorize()) {
       _log.warning('caller=$callerId -> account consent denied');
       throw DecentProxyConsentDeniedException();
     }

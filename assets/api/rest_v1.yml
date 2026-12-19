@@ -7902,6 +7902,144 @@ paths:
                     type: boolean
                     description: True if the linked Decent account is authenticated
 
+  /api/v1/account/shots/share:
+    post:
+      summary: Publish an uploaded shot on decentespresso.com
+      description: >
+        Makes one shot that is already uploaded to the linked Decent account
+        publicly viewable on decentespresso.com. Decaid builds the upstream
+        request (`support/api/shot_share` with `action=share`) itself; the
+        caller supplies only the machine serial and the upstream shot id and
+        cannot choose a path, method, action or body. Only the skin bearer
+        token injected into served skin pages may call it; API-client and
+        plugin tokens get 403 `not_permitted`. Remembered account access
+        consent and `--trust-consent` / `--trust-all-consent` do not
+        authorize publication.
+
+
+        Each request needs native confirmation on the Decaid device, which
+        names the skin and the shot and warns that the shot becomes public.
+        Inside the embedded skin view the user may instead choose "Always
+        allow", a persistent grant bound to that skin and the linked account,
+        revocable on the Account page and cleared when the account is
+        unlinked. A grant is used only when the request carries
+        `X-Decent-Skin-Context` with the current embedded skin's page nonce,
+        which `window.decentApp.shareShot` sends automatically; a browser on
+        the network never has it and always gets the per-shot confirmation.
+        One confirmation may be pending at a time and a denial starts a short
+        cooldown. A failed upstream request is never retried. Older Decaid
+        versions answer 404 for this route; skins should treat 404 or 405 as
+        "not supported" and must not fall back to the account proxy.
+      tags: [Account]
+      security:
+        - skinToken: []
+      parameters:
+        - name: X-Decent-Skin-Context
+          in: header
+          required: false
+          description: >
+            The embedded skin view's page nonce. Set by
+            `window.decentApp.shareShot`; required for a persistent grant to
+            apply and for "Always allow" to be offered.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [serial, shotId]
+              properties:
+                serial:
+                  type: string
+                  pattern: '^[A-Za-z0-9][A-Za-z0-9-]{0,63}$'
+                  description: Machine serial the shot was uploaded under
+                shotId:
+                  type: string
+                  pattern: '^[A-Za-z0-9_.:-]{1,128}$'
+                  description: Upstream shot identifier
+      responses:
+        "200":
+          description: >
+            Published. `url` is the public page when decentespresso.com
+            returned one in the recognised form, otherwise null.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [shared, url]
+                properties:
+                  shared:
+                    type: boolean
+                    enum: [true]
+                  url:
+                    type: string
+                    nullable: true
+                    format: uri
+        "400":
+          description: "`invalid_request`: body is not exactly `{serial, shotId}` with valid values."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShotPublicationError"
+        "401":
+          description: "`unauthorized`: missing, unknown or revoked bearer token."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShotPublicationError"
+        "403":
+          description: >
+            `not_permitted` (caller is not a skin) or `denied` (declined,
+            dismissed or expired confirmation).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShotPublicationError"
+        "404":
+          description: "`shot_not_found`: no such uploaded shot. Nothing is uploaded."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShotPublicationError"
+        "409":
+          description: >
+            `authorization_changed`: the account or skin session changed while
+            confirming. Nothing was sent upstream.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShotPublicationError"
+        "412":
+          description: "`account_not_linked` or `account_auth_invalid`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShotPublicationError"
+        "429":
+          description: "`busy`: a confirmation is pending or the caller is in its denial cooldown."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShotPublicationError"
+        "502":
+          description: >
+            `upstream_error` (decentespresso.com refused; `upstreamStatus`
+            carries its status) or `outcome_unknown` (the request did not
+            complete and the shot may or may not be public). Not retried.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShotPublicationError"
+        "503":
+          description: "`confirmation_unavailable`: no native UI to confirm on (headless)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShotPublicationError"
+
   /api/v1/account/proxy/support/api/{endpoint}:
     get:
       summary: Auth-enriching proxy to the Decent backend
@@ -8152,7 +8290,39 @@ components:
         `Origin` header that this check leaves alone. Over plain HTTP the
         token is not confidential on the local network: HTTPS is proposed in
         #925 and separate full API authentication in #1135.
+    skinToken:
+      type: http
+      scheme: bearer
+      description: >
+        The skin bearer token Decaid injects into served skin pages as
+        `<meta name="reaprime-proxy-token">`. It is rotated for every served
+        skin generation and revoked when the skin is switched or stopped.
   schemas:
+    ShotPublicationError:
+      type: object
+      required: [error, code]
+      properties:
+        error:
+          type: string
+        code:
+          type: string
+          enum:
+            - invalid_request
+            - unauthorized
+            - not_permitted
+            - denied
+            - shot_not_found
+            - authorization_changed
+            - account_not_linked
+            - account_auth_invalid
+            - busy
+            - upstream_error
+            - outcome_unknown
+            - confirmation_unavailable
+            - error
+        upstreamStatus:
+          type: integer
+          description: Present with `upstream_error`
     StoreError:
       type: object
       description: >-
