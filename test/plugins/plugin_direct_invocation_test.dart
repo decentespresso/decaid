@@ -975,6 +975,7 @@ void main() {
           runtime.evaluated.clear();
           runtime.callFunctions.clear();
           final retained = runtime.outstandingProtected;
+          harness.manager.dispatchMetricsEnabled = true;
           runtime.throwOnCall = true;
           expect(
             () => harness.manager.dispatchEvent(_pluginId, 'stateUpdate', {
@@ -985,6 +986,9 @@ void main() {
           expect(runtime.callFunctions, hasLength(1));
           expect(runtime.evaluatedEventSource, isFalse);
           expect(runtime.outstandingProtected, retained);
+          final snapshot = harness.manager.dispatchMetricsSnapshot();
+          expect(snapshot['plugins'][_pluginId]['count'], 1);
+          expect(snapshot['broadcast']['count'], 0);
         },
       );
 

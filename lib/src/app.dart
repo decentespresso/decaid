@@ -727,6 +727,7 @@ class _MyAppState extends State<MyApp> {
                     case AdvancedPage.routeName:
                       return AdvancedPage(
                         controller: widget.settingsController,
+                        pluginManager: widget.pluginLoaderService.pluginManager,
                         credentials: widget.credentials,
                         firmwareReleaseCheck: widget.firmwareReleaseCheck,
                       );

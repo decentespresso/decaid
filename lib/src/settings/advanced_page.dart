@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:reaprime/build_info.dart';
+import 'package:reaprime/src/plugins/plugin_manager.dart';
 import 'package:reaprime/src/settings/common.dart';
 import 'package:reaprime/src/settings/feature_flags.dart';
 import 'package:reaprime/src/settings/firmware_release_check_section.dart';
@@ -25,6 +26,7 @@ class AdvancedPage extends StatelessWidget {
   const AdvancedPage({
     super.key,
     required this.controller,
+    this.pluginManager,
     this.credentials,
     this.firmwareReleaseCheck,
   });
@@ -32,6 +34,7 @@ class AdvancedPage extends StatelessWidget {
   static const routeName = '/advanced';
 
   final SettingsController controller;
+  final PluginManager? pluginManager;
   final GithubCredentialProvider? credentials;
   final FirmwareReleaseCheckRequest? firmwareReleaseCheck;
 
@@ -71,6 +74,25 @@ class AdvancedPage extends StatelessWidget {
                   ],
                 ),
               ),
+              if (pluginManager case final manager?)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 8,
+                  ),
+                  child: StatefulBuilder(
+                    builder: (context, setState) => ShadSwitch(
+                      value: manager.dispatchMetricsEnabled,
+                      onChanged: (enabled) => setState(() {
+                        manager.dispatchMetricsEnabled = enabled;
+                      }),
+                      label: const Text('Plugin dispatch timing'),
+                      sublabel: const Text(
+                        'Shares timing statistics via the local API until disabled or restarted.',
+                      ),
+                    ),
+                  ),
+                ),
               const SettingsDivider(),
               SettingsTile(
                 icon: Icons.settings_remote_outlined,
