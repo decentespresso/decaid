@@ -52,6 +52,29 @@ via `combineModelAndBurrs`. Invariants to preserve when changing this:
   whatever the session has already recorded, because that read can land after an upload has
   remembered its string.
 
+## Visualizer: roast date and level from the shot's bean batch
+
+`assets/plugins/visualizer.reaplugin/plugin.js` (`convertShotForUpload`). Both automatic and
+manual uploads read `GET /api/v1/bean-batches/<id>` for the shot's own
+`workflow.context.beanBatchId` and add `roast_date` and `roast_level` to `app.data.settings`.
+Invariants to preserve when changing this:
+
+- **Use the shot's batch, not the current selection.** A manual upload of an older shot must
+  describe the beans that shot was pulled with.
+- **Keep the calendar date; never convert through UTC.** `roastDate` is an ISO date-time, with
+  or without an offset. The upload sends the leading `YYYY-MM-DD` of that value as written:
+  `2026-11-27T00:00:00+01:00` is `2026-11-27`, while a UTC conversion would yield the 26th.
+- **Each field stands alone.** An invalid date or blank level is omitted without dropping the
+  other field.
+- **The lookup never blocks the upload.** No batch id skips it; a missing batch, a failed
+  request, or no answer within `BEAN_BATCH_LOOKUP_TIMEOUT_MS` (3 s) is logged and the shot
+  uploads once, without either roast field. A late answer is ignored. Without this deadline a
+  stalled lookup could take the whole plugin `fetch` timeout, which is as long as the host's
+  plugin HTTP deadline for the entire manual upload request (both 30 s by default).
+- **Roast values flow one way.** The plugin only reads bean batches. Back-sync mirrors
+  Visualizer's `roast_date` and `roast_level` into `annotations.extras.visualizer`, so the echo
+  of an uploaded value never reaches the batch.
+
 ## Plugin runtime: one realm per plugin
 
 Not a bundled plugin's logic, but it decides what every plugin can trust.
