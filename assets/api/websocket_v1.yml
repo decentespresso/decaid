@@ -57,11 +57,6 @@ channels:
       after a power-cycle) the server re-attaches this socket to the new machine
       and frames simply resume. Clients do not need to reconnect.
       Connection state remains available from /ws/v1/devices.
-      Every frame carries the direct top-level `pumpPurgeRequired` value:
-      `true` means recovery is required, `false` only a confirmed fresh clear,
-      and `null` means unsupported/unknown (including stale or failed refresh).
-      The indicator is freshness-owned: it is not fetched per frame and never
-      triggers an automatic purge or replay.
     messages:
       machineSnapshotMessage:
         $ref: '#/components/messages/MachineSnapshot'
@@ -143,18 +138,7 @@ channels:
       replayed values, serial settings seeds and local settings writes do not
       emit notify frames. Firmware-map and calibration notifications retain
       typed-only delivery. Raw command read/write receipts are unchanged.
-      On Bengle, raw `readFromMMR` write requests that can produce a response
-      starting at managed `PumpPurgeStatus` (`0x803994`) are reserved and
-      rejected before dispatch: the exact address and a five-word request at
-      `0x803984` both collide (response chunks start at the request start plus
-      multiples of 16 bytes). Use `GET /api/v1/machine/pistonPurge` for managed
-      status instead. The guarantee covers Decaid-controlled traffic only, not
-      competing outside clients; other raw requests and plain DE1 behavior are
-      unchanged. Status reads are fresh single-word reads with bounded
-      freshness, not a polling loop; after an uncertain status timeout or
-      quarantine the endpoint stays unavailable (504) until the late reply is
-      discarded or the next connection, and nothing automatically starts,
-      repeats or resumes a purge or replays a refused drink.
+      On Bengle, raw reads that interfere with managed status requests are rejected.
       When extension-management protection is ON, the upgrade needs
       `Authorization: Bearer <token>` scoped `extensions:manage` and is
       answered 401/403 without one; when it is OFF no credential is needed.
@@ -1054,13 +1038,7 @@ components:
           type:
             - boolean
             - 'null'
-          description: >-
-            Direct top-level freshness-owned recovery indicator (not `/info`).
-            `true` means required (including authoritative raw Idle + 26);
-            `false` only a confirmed fresh clear; `null` means unsupported or
-            unknown, including stale/failed refresh. Legacy snapshots parse as
-            null. Other idle substates can mask the hint; never infer clear
-            from an old result or trigger automatic action from this field.
+          description: Whether recovery is required. Null means unknown or unsupported.
     MachineState:
       type: string
       enum:

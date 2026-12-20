@@ -602,15 +602,8 @@ paths:
     put:
       summary: Request Machine State Change
       description: >-
-        Requests a state change for the espresso machine. For `pistonPurge`,
-        goes through the typed controller path and is accepted only on a
-        negotiated Bengle session (or the opt-in MockBengle fixture). It
-        requires current-generation connected raw StateInfo `0x02` (including
-        raw Idle + 26) at admission and at transport dispatch, sends exactly
-        one byte `0x17` on RequestedState (`A002`), is never replayed, and
-        reports success when the request is written, not accepted or complete.
-        `PUT /api/v1/machine/state/idle` remains the existing cleanup/stop path.
-        Unrelated states keep their existing contracts and error shapes.
+        Request a state change. For `pistonPurge`, check the current machine's
+        capabilities first. Request `idle` to stop.
       tags: [Machine]
       parameters:
         - name: newState
@@ -621,8 +614,7 @@ paths:
       responses:
         "200":
           description: >-
-            State change successful; for `pistonPurge` the request was written,
-            not accepted or completed.
+            Request sent. For `pistonPurge` this does not confirm startup or completion.
         "400":
           description: Bad Request
           content:
@@ -630,26 +622,15 @@ paths:
               schema:
                 $ref: "#/components/schemas/MachineStateError"
         "404":
-          description: >-
-            `pistonPurge` is unsupported (unnegotiated Bengle or plain DE1);
-            no state write is sent.
+          description: The machine does not support piston purge.
         "409":
-          description: >-
-            `pistonPurge` conflicts with current raw StateInfo, another start is
-            pending, or the pending start was superseded/stopped.
+          description: The machine is not idle, a start is pending, or the start was cancelled.
         "500":
-          description: >-
-            No machine is connected or a `pistonPurge` status/session failure
-            occurred; new failure paths do not include stack traces.
+          description: No machine is connected or the request failed.
         "503":
-          description: >-
-            Machine write queue is full or operation admission refused
-            (`pistonPurge` included); existing non-idle behavior is unchanged.
+          description: Machine write queue is full or the operation was refused.
         "504":
-          description: >-
-            `pistonPurge` status or command acknowledgement timed out or is
-            quarantined; a lost start acknowledgement has unknown outcome and
-            is never replayed.
+          description: Request timed out. Check machine state before retrying.
   /api/v1/machine/profile:
     post:
       summary: Set Machine Profile
@@ -703,21 +684,12 @@ paths:
     get:
       summary: Read piston purge recovery status
       description: >-
-        Capability-gated, read-only fresh single-word read of PumpPurgeStatus
-        (`0x803994`) on a negotiated Bengle session only; unsupported devices
-        incur no status read. Returns raw byte values low to high as
-        `{required, cause, stage, lastResult}`. Returned values preserve unknown
-        codes; a read failure never fabricates a clear or success. A status
-        read whose serial guarded write queue is saturated fails 503 before
-        dispatch without quarantining the status address. A timeout or
-        quarantined status returns 504, and disconnected or malformed status
-        returns 500 without a stack trace. The read is not a polling loop,
-        never starts a purge and never replays a refused drink. A response is
-        not published after the controller switches to another machine.
+        Read the current recovery requirement and last outcome without starting
+        a purge. Available only when the machine advertises `pistonPurge`.
       tags: [Machine]
       responses:
         "200":
-          description: Current pump purge status bytes.
+          description: Current piston purge status.
           content:
             application/json:
               schema:
@@ -725,32 +697,17 @@ paths:
         "404":
           description: pistonPurge is unsupported on the connected machine.
         "500":
-          description: >-
-            No machine is connected, the session changed, or the status frame
-            was malformed; no stack trace is returned.
+          description: The connection changed or the status could not be read.
         "503":
-          description: >-
-            The machine write queue or serial guarded write queue is full
-            before the status request is dispatched; no status frame is read,
-            the status address is not quarantined, and a later fresh status
-            read can proceed.
+          description: Machine write queue is full. Try reading status later.
         "504":
-          description: >-
-            Status read timed out or the status address is quarantined awaiting
-            a late reply discard/next connection.
+          description: Status timed out or is temporarily unavailable.
   /api/v1/machine/capabilities:
     get:
       summary: List machine capabilities
       description: |
-        Returns the capability surface the currently connected machine
-        exposes. Plain DE1s return an empty list. Every Bengle returns
-        the seven fixed Bengle capabilities: `cupWarmer`, `integratedScale`,
-        `stopAtWeight`, `ledStrip`, `scaleCalibration`, `preheat` and
-        `wakeSchedule`. `pistonPurge` is appended as an eighth capability only
-        for a negotiated Bengle session (or the opt-in MockBengle fixture);
-        unnegotiated Bengle retains the seven-item set. Skins should query this
-        endpoint once after connect to decide which UI to render and
-        which `/api/v1/machine/...` capability endpoints to call.
+        Query after each connection to discover supported controls. Plain DE1
+        returns an empty list. Optional capabilities can vary between sessions.
       tags: [Machine]
       responses:
         "200":
@@ -763,13 +720,10 @@ paths:
     get:
       summary: Get cup-warmer state
       description: |
-        Read the cup-warmer mat target temperature in whole °C, the
-        manual enable state (CupWarmerMode) and the current mat
-        temperature. `currentTemperature` is null whenever the firmware
-        has no valid NTC reading. The manual enable is RAM-only in
-        firmware: it boots off after every power cycle and the app never
-        re-enables it on reconnect. Returns 404 when the connected
-        machine is not a Bengle.
+        Read the cup-warmer target in whole °C, manual enable state and
+        current mat temperature (null if unavailable). Manual heating starts
+        disabled after a power cycle. Decaid does not re-enable it on reconnect.
+        Returns 404 when the connected machine is not a Bengle.
       tags: [Machine]
       responses:
         "200":
@@ -820,9 +774,8 @@ paths:
         is currently driving the mat (`active`). The firmware owns all
         pre-warm timing: with pre-warm enabled it starts the mat
         `leadMinutes` before a scheduled wake window and holds it until
-        the window closes, with the machine still asleep (only the 24 V
-        rail runs; the boilers stay cold). Returns 404 when the
-        connected machine is not a Bengle.
+        the window closes. The machine stays asleep and the boilers stay cold.
+        Returns 404 when the connected machine is not a Bengle.
       tags: [Machine]
       responses:
         "200":
@@ -863,16 +816,10 @@ paths:
     get:
       summary: Get LED strip configuration
       description: |
-        Read only the stored LED strip configuration (all 3 zones × 2 modes),
-        never live preview state,
-        from the firmware-persisted palette registers. The state is
-        hydrated from the machine once per connection; if hydration has
-        not succeeded (no black is ever fabricated as authoritative
-        state), the endpoint answers 503. `frontSwitch` is not an
-        independent hardware control — it is derived from the front
-        strip palette exactly as the firmware derives the HV switch
-        colours (black falls back to the product defaults). Returns 404
-        when the connected machine is not a Bengle.
+        Read the saved palette for all three zones in both modes, not the
+        live preview. Returns 503 until the palette is available and 404 for
+        non-Bengle machines. The front switch follows the front strip, with
+        default colours when the strip is black.
       tags: [Machine]
       responses:
         "200":
@@ -889,10 +836,8 @@ paths:
       summary: Set LED strip configuration
       description: |
         Write a full LED strip configuration (all 3 zones × 2 modes).
-        `frontStrip` and `backStrip` are written write-through to the
-        firmware palette registers and persisted there immediately;
-        `frontSwitch` is ignored on write (derived hardware behavior, not
-        an independent control). There is no separate commit latch.
+        Saves `frontStrip` and `backStrip` immediately. The derived
+        `frontSwitch` value is ignored on write. No separate commit is needed.
         The 200 body is the canonical palette the machine now holds, not
         an acknowledgement of the request as sent.
         Returns 404 when the connected machine is not a Bengle.
@@ -909,7 +854,7 @@ paths:
             Configuration accepted and persisted. The body is the stored
             canonical palette, identical to what a following
             `GET /api/v1/machine/ledStrip` returns: `frontStrip` and
-            `backStrip` quantized to the firmware's 8 bits per channel
+            `backStrip` quantized to 8 bits per channel
             (low bytes dropped), and `frontSwitch` as the derived switch
             palette rather than the value sent. The legacy
             `{"status": "accepted"}` acknowledgement remains as a
@@ -938,18 +883,11 @@ paths:
     post:
       summary: Show colours on the strips without storing them
       description: |
-        Writes the firmware's LIVE strip registers, which light the strips at
-        once and are recomputed from the stored palette at the next sleep or
-        wake transition or at boot. The four stored palette registers are never
-        mutated by preview; GET /api/v1/machine/ledStrip remains stored-palette-only.
-        Volatility is guaranteed by firmware rheasman/Bengle#114 (PERM_RW on the
-        live pair, while stored rows remain PERM_RWD). There is no firmware-build
-        gate: on pre-#114 firmware each changed preview frame still flash-writes
-        the live registers. Addresses and 4-byte payloads are unchanged.
-
-        This is the only way to show an ASLEEP colour on an awake machine: a
-        stored write is kept and not lit, because the firmware applies a stored
-        colour only when the machine is already in the state it belongs to.
+        Display strip colours immediately without changing the saved palette.
+        A preview can show sleep colours while the machine is awake. Clear it
+        explicitly when finished. On current machines a sleep or wake transition
+        or reboot also restores saved colours. Older machines may persist
+        preview changes. GET /api/v1/machine/ledStrip returns only saved colours.
 
         Name at least one strip. Each supplied colour must be a string of
         exactly 12 hexadecimal characters (16-bit RRRRGGGGBBBB, case-insensitive).
@@ -996,9 +934,8 @@ paths:
     post:
       summary: End a preview and restore the stored palette
       description: |
-        Refreshes the stored palette from the machine, then unconditionally writes
-        both live registers for its current awake/sleep phase without mutating the
-        stored palette. If the phase changes during restoration, restores again
+        Refreshes the saved palette and restores both strips for the current
+        awake/sleep phase. If the phase changes during restoration, restores again
         for the new phase before returning success, up to five restore passes.
         Returns 503 if the phase did not settle within those passes.
         A preview otherwise stands until the next sleep or wake transition,
@@ -1045,11 +982,8 @@ paths:
     post:
       summary: Reload LED strip config from the firmware
       description: |
-        Re-read the palette registers from the firmware and return the
-        refreshed configuration. This is a truthful reload, not a
-        rollback: the firmware cannot undo a persisted write. Returns
-        404 when the connected machine is not a Bengle; 503 when the
-        firmware read fails.
+        Reload the saved palette from the machine. This does not undo a save.
+        Returns 404 for non-Bengle machines and 503 if the read fails.
       tags: [Machine]
       requestBody:
         required: true
@@ -1075,11 +1009,9 @@ paths:
     get:
       summary: Get scale-calibration state
       description: |
-        Read the current load-cell calibration procedure state for the
-        integrated scale (Bengle only, firmware MMR rows 39-41). The
-        firmware packs step, detected cell, sub-state, seconds remaining
-        and calibration status into one register; this endpoint decodes
-        it. Returns 404 when the connected machine is not a Bengle.
+        Read the current calibration step, detected cell, substate, time
+        remaining and status for the integrated scale. Returns 404 for
+        non-Bengle machines.
       tags: [Machine]
       responses:
         "200":
@@ -1095,17 +1027,12 @@ paths:
     put:
       summary: Start a scale-calibration step
       description: |
-        Start one firmware calibration step. `command` is `zero`
-        (precision zero), `latch` (isolated-cell gain latch with the
-        platform removed and a known mass on either load cell; the
-        firmware auto-detects the cell, run once per cell) or `abort`.
-        `weightGrams` is required for `latch` (1..10000 g, fractional
-        grams allowed). The firmware stages commands asynchronously and
-        rejects them while the cal machine is busy or a shot is in
-        progress; a rejected command leaves the step unchanged and
-        answers 409. Quick tare is deliberately not exposed here — use
-        the integrated-scale tare path. Returns 404 when the connected
-        machine is not a Bengle.
+        Use `zero` for precision zero, `latch` to calibrate each load cell,
+        or `abort` to cancel. For `latch`, remove the platform and place a known
+        mass on one cell at a time. Supply `weightGrams` (1..10000 g, fractions
+        allowed). A busy machine can reject the command with 409 and leave the
+        step unchanged. For quick tare, use the integrated scale instead.
+        Returns 404 for non-Bengle machines.
 
         Privileged machine route: when protection is ON, this operation needs
         `Authorization: Bearer <token>` scoped `extensions:manage` (see the
@@ -8701,14 +8628,8 @@ components:
         capabilities:
           type: array
           description: |
-            Capability identifiers supported by the currently connected
-            machine. Plain DE1 returns an empty array. Every Bengle
-            returns the complete set: `cupWarmer`, `integratedScale`,
-            `stopAtWeight` (autonomous in-FW stop-at-weight driven by the
-            integrated scale; the app reflects
-            `WorkflowContext.targetYield` into the SAW MMR), `ledStrip`,
-            `scaleCalibration`, `preheat` and `wakeSchedule`. Note: the
-            milk-probe scaffolding lives in `/sensors`, not here.
+            Capabilities available on the current connection. Check membership,
+            not list position or length. Discover sensors through the sensors API.
           items:
             type: string
             enum:
@@ -8719,6 +8640,7 @@ components:
               - scaleCalibration
               - preheat
               - wakeSchedule
+              - pistonPurge
           example:
             - cupWarmer
             - integratedScale
@@ -8743,14 +8665,12 @@ components:
         enabled:
           type: boolean
           description: |
-            Manual enable state (CupWarmerMode). RAM-only in firmware:
-            boots off after a power cycle.
+            Manual heating is disabled after a power cycle.
         currentTemperature:
           type: number
           nullable: true
           description: |
-            Live mat temperature in °C, or null when the firmware has no
-            valid NTC reading (raw 0).
+            Live mat temperature in °C, or null if unavailable.
 
     CupWarmerUpdateRequest:
       type: object
@@ -8775,15 +8695,15 @@ components:
       properties:
         enabled:
           type: boolean
-          description: MatPreheatEnable — persisted firmware configuration
+          description: Whether scheduled pre-warm is enabled.
         leadMinutes:
           type: integer
           minimum: 0
           maximum: 120
-          description: MatPreheatLeadMin — minutes before a scheduled wake to start the mat
+          description: Minutes before a scheduled wake to start heating the mat.
         active:
           type: boolean
-          description: MatPreheatActive — 1 when the wake schedule (not manual mode) is currently driving the mat
+          description: True while the schedule, not manual mode, is heating the mat.
 
     CupWarmerPreheatUpdateRequest:
       type: object
@@ -8808,10 +8728,8 @@ components:
         frontSwitch:
           $ref: "#/components/schemas/ZoneLedState"
           description: |
-            Derived read-only palette for the HV front switch. There is no
-            independent switch register: the firmware derives these from
-            the front strip, substituting product defaults when the strip
-            colour is black. Ignored on write.
+            Read-only switch palette derived from the front strip. Black
+            selects the default colours. Ignored on write.
 
     LedStripAccepted:
       type: object
@@ -8962,37 +8880,23 @@ components:
         pumpPurgeRequired:
           type: boolean
           nullable: true
-          description: >-
-            Direct top-level freshness-owned recovery indicator on the shared
-            machine snapshot (REST state and WebSocket snapshot, not `/info`).
-            `true` means recovery is required (including authoritative raw
-            Idle + 26); `false` only a confirmed fresh clear; `null` means
-            unsupported/unknown including stale or failed refresh. Legacy
-            snapshots parse as null. Other idle substates can mask the hint.
+          description: Whether recovery is required. Null means unknown or unsupported.
     PistonPurgeStatus:
       type: object
       required: [required, cause, stage, lastResult]
       properties:
         required:
           type: boolean
-          description: Authoritative requirement flag (status byte 0 is 0 or 1).
+          description: Whether a purge is currently required.
         cause:
           type: integer
-          description: >-
-            Last cause (0 none, 1 transport, 4 service, 5 read failure); unknown
-            values are preserved.
+          description: Reason code for the most recent requirement. Unknown codes are preserved.
         stage:
           type: integer
-          description: >-
-            One-based active stage, 0 inactive; stage values repeat and are not
-            percentages. Unknown values are preserved.
+          description: Current stage, or 0 if inactive. Stages can repeat.
         lastResult:
           type: integer
-          description: >-
-            Last result (0 none/reset, 1 Done, 2 TimeLimit, 3 Stopped,
-            4 Interrupted, 5 NeedsSetup, 6 NotReady, 7 OldFirmware,
-            8 StepFailed, 9 OverPressure, 10 OutletBlocked, 11 SensorFault,
-            12 LowWater, 13 PumpFault); unknown values are preserved.
+          description: Last outcome code. This alone does not confirm recovery.
     MachineState:
       type: string
       enum:

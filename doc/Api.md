@@ -918,9 +918,9 @@ For browser clients on a different origin, `ETag` is exposed via `Access-Control
 | Method | Path | Description | Handler |
 |--------|------|-------------|---------|
 | GET | `/api/v1/machine/info` | Machine model, firmware, features | `de1handler.dart` |
-| GET | `/api/v1/machine/state` | Current machine state + substate, including the top-level `pumpPurgeRequired` (`true` required, `false` confirmed clear, `null` unsupported/unknown). The steam substates `pausedSteam` and `puffing` report as themselves; a stopped refill kit reports `needsWater`/`refillStopped` rather than `needsWater`/`idle` | |
-| PUT | `/api/v1/machine/state/{newState}` | Request state change (`idle`, `sleep`, `espresso`, …). `pistonPurge` uses the typed controller path: negotiated Bengle (or opt-in MockBengle) only, raw Idle `0x02` admission/dispatch check, exactly one `0x17` RequestedState byte, no replay; `idle` remains the existing cleanup/stop path. Errors: 404 unsupported, 409 conflict/pending/superseded, 503 admission/queue full, 504 timeout, 500 disconnected or session/malformed status without stack traces | |
-| GET | `/api/v1/machine/pistonPurge` | Capability-gated read-only fresh single-word read of Bengle `PumpPurgeStatus` (`0x803994`): `{required, cause, stage, lastResult}` raw byte values with unknown codes preserved; 404 unsupported without a read, 503 machine/serial guarded write queue full before dispatch (no read, no quarantine, later fresh read allowed), 504 timeout/quarantine, 500 disconnected/malformed without a stack trace. No polling, fake clear or automatic action | |
+| GET | `/api/v1/machine/state` | Current machine state + substate. The steam substates `pausedSteam` and `puffing` report as themselves; a stopped refill kit reports `needsWater`/`refillStopped` rather than `needsWater`/`idle` | |
+| PUT | `/api/v1/machine/state/{newState}` | Request state change (`idle`, `sleep`, `espresso`, …) | |
+| GET | `/api/v1/machine/pistonPurge` | [Bengle purge status and recovery](device-notes/bengle.md#piston-purge-and-recovery). 404 if unsupported; 503 if the queue is full. | |
 | GET | `/api/v1/machine/settings` | DE1 machine settings (temps, flows) | |
 | POST | `/api/v1/machine/settings` | Update machine settings (one grouped, serialized device write per request). API fan writes are retained locally per machine across app restarts and reapplied after reconnect; the default is 55 (DE1 clamps it to 50) until a fan value is written. The bounded map keeps 32 machines and evicts the oldest-updated entry. Each connection captures its raw handshake serial, falling back to device ID; account-resolved effective serials are excluded. Raw identity changes across connections do not migrate buckets, while account-only effective identity changes within a connection leave the bucket fixed. If neither is available, defaults are used with no retained entry. | |
 | POST | `/api/v1/machine/shotSettings` | Update shot settings (steam temp, hot water, target volume, group temp) | |
@@ -940,96 +940,23 @@ For browser clients on a different origin, `ETag` is exposed via `Access-Control
 | — | USB charger | Controlled via `POST /api/v1/machine/settings` with `{"usb": "enable"}` or `{"usb": "disable"}` | |
 | GET | `/api/v1/machine/waterLevels` | Latest water levels (`currentLevel`, `refillLevel` threshold), the payload `/ws/v1/machine/waterLevels` sends. Waits up to 4 s for the first report after connect, then 504 | |
 | POST | `/api/v1/machine/waterLevels` | Update water level threshold; retained per machine and reapplied after reconnect | |
-| GET | `/api/v1/machine/capabilities` | List capability identifiers supported by the connected machine. Every Bengle returns the seven fixed entries `cupWarmer`, `integratedScale`, `stopAtWeight`, `ledStrip`, `scaleCalibration`, `preheat`, `wakeSchedule`. A negotiated Bengle session (or the opt-in MockBengle fixture) appends `pistonPurge` as the eighth entry; unnegotiated Bengle retains the seven entries and plain DE1 returns an empty list | |
+| GET | `/api/v1/machine/capabilities` | List capabilities for the current connection. See [Bengle capabilities](device-notes/bengle.md#supported-firmware-surface). Plain DE1 returns an empty list. | |
 | GET | `/api/v1/machine/cupWarmer` | Read cup-warmer state: setpoint (whole °C), manual `enabled`, live `currentTemperature` — Bengle only, 404 elsewhere | |
 | PUT | `/api/v1/machine/cupWarmer` | Set setpoint (whole °C, 0–80) and/or `enabled`; temperature-only requests also enable manual heating (back-compat), `enabled:false` keeps the setpoint — Bengle only | |
 | GET | `/api/v1/machine/cupWarmer/preheat` | Read scheduled pre-warm `enabled`/`leadMinutes`/`active` (firmware-owned timing) — Bengle only, 404 elsewhere | |
 | PUT | `/api/v1/machine/cupWarmer/preheat` | Set pre-warm `enabled` and/or `leadMinutes` (0–120, persisted in firmware) — Bengle only | |
 | GET | `/api/v1/machine/ledStrip` | Read stored LED strip palette only (never live preview state; 3 zones × 2 modes, 16-bit RGB; `frontSwitch` derived, not a hardware control); 503 until firmware hydration succeeds — Bengle only | |
-| PUT | `/api/v1/machine/ledStrip` | Write palette write-through to FW registers (persisted immediately; `frontSwitch` ignored). Every save writes all four stored registers, even if the app cache matches. The 200 body is the canonical stored palette — strips quantized to the firmware's 8 bits per channel, `frontSwitch` derived — replacing the former `{"status":"accepted"}` acknowledgement, which now only appears if the machine reports no stored palette after the write — Bengle only | |
-| POST | `/api/v1/machine/ledStrip/preview` | Show `frontStrip`/`backStrip` as volatile display state on the live registers, never mutating the stored palette; either optional but at least one required. Each supplied colour must be a string of exactly 12 hexadecimal characters (case-insensitive 16-bit RRRRGGGGBBBB); invalid values, including null, return 400 before machine-write queue admission. The stored palette does not move, so an asleep colour can be shown on an awake machine. A frame repeating the colour already shown writes nothing — Bengle only | |
-| POST | `/api/v1/machine/ledStrip/preview/clear` | End a preview: refresh the stored palette and unconditionally restore both live registers for the current awake/sleep phase, repeating restoration if the phase changes during writes, up to five passes. Returns 503 if the palette or machine state is unavailable, or the phase did not settle within those passes — Bengle only | |
+| PUT | `/api/v1/machine/ledStrip` | Save the full palette immediately. The 200 response contains the saved colours at 8-bit precision per channel and a derived `frontSwitch` (ignored on input), or `{"status":"accepted"}` if no palette is available after saving — Bengle only | |
+| POST | `/api/v1/machine/ledStrip/preview` | Preview `frontStrip` or `backStrip` without changing the saved palette. Supply at least one colour as exactly 12 hexadecimal characters (case-insensitive 16-bit RRRRGGGGBBBB). Invalid values including null return 400. Repeated colours are skipped — Bengle only | |
+| POST | `/api/v1/machine/ledStrip/preview/clear` | Restore both strips for the current awake/sleep phase. Returns 503 if the palette or machine state is unavailable or the phase does not settle within five attempts — Bengle only | |
 | POST | `/api/v1/machine/ledStrip/commit` | Compatibility no-op (palette writes are already persisted) — Bengle only | |
 | POST | `/api/v1/machine/ledStrip/reset` | Re-read palette from FW and return refreshed state (truthful reload, not a rollback) — Bengle only | |
 | GET | `/api/v1/machine/scaleCalibration` | Read decoded scale-calibration state (step, cell, sub-state, seconds remaining, status) — Bengle only, 404 elsewhere | |
 | PUT | `/api/v1/machine/scaleCalibration` | Start `zero`/`latch`/`abort` calibration step (`weightGrams` 1–10000 required for `latch`); 202 accepted / 409 rejected (busy or shot in progress) — Bengle only | |
 
-LED preview volatility is guaranteed by firmware rheasman/Bengle#114, not
-merely by selecting the live registers. The four stored palette rows remain
-persistent; firmware rewrites the live pair at boot and on every sleep/wake
-transition. Both preview routes are available without a firmware-build gate.
-On pre-#114 firmware, each changed preview frame still flash-writes the live
-registers. `GET /api/v1/machine/ledStrip` always returns only the stored palette;
-preview and clear never change it.
-
-#### Piston purge recovery (Bengle)
-
-Service after transport or maintenance can leave the machine refusing drinks,
-rinses and cleaning until a complete purge and park. The firmware owns motion,
-pressure, admission, cleanup and the persistent requirement; Decaid never
-automatically starts, repeats or resumes a purge or replays a refused drink.
-Idle alone is not success. A negotiated Bengle session exposes the new
-`pistonPurge` state and `pumpPurgeNeeded` plus `purgeCheck` through `purgeDone`
-(and `purgeUnknown`) substates; stage values repeat and are not percentages.
-Other idle substates can mask the `pumpPurgeNeeded` prompt, so `required` is
-authoritative even when another substate hides it.
-
-`GET /api/v1/machine/pistonPurge` returns raw `PumpPurgeStatus` bytes low to high:
-
-- `required`: status byte 0 (`0`/`1`); `true` means recovery is required.
-- `cause`: last set, `0` none, `1` transport, `4` service, `5` read failure.
-- `stage`: one-based active stage, `0` inactive.
-- `lastResult`: `0` none/reset, `1` Done, `2` TimeLimit, `3` Stopped,
-  `4` Interrupted, `5` NeedsSetup, `6` NotReady, `7` OldFirmware, `8` StepFailed,
-  `9` OverPressure, `10` OutletBlocked, `11` SensorFault, `12` LowWater,
-  `13` PumpFault.
-
-Unknown cause, stage and result codes are preserved. A failed, quarantined or
-timed-out read returns 504 or 500; a serial guarded write queue saturated before
-dispatch returns 503 without quarantining the status address. No failure path
-fabricates a clear or success. The
-status address is quarantined for the rest of the connection after one uncertain
-dispatched status transaction (timeout/post-dispatch cancellation/uncertain
-transport error): a late reply is discarded, not applied, and the endpoint
-remains 504 until that discard or the next connection. Reads use one outstanding
-single-word transaction, no continuous polling. A reconnect re-probes and reads
-actual status on demand; it never restarts a purge. A start re-check uses current
-raw Idle `0x02` at admission and dispatch; public Idle, cached profiles or a
-prior generation are not proof. Raw NoRequest `0x0D` maps to public Idle but is
-never start evidence. A lost start acknowledgement has unknown outcome and is
-never replayed; `stage` and `lastResult` alone do not prove completion.
-
-The shared machine snapshot (REST state and WebSocket snapshot, not `/info`)
-adds the direct top-level nullable `pumpPurgeRequired`: `true` required
-(including authoritative raw Idle + 26), `false` only a confirmed fresh clear,
-`null` unsupported/unknown including stale or failed refresh. Freshness is
-session-bound and coalesced; a stale clear is not published across transitions
-or generations and legacy snapshots parse as null.
-
-Client recovery sequence (skins, no Decaid UI or background poll):
-
-1. Discover capability on connect/reconnect and read status then and on return
-   to Idle or a newly observed `pumpPurgeNeeded`; treat `required` as
-   authoritative even if another substate masks the prompt.
-2. When required, explain the firmware hold on drinks and cleaning and offer an
-   explicit start once Idle; when clear the same action is optional.
-3. If already running, attach to progress and offer Stop (`PUT state/idle`)
-   instead of another start.
-4. On refusal, failure, cancellation or disconnect, do not claim success or
-   retry; refresh status when connected, show the reported outcome or
-   uncertainty, and allow a deliberate retry only when eligible. A bounded
-   status recheck after Done can cover parking; if still required or unreadable,
-   do not claim recovery. Only a fresh clear lifts the displayed hold. Never
-   reissue a drink.
-
-On Bengle, raw `readFromMMR` requests that can produce a response starting at
-managed `PumpPurgeStatus` (`0x803994`) are reserved and rejected before dispatch
-through the existing raw path: the exact address and a five-word request at
-`0x803984` both collide because response chunks begin at request start plus
-multiples of 16 bytes. Use the managed status endpoint instead. The guarantee
-covers Decaid-controlled traffic only, not competing outside clients; adjacent
-non-colliding raw requests, DE1 raw traffic and all other raw controls retain
-unchanged behavior.
+LED preview can show sleep colours while the machine is awake. Clear it when
+leaving the picker. Older machines may persist preview changes; see the
+[Bengle LED notes](device-notes/bengle.md#preview-restoration).
 
 For classic DE1 machines, snapshot `mixTemperature` is not a reliable
 measurement of dispensed hot-water outlet temperature while the machine is in
@@ -1985,12 +1912,12 @@ All WebSocket endpoints are on port 8080 at `/ws/v1/...`. See [`assets/api/webso
 
 | Path | Description | Data |
 |------|-------------|------|
-| `/ws/v1/machine/snapshot` | Machine state stream (~10Hz), including `needsWater`/`refillStopped` when firmware reports a stopped refill kit and the direct `pumpPurgeRequired` recovery indicator (`true`/`false`/`null`). Re-binds across a machine reconnect — see [Machine sockets re-bind](#machine-sockets-re-bind-across-a-reconnect). | Temps, pressures, flow, state, `pumpPurgeRequired` |
+| `/ws/v1/machine/snapshot` | Machine state stream (~10Hz), including `needsWater`/`refillStopped` when firmware reports a stopped refill kit. Re-binds across a machine reconnect — see [Machine sockets re-bind](#machine-sockets-re-bind-across-a-reconnect). | Temps, pressures, flow, state |
 | `/ws/v1/scale/snapshot` | Scale weight/flow stream. Device-provided flow is passed through; weight-only scales use Decaid's estimator. Stays open across scale disconnects; emits `{"status":"connected"\|"disconnected"}` frames on state change. | Weight, flow, battery |
 | `/ws/v1/scales/{id}/snapshot` | Addressed raw stream for one connected primary or auxiliary scale (`timestamp`, `weight`, `batteryLevel`, `timerValue`, `flow`). Includes status frames and remains isolated from sibling sessions. | Weight, flow, battery |
 | `/ws/v1/machine/shotSettings` | Shot settings changes. Re-binds across a machine reconnect. | Target temp, volume, weight |
 | `/ws/v1/machine/waterLevels` | Water level changes. Re-binds across a machine reconnect. | Current/limit levels |
-| `/ws/v1/machine/raw` | Raw BLE characteristic data. Re-binds across a machine reconnect; writes go to the currently-bound machine. On Bengle, raw `readFromMMR` requests that can start a response at managed `PumpPurgeStatus` (`0x803994`, including five words from `0x803984`) are rejected before dispatch; use `GET /api/v1/machine/pistonPurge`. | Hex-encoded bytes |
+| `/ws/v1/machine/raw` | Raw BLE characteristic data. Re-binds across a machine reconnect; writes go to the currently-bound machine. | Hex-encoded bytes |
 | `/ws/v1/machine/shotState` | Shot sequencer state + decision feed: why a step advanced, why the shot stopped. Replays the latest frame on connect; idle between shots; not gated on a connected machine. | `event` (`state`\|`decision`\|`terminal`), `shotId`, shot phase, machine context, `decision {kind, reason, details, data}` |
 | `/ws/v1/devices` | Device discovery + `ConnectionManager` status (phase, found devices, ambiguity, errors). Also accepts `scan`/`connect`/`disconnect` commands. | Device list, `connectionStatus` |
 | `/ws/v1/sensors/:id/snapshot` | Sensor data stream. Re-binds across replacement or transient removal/re-add of the same sensor ID. | Sensor-specific |
@@ -2105,14 +2032,6 @@ value, reading an initial characteristic, seeding serial settings or writing
 local settings does not synthesize a `notify` frame. Firmware-map and calibration
 notifications retain typed-only delivery. Raw command read/write receipts keep
 their existing operation types and payload shape.
-
-Raw commands that collide with managed `PumpPurgeStatus` are reserved before
-dispatch: a `readFromMMR` write whose response chunk would start at `0x803994`
-(the exact single-word address or a five-word request starting `0x803984`) is
-rejected without a raw receipt or wire write. Other requests, including adjacent
-non-colliding addresses and plain DE1 traffic, retain existing behavior. This
-is a Decaid-controlled-traffic guarantee, not isolation from competing outside
-clients.
 
 ### Sensor sockets follow replacement
 

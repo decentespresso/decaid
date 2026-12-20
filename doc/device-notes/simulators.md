@@ -18,26 +18,7 @@ Values can be comma-separated. Prefer explicit values in tests and CI because
 `simulate=1` exposes both `MockDe1` and `MockBengle`, leaving selection to
 `ConnectionManager` policy.
 
-## Opt-in piston purge fixture (simulation only)
-
-`MockBengle` exposes the piston purge public contract only when the existing
-Dart define `simulatePistonPurge=true` is supplied at compile time (for example
-alongside the normal `simulate=bengle` selection). There is no separate script
-or entrypoint, and the define never enables real hardware or changes a real
-Bengle session. Without the define, `MockBengle` keeps its existing behavior and
-capabilities; `MockDe1` and the replay simulator always reject typed
-`pistonPurge` without mutation.
-
-The fixture simulates status and enum transitions, not physical efficacy. It
-starts held (`idle` / `pumpPurgeNeeded`, `pumpPurgeRequired: true`, cause 1
-transport, lastResult 0), reports the running stages in order from
-`purgeCheck` through `purgeDone`, holds the requirement through Done/pending
-park, then clears to idle with `lastResult` Done. A voluntary start after a
-clear is allowed; `PUT /api/v1/machine/state/idle` cancels a run, leaves the
-previous requirement unchanged and reports `lastResult` Stopped (3). A
-simulate-disconnect while held preserves the hold and a same-object reconnect
-reuses the fixture without automatic start, replay or stacked listeners;
-real Decaid controllers and handlers still govern all API behavior.
+For the optional Bengle recovery scenario, see [Bengle simulation](bengle.md#simulate-a-required-purge).
 
 ## Replay simulator
 
