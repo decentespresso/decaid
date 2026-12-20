@@ -124,6 +124,59 @@ class BleAdmissionTransport extends BLETransport {
     ),
   );
   @override
+  Future<void> writeGuarded(
+    String serviceUUID,
+    String characteristicUUID,
+    Uint8List data, {
+    Duration? timeout,
+    required void Function() beforeDispatch,
+  }) {
+    final claim = _claim;
+    if (claim == null || _disposed) {
+      return Future.error(const DeviceNotConnectedException.unknown());
+    }
+    bool isCurrent() =>
+        !_disposed && identical(_claim, claim) && _closing == null;
+    if (!isCurrent()) {
+      return Future.error(
+        const BleGuardedWriteCancelledException('BLE candidate is closing'),
+      );
+    }
+    Future<void> run() async {
+      try {
+        await transport.writeGuarded(
+          serviceUUID,
+          characteristicUUID,
+          data,
+          timeout: timeout,
+          beforeDispatch: () {
+            if (!isCurrent()) {
+              throw const BleGuardedWriteCancelledException(
+                'BLE candidate closed before dispatch',
+              );
+            }
+            beforeDispatch();
+          },
+        );
+      } catch (error) {
+        if (!isCurrent() && error is! BleGuardedWriteCancelledException) {
+          throw const BleGuardedWriteCancelledException(
+            'BLE candidate closed during write',
+          );
+        }
+        rethrow;
+      }
+      if (!isCurrent()) {
+        throw const BleGuardedWriteCancelledException(
+          'BLE candidate closed during write',
+        );
+      }
+    }
+
+    return run();
+  }
+
+  @override
   Future<void> subscribe(
     String serviceUUID,
     String characteristicUUID,

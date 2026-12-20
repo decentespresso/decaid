@@ -20,6 +20,9 @@ class SimulatedDeviceService
     : _replayLibrary = replayLibrary ?? SimulatedShotLibrary();
 
   final SimulatedShotLibrary _replayLibrary;
+  static const bool _simulatePistonPurge = bool.fromEnvironment(
+    'simulatePistonPurge',
+  );
 
   final Map<String, Device> _devices = {};
 
@@ -64,7 +67,10 @@ class SimulatedDeviceService
       _devices.remove("MockDe1");
     }
     if (enabledDevices.contains(SimulatedDevicesTypes.bengle)) {
-      _devices.putIfAbsent("MockBengle", () => MockBengle());
+      _devices.putIfAbsent(
+        "MockBengle",
+        () => MockBengle(simulatePistonPurge: _simulatePistonPurge),
+      );
     } else {
       _devices.remove("MockBengle");
     }

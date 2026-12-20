@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:math';
 
+import 'package:clock/clock.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:logging/logging.dart';
@@ -29,10 +30,13 @@ import 'package:reaprime/src/models/device/scale_calibration.dart';
 import 'package:reaprime/src/models/device/machine.dart';
 import 'package:reaprime/src/models/device/led_strip.dart';
 import 'package:reaprime/src/models/device/managed_firmware_upload.dart';
+import 'package:reaprime/src/models/device/piston_purge.dart';
 import 'package:reaprime/src/models/device/scale.dart';
 import 'package:reaprime/src/models/device/ble_service_identifier.dart';
+import 'package:reaprime/src/models/device/transport/ble_timeout_exception.dart';
 import 'package:reaprime/src/models/device/transport/data_transport.dart';
 import 'package:reaprime/src/models/device/transport/logical_endpoint.dart';
+import 'package:reaprime/src/models/device/transport/serial_port.dart';
 import 'package:reaprime/src/models/errors.dart';
 import 'package:reaprime/src/services/firmware/de1_firmware_header.dart';
 import 'package:reaprime/src/services/firmware/firmware_managed_apply.dart';
@@ -46,6 +50,7 @@ part 'unified_de1.parsing.dart';
 part 'unified_de1.profile.dart';
 part 'unified_de1.firmware.dart';
 part 'unified_de1.raw.dart';
+part 'unified_de1.piston_purge.dart';
 part 'integrated_scale_capability.dart';
 part 'led_strip_capability.dart';
 part 'scale_calibration_capability.dart';
@@ -94,8 +99,10 @@ class UnifiedDe1
     _transport = UnifiedDe1Transport(
       transport: transport,
       onNotification: notifyFrom,
+      onStateInfoIngress: _onRawStateInfoIngress,
       onSessionRecoveryStarted: _onTransportRecoveryStarted,
       onSessionRecovered: _onTransportRecovered,
+      onSessionInvalidated: _onTransportSessionInvalidated,
     );
   }
 
@@ -112,17 +119,42 @@ class UnifiedDe1
   Stream<MachineSnapshot> _buildSnapshotStream(
     Stream<ByteData> source,
     MachineSnapshot? Function(ByteData, ByteData) parse,
-  ) => source
-      .withLatestFrom(_transport.state, (shot, state) {
-        final snapshot = parse(state, shot);
-        if (snapshot != null) {
-          _log.finest("new state: ${snapshot.toJson()}");
-        }
-        return snapshot;
-      })
-      .where((snapshot) => snapshot != null)
-      .map((snapshot) => snapshot!)
-      .shareReplay(maxSize: 1);
+  ) {
+    MachineSnapshot? latestSnapshot;
+    final sourceDone = Completer<void>();
+    final parsed = source
+        .withLatestFrom(_transport.state, (shot, state) {
+          final parsed = parse(state, shot);
+          final snapshot = parsed?.copyWith(
+            pumpPurgeRequired: _pumpPurgeRequired,
+          );
+          if (snapshot != null) {
+            _log.finest("new state: ${snapshot.toJson()}");
+            latestSnapshot = snapshot;
+          }
+          return snapshot;
+        })
+        .where((snapshot) => snapshot != null)
+        .map((snapshot) => snapshot!)
+        .doOnDone(() {
+          if (!sourceDone.isCompleted) sourceDone.complete();
+        });
+    final requirementUpdates = _pumpPurgeRequirementChanges.stream
+        .map((_) {
+          final latest = latestSnapshot;
+          if (latest == null) return null;
+          if (latest.pumpPurgeRequired == _pumpPurgeRequired) return null;
+          final updated = latest.copyWith(
+            pumpPurgeRequired: _pumpPurgeRequired,
+          );
+          latestSnapshot = updated;
+          return updated;
+        })
+        .where((snapshot) => snapshot != null)
+        .map((snapshot) => snapshot!)
+        .takeUntil(sourceDone.future.asStream());
+    return Rx.merge([parsed, requirementUpdates]).shareReplay(maxSize: 1);
+  }
 
   @override
   Stream<MachineSnapshot> get currentSnapshot {
@@ -145,9 +177,11 @@ class UnifiedDe1
   MachineState? get latestMachineState {
     final stateInfo = _transport.latestStateInfo;
     if (stateInfo == null || stateInfo.lengthInBytes == 0) return null;
-    return mapDe1ToMachineState(
-      De1StateEnum.fromHexValue(stateInfo.getUint8(0)),
-    );
+    return mapDe1StateInfoToMachineStateSnapshot(
+      stateByte: stateInfo.getUint8(0),
+      substateByte: stateInfo.lengthInBytes > 1 ? stateInfo.getUint8(1) : 0,
+      bengle: implementation == .bengle,
+    ).state;
   }
 
   @override
@@ -200,6 +234,7 @@ class UnifiedDe1
 
   @override
   Future<void> disconnect() async {
+    _clearPistonPurgeSession();
     await cancelFirmwareUpload();
     await onDisconnect();
     await _transport.disconnect();
@@ -210,6 +245,7 @@ class UnifiedDe1
     try {
       await disconnect();
     } catch (_) {}
+    _disposePumpPurgeFreshness();
     if (!_rawMessageController.isClosed) {
       _rawMessageController.close();
     }
@@ -374,7 +410,13 @@ class UnifiedDe1
   bool _recoveryRefreshRunning = false;
   bool _recoveryRefreshQueued = false;
 
+  void _onTransportSessionInvalidated() {
+    _clearPistonPurgeSession();
+  }
+
   void _onTransportRecoveryStarted(int token) {
+    _clearPistonPurge();
+    _resetPumpPurgeFreshness();
     if (!_sessionActive) return;
     _recoveryToken = token;
     _recoveryStartOwner = _sessionOwner;
@@ -388,6 +430,12 @@ class UnifiedDe1
     }
     _recoveredGeneration = _transport.connectionGeneration;
     ++_recoverySequence;
+    final owner = _sessionOwner!;
+    final generation = _recoveredGeneration;
+    final epoch = _pistonPurgeEpoch;
+    if (!identical(_connectingSessionOwner, owner)) {
+      unawaited(_renegotiatePistonPurgeAfterRecovery(owner, generation, epoch));
+    }
     if (_recoveryRefreshRunning) {
       _recoveryRefreshQueued = true;
       return;
@@ -549,33 +597,87 @@ class UnifiedDe1
   int _cachedFlowEstimationGeneration = -1;
   int _flowEstimationEpoch = 0;
   Object? _sessionOwner;
+  Object? _connectingSessionOwner;
   String? _managedFirmwareSessionToken;
   int _recoveryToken = 0;
   Object? _recoveryStartOwner;
   int _recoveredGeneration = -1;
   int _recoverySequence = 0;
   int? _connectedModelValue;
+  bool _pistonPurgeNegotiated = false;
+  bool _pistonPurgeReady = false;
+  Object? _pistonPurgeOwner;
+  Object? _pistonPurgeInitOwner;
+  int _pistonPurgeGeneration = -1;
+  int _pistonPurgeSupportedEpoch = -1;
+  int _pistonPurgeEpoch = 0;
+  _UnifiedDe1PistonPurgeStartTicket? _pistonPurgeStart;
+  Completer<void>? _pistonPurgeOptInDone;
+  Object? _pistonPurgeOptInOwner;
+  int _pistonPurgeOptInGeneration = -1;
+
+  bool? _pumpPurgeRequired;
+  int _pumpPurgeRequirementSeq = 0;
+  int _pumpPurgeHintSeq = 0;
+  MachineStateSnapshot? _pumpPurgeLatestIngressState;
+  bool _pumpPurgeInRawPurgeState = false;
+  bool _pumpPurgeInRawAirPurge = false;
+  int? _pumpPurgeLastRawSubstateByte;
+  Future<PistonPurgeStatus>? _pumpPurgeStatusInFlight;
+  _PumpPurgeStatusAttempt? _pumpPurgeStatusAttempt;
+  bool _pumpPurgeRefreshQueued = false;
+  bool _pumpPurgeStatusQuarantined = false;
+  Object? _pumpPurgeQuarantineOwner;
+  int _pumpPurgeQuarantineGeneration = -1;
+  StreamSubscription<ByteData>? _pumpPurgeLateReplySub;
+  Timer? _pumpPurgeParkTimer;
+  bool _pumpPurgeSnapshotUpdateScheduled = false;
+  final StreamController<void> _pumpPurgeRequirementChanges =
+      StreamController<void>.broadcast();
 
   bool get _sessionActive => _sessionOwner != null;
 
   @protected
   int get connectedModelValue => _connectedModelValue!;
 
+  @protected
+  Object? get currentPistonPurgeSessionOwner => _sessionOwner;
+
+  void _ensureConnectOwner(Object owner) {
+    if (!identical(_sessionOwner, owner)) {
+      throw const PistonPurgeSessionChangedException();
+    }
+  }
+
   @override
-  Future<void> onConnect() async {
+  Future<void> onConnect() => connectSession(Object());
+
+  @protected
+  Future<void> connectSession(Object owner) async {
     initRawStream();
-    final owner = Object();
     _sessionOwner = owner;
+    _connectingSessionOwner = owner;
     _managedFirmwareSessionToken = const Uuid().v4();
     _forgetFlowEstimation();
+    _clearPistonPurgeSession();
     try {
       await _transport.connect();
+      _ensureConnectOwner(owner);
 
       _currentProfile = null;
       clearEffectiveIdentity();
 
       if (_info != null) {
         if (_sessionActive) await _refreshFlowEstimation();
+        _ensureConnectOwner(owner);
+        if (_sessionActive && _shouldNegotiatePistonPurge()) {
+          await _negotiatePistonPurgeOnConnect(
+            owner: owner,
+            generation: _transport.connectionGeneration,
+            epoch: _pistonPurgeEpoch,
+            alwaysWritePresence: false,
+          );
+        }
         return;
       }
 
@@ -595,6 +697,7 @@ class UnifiedDe1
         await _mmrRead(MMRItem.refillKitPresent),
       );
       if (_sessionActive) await _refreshFlowEstimation();
+      _ensureConnectOwner(owner);
 
       _info = MachineInfo(
         version: "$firmware",
@@ -614,14 +717,28 @@ class UnifiedDe1
       ]);
       _refillKitSetting = De1RefillKitSettings.auto;
 
-      await enableUserPresenceFeature();
+      if (_shouldNegotiatePistonPurge()) {
+        await _negotiatePistonPurgeOnConnect(
+          owner: owner,
+          generation: _transport.connectionGeneration,
+          epoch: _pistonPurgeEpoch,
+          alwaysWritePresence: true,
+        );
+      } else {
+        await enableUserPresenceFeature();
+      }
     } catch (_) {
       if (identical(_sessionOwner, owner)) {
         _sessionOwner = null;
         _managedFirmwareSessionToken = null;
         _forgetFlowEstimation();
+        _clearPistonPurgeSession();
       }
       rethrow;
+    } finally {
+      if (identical(_connectingSessionOwner, owner)) {
+        _connectingSessionOwner = null;
+      }
     }
   }
 
@@ -629,6 +746,7 @@ class UnifiedDe1
     _sessionOwner = null;
     _managedFirmwareSessionToken = null;
     _forgetFlowEstimation();
+    _clearPistonPurgeSession();
   }
 
   final StreamController<De1RawMessage> _rawMessageController =
@@ -667,6 +785,12 @@ class UnifiedDe1
 
   @override
   Future<void> requestState(MachineState newState) async {
+    if (newState == MachineState.pistonPurge) {
+      throw const PistonPurgeUnsupportedException();
+    }
+    if (newState == MachineState.idle) {
+      _cancelOwnedPistonPurgeStart();
+    }
     await _prepareColdMaintenanceWorkaround(newState);
     final Uint8List data = Uint8List(1);
     data[0] = De1StateEnum.fromMachineState(newState).hexValue;
@@ -884,7 +1008,41 @@ class UnifiedDe1
 
   @override
   Future<void> enableUserPresenceFeature() async {
-    await _writeMMRInt(MMRItem.appFeatureFlags, 1);
+    if (implementation != DeviceImplementation.bengle) {
+      await _writeMMRInt(
+        MMRItem.appFeatureFlags,
+        _appFeatureFlagsWord(includePistonPurge: false),
+      );
+      return;
+    }
+    final owner = _sessionOwner;
+    if (owner == null) {
+      throw const DeviceNotConnectedException.machine();
+    }
+    final generation = _transport.connectionGeneration;
+    final epoch = _pistonPurgeEpoch;
+    final pendingOptIn = _pistonPurgeOptInDone;
+    if (pendingOptIn != null &&
+        identical(_pistonPurgeOptInOwner, owner) &&
+        _pistonPurgeOptInGeneration == generation) {
+      await pendingOptIn.future;
+    }
+    if (!identical(_sessionOwner, owner) ||
+        _transport.connectionGeneration != generation) {
+      throw const PistonPurgeSessionChangedException();
+    }
+    final includePistonPurge =
+        _pistonPurgeNegotiatedSessionCurrent &&
+        identical(_pistonPurgeOwner, owner) &&
+        _pistonPurgeGeneration == generation &&
+        _pistonPurgeSupportedEpoch == epoch;
+    await _writeAppFeatureFlagsBound(
+      owner,
+      generation,
+      epoch,
+      _appFeatureFlagsWord(includePistonPurge: includePistonPurge),
+      allowUnguardedDispatch: !includePistonPurge,
+    );
   }
 
   @override

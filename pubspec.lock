@@ -1699,8 +1699,8 @@ packages:
     dependency: "direct main"
     description:
       path: "."
-      ref: "dd0da92d1fd72bb9ad59a30aecaf9e65f3c512bd"
-      resolved-ref: "dd0da92d1fd72bb9ad59a30aecaf9e65f3c512bd"
+      ref: "29d3849d2ad5f1410a39ee4681d0a20f9702e816"
+      resolved-ref: "29d3849d2ad5f1410a39ee4681d0a20f9702e816"
       url: "https://github.com/tadelv/universal_ble.git"
     source: git
     version: "2.2.6"

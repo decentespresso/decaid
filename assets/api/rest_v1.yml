@@ -601,7 +601,16 @@ paths:
   /api/v1/machine/state/{newState}:
     put:
       summary: Request Machine State Change
-      description: Requests a state change for the espresso machine.
+      description: >-
+        Requests a state change for the espresso machine. For `pistonPurge`,
+        goes through the typed controller path and is accepted only on a
+        negotiated Bengle session (or the opt-in MockBengle fixture). It
+        requires current-generation connected raw StateInfo `0x02` (including
+        raw Idle + 26) at admission and at transport dispatch, sends exactly
+        one byte `0x17` on RequestedState (`A002`), is never replayed, and
+        reports success when the request is written, not accepted or complete.
+        `PUT /api/v1/machine/state/idle` remains the existing cleanup/stop path.
+        Unrelated states keep their existing contracts and error shapes.
       tags: [Machine]
       parameters:
         - name: newState
@@ -611,15 +620,36 @@ paths:
             $ref: "#/components/schemas/MachineState"
       responses:
         "200":
-          description: State change successful
+          description: >-
+            State change successful; for `pistonPurge` the request was written,
+            not accepted or completed.
         "400":
           description: Bad Request
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/MachineStateError"
+        "404":
+          description: >-
+            `pistonPurge` is unsupported (unnegotiated Bengle or plain DE1);
+            no state write is sent.
+        "409":
+          description: >-
+            `pistonPurge` conflicts with current raw StateInfo, another start is
+            pending, or the pending start was superseded/stopped.
+        "500":
+          description: >-
+            No machine is connected or a `pistonPurge` status/session failure
+            occurred; new failure paths do not include stack traces.
         "503":
-          description: Machine write queue is full for non-idle state changes
+          description: >-
+            Machine write queue is full or operation admission refused
+            (`pistonPurge` included); existing non-idle behavior is unchanged.
+        "504":
+          description: >-
+            `pistonPurge` status or command acknowledgement timed out or is
+            quarantined; a lost start acknowledgement has unknown outcome and
+            is never replayed.
   /api/v1/machine/profile:
     post:
       summary: Set Machine Profile
@@ -669,13 +699,56 @@ paths:
           description: Machine write queue is full
         "500":
           description: No machine was connected, the machine changed during the write, or the write failed
+  /api/v1/machine/pistonPurge:
+    get:
+      summary: Read piston purge recovery status
+      description: >-
+        Capability-gated, read-only fresh single-word read of PumpPurgeStatus
+        (`0x803994`) on a negotiated Bengle session only; unsupported devices
+        incur no status read. Returns raw byte values low to high as
+        `{required, cause, stage, lastResult}`. Returned values preserve unknown
+        codes; a read failure never fabricates a clear or success. A status
+        read whose serial guarded write queue is saturated fails 503 before
+        dispatch without quarantining the status address. A timeout or
+        quarantined status returns 504, and disconnected or malformed status
+        returns 500 without a stack trace. The read is not a polling loop,
+        never starts a purge and never replays a refused drink. A response is
+        not published after the controller switches to another machine.
+      tags: [Machine]
+      responses:
+        "200":
+          description: Current pump purge status bytes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PistonPurgeStatus"
+        "404":
+          description: pistonPurge is unsupported on the connected machine.
+        "500":
+          description: >-
+            No machine is connected, the session changed, or the status frame
+            was malformed; no stack trace is returned.
+        "503":
+          description: >-
+            The machine write queue or serial guarded write queue is full
+            before the status request is dispatched; no status frame is read,
+            the status address is not quarantined, and a later fresh status
+            read can proceed.
+        "504":
+          description: >-
+            Status read timed out or the status address is quarantined awaiting
+            a late reply discard/next connection.
   /api/v1/machine/capabilities:
     get:
       summary: List machine capabilities
       description: |
         Returns the capability surface the currently connected machine
         exposes. Plain DE1s return an empty list. Every Bengle returns
-        the complete Bengle capability set. Skins should query this
+        the seven fixed Bengle capabilities: `cupWarmer`, `integratedScale`,
+        `stopAtWeight`, `ledStrip`, `scaleCalibration`, `preheat` and
+        `wakeSchedule`. `pistonPurge` is appended as an eighth capability only
+        for a negotiated Bengle session (or the opt-in MockBengle fixture);
+        unnegotiated Bengle retains the seven-item set. Skins should query this
         endpoint once after connect to decide which UI to render and
         which `/api/v1/machine/...` capability endpoints to call.
       tags: [Machine]
@@ -8886,6 +8959,40 @@ components:
           type: integer
         steamTemperature:
           type: number
+        pumpPurgeRequired:
+          type: boolean
+          nullable: true
+          description: >-
+            Direct top-level freshness-owned recovery indicator on the shared
+            machine snapshot (REST state and WebSocket snapshot, not `/info`).
+            `true` means recovery is required (including authoritative raw
+            Idle + 26); `false` only a confirmed fresh clear; `null` means
+            unsupported/unknown including stale or failed refresh. Legacy
+            snapshots parse as null. Other idle substates can mask the hint.
+    PistonPurgeStatus:
+      type: object
+      required: [required, cause, stage, lastResult]
+      properties:
+        required:
+          type: boolean
+          description: Authoritative requirement flag (status byte 0 is 0 or 1).
+        cause:
+          type: integer
+          description: >-
+            Last cause (0 none, 1 transport, 4 service, 5 read failure); unknown
+            values are preserved.
+        stage:
+          type: integer
+          description: >-
+            One-based active stage, 0 inactive; stage values repeat and are not
+            percentages. Unknown values are preserved.
+        lastResult:
+          type: integer
+          description: >-
+            Last result (0 none/reset, 1 Done, 2 TimeLimit, 3 Stopped,
+            4 Interrupted, 5 NeedsSetup, 6 NotReady, 7 OldFirmware,
+            8 StepFailed, 9 OverPressure, 10 OutletBlocked, 11 SensorFault,
+            12 LowWater, 13 PumpFault); unknown values are preserved.
     MachineState:
       type: string
       enum:
@@ -8910,6 +9017,7 @@ components:
           needsWater,
           error,
           fwUpgrade,
+          pistonPurge,
         ]
       example: espresso
     MachineSubstate:
@@ -8946,7 +9054,22 @@ components:
           errorLoCurrent,
           errorBootFill,
           errorNoAC,
-
+          pumpPurgeNeeded,
+          purgeCheck,
+          purgeOpen,
+          purgeFill,
+          purgeFast,
+          purgeBottom,
+          purgeRetractM1,
+          purgeWalkM1,
+          purgeSeatM1,
+          purgeRetractM2,
+          purgeWalkM2,
+          purgeSeatM2,
+          purgeRetractSlow,
+          purgeFlush,
+          purgeDone,
+          purgeUnknown,
         ]
       example: preparingForShot
     Profile:

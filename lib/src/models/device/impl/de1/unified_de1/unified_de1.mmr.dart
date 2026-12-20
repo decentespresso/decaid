@@ -32,16 +32,47 @@ extension UnifiedDe1MMR on UnifiedDe1 {
     Duration? timeout,
     int? retries,
     Duration? retrySettle,
-  }) => _firmwareMmrGate.runMmr(
-    () => _mmrReadRawPermitted(
-      address,
-      length: length,
-      label: label,
-      timeout: timeout,
-      retries: retries,
-      retrySettle: retrySettle,
-    ),
-  );
+    bool strictResponse = false,
+    bool retryOnTimeout = true,
+    void Function()? beforeDispatch,
+    bool Function()? shouldRetryAfterRecovery,
+  }) {
+    final logLabel = label ?? '0x${address.toRadixString(16)}';
+    final explicitTimeout = timeout;
+    if (explicitTimeout == null || !strictResponse) {
+      return _firmwareMmrGate.runMmr(
+        () => _mmrReadRawPermitted(
+          address,
+          length: length,
+          label: label,
+          timeout: timeout,
+          retries: retries,
+          retrySettle: retrySettle,
+          strictResponse: strictResponse,
+          retryOnTimeout: retryOnTimeout,
+          beforeDispatch: beforeDispatch,
+          shouldRetryAfterRecovery: shouldRetryAfterRecovery,
+        ),
+      );
+    }
+    return _firmwareMmrGate.runMmrBounded<List<int>>(
+      timeout: explicitTimeout,
+      timeoutError: () => MmrTimeoutException(logLabel, explicitTimeout),
+      operation: (deadline) => _mmrReadRawPermitted(
+        address,
+        length: length,
+        label: label,
+        timeout: explicitTimeout,
+        retries: retries,
+        retrySettle: retrySettle,
+        strictResponse: strictResponse,
+        retryOnTimeout: retryOnTimeout,
+        beforeDispatch: beforeDispatch,
+        shouldRetryAfterRecovery: shouldRetryAfterRecovery,
+        deadline: deadline,
+      ),
+    );
+  }
 
   Future<List<int>> _mmrReadRawPermitted(
     int address, {
@@ -50,6 +81,11 @@ extension UnifiedDe1MMR on UnifiedDe1 {
     Duration? timeout,
     int? retries,
     Duration? retrySettle,
+    bool strictResponse = false,
+    bool retryOnTimeout = true,
+    void Function()? beforeDispatch,
+    bool Function()? shouldRetryAfterRecovery,
+    _MmrReadDeadline? deadline,
   }) async {
     final logLabel = label ?? '0x${address.toRadixString(16)}';
     final readTimeout = timeout ?? _mmrReadTimeout;
@@ -61,43 +97,122 @@ extension UnifiedDe1MMR on UnifiedDe1 {
     buffer[0] = (length % 0xFF);
 
     for (var attempt = 0; ; attempt++) {
+      final attemptTimeout = deadline?.remaining;
+      if (attemptTimeout != null && attemptTimeout <= Duration.zero) {
+        throw MmrTimeoutException(logLabel, readTimeout);
+      }
       _log.info("mmr read: $logLabel${attempt > 0 ? ' (retry $attempt)' : ''}");
       _log.fine(
         'sending read req ${buffer.map((e) => e.toRadixString(16)).toList()}',
       );
 
-      final responseFuture = _mmr
-          .map((d) => d.buffer.asUint8List().toList())
-          .firstWhere(
-            (element) =>
-                buffer[1] == element[1] &&
-                buffer[2] == element[2] &&
-                buffer[3] == element[3],
-            orElse: () => <int>[],
-          )
-          .timeout(readTimeout, onTimeout: () => <int>[]);
-
-      await _transport.writeWithResponse(
-        Endpoint.readFromMMR,
-        Uint8List.fromList(buffer),
-      );
-
-      final result = await responseFuture;
-      if (result.isNotEmpty) {
-        _log.info(
-          "listen event Result:  ${result.map((e) => e.toRadixString(16)).toList()}",
-        );
-        return result;
+      var dispatched = false;
+      var responseConsumed = false;
+      var deadlineElapsed = false;
+      var dispatchIngressSeq = -1;
+      Completer<List<int>>? responseCompleter;
+      Completer<void>? deadlineCompleter;
+      StreamSubscription<(int, ByteData)>? strictSubscription;
+      Timer? strictTimeoutTimer;
+      final Future<List<int>> responseFuture;
+      if (strictResponse) {
+        responseCompleter = Completer<List<int>>();
+        deadlineCompleter = Completer<void>();
+        strictTimeoutTimer = Timer(attemptTimeout ?? readTimeout, () {
+          deadlineElapsed = true;
+          if (!deadlineCompleter!.isCompleted) deadlineCompleter.complete();
+          if (!responseCompleter!.isCompleted) {
+            responseCompleter.complete(<int>[]);
+          }
+        });
+        strictSubscription = _transport.mmrIngress.listen((event) {
+          if (!dispatched || responseConsumed) return;
+          final (seq, d) = event;
+          if (dispatchIngressSeq < 0 || seq <= dispatchIngressSeq) return;
+          responseConsumed = true;
+          if (!responseCompleter!.isCompleted) {
+            responseCompleter.complete(d.buffer.asUint8List().toList());
+          }
+        });
+        responseFuture = responseCompleter.future;
+      } else {
+        responseFuture = _mmr
+            .map((d) => d.buffer.asUint8List().toList())
+            .firstWhere(
+              (element) =>
+                  buffer[1] == element[1] &&
+                  buffer[2] == element[2] &&
+                  buffer[3] == element[3],
+              orElse: () => <int>[],
+            )
+            .timeout(attemptTimeout ?? readTimeout, onTimeout: () => <int>[]);
       }
 
-      if (attempt >= readRetries) {
+      try {
+        if (strictResponse) {
+          final writeFuture = _transport.writeWithResponse(
+            Endpoint.readFromMMR,
+            Uint8List.fromList(buffer),
+            retryOnTimeout: retryOnTimeout,
+            beforeDispatch: () {
+              if (deadlineElapsed || (deadline?.isExpired ?? false)) {
+                throw MmrTimeoutException(logLabel, readTimeout);
+              }
+              beforeDispatch?.call();
+              dispatchIngressSeq = _transport.mmrIngressSequence;
+              dispatched = true;
+            },
+            shouldRetryAfterRecovery: shouldRetryAfterRecovery,
+          );
+          final writeCompleted = await Future.any<bool>([
+            writeFuture.then((_) => true),
+            deadlineCompleter!.future.then((_) => false),
+          ]);
+          if (!writeCompleted) {
+            writeFuture.ignore();
+            throw MmrTimeoutException(logLabel, readTimeout);
+          }
+        } else {
+          await _transport.writeWithResponse(
+            Endpoint.readFromMMR,
+            Uint8List.fromList(buffer),
+            retryOnTimeout: retryOnTimeout,
+            beforeDispatch: beforeDispatch,
+            shouldRetryAfterRecovery: shouldRetryAfterRecovery,
+          );
+        }
+
+        final result = await responseFuture;
+        if (result.isNotEmpty) {
+          _log.info(
+            "listen event Result:  ${result.map((e) => e.toRadixString(16)).toList()}",
+          );
+          return result;
+        }
+      } finally {
+        responseConsumed = true;
+        strictTimeoutTimer?.cancel();
+        unawaited(strictSubscription?.cancel());
+      }
+
+      if (attempt >= readRetries || (deadline?.isExpired ?? false)) {
         throw MmrTimeoutException(logLabel, readTimeout);
       }
       _log.warning(
         'mmr read $logLabel timed out (attempt ${attempt + 1} of '
         '${readRetries + 1}), retrying',
       );
-      await Future<void>.delayed(readRetrySettle);
+      if (deadline == null) {
+        await Future<void>.delayed(readRetrySettle);
+      } else {
+        final settle = deadline.remaining < readRetrySettle
+            ? deadline.remaining
+            : readRetrySettle;
+        if (settle <= Duration.zero) {
+          throw MmrTimeoutException(logLabel, readTimeout);
+        }
+        await Future<void>.delayed(settle);
+      }
     }
   }
 
@@ -105,14 +220,27 @@ extension UnifiedDe1MMR on UnifiedDe1 {
     int address,
     List<int> bufferData, {
     String? label,
+    bool retryOnTimeout = true,
+    void Function()? beforeDispatch,
+    bool Function()? shouldRetryAfterRecovery,
   }) => _firmwareMmrGate.runMmr(
-    () => _mmrWriteRawPermitted(address, bufferData, label: label),
+    () => _mmrWriteRawPermitted(
+      address,
+      bufferData,
+      label: label,
+      retryOnTimeout: retryOnTimeout,
+      beforeDispatch: beforeDispatch,
+      shouldRetryAfterRecovery: shouldRetryAfterRecovery,
+    ),
   );
 
   Future<void> _mmrWriteRawPermitted(
     int address,
     List<int> bufferData, {
     String? label,
+    bool retryOnTimeout = true,
+    void Function()? beforeDispatch,
+    bool Function()? shouldRetryAfterRecovery,
   }) async {
     final logLabel = label ?? '0x${address.toRadixString(16)}';
     _log.info("mmr write: $logLabel");
@@ -129,6 +257,9 @@ extension UnifiedDe1MMR on UnifiedDe1 {
     return _transport.writeWithResponse(
       Endpoint.writeToMMR,
       Uint8List.fromList(buffer),
+      retryOnTimeout: retryOnTimeout,
+      beforeDispatch: beforeDispatch,
+      shouldRetryAfterRecovery: shouldRetryAfterRecovery,
     );
   }
 

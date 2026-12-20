@@ -3,6 +3,15 @@ import 'dart:typed_data';
 import 'package:reaprime/src/models/device/device.dart';
 import 'package:reaprime/src/models/device/transport/data_transport.dart';
 
+class BleGuardedWriteCancelledException implements Exception {
+  const BleGuardedWriteCancelledException(this.reason);
+
+  final String reason;
+
+  @override
+  String toString() => 'BleGuardedWriteCancelledException: $reason';
+}
+
 abstract class BLETransport extends DataTransport {
   @override
   TransportType get transportType => TransportType.ble;
@@ -45,6 +54,16 @@ abstract class BLETransport extends DataTransport {
     bool withResponse = true,
     Duration? timeout,
   });
+
+  Future<void> writeGuarded(
+    String serviceUUID,
+    String characteristicUUID,
+    Uint8List data, {
+    Duration? timeout,
+    required void Function() beforeDispatch,
+  }) => Future.error(
+    UnsupportedError('Transport does not support guarded BLE writes'),
+  );
 
   Future<void> setTransportPriority(bool prioritized);
 }

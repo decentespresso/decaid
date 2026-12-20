@@ -46,9 +46,13 @@ rows 39+): scale calibration, LED palette, cup-warmer mode/current
 temperature, preheat, inactivity timeout, wake scheduling. Every Bengle is
 assumed to run it — there is no firmware probe, no per-endpoint gating and
 no reduced capability set (old-firmware support was removed 2026-08-15: no
-pre-`2377c7e0` Bengles exist in the field). The capability list is the
-full 7-item set for every Bengle and empty for plain DE1s; Bengle
-endpoints 404 only on non-Bengle machines.
+pre-`2377c7e0` Bengles exist in the field). The capability list keeps the
+seven fixed entries for every Bengle (`cupWarmer`, `integratedScale`,
+`stopAtWeight`, `ledStrip`, `scaleCalibration`, `preheat`, `wakeSchedule`) and
+is empty for plain DE1s; Bengle endpoints 404 on non-Bengle machines. The
+`pistonPurge` eighth entry is an explicit exception, appended only after
+successful per-session negotiation on a Bengle session (and only in the
+opt-in `MockBengle` fixture; see `doc/device-notes/simulators.md`).
 
 ## MMR surface map (rows 39+)
 
@@ -255,6 +259,107 @@ stop-at-weight and stop-at-temperature use `EndOfShotWeight` and
 
 `GET /api/v1/machine/capabilities` includes `integratedScale` for Bengle and is
 empty for plain DE1 machines.
+
+## Piston purge and recovery
+
+Piston purge is an additional negotiated capability on a live Bengle session,
+not a guessed firmware build cutoff and not a change to the seven fixed
+capabilities. On connect, the Bengle path performs one bounded optional
+single-word read of `FeatureCaps` (`0x803970`) through the existing MMR helpers;
+mask bit `0x02` must be set in a valid current-session response (both 2 and 3
+work). A missing, stale, short or malformed response keeps legacy mode and does
+not fail the connection. No new reads occur on ordinary DE1. Support clears on
+disconnect, failed initialization and every session/generation change; an old
+negotiation, status response or flag write cannot opt in or apply to a
+replacement session. Reconnect paths that reuse cached machine info and internal
+BLE recovery both re-negotiate before permitting a new purge; a start issued
+before re-negotiation fails rather than waiting.
+
+After a supported probe, the existing `AppFeatureFlags` write at `0x803858` is
+composed with bit `0x04` while preserving Decaid's presence bit and other
+supported flags (1 becomes 5, not 4; refill support is not invented). Only a
+successful flag write exposes control; reported state is not permission. Older
+firmware can clamp `0x17` to `FirmwareUp` (`0x16`).
+
+The shared StateInfo parser maps raw state `0x17` on Bengle to `pistonPurge`.
+Raw Idle (`0x02`) + substate 26 maps to `pumpPurgeNeeded`; raw NoRequest (`0x0D`)
+still maps to public Idle but is never raw-idle proof for admission or recovery.
+Under `0x17`, stage bytes 1–14 map to `purgeCheck`, `purgeOpen`, `purgeFill`,
+`purgeFast`, `purgeBottom`, `purgeRetractM1`, `purgeWalkM1`, `purgeSeatM1`,
+`purgeRetractM2`, `purgeWalkM2`, `purgeSeatM2`, `purgeRetractSlow`, `purgeFlush`
+and `purgeDone`; unknown values use `purgeUnknown`. Stage values repeat and are
+not percentages. Legacy AirPurge/NoState and ordinary shot/cleaning/refill/error
+states are never reinterpreted, and purge state causes no shot record, shot
+control or scale side effect.
+
+`PUT /api/v1/machine/state/pistonPurge` uses the typed controller path and
+normal operation admission. The final typed device write sends exactly one byte
+`0x17` on RequestedState (`A002`), requires current-generation connected raw
+StateInfo `0x02` (including raw Idle + 26) both at admission and at transport
+`beforeDispatch` on BLE and serial, and never changes profiles or sends fallback
+commands. `PUT /api/v1/machine/state/idle` remains the existing cleanup/stop
+path. Responses: 404 unsupported or unnegotiated (including plain DE1), 409
+conflicting state, duplicate pending or superseded start, 503 operation
+admission denial or write queue full, 504 uncertain command timeout, 500
+disconnected or malformed/session failure without a stack trace. Success means
+the request was written, not accepted or complete. A pending start is bound to
+its device, session and transport generation; acknowledged idle invalidates any
+undispatched start including queued or awaiting transport dispatch, and a lost
+acknowledgement is an unknown outcome with no automatic retry (`retryOnTimeout:
+false`). A fresh explicit start after cancellation is allowed when eligible.
+
+`GET /api/v1/machine/pistonPurge` is capability-gated and performs a fresh,
+single-word, bounded read of `PumpPurgeStatus` (`0x803994`); unsupported devices
+incur no read. It returns raw bytes low to high as
+`{required, cause, stage, lastResult}`: required flag 0/1; cause 0 none,
+1 transport, 4 service, 5 read failure; stage one-based or 0 inactive; lastResult
+0 none/reset, 1 Done, 2 TimeLimit, 3 Stopped, 4 Interrupted, 5 NeedsSetup,
+6 NotReady, 7 OldFirmware, 8 StepFailed, 9 OverPressure, 10 OutletBlocked,
+11 SensorFault, 12 LowWater, 13 PumpFault. Unknown codes are preserved; invalid
+flag and short/wrong-address frames are rejected rather than fabricated clear.
+Disconnected or malformed status is 500; timeout or quarantined status is 504.
+A whole status response is not published if the controller switches machines
+during the read.
+
+Only one status transaction is outstanding per session, generation and address.
+When a dispatched request does not consume an attributable reply (timeout,
+post-dispatch cancellation or uncertain transport error), the status address is
+quarantined: the endpoint returns 504 and the snapshot remains unknown until the
+matching late reply is discarded or the next connection starts. A late reply is
+never cached or applied, and a request proven not submitted does not quarantine.
+There is no continuous polling and no automatic action. Reconnect re-probes and
+reads actual status on demand; it never restarts a purge or replays a refused
+drink.
+
+The shared machine snapshot (REST state and WebSocket snapshot, not `/info`)
+carries the direct top-level nullable `pumpPurgeRequired`: `true` required
+(including authoritative raw Idle + 26), `false` only a confirmed clear, `null`
+unsupported/unknown including stale or failed refresh. Freshness is
+session-bound and coalesced; other idle substates can mask the prompt, so treat
+`required` as authoritative and only a fresh clear as recovery. A client
+observes a new run, then checks terminal result and required flag after cleanup;
+a refusal can leave the previous result, and Idle/Done can precede flag
+clearing. Do not infer completion from an old result.
+
+Skin recovery sequence: discover capability on connect/reconnect; if supported,
+read status then and on return to Idle or a newly observed `pumpPurgeNeeded`.
+When required, explain the firmware hold on drinks and cleaning and offer an
+explicit start once Idle; when clear the action is optional. If already running,
+attach to progress and offer Stop instead of another start. On refusal, failure,
+cancellation or disconnect, do not claim success or retry; refresh status when
+connected, show the reported outcome or uncertainty, and allow a deliberate
+retry only when eligible. A bounded recheck after Done can cover parking; if
+still required or unreadable, do not claim recovery. Only a fresh clear lifts
+the displayed hold, and a refused drink is never reissued.
+
+On Bengle, the existing raw `readFromMMR` path reserves requests that can produce
+a response chunk starting at `0x803994`: both the exact single-word address and
+a five-word request starting at `0x803984` are rejected before dispatch (chunks
+begin at request start plus multiples of 16 bytes). Use the managed status
+endpoint instead; adjacent non-colliding raw requests, plain DE1 traffic and all
+other raw controls are unchanged. This guarantee covers Decaid-controlled
+traffic only, not competing outside clients. `airPurge` (`0x14`) remains
+transport/drain and is not a fallback; steam purge is unrelated.
 
 ## EBus tap
 

@@ -1053,7 +1053,11 @@ class SerialServiceAndroid
   }
 }
 
-class AndroidSerialPort implements SerialTransport, CanonicalDeviceIdentity {
+class AndroidSerialPort
+    implements
+        SerialTransport,
+        GuardedSerialTransport,
+        CanonicalDeviceIdentity {
   final UsbDevice _device;
   final UsbPort _port;
   final int? _interfaceNumber;
@@ -1243,6 +1247,45 @@ class AndroidSerialPort implements SerialTransport, CanonicalDeviceIdentity {
     final toSend = "$command\n";
     await writeHexCommand(utf8.encode(toSend));
     _log.fine("wrote string: $command");
+  }
+
+  @override
+  Future<void> writeCommandGuarded(
+    String command, {
+    required void Function() beforeDispatch,
+  }) {
+    final toSend = utf8.encode("$command\n");
+    final revision = _connectionRevision;
+    bool isCurrent() =>
+        !_disposed &&
+        revision == _connectionRevision &&
+        _open.value == ConnectionState.connected;
+    if (!isCurrent()) {
+      return Future.error(
+        const SerialGuardedWriteCancelledException('Serial port is closed'),
+      );
+    }
+    try {
+      beforeDispatch();
+    } catch (error, stack) {
+      return Future.error(error, stack);
+    }
+    if (!isCurrent()) {
+      return Future.error(
+        const SerialGuardedWriteCancelledException(
+          'Serial port lifetime changed before dispatch',
+        ),
+      );
+    }
+    final write = _port.write(toSend);
+    return write.then((_) {
+      if (!isCurrent()) {
+        throw const SerialGuardedWriteCancelledException(
+          'Serial port lifetime changed before acknowledgement',
+        );
+      }
+      _log.fine("wrote string: $command");
+    });
   }
 
   @override

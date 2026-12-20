@@ -36,10 +36,14 @@ class UnifiedDe1Transport {
   final TransportType transportType;
   final Logger _log;
   final void Function(Endpoint, Uint8List)? onNotification;
+  final void Function(ByteData)? onStateInfoIngress;
   final void Function(int token)? onSessionRecoveryStarted;
   final void Function(int token)? onSessionRecovered;
+  final void Function()? onSessionInvalidated;
   int _notificationGeneration = 0;
   int _recoveryToken = 0;
+  int? _rawStateInfoStateByte;
+  int _rawStateInfoGeneration = -1;
 
   StreamSubscription<String>? _transportSubscription;
   StreamSubscription<device.ConnectionState>? _connectionStateSubscription;
@@ -55,12 +59,17 @@ class UnifiedDe1Transport {
 
   String get id => _transport.id;
   int get connectionGeneration => _notificationGeneration;
+  bool get supportsGuardedDispatch =>
+      transportType == TransportType.ble ||
+      (transportType == TransportType.serial &&
+          _transport is GuardedSerialTransport);
 
   BehaviorSubject<ByteData?> _stateSubject = BehaviorSubject();
   BehaviorSubject<ByteData?> _shotSampleSubject = BehaviorSubject();
   BehaviorSubject<ByteData?> _shotSettingsSubject = BehaviorSubject();
   BehaviorSubject<ByteData?> _waterLevelsSubject = BehaviorSubject();
-  final PublishSubject<ByteData> _mmrSubject = PublishSubject();
+  final PublishSubject<(int, ByteData)> _mmrSubject = PublishSubject();
+  int _mmrIngressSequence = 0;
   BehaviorSubject<ByteData?> _fwMapRequestSubject = BehaviorSubject();
   ReplaySubject<ByteData?> _bengleShotSampleSubject = ReplaySubject(maxSize: 1);
   PublishSubject<ByteData> _calibrationSubject = PublishSubject();
@@ -68,6 +77,15 @@ class UnifiedDe1Transport {
 
   Stream<ByteData> get state => _stateSubject.stream.whereType<ByteData>();
   ByteData? get latestStateInfo => _stateSubject.valueOrNull;
+  bool get rawStateInfoIsRawIdle =>
+      _rawStateInfoStateByte == De1StateEnum.idle.hexValue &&
+      _rawStateInfoGeneration == _notificationGeneration;
+
+  void clearRawStateInfoEvidence() {
+    _rawStateInfoStateByte = null;
+    _rawStateInfoGeneration = -1;
+  }
+
   Stream<ByteData> get shotSample =>
       _shotSampleSubject.stream.whereType<ByteData>();
   Stream<ByteData> get shotSettings =>
@@ -80,7 +98,9 @@ class UnifiedDe1Transport {
   @visibleForTesting
   bool get debugHasShotSettingsListener => _shotSettingsSubject.hasListener;
   bool get debugHasCalibrationListener => _calibrationSubject.hasListener;
-  Stream<ByteData> get mmr => _mmrSubject.stream;
+  Stream<ByteData> get mmr => _mmrSubject.stream.map((event) => event.$2);
+  Stream<(int, ByteData)> get mmrIngress => _mmrSubject.stream;
+  int get mmrIngressSequence => _mmrIngressSequence;
   Stream<ByteData> get fwMapRequest =>
       _fwMapRequestSubject.stream.whereType<ByteData>();
   Stream<ByteData> get bengleShotSample =>
@@ -100,8 +120,10 @@ class UnifiedDe1Transport {
   UnifiedDe1Transport({
     required DataTransport transport,
     this.onNotification,
+    this.onStateInfoIngress,
     this.onSessionRecoveryStarted,
     this.onSessionRecovered,
+    this.onSessionInvalidated,
   }) : _transport = transport,
        transportType = transport.transportType,
        _log = Logger("UnifiedDe1Transport-${transport.id}");
@@ -171,6 +193,7 @@ class UnifiedDe1Transport {
     }
     _notificationGeneration++;
     _firmwareMapReadUnavailable = false;
+    clearRawStateInfoEvidence();
     final services = await _transport.discoverServices();
     final de1Service = BleServiceIdentifier.parse(de1ServiceUUID);
     if (!de1Service.matchesAny(services)) {
@@ -180,11 +203,13 @@ class UnifiedDe1Transport {
       );
     }
 
-    _stateNotification(
-      ByteData.sublistView(
-        await _transport.read(de1ServiceUUID, Endpoint.stateInfo.uuid),
-      ),
+    final initialStateGeneration = _notificationGeneration;
+    final initialState = ByteData.sublistView(
+      await _transport.read(de1ServiceUUID, Endpoint.stateInfo.uuid),
     );
+    if (initialStateGeneration == _notificationGeneration) {
+      _stateNotification(initialState);
+    }
 
     _shotSettingsNotification(
       ByteData.sublistView(
@@ -270,6 +295,7 @@ class UnifiedDe1Transport {
     await _transportSubscription?.cancel();
 
     final generation = ++_notificationGeneration;
+    clearRawStateInfoEvidence();
     _transportSubscription = _transport.readStream.listen((input) {
       if (generation == _notificationGeneration) _processSerialInput(input);
     });
@@ -371,6 +397,8 @@ class UnifiedDe1Transport {
     if (_cacheCleared) return;
     _cacheCleared = true;
     _notificationGeneration++;
+    clearRawStateInfoEvidence();
+    onSessionInvalidated?.call();
     _currentBuffer = '';
     _stateSubject.close();
     _shotSampleSubject.close();
@@ -389,7 +417,10 @@ class UnifiedDe1Transport {
     _bengleShotSampleEnabled = false;
   }
 
-  static final _messagePattern = RegExp(r'(\[[A-Z]\][0-9A-Fa-f\s]*?)(?=\[|\n)');
+  static final _messagePattern = RegExp(
+    r'(\[[A-Z]\][0-9A-Fa-f\s]*?|\[N\][^\[\n]*?)(?=\[|\n)',
+  );
+  static final _serialHexOnly = RegExp(r'^[0-9A-Fa-f]*$');
 
   static String _sampleForLog(String s, int max) {
     final head = s.length <= max ? s : '${s.substring(0, max)}…';
@@ -451,10 +482,18 @@ class UnifiedDe1Transport {
 
   void _processDe1Response(String input) {
     _log.finest("processing input: $input");
+    final representation = input.length > 1 ? input[1] : '';
+    if (representation == "N" &&
+        !_serialHexOnly.hasMatch(
+          input.substring(3).replaceAll(RegExp(r'\s+'), ''),
+        )) {
+      clearRawStateInfoEvidence();
+      _log.warning("malformed serial StateInfo, discarding: '$input'");
+      return;
+    }
     try {
       final Uint8List payload = hexToBytes(input.substring(3));
       final ByteData data = ByteData.sublistView(payload);
-      final representation = input[1];
       switch (representation) {
         case "M":
           _shotSampleNotification(data);
@@ -485,7 +524,12 @@ class UnifiedDe1Transport {
           break;
       }
     } on FormatException catch (e) {
-      _log.warning("malformed serial message, skipping: '$input' ($e)");
+      if (representation == "N") {
+        clearRawStateInfoEvidence();
+        _log.warning("malformed serial StateInfo, discarding: '$input' ($e)");
+      } else {
+        _log.warning("malformed serial message, skipping: '$input' ($e)");
+      }
     }
   }
 
@@ -534,8 +578,12 @@ class UnifiedDe1Transport {
         'Dropping short state frame '
         '(${d.lengthInBytes} < $_minStateBytes bytes)',
       );
+      clearRawStateInfoEvidence();
       return;
     }
+    _rawStateInfoStateByte = d.getUint8(0);
+    _rawStateInfoGeneration = _notificationGeneration;
+    onStateInfoIngress?.call(d);
     _stateSubject.add(d);
   }
 
@@ -564,7 +612,7 @@ class UnifiedDe1Transport {
   }
 
   void _mmrNotification(ByteData d) {
-    _mmrSubject.add(d);
+    _mmrSubject.add((++_mmrIngressSequence, d));
   }
 
   Future<ByteData> read(LogicalEndpoint endpoint, {Duration? timeout}) async {
@@ -854,7 +902,9 @@ class UnifiedDe1Transport {
     LogicalEndpoint endpoint,
     Uint8List data, {
     void Function()? beforeDispatch,
+    void Function()? beforeSerialEnqueue,
     bool retryOnTimeout = true,
+    bool Function()? shouldRetryAfterRecovery,
   }) async {
     if (await _transport.connectionState.first !=
         device.ConnectionState.connected) {
@@ -876,8 +926,11 @@ class UnifiedDe1Transport {
                 'UnifiedDe1Transport.writeWithResponse: endpoint ${endpoint.name} has no BLE wire support',
               );
             }
-            beforeDispatch?.call();
-            await _bleWrite(endpoint, data, true);
+            if (beforeDispatch != null) {
+              await _bleWriteGuarded(endpoint, data, beforeDispatch);
+            } else {
+              await _bleWrite(endpoint, data, true);
+            }
             break;
           case TransportType.serial:
             if (endpoint.representation == null) {
@@ -885,8 +938,12 @@ class UnifiedDe1Transport {
                 'UnifiedDe1Transport.writeWithResponse: endpoint ${endpoint.name} has no serial wire support',
               );
             }
-            beforeDispatch?.call();
-            await _serialWrite(endpoint, data);
+            beforeSerialEnqueue?.call();
+            if (beforeDispatch != null) {
+              await _serialWriteGuarded(endpoint, data, beforeDispatch);
+            } else {
+              await _serialWrite(endpoint, data);
+            }
             break;
           default:
             throw ("Unknown transport type: $transportType");
@@ -896,6 +953,14 @@ class UnifiedDe1Transport {
         if (_isBleTimeout(e) && retryOnTimeout && !retried) {
           retried = true;
           if (await _handleBleTimeout(e, st)) {
+            if (shouldRetryAfterRecovery != null &&
+                !shouldRetryAfterRecovery()) {
+              _log.warning(
+                'Not retrying write to ${endpoint.name} after reconnect: '
+                'session changed',
+              );
+              rethrow;
+            }
             _log.info('Retrying write to ${endpoint.name} after reconnect');
             continue;
           }
@@ -926,6 +991,7 @@ class UnifiedDe1Transport {
     final restoreBengleShotSample = _bengleShotSampleEnabled;
     try {
       _notificationGeneration++;
+      clearRawStateInfoEvidence();
       for (final subject in [
         _stateSubject,
         _shotSampleSubject,
@@ -959,10 +1025,7 @@ class UnifiedDe1Transport {
     }
   }
 
-  Future<void> _serialWrite(LogicalEndpoint e, Uint8List data) async {
-    if (_transport is! SerialTransport) {
-      throw "Invalid transport type, expected Serial";
-    }
+  String _serialCommand(LogicalEndpoint e, Uint8List data) {
     if (e == Endpoint.writeToMMR && data.length > 20) {
       throw ArgumentError.value(
         data.length,
@@ -976,7 +1039,34 @@ class UnifiedDe1Transport {
     final payload = frame
         .map((e) => e.toRadixString(16).padLeft(2, '0'))
         .join('');
-    await _transport.writeCommand('<${e.representation!}>$payload');
+    return '<${e.representation!}>$payload';
+  }
+
+  Future<void> _serialWrite(LogicalEndpoint e, Uint8List data) async {
+    if (_transport is! SerialTransport) {
+      throw "Invalid transport type, expected Serial";
+    }
+    await _transport.writeCommand(_serialCommand(e, data));
+  }
+
+  Future<void> _serialWriteGuarded(
+    LogicalEndpoint e,
+    Uint8List data,
+    void Function() beforeDispatch,
+  ) async {
+    final transport = _transport;
+    if (transport is! SerialTransport) {
+      throw "Invalid transport type, expected Serial";
+    }
+    if (transport is! GuardedSerialTransport) {
+      throw UnsupportedError(
+        'Transport does not support guarded serial writes',
+      );
+    }
+    await transport.writeCommandGuarded(
+      _serialCommand(e, data),
+      beforeDispatch: beforeDispatch,
+    );
   }
 
   Future<void> _bleWrite(
@@ -993,6 +1083,23 @@ class UnifiedDe1Transport {
       e.uuid!,
       data,
       withResponse: withResponse,
+    );
+  }
+
+  Future<void> _bleWriteGuarded(
+    LogicalEndpoint e,
+    Uint8List data,
+    void Function() beforeDispatch,
+  ) async {
+    if (_transport is! BLETransport) {
+      throw "Invalid transport type, expected BLE";
+    }
+
+    await _transport.writeGuarded(
+      de1ServiceUUID,
+      e.uuid!,
+      data,
+      beforeDispatch: beforeDispatch,
     );
   }
 }

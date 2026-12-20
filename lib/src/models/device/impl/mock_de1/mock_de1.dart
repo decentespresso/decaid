@@ -3,6 +3,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:clock/clock.dart';
+import 'package:flutter/foundation.dart' show protected;
 import 'package:logging/logging.dart';
 import 'package:reaprime/src/models/data/profile.dart';
 import 'package:reaprime/src/models/device/de1_interface.dart';
@@ -12,6 +13,7 @@ import 'package:reaprime/src/models/device/de1_rawmessage.dart';
 import 'package:reaprime/src/models/device/firmware_update_state.dart';
 import 'package:reaprime/src/models/device/impl/de1/de1.models.dart';
 import 'package:reaprime/src/models/device/machine.dart';
+import 'package:reaprime/src/models/device/piston_purge.dart';
 import 'package:reaprime/src/models/device/simulated_device.dart';
 import 'package:reaprime/src/models/errors.dart';
 import 'package:reaprime/src/models/device/transport/data_transport.dart';
@@ -119,6 +121,11 @@ class MockDe1 implements De1Interface, SimulatedDevice {
 
   @override
   Future<void> requestState(MachineState newState) async {
+    if (newState == MachineState.pistonPurge) {
+      throw const PistonPurgeUnsupportedException(
+        'pistonPurge is not supported by the simulator',
+      );
+    }
     _currentState = newState;
     if (_currentState == MachineState.espresso) {
       shotTime = 0.0;
@@ -175,10 +182,28 @@ class MockDe1 implements De1Interface, SimulatedDevice {
   DeviceType get type => DeviceType.machine;
 
   DateTime lastIdleSnapshot = clock.now();
+
+  @protected
+  MachineSnapshot? simulateCustomSnapshot() => null;
+
+  @protected
+  void stopSimulationTimer() {
+    _stateTimer?.cancel();
+    _stateTimer = null;
+  }
+
   void _simulateState() {
+    final initial = simulateCustomSnapshot();
+    if (initial != null) _lastSnapshot = initial;
     _snapshotStream.add(_lastSnapshot);
 
     _stateTimer = Timer.periodic(_simulationTickInterval, (t) {
+      final custom = simulateCustomSnapshot();
+      if (custom != null) {
+        _lastSnapshot = custom;
+        _snapshotStream.add(custom);
+        return;
+      }
       MachineSnapshot newSnapshot;
       switch (_simulationType) {
         case _SimulationType.espresso:
