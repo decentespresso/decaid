@@ -1175,15 +1175,24 @@ class SerialServiceDesktop implements DeviceDiscoveryService {
 SerialTransport createDesktopSerialPortForTest(
   SerialPort port, {
   Future<bool> Function(int) closePort = _DesktopSerialPort._closeNativePort,
+  SerialWriter Function(SerialPort)? writerFactory,
+  SerialPortReader Function(SerialPort)? readerFactory,
+  SerialPortConfig Function()? configFactory,
 }) => _DesktopSerialPort(
   port: port,
   canonicalId: 'test-serial',
   closePort: closePort,
+  writerFactory: writerFactory,
+  readerFactory: readerFactory,
+  configFactory: configFactory,
 );
 
-class _DesktopSerialPort implements SerialTransport {
+class _DesktopSerialPort implements SerialTransport, GuardedSerialTransport {
   final SerialPort _port;
   final Future<bool> Function(int) _closePort;
+  final SerialWriter Function(SerialPort) _writerFactory;
+  final SerialPortReader Function(SerialPort) _readerFactory;
+  final SerialPortConfig Function() _configFactory;
   final bool _dtrOn;
   final bool _decodeUtf8Text;
   final bool Function(Object error)? _preserveFailureThroughCleanup;
@@ -1202,14 +1211,25 @@ class _DesktopSerialPort implements SerialTransport {
   _DesktopSerialPort({
     required this._port,
     this._closePort = _closeNativePort,
+    SerialWriter Function(SerialPort)? writerFactory,
+    SerialPortReader Function(SerialPort)? readerFactory,
+    SerialPortConfig Function()? configFactory,
     required String canonicalId,
     this._dtrOn = false,
     this._decodeUtf8Text = true,
     this._preserveFailureThroughCleanup,
-  }) : _id = canonicalId {
+  }) : _writerFactory = writerFactory ?? _defaultWriterFactory,
+       _readerFactory = readerFactory ?? _defaultReaderFactory,
+       _configFactory = configFactory ?? SerialPortConfig.new,
+       _id = canonicalId {
     _log = Logger("SerialPort:${_safePortName() ?? 'unknown'}");
     _cachedName;
   }
+
+  static SerialWriter _defaultWriterFactory(SerialPort port) =>
+      SerialWriter(port);
+  static SerialPortReader _defaultReaderFactory(SerialPort port) =>
+      SerialPortReader(port);
 
   bool _preservesFailure(Object error) =>
       _preserveFailureThroughCleanup?.call(error) ?? false;
@@ -1421,7 +1441,7 @@ class _DesktopSerialPort implements SerialTransport {
         _log.warning("could not open port");
         throw "failed to open port: ${_lastNativeError()}";
       }
-      final SerialPortConfig cfg = SerialPortConfig();
+      final SerialPortConfig cfg = _configFactory();
       cfg.baudRate = 115200;
       cfg.bits = 8;
       cfg.parity = 0;
@@ -1442,9 +1462,9 @@ class _DesktopSerialPort implements SerialTransport {
       if (_disposed || _disconnectRequests > 0) {
         throw StateError('Serial connection cancelled');
       }
-      final reader = SerialPortReader(_port);
+      final reader = _readerFactory(_port);
       _reader = reader;
-      _writer = SerialWriter(_port);
+      _writer = _writerFactory(_port);
       final session = SerialReadSession(
         onRaw: _rawStreamController.add,
         onText: (input) {
@@ -1514,6 +1534,72 @@ class _DesktopSerialPort implements SerialTransport {
   Future<void> writeCommand(String command) async {
     await _write(utf8.encode("$command\n"));
     _log.fine("wrote: $command");
+  }
+
+  @override
+  Future<void> writeCommandGuarded(
+    String command, {
+    required void Function() beforeDispatch,
+  }) async {
+    if (_machineAdmissionRevoked) {
+      throw const SerialGuardedWriteCancelledException(
+        'Serial machine admission revoked',
+      );
+    }
+    final writer = _writer;
+    if (_machineAdmissionRevoked ||
+        _disposed ||
+        _disconnectRequests > 0 ||
+        writer == null) {
+      throw const SerialGuardedWriteCancelledException(
+        'serial transport is not connected',
+      );
+    }
+    bool lifetimeCurrent() =>
+        !_machineAdmissionRevoked &&
+        !_disposed &&
+        _disconnectRequests == 0 &&
+        identical(_writer, writer);
+    var guardRejected = false;
+    try {
+      await writer.writeGuarded(
+        utf8.encode("$command\n"),
+        beforeDispatch: () {
+          if (!lifetimeCurrent()) {
+            guardRejected = true;
+            throw const SerialGuardedWriteCancelledException(
+              'serial transport session changed before dispatch',
+            );
+          }
+          try {
+            beforeDispatch();
+          } catch (_) {
+            guardRejected = true;
+            rethrow;
+          }
+          if (!lifetimeCurrent()) {
+            guardRejected = true;
+            throw const SerialGuardedWriteCancelledException(
+              'serial transport session changed before dispatch',
+            );
+          }
+        },
+      );
+      if (!lifetimeCurrent()) {
+        throw const SerialGuardedWriteCancelledException(
+          'serial transport session changed before acknowledgement',
+        );
+      }
+      _log.fine("wrote: $command");
+    } catch (e) {
+      if (guardRejected || e is SerialGuardedWriteException) {
+        _log.fine("Serial guarded write rejected", e);
+        rethrow;
+      }
+      _log.warning("Serial write error, disconnecting", e);
+      if (identical(_writer, writer)) await disconnect();
+      rethrow;
+    }
   }
 
   @override

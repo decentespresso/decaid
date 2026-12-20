@@ -242,37 +242,42 @@ extension UnifiedDe1Firmware on UnifiedDe1 {
     required bool Function(FWMapRequestData response) predicate,
     required void Function(Future<FWMapRequestData> response) onResponseArmed,
     FirmwareManagedPreEraseGuard? eraseGuard,
-  }) {
-    return _transport.writeWithResponse(
-      Endpoint.fwMapRequest,
-      FWMapRequestData(
-        windowIncrement: 0,
-        firmwareToErase: firmwareToErase,
-        firmwareToMap: 1,
-        error: Uint8List.fromList(
-          firmwareToErase == 1 ? [0, 0, 0] : [0xff, 0xff, 0xff],
-        ),
-      ).asData().buffer.asUint8List(),
-      retryOnTimeout: false,
-      beforeDispatch: () {
-        _throwIfFirmwareCancelled(cancelToken);
-        if (eraseGuard != null) {
-          final boundary = managedFirmwareBoundary;
-          if (boundary == null) {
-            throw const FirmwareManagedPreEraseRejected(
-              FirmwareManagedPreEraseRejection.sessionMismatch,
-              'the transport session ended before the erase was dispatched',
-            );
-          }
-          eraseGuard(boundary);
+  }) async {
+    final payload = FWMapRequestData(
+      windowIncrement: 0,
+      firmwareToErase: firmwareToErase,
+      firmwareToMap: 1,
+      error: Uint8List.fromList(
+        firmwareToErase == 1 ? [0, 0, 0] : [0xff, 0xff, 0xff],
+      ),
+    ).asData().buffer.asUint8List();
+    void dispatchGuard() {
+      _throwIfFirmwareCancelled(cancelToken);
+      if (eraseGuard != null) {
+        final boundary = managedFirmwareBoundary;
+        if (boundary == null) {
+          throw const FirmwareManagedPreEraseRejected(
+            FirmwareManagedPreEraseRejection.sessionMismatch,
+            'the transport session ended before the erase was dispatched',
+          );
         }
-        onResponseArmed(
-          coordinator.waitFor(
-            minimumSequence: firmwareMapSequence() + 1,
-            predicate: predicate,
-          ),
-        );
-      },
+        eraseGuard(boundary);
+      }
+      onResponseArmed(
+        coordinator.waitFor(
+          minimumSequence: firmwareMapSequence() + 1,
+          predicate: predicate,
+        ),
+      );
+    }
+
+    final serial = _transport.transportType == TransportType.serial;
+    await _transport.writeWithResponse(
+      Endpoint.fwMapRequest,
+      payload,
+      retryOnTimeout: false,
+      beforeDispatch: serial ? null : dispatchGuard,
+      beforeSerialEnqueue: serial ? dispatchGuard : null,
     );
   }
 

@@ -18,6 +18,7 @@ final class _PendingDe1Write<T> {
     this.coalescingKey,
     this.firmwareDiagnostic,
     this.admissionLease,
+    this.pistonPurgeStart,
   });
 
   final Future<T> Function(De1Interface device) call;
@@ -28,6 +29,7 @@ final class _PendingDe1Write<T> {
   final String? coalescingKey;
   final _FirmwareDiagnosticContext? firmwareDiagnostic;
   final HostOperationLease? admissionLease;
+  final PistonPurgeStartTicket? pistonPurgeStart;
 }
 
 extension De1Governor on De1Controller {
@@ -51,6 +53,7 @@ extension De1Governor on De1Controller {
     required De1ReplayPolicy replayPolicy,
     String? coalescingKey,
     bool firmwareDiagnostic = false,
+    PistonPurgeStartTicket? pistonPurgeStart,
   }) {
     final admission = _admission;
     final admissionResult = admission?.tryAcquireHostOperation(
@@ -78,6 +81,7 @@ extension De1Governor on De1Controller {
           ? _FirmwareDiagnosticContext()
           : null,
       admissionLease: admissionLease,
+      pistonPurgeStart: pistonPurgeStart,
     );
 
     if (coalescingKey != null) {

@@ -884,6 +884,72 @@ class UniversalBleTransport extends BLETransport {
   );
 
   @override
+  Future<void> writeGuarded(
+    String serviceUUID,
+    String characteristicUUID,
+    Uint8List data, {
+    Duration? timeout,
+    required void Function() beforeDispatch,
+  }) async {
+    final generation = _connectionGeneration;
+    final teardownEpoch = _teardownEpoch;
+    final path = '$serviceUUID/$characteristicUUID';
+    bool isCurrent() =>
+        !_disposed &&
+        generation == _connectionGeneration &&
+        teardownEpoch == _teardownEpoch &&
+        !_linkDeadDeclared &&
+        _nativeDisconnectOperation == null &&
+        _maintenanceGeneration == null &&
+        _connectionStateSubject.valueOrNull == device.ConnectionState.connected;
+
+    void ensureCurrent(String stage) {
+      if (isCurrent()) return;
+      throw BleGuardedWriteCancelledException(
+        'GATT write($path) $stage cancelled: transport session changed',
+      );
+    }
+
+    var guardThrew = false;
+    void guardedDispatch() {
+      try {
+        ensureCurrent('dispatch');
+        beforeDispatch();
+      } catch (_) {
+        guardThrew = true;
+        rethrow;
+      }
+    }
+
+    try {
+      await UniversalBle.write(
+        _device.deviceId,
+        BleUuidParser.string(serviceUUID),
+        BleUuidParser.string(characteristicUUID),
+        data,
+        timeout: timeout,
+        beforeDispatch: guardedDispatch,
+      );
+    } catch (error) {
+      if (guardThrew) rethrow;
+      if (!isCurrent()) {
+        throw BleGuardedWriteCancelledException(
+          'GATT write($path) failed after transport session changed',
+        );
+      }
+      if (error is TimeoutException) {
+        _onOperationTimeout('write', path);
+        rethrow;
+      }
+      if (error is UniversalBleException) {
+        _handleGattError(error, 'write', path);
+      }
+      rethrow;
+    }
+    ensureCurrent('completion');
+  }
+
+  @override
   Future<void> setTransportPriority(bool prioritized) async {
     if (!BleCapabilities.supportsConnectionPriorityApi) return;
     try {

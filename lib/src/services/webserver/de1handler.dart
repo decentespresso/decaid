@@ -57,10 +57,18 @@ class De1Handler {
             'preheat',
             'wakeSchedule',
           ]);
+          final purge = de1 is PistonPurgeCapability
+              ? de1 as PistonPurgeCapability
+              : null;
+          if (purge != null && purge.pistonPurgeSupported) {
+            caps.add('pistonPurge');
+          }
         }
         return jsonOk({'capabilities': caps});
       });
     });
+
+    app.get('/api/v1/machine/pistonPurge', _pistonPurgeStatusHandler);
 
     app.get('/api/v1/machine/cupWarmer', (Request _) async {
       return withDe1((de1) async {
@@ -748,6 +756,102 @@ class De1Handler {
   De1CalibrationTarget? _parseCalibrationTarget(String target) =>
       De1CalibrationTarget.values.where((t) => t.name == target).firstOrNull;
 
+  Future<Response> _pistonPurgeStatusHandler(Request request) {
+    return _withPistonPurgeErrors(() async {
+      final de1 = _controller.connectedDe1();
+      final capability = de1 is PistonPurgeCapability
+          ? de1 as PistonPurgeCapability
+          : null;
+      if (capability == null || !capability.pistonPurgeSupported) {
+        return jsonNotFound({'error': 'pistonPurge not supported'});
+      }
+      final status = await capability.readPistonPurgeStatus();
+      if (!identical(_controller.connectedDe1OrNull, de1)) {
+        return jsonError({
+          'error': 'machine changed during pistonPurge status read',
+        });
+      }
+      return jsonOk(status.toJson());
+    });
+  }
+
+  Future<Response> _requestPistonPurgeStartHandler() {
+    return _withPistonPurgeErrors(() async {
+      final de1 = _controller.connectedDe1();
+      final capability = de1 is PistonPurgeCapability
+          ? de1 as PistonPurgeCapability
+          : null;
+      if (capability == null || !capability.pistonPurgeSupported) {
+        return jsonNotFound({'error': 'pistonPurge not supported'});
+      }
+      await _controller.requestMachineState(MachineState.pistonPurge);
+      return jsonOk(null);
+    });
+  }
+
+  Future<Response> _withPistonPurgeErrors(
+    Future<Response> Function() call,
+  ) async {
+    try {
+      return await call();
+    } on RequestBodyReadException {
+      rethrow;
+    } on PistonPurgeUnsupportedException {
+      return jsonNotFound({'error': 'pistonPurge not supported'});
+    } on PistonPurgeStateConflictException catch (e) {
+      return jsonConflict({'error': e.toString()});
+    } on PistonPurgeStartPendingException catch (e) {
+      return jsonConflict({'error': e.toString()});
+    } on PistonPurgeStartCancelledException catch (e) {
+      return jsonConflict({'error': e.toString()});
+    } on SerialGuardedWriteQueueFullException catch (e) {
+      return jsonServiceUnavailable({
+        'error': 'Machine write queue is full',
+        'message': '$e',
+      });
+    } on De1WriteQueueFullException catch (e) {
+      return jsonServiceUnavailable({
+        'error': 'Machine write queue is full',
+        'message': '$e',
+      });
+    } on De1WriteSupersededException catch (e) {
+      return jsonConflict({
+        'error': 'Machine write was superseded',
+        'message': '$e',
+      });
+    } on MachineReplacementTimeoutException catch (e) {
+      return jsonServiceUnavailable({
+        'error': 'Machine unavailable',
+        'message': '$e',
+      });
+    } on PistonPurgeStatusUnavailableException catch (e) {
+      return jsonGatewayTimeout({'error': e.toString()});
+    } on PistonPurgeCommandTimeoutException catch (e) {
+      return jsonGatewayTimeout({'error': e.toString()});
+    } on PistonPurgeProtocolException catch (e) {
+      return jsonError({'error': e.toString()});
+    } on PistonPurgeSessionChangedException catch (e) {
+      return jsonError({'error': e.toString()});
+    } on EndpointUnavailableException catch (e) {
+      return jsonGatewayTimeout({'error': e.toString()});
+    } on BleTimeoutException catch (e) {
+      return jsonGatewayTimeout({'error': e.toString()});
+    } on MmrTimeoutException catch (e) {
+      return jsonGatewayTimeout({'error': e.toString()});
+    } on TimeoutException catch (e) {
+      return jsonGatewayTimeout({'error': e.toString()});
+    } on DeviceOperationAdmissionException catch (e) {
+      return jsonServiceUnavailable({
+        'error': 'Machine operation refused',
+        'message': '$e',
+      });
+    } on DeviceNotConnectedException catch (e) {
+      return jsonError({'error': e.toString()});
+    } catch (e) {
+      return jsonError({'error': e.toString()});
+    }
+  }
+
   Future<Response> withDe1(Future<Response> Function(De1Interface) call) {
     return _mapDe1WriteErrors(() async {
       final de1 = _controller.connectedDe1();
@@ -941,7 +1045,7 @@ class De1Handler {
   Future<Response> _stateHandler(Request request) async {
     return withDe1((De1Interface de1) async {
       var snapshot = await de1.currentSnapshot.first;
-      return jsonOk(snapshot.toJson());
+      return jsonOk(snapshot.toJson(includeUnknownPumpPurgeRequired: true));
     });
   }
 
@@ -949,6 +1053,9 @@ class De1Handler {
     Request request,
     String newState,
   ) async {
+    if (newState == MachineState.pistonPurge.name) {
+      return _requestPistonPurgeStartHandler();
+    }
     return withDe1((de1) async {
       var requestState = MachineState.values.byName(newState);
       final blockOnNoScale = _settingsController.blockOnNoScale;
@@ -1052,7 +1159,9 @@ class De1Handler {
     _withDe1Ws(socket, (de1) {
       return de1.currentSnapshot.listen((snapshot) {
         try {
-          var json = jsonEncode(snapshot.toJson());
+          var json = jsonEncode(
+            snapshot.toJson(includeUnknownPumpPurgeRequired: true),
+          );
           socket.sink.add(json);
         } catch (e, st) {
           log.severe("failed to send: ", e, st);

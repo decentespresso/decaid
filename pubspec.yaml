@@ -53,8 +53,9 @@ dependencies:
       # Held on this unreleased revision for Android GATT lifecycle hardening:
       # failed-connect validation, exact ownership until close succeeds, and a
       # bounded explicit-disconnect fallback, plus the device-address scan
-      # filter (#1335). Re-pin once it is released.
-      ref: dd0da92d1fd72bb9ad59a30aecaf9e65f3c512bd
+      # filter (#1335) and queued write guard (tadelv/universal_ble#36).
+      # Re-pin once these are released.
+      ref: 29d3849d2ad5f1410a39ee4681d0a20f9702e816
   shared_preferences: ^2.5.3
   shared_preferences_platform_interface: ^2.4.2
   # share_plus HELD at 12.x — 13.x requires win32 ^6, which conflicts with

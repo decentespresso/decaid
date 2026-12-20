@@ -373,6 +373,27 @@ void main() {
       expect(fake.connectCalls, 1);
     });
 
+    test('callback-guarded BLE write fails closed when adapter lacks guarded dispatch', () async {
+      final fake = _RecoveryFakeTransport(reconnectSucceeds: true);
+      addTearDown(fake.dispose);
+      final unified = UnifiedDe1Transport(transport: fake);
+      var callbackRan = false;
+
+      await expectLater(
+        unified.writeWithResponse(
+          Endpoint.requestedState,
+          Uint8List.fromList([0x17]),
+          retryOnTimeout: false,
+          beforeDispatch: () => callbackRan = true,
+        ),
+        throwsA(isA<UnsupportedError>()),
+        reason: 'UNIMPLEMENTED_GUARDED_ADAPTER_FAILS_CLOSED',
+      );
+
+      expect(fake.writeCount, 0);
+      expect(callbackRan, isFalse);
+    });
+
     test(
       'failed reconnect after timeout surfaces disconnected to upstream',
       () async {

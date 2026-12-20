@@ -2016,6 +2016,13 @@ When receiving `stateUpdate` events, the payload contains:
   state: {                       // Machine state
     substate: "preinfusion"      // Current substate
   },
+  pumpPurgeRequired: true,       // Optional direct top-level recovery
+                                 // indicator, present only when known: true
+                                 // required, false confirmed clear. Omitted
+                                 // when unsupported/unknown, so an absent key
+                                 // and a legacy snapshot read as null; not
+                                 // fetched per frame and never triggers an
+                                 // automatic purge or replay
   // Scale data if available
   scale: {
     weight: 18.5,                // Current weight (g)

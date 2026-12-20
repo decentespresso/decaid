@@ -102,6 +102,7 @@ class _De1DebugViewState extends State<De1DebugView> {
         }
       },
       options: MachineState.values
+          .where((s) => s != MachineState.pistonPurge)
           .map((s) => ShadOption<MachineState>(value: s, child: Text(s.name)))
           .toList(),
     );

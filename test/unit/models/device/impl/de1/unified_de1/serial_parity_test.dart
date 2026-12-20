@@ -13,7 +13,8 @@ import 'package:rxdart/rxdart.dart';
 
 import '../../../../../../helpers/fake_ble_transport.dart';
 
-class _RecordingSerialTransport extends SerialTransport {
+class _RecordingSerialTransport extends SerialTransport
+    implements GuardedSerialTransport {
   final _connectionState = BehaviorSubject<ConnectionState>.seeded(
     ConnectionState.connected,
   );
@@ -63,6 +64,52 @@ class _RecordingSerialTransport extends SerialTransport {
     onWrite?.call(command);
     if (command == failCommand) throw StateError('write failed');
     await blockedCommands[command]?.future;
+  }
+
+  final guardedWrites = <String>[];
+
+  @override
+  Future<void> writeCommandGuarded(
+    String command, {
+    required void Function() beforeDispatch,
+  }) async {
+    guardedWrites.add(command);
+    beforeDispatch();
+    await writeCommand(command);
+  }
+
+  @override
+  Future<void> writeHexCommand(Uint8List command) async {}
+}
+
+class _UnsupportedGuardedSerialTransport extends SerialTransport {
+  final writes = <String>[];
+  final _state = BehaviorSubject<ConnectionState>.seeded(
+    ConnectionState.connected,
+  );
+
+  @override
+  String get id => 'fail-closed-serial';
+  @override
+  String get name => 'Fail closed serial';
+  @override
+  Stream<ConnectionState> get connectionState => _state.stream;
+  @override
+  Stream<String> get readStream => const Stream.empty();
+  @override
+  Stream<Uint8List> get rawStream => const Stream.empty();
+  @override
+  Future<void> connect() async {}
+  @override
+  Future<void> disconnect() async {}
+  @override
+  Future<void> dispose() async {
+    await _state.close();
+  }
+
+  @override
+  Future<void> writeCommand(String command) async {
+    writes.add(command);
   }
 
   @override
@@ -443,5 +490,47 @@ void main() {
         );
       },
     );
+  });
+
+  group('guarded serial dispatch', () {
+    test('routes beforeDispatch into the serial guarded handoff', () async {
+      var guardCalls = 0;
+      await transport.writeWithResponse(
+        Endpoint.requestedState,
+        Uint8List.fromList([0x17]),
+        beforeDispatch: () => guardCalls++,
+      );
+
+      expect(
+        serial.guardedWrites,
+        ['<B>17'],
+        reason:
+            'SERIAL_WRITE_WITH_RESPONSE_ROUTES_TO_GUARDED_COMMAND: serial '
+            'beforeDispatch must use the guarded serial handoff',
+      );
+      expect(guardCalls, 1);
+      expect(serial.writes, [
+        '<B>17',
+      ], reason: 'SERIAL_GUARDED_ROUTE_WRITES_EXACTLY_ONCE');
+    });
+
+    test('serial transport without guarded support fails closed', () async {
+      final failClosed = _UnsupportedGuardedSerialTransport();
+      final failClosedTransport = UnifiedDe1Transport(transport: failClosed);
+      addTearDown(failClosedTransport.dispose);
+      var guardCalls = 0;
+
+      await expectLater(
+        failClosedTransport.writeWithResponse(
+          Endpoint.requestedState,
+          Uint8List.fromList([0x17]),
+          beforeDispatch: () => guardCalls++,
+        ),
+        throwsA(isA<UnsupportedError>()),
+        reason: 'SERIAL_UNSUPPORTED_GUARDED_DISPATCH_FAILS_CLOSED',
+      );
+      expect(guardCalls, 0);
+      expect(failClosed.writes, isEmpty);
+    });
   });
 }

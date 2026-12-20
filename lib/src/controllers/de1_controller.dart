@@ -19,6 +19,7 @@ import 'package:reaprime/src/models/device/firmware_update_state.dart';
 import 'package:reaprime/src/models/device/machine.dart';
 import 'package:reaprime/src/models/device/impl/de1/unified_de1/unified_de1.dart';
 import 'package:reaprime/src/models/device/managed_firmware_upload.dart';
+import 'package:reaprime/src/models/device/piston_purge.dart';
 import 'package:reaprime/src/models/errors.dart';
 import 'package:reaprime/src/services/firmware/firmware_managed_apply.dart';
 import 'package:reaprime/src/services/firmware/firmware_managed_session.dart';
@@ -48,6 +49,18 @@ final class _ManagedFirmwareBinding {
   /// Whether this upload's own cancellation was already requested through its
   /// admission, so a second request cannot reach another upload.
   bool cancellationRequested = false;
+}
+
+final class _PendingPistonPurgeStart {
+  _PendingPistonPurgeStart({
+    required this.device,
+    required this.ticket,
+    required this.controllerGeneration,
+  });
+
+  final De1Interface device;
+  final PistonPurgeStartTicket ticket;
+  final int controllerGeneration;
 }
 
 class De1Controller {
@@ -144,6 +157,7 @@ class De1Controller {
   bool _firmwareCancellationRequested = false;
   _PendingDe1Write<dynamic>? _pendingFirmwareWrite;
   _ManagedFirmwareBinding? _activeManagedUpload;
+  _PendingPistonPurgeStart? _pendingPistonPurgeStart;
 
   int _connectionGeneration = 0;
   String _connectionMachineIdentity = '';
@@ -288,6 +302,7 @@ class De1Controller {
   }
 
   void _resetForNewDevice() {
+    _resetPendingPistonPurgeStart();
     _connectionGeneration++;
     _dataInitialized = false;
     _initSettledSubject.add(null);
@@ -853,15 +868,22 @@ class De1Controller {
   }
 
   Future<void> requestMachineState(MachineState state) {
+    if (state == MachineState.pistonPurge) {
+      return _requestPistonPurgeStart();
+    }
     if (state == MachineState.idle) {
       final device = connectedDe1();
       final admission = _admission;
-      if (admission == null) return device.requestState(state);
+      if (admission == null) {
+        _cancelPendingPistonPurgeStart();
+        return device.requestState(state);
+      }
       final result = admission.tryAcquireCleanupOperation(
         HostOperationKind.idle,
       );
       final lease = result.value;
       if (lease == null) throw DeviceOperationAdmissionException(result.code!);
+      _cancelPendingPistonPurgeStart();
       return admission.trackBackend(
         lease,
         Future.sync(() => device.requestState(state)),
@@ -870,10 +892,115 @@ class De1Controller {
     return runDeviceWrite((device) => device.requestState(state));
   }
 
+  Future<void> _requestPistonPurgeStart() async {
+    final device = connectedDe1();
+    final capability = device is PistonPurgeCapability
+        ? device as PistonPurgeCapability
+        : null;
+    if (capability == null) {
+      throw const PistonPurgeUnsupportedException();
+    }
+    if (_pendingPistonPurgeStart != null) {
+      throw const PistonPurgeStartPendingException();
+    }
+    final ticket = capability.beginPistonPurgeStart();
+    final binding = _PendingPistonPurgeStart(
+      device: device,
+      ticket: ticket,
+      controllerGeneration: _connectionGeneration,
+    );
+    _pendingPistonPurgeStart = binding;
+    final Future<void> operation;
+    try {
+      operation = _enqueueDeviceWrite(
+        (queuedDevice) async {
+          if (!identical(queuedDevice, binding.device) ||
+              !identical(connectedDe1OrNull, binding.device) ||
+              binding.controllerGeneration != _connectionGeneration) {
+            throw const PistonPurgeStartCancelledException();
+          }
+          await capability.dispatchPistonPurgeStart(
+            ticket,
+            verifyOwner: () {
+              if (!identical(connectedDe1OrNull, binding.device) ||
+                  binding.controllerGeneration != _connectionGeneration) {
+                throw const PistonPurgeStartCancelledException();
+              }
+            },
+          );
+        },
+        replayPolicy: De1ReplayPolicy.never,
+        pistonPurgeStart: ticket,
+      );
+    } catch (_) {
+      _releasePendingPistonPurgeStart(binding);
+      ticket.cancel();
+      rethrow;
+    }
+    try {
+      await operation;
+    } catch (error) {
+      final superseded =
+          !identical(connectedDe1OrNull, binding.device) ||
+          binding.controllerGeneration != _connectionGeneration;
+      if (error is! PistonPurgeStartCancelledException &&
+          !ticket.dispatched &&
+          superseded) {
+        throw const PistonPurgeStartCancelledException();
+      }
+      rethrow;
+    } finally {
+      _releasePendingPistonPurgeStart(binding);
+      if (!ticket.dispatched) ticket.cancel();
+    }
+  }
+
+  void _releasePendingPistonPurgeStart(_PendingPistonPurgeStart binding) {
+    if (identical(_pendingPistonPurgeStart, binding)) {
+      _pendingPistonPurgeStart = null;
+    }
+  }
+
+  void _cancelPendingPistonPurgeStart() {
+    final binding = _pendingPistonPurgeStart;
+    if (binding == null || binding.ticket.dispatched) return;
+    _pendingPistonPurgeStart = null;
+    binding.ticket.cancel();
+    final queued = _pendingDeviceWrites
+        .where(
+          (operation) => identical(operation.pistonPurgeStart, binding.ticket),
+        )
+        .toList(growable: false);
+    for (final operation in queued) {
+      if (!_pendingDeviceWrites.remove(operation)) continue;
+      if (!operation.completer.isCompleted) {
+        operation.completer.completeError(
+          const PistonPurgeStartCancelledException(),
+        );
+      }
+      final lease = operation.admissionLease;
+      if (lease != null) _admission?.release(lease);
+    }
+  }
+
+  void _resetPendingPistonPurgeStart() {
+    final binding = _pendingPistonPurgeStart;
+    if (binding == null) return;
+    _pendingPistonPurgeStart = null;
+    if (!binding.ticket.dispatched) binding.ticket.cancel();
+  }
+
   Future<bool> requestMachineStateIf(
     MachineState state,
     bool Function() stillApplicable,
   ) {
+    if (state == MachineState.pistonPurge) {
+      return Future.error(
+        const PistonPurgeUnsupportedException(
+          'pistonPurge requires requestMachineState admission',
+        ),
+      );
+    }
     return runDeviceWrite((device) async {
       if (!stillApplicable()) return false;
       await device.requestState(state);
@@ -1152,6 +1279,7 @@ class De1Controller {
   }
 
   Future<void> dispose() async {
+    _resetPendingPistonPurgeStart();
     _connectionGeneration++;
     _shotSettingsDebounce?.cancel();
     _shotSettingsDebounce = null;

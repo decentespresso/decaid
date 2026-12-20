@@ -7,19 +7,241 @@ import 'package:reaprime/src/models/device/impl/mock_de1/mock_de1.dart';
 import 'package:reaprime/src/models/device/impl/simulated_shot_weight_model.dart';
 import 'package:reaprime/src/models/device/led_strip.dart';
 import 'package:reaprime/src/models/device/machine.dart';
+import 'package:reaprime/src/models/device/piston_purge.dart';
 import 'package:reaprime/src/models/device/scale.dart';
 import 'package:reaprime/src/models/device/scale_calibration.dart';
 import 'package:reaprime/src/models/device/simulated_device.dart';
 import 'package:reaprime/src/models/device/device_implementation.dart';
 import 'package:rxdart/rxdart.dart';
 
-class MockBengle extends MockDe1 implements BengleInterface, SimulatedDevice {
-  MockBengle({super.deviceId = 'MockBengle', bool probeAttached = true}) {
+class MockBengle extends MockDe1
+    implements BengleInterface, SimulatedDevice, PistonPurgeCapability {
+  MockBengle({
+    super.deviceId = 'MockBengle',
+    bool probeAttached = true,
+    bool? simulatePistonPurge,
+  }) : _simulatePistonPurge =
+           simulatePistonPurge ??
+           const bool.fromEnvironment('simulatePistonPurge') {
     _probeAttachedSubject = BehaviorSubject<bool>.seeded(probeAttached);
   }
 
+  final bool _simulatePistonPurge;
+  bool _pistonPurgeConnected = false;
+  bool _fixtureDelegatesToBase = false;
+  bool _pistonPurgeRunning = false;
+  bool _pistonPurgeParkPending = false;
+  bool _pistonPurgeRequired = true;
+  final int _pistonPurgeCause = 1;
+  int _pistonPurgeStage = 0;
+  int _pistonPurgeLastResult = 0;
+  _MockPistonPurgeStartTicket? _pendingPistonPurgeStart;
+
   @override
   String get name => 'MockBengle';
+
+  @override
+  bool get pistonPurgeSupported =>
+      _simulatePistonPurge && _pistonPurgeConnected;
+
+  @override
+  Future<PistonPurgeStatus> readPistonPurgeStatus() async {
+    if (!pistonPurgeSupported) {
+      throw const PistonPurgeUnsupportedException();
+    }
+    final stage = _pistonPurgeRunning
+        ? (_pistonPurgeStage == 0 ? 1 : _pistonPurgeStage)
+        : (_pistonPurgeParkPending ? _pistonPurgeStage : 0);
+    return PistonPurgeStatus(
+      requiredFlag: _pistonPurgeRequired,
+      cause: _pistonPurgeCause,
+      stage: stage,
+      lastResult: _pistonPurgeLastResult,
+    );
+  }
+
+  @override
+  PistonPurgeStartTicket beginPistonPurgeStart() {
+    if (!pistonPurgeSupported) {
+      throw const PistonPurgeUnsupportedException();
+    }
+    if (_pendingPistonPurgeStart != null) {
+      throw const PistonPurgeStartPendingException();
+    }
+    if (_pistonPurgeRunning ||
+        _pistonPurgeParkPending ||
+        _fixtureDelegatesToBase) {
+      throw const PistonPurgeStateConflictException();
+    }
+    final ticket = _MockPistonPurgeStartTicket(this);
+    _pendingPistonPurgeStart = ticket;
+    return ticket;
+  }
+
+  @override
+  Future<void> dispatchPistonPurgeStart(
+    PistonPurgeStartTicket ticket, {
+    void Function()? verifyOwner,
+  }) async {
+    if (ticket is! _MockPistonPurgeStartTicket ||
+        !identical(ticket.device, this)) {
+      throw const PistonPurgeStartCancelledException();
+    }
+    try {
+      if (ticket.isCancelled || !identical(_pendingPistonPurgeStart, ticket)) {
+        throw const PistonPurgeStartCancelledException();
+      }
+      if (!pistonPurgeSupported) {
+        throw const PistonPurgeUnsupportedException();
+      }
+      if (_pistonPurgeRunning ||
+          _pistonPurgeParkPending ||
+          _fixtureDelegatesToBase) {
+        throw const PistonPurgeStateConflictException();
+      }
+      verifyOwner?.call();
+      ticket.markDispatched();
+      _pistonPurgeRunning = true;
+      _pistonPurgeParkPending = false;
+      _pistonPurgeStage = 0;
+      _pistonPurgeLastResult = 0;
+    } finally {
+      if (identical(_pendingPistonPurgeStart, ticket)) {
+        _pendingPistonPurgeStart = null;
+      }
+    }
+  }
+
+  @override
+  Future<void> requestState(MachineState newState) async {
+    if (!_simulatePistonPurge) {
+      await super.requestState(newState);
+      return;
+    }
+    if (newState == MachineState.pistonPurge) {
+      final ticket = beginPistonPurgeStart();
+      await dispatchPistonPurgeStart(ticket);
+      return;
+    }
+    if (newState == MachineState.idle) {
+      _fixtureDelegatesToBase = false;
+      _cancelPistonPurgeRunForStop();
+      await super.requestState(newState);
+      return;
+    }
+    if (_pistonPurgeRunning || _pistonPurgeParkPending) {
+      _pistonPurgeRunning = false;
+      _pistonPurgeParkPending = false;
+      _pistonPurgeStage = 0;
+      _pistonPurgeLastResult = 4;
+    }
+    _fixtureDelegatesToBase = true;
+    await super.requestState(newState);
+  }
+
+  void _cancelPistonPurgeRunForStop() {
+    if (!_pistonPurgeRunning && !_pistonPurgeParkPending) return;
+    _pistonPurgeRunning = false;
+    _pistonPurgeParkPending = false;
+    _pistonPurgeStage = 0;
+    _pistonPurgeLastResult = 3;
+  }
+
+  void _cancelPendingPistonPurgeStartForDisconnect() {
+    final pending = _pendingPistonPurgeStart;
+    _pendingPistonPurgeStart = null;
+    pending?._markCancelledByDevice();
+  }
+
+  void _handlePistonPurgeDisconnect() {
+    if (!_simulatePistonPurge) return;
+    _cancelPendingPistonPurgeStartForDisconnect();
+    if (_pistonPurgeRunning || _pistonPurgeParkPending) {
+      _pistonPurgeRunning = false;
+      _pistonPurgeParkPending = false;
+      _pistonPurgeStage = 0;
+      _pistonPurgeLastResult = 4;
+    }
+  }
+
+  MachineSubstate _purgeSubstate(int stage) => switch (stage) {
+    1 => MachineSubstate.purgeCheck,
+    2 => MachineSubstate.purgeOpen,
+    3 => MachineSubstate.purgeFill,
+    4 => MachineSubstate.purgeFast,
+    5 => MachineSubstate.purgeBottom,
+    6 => MachineSubstate.purgeRetractM1,
+    7 => MachineSubstate.purgeWalkM1,
+    8 => MachineSubstate.purgeSeatM1,
+    9 => MachineSubstate.purgeRetractM2,
+    10 => MachineSubstate.purgeWalkM2,
+    11 => MachineSubstate.purgeSeatM2,
+    12 => MachineSubstate.purgeRetractSlow,
+    13 => MachineSubstate.purgeFlush,
+    14 => MachineSubstate.purgeDone,
+    _ => MachineSubstate.purgeUnknown,
+  };
+
+  MachineSnapshot _fixtureSnapshot({
+    required MachineState state,
+    required MachineSubstate substate,
+    required bool requiredFlag,
+  }) => MachineSnapshot(
+    timestamp: DateTime.now(),
+    state: MachineStateSnapshot(state: state, substate: substate),
+    flow: 0,
+    pressure: 0,
+    targetFlow: 0,
+    targetPressure: 0,
+    mixTemperature: 93,
+    groupTemperature: 93,
+    targetMixTemperature: 93,
+    targetGroupTemperature: 93,
+    profileFrame: 0,
+    steamTemperature: 0,
+    pumpPurgeRequired: requiredFlag,
+  );
+
+  @override
+  MachineSnapshot? simulateCustomSnapshot() {
+    if (!_simulatePistonPurge ||
+        !_pistonPurgeConnected ||
+        _fixtureDelegatesToBase) {
+      return null;
+    }
+    if (_pistonPurgeRunning) {
+      final nextStage = _pistonPurgeStage + 1;
+      _pistonPurgeStage = nextStage;
+      final snapshot = _fixtureSnapshot(
+        state: MachineState.pistonPurge,
+        substate: _purgeSubstate(nextStage),
+        requiredFlag: _pistonPurgeRequired,
+      );
+      if (nextStage >= 14) {
+        _pistonPurgeRunning = false;
+        _pistonPurgeParkPending = true;
+        _pistonPurgeLastResult = 1;
+      }
+      return snapshot;
+    }
+    if (_pistonPurgeParkPending) {
+      _pistonPurgeParkPending = false;
+      _pistonPurgeStage = 0;
+      _pistonPurgeRequired = false;
+      return _fixtureSnapshot(
+        state: MachineState.idle,
+        substate: MachineSubstate.idle,
+        requiredFlag: _pistonPurgeRequired,
+      );
+    }
+    return _fixtureSnapshot(
+      state: MachineState.idle,
+      substate: _pistonPurgeRequired
+          ? MachineSubstate.pumpPurgeNeeded
+          : MachineSubstate.idle,
+      requiredFlag: _pistonPurgeRequired,
+    );
+  }
 
   @override
   DeviceImplementation get implementation => DeviceImplementation.bengle;
@@ -243,6 +465,8 @@ class MockBengle extends MockDe1 implements BengleInterface, SimulatedDevice {
 
   @override
   Future<void> onConnect() async {
+    _pistonPurgeConnected = true;
+    _fixtureDelegatesToBase = false;
     if (_ledState.isClosed) {
       _ledState.add(null);
     }
@@ -265,6 +489,7 @@ class MockBengle extends MockDe1 implements BengleInterface, SimulatedDevice {
     await super.onConnect();
     _weightModel.reset();
     _emit();
+    await _flowSub?.cancel();
     _flowSub = currentSnapshot.listen(_integrateFlow);
   }
 
@@ -317,7 +542,31 @@ class MockBengle extends MockDe1 implements BengleInterface, SimulatedDevice {
   }
 
   @override
+  void simulateDisconnect() {
+    _pistonPurgeConnected = false;
+    _handlePistonPurgeDisconnect();
+    final flowSub = _flowSub;
+    _flowSub = null;
+    if (flowSub != null) unawaited(flowSub.cancel());
+    super.simulateDisconnect();
+  }
+
+  @override
+  Future<void> dispose() async {
+    _pistonPurgeConnected = false;
+    _cancelPendingPistonPurgeStartForDisconnect();
+    final flowSub = _flowSub;
+    _flowSub = null;
+    if (flowSub != null) await flowSub.cancel();
+    stopSimulationTimer();
+    await super.dispose();
+  }
+
+  @override
   Future<void> onDisconnect() async {
+    _pistonPurgeConnected = false;
+    _fixtureDelegatesToBase = false;
+    _handlePistonPurgeDisconnect();
     await _flowSub?.cancel();
     _flowSub = null;
     if (!_ledState.isClosed) {
@@ -349,4 +598,35 @@ class MockBengle extends MockDe1 implements BengleInterface, SimulatedDevice {
     groupHeadControllerPresent: true,
     extra: {'voltage': 220, 'refillKit': false},
   );
+}
+
+final class _MockPistonPurgeStartTicket implements PistonPurgeStartTicket {
+  _MockPistonPurgeStartTicket(this.device);
+
+  final MockBengle device;
+  bool _dispatched = false;
+  bool _cancelled = false;
+
+  @override
+  bool get dispatched => _dispatched;
+
+  @override
+  bool get isCancelled => _cancelled;
+
+  void markDispatched() {
+    _dispatched = true;
+  }
+
+  void _markCancelledByDevice() {
+    _cancelled = true;
+  }
+
+  @override
+  void cancel() {
+    _cancelled = true;
+    if (_dispatched) return;
+    if (identical(device._pendingPistonPurgeStart, this)) {
+      device._pendingPistonPurgeStart = null;
+    }
+  }
 }
