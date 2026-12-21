@@ -50,16 +50,35 @@ class ShotDao extends DatabaseAccessor<AppDatabase> with _$ShotDaoMixin {
     ];
   }
 
+  Future<List<QueryRow>> _summaryRowsInOrder(List<String> ids) async {
+    if (ids.isEmpty) return const [];
+    final placeholders = List.filled(ids.length, '?').join(', ');
+    final rows = await customSelect(
+      'SELECT id, timestamp, target_dose_weight, target_yield, enjoyment, '
+      'created_at, updated_at, workflow_json, annotations_json, stop_reason '
+      'FROM shot_records WHERE id IN ($placeholders)',
+      variables: [for (final id in ids) Variable<String>(id)],
+      readsFrom: {shotRecords},
+    ).get();
+    final byId = {for (final row in rows) row.read<String>('id'): row};
+    return [
+      for (final id in ids)
+        if (byId[id] != null) byId[id]!,
+    ];
+  }
+
   /// One page: choose its ids, then read those rows, inside one transaction.
   /// Drift runs no other statement until the transaction ends, so a delete
   /// cannot land between the two reads. Otherwise a page could come back short
   /// although later records exist, and export stops at a short page.
-  Future<List<ShotRecord>> _page(Selectable<TypedResult> idQuery) =>
-      transaction(
-        () async => _rowsInOrder(
-          (await idQuery.get()).map((r) => r.read(shotRecords.id)!).toList(),
-        ),
-      );
+  Future<List<T>> _page<T>(
+    Selectable<TypedResult> idQuery,
+    Future<List<T>> Function(List<String> ids) rowsInOrder,
+  ) => transaction(
+    () async => rowsInOrder(
+      (await idQuery.get()).map((r) => r.read(shotRecords.id)!).toList(),
+    ),
+  );
 
   Future<List<String>> getAllShotIds() async {
     final query = selectOnly(shotRecords)..addColumns([shotRecords.id]);
@@ -95,7 +114,7 @@ class ShotDao extends DatabaseAccessor<AppDatabase> with _$ShotDaoMixin {
                 s.id.isSmallerThanValue(cursorId!)),
       );
     }
-    return _page(query);
+    return _page(query, _rowsInOrder);
   }
 
   Expression<bool>? _shotFilter({
@@ -132,9 +151,10 @@ class ShotDao extends DatabaseAccessor<AppDatabase> with _$ShotDaoMixin {
     return predicates.reduce((a, b) => a & b);
   }
 
-  Future<List<ShotRecord>> getShotsPaginated({
-    int limit = 20,
-    int offset = 0,
+  Selectable<TypedResult> _paginatedShotIds({
+    required int limit,
+    required int offset,
+    required bool ascending,
     String? grinderId,
     String? grinderModel,
     String? beanBatchId,
@@ -144,10 +164,7 @@ class ShotDao extends DatabaseAccessor<AppDatabase> with _$ShotDaoMixin {
     String? profileTitle,
     String? search,
     double? minEnjoyment,
-    bool ascending = false,
-  }) async {
-    if (beanBatchIds != null && beanBatchIds.isEmpty) return [];
-
+  }) {
     final query = selectOnly(shotRecords)..addColumns([shotRecords.id]);
     final filter = _shotFilter(
       grinderId: grinderId,
@@ -167,8 +184,75 @@ class ShotDao extends DatabaseAccessor<AppDatabase> with _$ShotDaoMixin {
     query
       ..orderBy(_chronological(shotRecords, asc: ascending))
       ..limit(limit, offset: offset);
+    return query;
+  }
 
-    return _page(query);
+  Future<List<ShotRecord>> getShotsPaginated({
+    int limit = 20,
+    int offset = 0,
+    String? grinderId,
+    String? grinderModel,
+    String? beanBatchId,
+    List<String>? beanBatchIds,
+    String? coffeeName,
+    String? coffeeRoaster,
+    String? profileTitle,
+    String? search,
+    double? minEnjoyment,
+    bool ascending = false,
+  }) async {
+    if (beanBatchIds != null && beanBatchIds.isEmpty) return [];
+    return _page(
+      _paginatedShotIds(
+        limit: limit,
+        offset: offset,
+        grinderId: grinderId,
+        grinderModel: grinderModel,
+        beanBatchId: beanBatchId,
+        beanBatchIds: beanBatchIds,
+        coffeeName: coffeeName,
+        coffeeRoaster: coffeeRoaster,
+        profileTitle: profileTitle,
+        search: search,
+        minEnjoyment: minEnjoyment,
+        ascending: ascending,
+      ),
+      _rowsInOrder,
+    );
+  }
+
+  Future<List<QueryRow>> getShotSummariesPaginated({
+    int limit = 20,
+    int offset = 0,
+    String? grinderId,
+    String? grinderModel,
+    String? beanBatchId,
+    List<String>? beanBatchIds,
+    String? coffeeName,
+    String? coffeeRoaster,
+    String? profileTitle,
+    String? search,
+    double? minEnjoyment,
+    bool ascending = false,
+  }) async {
+    if (beanBatchIds != null && beanBatchIds.isEmpty) return [];
+    return _page(
+      _paginatedShotIds(
+        limit: limit,
+        offset: offset,
+        grinderId: grinderId,
+        grinderModel: grinderModel,
+        beanBatchId: beanBatchId,
+        beanBatchIds: beanBatchIds,
+        coffeeName: coffeeName,
+        coffeeRoaster: coffeeRoaster,
+        profileTitle: profileTitle,
+        search: search,
+        minEnjoyment: minEnjoyment,
+        ascending: ascending,
+      ),
+      _summaryRowsInOrder,
+    );
   }
 
   Future<int> countShots({

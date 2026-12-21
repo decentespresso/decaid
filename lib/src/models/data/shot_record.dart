@@ -6,7 +6,7 @@ import 'package:reaprime/src/models/data/workflow.dart';
 import 'package:reaprime/src/util/iso_time.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
-class ShotRecord {
+class ShotRecord extends ShotSummary {
   /// Keys in `annotations.extras` reserved for plugin sync state. Writes
   /// confined to these keys do not count as content changes.
   static const bookkeepingExtrasKeys = {
@@ -15,32 +15,20 @@ class ShotRecord {
     'visualizerId',
   };
 
-  final String id;
-  final DateTime timestamp;
-  final DateTime? createdAt;
-  final DateTime? updatedAt;
   final List<ShotSnapshot> measurements;
-  final Workflow workflow;
-  final ShotAnnotations? annotations;
-
-  final String? stopReason;
-
-  final String? _shotNotes;
-  final Map<String, dynamic>? _metadata;
 
   ShotRecord({
-    required this.id,
-    required this.timestamp,
+    required super.id,
+    required super.timestamp,
     required this.measurements,
-    required this.workflow,
-    this.createdAt,
-    this.updatedAt,
-    this.annotations,
-    this.stopReason,
-    String? shotNotes,
-    Map<String, dynamic>? metadata,
-  }) : _shotNotes = annotations != null ? annotations.espressoNotes : shotNotes,
-       _metadata = annotations != null ? annotations.extras : metadata;
+    required super.workflow,
+    super.createdAt,
+    super.updatedAt,
+    super.annotations,
+    super.stopReason,
+    super.shotNotes,
+    super.metadata,
+  });
 
   @Deprecated('Use annotations?.espressoNotes instead')
   String? get shotNotes => _shotNotes;
@@ -55,20 +43,6 @@ class ShotRecord {
       "createdAt": createdAt?.toUtc().toIso8601String(),
       "updatedAt": updatedAt?.toUtc().toIso8601String(),
       "measurements": measurements.map((e) => e.toJson()).toList(),
-      "workflow": workflow.toJson(),
-      if (annotations != null) "annotations": annotations!.toJson(),
-      if (stopReason != null) "stopReason": stopReason,
-      if (_shotNotes != null) "shotNotes": _shotNotes,
-      if (_metadata != null) "metadata": _metadata,
-    };
-  }
-
-  Map<String, dynamic> toJsonWithoutMeasurements() {
-    return {
-      "id": id,
-      "timestamp": toIso8601WithOffset(timestamp),
-      "createdAt": createdAt?.toUtc().toIso8601String(),
-      "updatedAt": updatedAt?.toUtc().toIso8601String(),
       "workflow": workflow.toJson(),
       if (annotations != null) "annotations": annotations!.toJson(),
       if (stopReason != null) "stopReason": stopReason,
@@ -204,5 +178,45 @@ class ShotRecord {
       shotNotes: shotNotes ?? _shotNotes,
       metadata: metadata ?? _metadata,
     );
+  }
+}
+
+class ShotSummary {
+  final String id;
+  final DateTime timestamp;
+  final DateTime? createdAt;
+  final DateTime? updatedAt;
+  final Workflow workflow;
+  final ShotAnnotations? annotations;
+  final String? stopReason;
+
+  final String? _shotNotes;
+  final Map<String, dynamic>? _metadata;
+
+  ShotSummary({
+    required this.id,
+    required this.timestamp,
+    required this.workflow,
+    this.createdAt,
+    this.updatedAt,
+    this.annotations,
+    this.stopReason,
+    String? shotNotes,
+    Map<String, dynamic>? metadata,
+  }) : _shotNotes = annotations != null ? annotations.espressoNotes : shotNotes,
+       _metadata = annotations != null ? annotations.extras : metadata;
+
+  Map<String, dynamic> toJsonWithoutMeasurements() {
+    return {
+      "id": id,
+      "timestamp": toIso8601WithOffset(timestamp),
+      "createdAt": createdAt?.toUtc().toIso8601String(),
+      "updatedAt": updatedAt?.toUtc().toIso8601String(),
+      "workflow": workflow.toJson(),
+      if (annotations != null) "annotations": annotations!.toJson(),
+      if (stopReason != null) "stopReason": stopReason,
+      if (_shotNotes != null) "shotNotes": _shotNotes,
+      if (_metadata != null) "metadata": _metadata,
+    };
   }
 }
