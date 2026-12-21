@@ -7,6 +7,7 @@ import 'package:clock/clock.dart';
 import 'package:logging/logging.dart';
 import 'package:reaprime/src/controllers/connection/connection_timings.dart';
 import 'package:reaprime/src/controllers/device_controller.dart';
+import 'package:reaprime/src/controllers/workflow_controller.dart';
 import 'package:reaprime/src/home_feature/forms/hot_water_form.dart';
 import 'package:reaprime/src/home_feature/forms/steam_form.dart';
 import 'package:reaprime/src/models/data/shot_state_event.dart';
@@ -29,6 +30,7 @@ import 'package:rxdart/subjects.dart';
 
 part 'de1_controller.defaults.dart';
 part 'de1_controller.governor.dart';
+part 'de1_controller.workflow_import.dart';
 
 /// The controller connection, device and transport session a managed firmware
 /// upload was admitted on, re-checked before the write starts and again at the
@@ -162,6 +164,24 @@ class De1Controller {
   int _connectionGeneration = 0;
   String _connectionMachineIdentity = '';
   String _settingsMachineIdentity = '';
+  MachineState? _latestMachineState;
+  final Set<_ImportedWorkflowGroup> _pendingImportedWorkflowGroups = {};
+  final Set<_ImportedWorkflowGroup> _claimedImportedWorkflowGroups = {};
+  final Map<_ImportedWorkflowGroup, _ImportedWorkflowGroupBinding>
+  _importedWorkflowGroupBindings = {};
+  final Map<_ImportedWorkflowGroup, int>
+  _importedWorkflowDispatchExclusionCounts = {};
+  int _importedWorkflowGroupVersionCounter = 0;
+  int _importedWorkflowProgressVersion = 0;
+  int _claimedImportedWorkflowGeneration = -1;
+  Workflow Function()? _importedWorkflowLookup;
+  Future<void>? _importedWorkflowDrain;
+  Completer<void>? _importedWorkflowWait;
+  Completer<void>? _restorationWait;
+  StreamSubscription<MachineSnapshot>? _importObservationSubscription;
+  int _importObservationGeneration = -1;
+  De1Interface? _importObservationDevice;
+  StreamSubscription<void>? _restorationCompletedSubscription;
 
   final BehaviorSubject<int?> _initSettledSubject = BehaviorSubject.seeded(
     null,
@@ -301,8 +321,16 @@ class De1Controller {
     }
   }
 
+  void _clearLatestMachineState(De1Interface device, int generation) {
+    if (generation != _connectionGeneration || !identical(_de1, device)) return;
+    _latestMachineState = null;
+    _signalImportedWorkflowProgress();
+  }
+
   void _resetForNewDevice() {
     _resetPendingPistonPurgeStart();
+    _resetImportedWorkflowState();
+    unawaited(_cancelImportedWorkflowObservation());
     _connectionGeneration++;
     _dataInitialized = false;
     _initSettledSubject.add(null);
@@ -313,6 +341,7 @@ class De1Controller {
       sub.cancel();
     }
     _subscriptions.clear();
+    _signalImportedWorkflowProgress();
   }
 
   void _onDisconnect() {
@@ -380,6 +409,7 @@ class De1Controller {
     } finally {
       if (stillCurrent()) {
         _initSettledSubject.add(generation);
+        _signalImportedWorkflowProgress();
       }
     }
   }
@@ -545,16 +575,21 @@ class De1Controller {
 
   Future<void> _writeSteamSettings(
     De1Interface device,
-    SteamFormSettings settings,
-  ) async {
+    SteamFormSettings settings, {
+    void Function()? guard,
+  }) async {
+    guard?.call();
     final shotSettings = await _readShotSettings(device);
+    guard?.call();
     await device.setSteamFlow(settings.targetFlow);
+    guard?.call();
     await device.updateShotSettings(
       shotSettings.copyWith(
         targetSteamTemp: settings.steamEnabled ? settings.targetTemp : 0,
         targetSteamDuration: settings.targetDuration,
       ),
     );
+    guard?.call();
   }
 
   void _publishSteamSettings(SteamFormSettings settings) {
@@ -591,10 +626,14 @@ class De1Controller {
 
   Future<void> _writeHotWaterSettings(
     De1Interface device,
-    HotWaterFormSettings settings,
-  ) async {
+    HotWaterFormSettings settings, {
+    void Function()? guard,
+  }) async {
+    guard?.call();
     await device.setHotWaterFlow(settings.flow);
+    guard?.call();
     final shotSettings = await _readShotSettings(device);
+    guard?.call();
     await device.updateShotSettings(
       shotSettings.copyWith(
         targetHotWaterTemp: settings.targetTemperature,
@@ -602,6 +641,7 @@ class De1Controller {
         targetHotWaterDuration: settings.duration,
       ),
     );
+    guard?.call();
   }
 
   void _publishHotWaterSettings(HotWaterFormSettings settings) {
@@ -625,11 +665,16 @@ class De1Controller {
 
   Future<void> _writeFlushSettings(
     De1Interface device,
-    RinseData settings,
-  ) async {
+    RinseData settings, {
+    void Function()? guard,
+  }) async {
+    guard?.call();
     await device.setFlushTimeout(settings.duration.toDouble());
+    guard?.call();
     await device.setFlushFlow(settings.flow);
+    guard?.call();
     await device.setFlushTemperature(settings.targetTemperature.toDouble());
+    guard?.call();
   }
 
   Future<void> updateWorkflowSettings(
@@ -1280,6 +1325,8 @@ class De1Controller {
 
   Future<void> dispose() async {
     _resetPendingPistonPurgeStart();
+    _resetImportedWorkflowState();
+    await _cancelImportedWorkflowObservation();
     _connectionGeneration++;
     _shotSettingsDebounce?.cancel();
     _shotSettingsDebounce = null;

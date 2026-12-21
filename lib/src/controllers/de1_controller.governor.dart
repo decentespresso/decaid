@@ -146,6 +146,7 @@ extension De1Governor on De1Controller {
       if (_activeDeviceWrite != null) {
         unawaited(_executeActiveDeviceWrite());
       }
+      _signalImportedWorkflowProgress();
     }
   }
 

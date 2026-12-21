@@ -5,10 +5,14 @@ import 'dart:io';
 import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce_flutter/hive_flutter.dart';
+import 'package:logging/logging.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:reaprime/src/services/storage/hive_store_service.dart';
 import 'package:reaprime/src/services/storage/plugin_storage_ownership.dart';
+import 'package:reaprime/src/controllers/de1_controller.dart';
+import 'package:reaprime/src/controllers/device_controller.dart';
 import 'package:reaprime/src/controllers/persistence_controller.dart';
+import 'package:reaprime/src/controllers/workflow_controller.dart';
 import 'package:reaprime/src/models/data/workflow_context.dart';
 import 'package:reaprime/src/services/storage/storage_operation_coordinator.dart';
 import 'package:reaprime/src/services/device_operation_admission.dart';
@@ -18,13 +22,16 @@ import 'package:reaprime/src/services/webserver/data_export/shot_export_section.
 import 'package:reaprime/src/services/webserver/data_export/data_transfer_limits.dart';
 import 'package:reaprime/src/services/webserver/data_export/data_transfer_result.dart';
 import 'package:reaprime/src/services/webserver/data_export/kv_store_export_section.dart';
+import 'package:reaprime/src/services/webserver/data_export/workflow_export_section.dart';
 import 'package:reaprime/src/services/webserver/data_export_handler.dart';
 import 'package:reaprime/src/services/webserver/extension_management_auth.dart';
 import 'package:reaprime/src/services/webserver_service.dart';
 import 'package:shelf_plus/shelf_plus.dart';
 
 import 'streaming_test_helpers.dart';
+import '../helpers/mock_device_discovery_service.dart';
 import '../helpers/shot_event_storage.dart';
+import '../helpers/workflow_import_mock_de1.dart';
 import '../plugins/plugin_test_helpers.dart';
 
 void corruptCentralDirectoryCrc(List<int> zipBytes, String filename) {
@@ -106,6 +113,49 @@ class _ThrowingImportSection implements DataExportSection {
     SectionJsonInput input,
     ConflictStrategy strategy,
   ) async => throw StateError('later section failed');
+}
+
+class _CountingRestoreAdmission extends DeviceOperationAdmission {
+  int refusedMachineWriteAttempts = 0;
+
+  @override
+  AdmissionResult<HostOperationLease> tryAcquireHostOperation(
+    HostOperationKind kind,
+  ) {
+    final result = super.tryAcquireHostOperation(kind);
+    if (kind == HostOperationKind.machineWrite &&
+        result.code == AdmissionRefusalCode.restorationInProgress) {
+      refusedMachineWriteAttempts++;
+    }
+    return result;
+  }
+}
+
+class _BoundedSpinAdmission extends DeviceOperationAdmission {
+  int machineWriteAttempts = 0;
+  int? spinLimit;
+  bool spinGuardTriggered = false;
+
+  void reset() {
+    machineWriteAttempts = 0;
+    spinLimit = null;
+    spinGuardTriggered = false;
+  }
+
+  @override
+  AdmissionResult<HostOperationLease> tryAcquireHostOperation(
+    HostOperationKind kind,
+  ) {
+    if (kind == HostOperationKind.machineWrite) {
+      machineWriteAttempts++;
+      final limit = spinLimit;
+      if (limit != null && machineWriteAttempts > limit) {
+        spinGuardTriggered = true;
+        throw StateError('bounded import dispatch spin guard triggered');
+      }
+    }
+    return super.tryAcquireHostOperation(kind);
+  }
 }
 
 class _BlockingImportSection implements DataExportSection {
@@ -1142,6 +1192,346 @@ void main() {
           await tempDir.delete(recursive: true);
         }
       });
+
+      test(
+        'restoring a backup workflow section updates the connected idle DE1',
+        () async {
+          final initial = workflowWith();
+          final deviceController = DeviceController([
+            MockDeviceDiscoveryService(),
+          ]);
+          await deviceController.initialize();
+          final workflowController = WorkflowController()..setWorkflow(initial);
+          final de1Controller = De1Controller(controller: deviceController);
+          wireWorkflowImports(workflowController, de1Controller);
+          final machine = WorkflowImportMockDe1(initialWorkflow: initial);
+          await connectWorkflowImportDe1(de1Controller, machine);
+          machine.clearRecordedWrites();
+          addTearDown(() async {
+            await de1Controller.dispose();
+            await machine.dispose();
+            deviceController.dispose();
+          });
+
+          final localHandler = DataExportHandler(
+            sections: [WorkflowExportSection(controller: workflowController)],
+            tempDirParent: scratchDir,
+          );
+          final app = Router().plus;
+          localHandler.addRoutes(app);
+          final updated = workflowWith(
+            id: 'wf-backup',
+            name: 'Backup Restored',
+            steamDuration: 42,
+            steamFlow: 2.0,
+            hotWaterVolume: 120,
+            rinseDuration: 8,
+            rinseFlow: 4.5,
+          );
+          final zipBytes = buildZip({
+            'metadata.json': {'formatVersion': 1, 'platform': 'macos'},
+            'workflow.json': updated.toJson(),
+          });
+
+          final response = await app.call(
+            Request(
+              'POST',
+              Uri.parse('http://localhost/api/v1/data/import'),
+              body: zipBytes,
+              headers: {'content-type': 'application/octet-stream'},
+            ),
+          );
+
+          final rawBody = await response.readAsString();
+          expect(response.statusCode, 200, reason: rawBody);
+          final body = jsonDecode(rawBody) as Map<String, dynamic>;
+          expect(body['workflow']['imported'], 1);
+          expect(workflowController.currentWorkflow.name, 'Backup Restored');
+
+          await pumpEventQueue(times: 30);
+
+          final settings = machine.currentShotSettings;
+          expect(settings.targetSteamDuration, 42);
+          expect(machine.actualSteamFlow, 2.0);
+          expect(settings.targetHotWaterVolume, 120);
+          expect(machine.actualRinseDuration, 8.0);
+          expect(machine.actualRinseFlow, 4.5);
+          expect(machine.writeCounts['steamFlow'], 1);
+          expect(machine.writeCounts['hotWaterFlow'], 1);
+          expect(machine.writeCounts['shotSettings'], 2);
+          expect(machine.writeCounts['flushFlow'], 1);
+          expect(machine.writeCounts['flushTimeout'], 1);
+          expect(machine.writeCounts['flushTemp'], 1);
+        },
+      );
+
+      test('a backup restore with a non-finite flow fails closed once and later work continues', () async {
+        final records = <LogRecord>[];
+        final previousLevel = Logger.root.level;
+        Logger.root.level = Level.ALL;
+        final subscription = Logger.root.onRecord.listen(records.add);
+        addTearDown(() {
+          subscription.cancel();
+          Logger.root.level = previousLevel;
+        });
+        final initial = workflowWith();
+        final deviceController = DeviceController([
+          MockDeviceDiscoveryService(),
+        ]);
+        await deviceController.initialize();
+        final workflowController = WorkflowController()..setWorkflow(initial);
+        final admission = _BoundedSpinAdmission()..spinLimit = 32;
+        final de1Controller = De1Controller(
+          controller: deviceController,
+          admission: admission,
+        );
+        wireWorkflowImports(workflowController, de1Controller);
+        final machine = WorkflowImportMockDe1(initialWorkflow: initial);
+        await connectWorkflowImportDe1(de1Controller, machine);
+        machine.clearRecordedWrites();
+        addTearDown(() async {
+          await de1Controller.dispose();
+          await machine.dispose();
+          deviceController.dispose();
+        });
+
+        final localHandler = DataExportHandler(
+          sections: [WorkflowExportSection(controller: workflowController)],
+          tempDirParent: scratchDir,
+        );
+        final app = Router().plus;
+        localHandler.addRoutes(app);
+        Future<Response> postWorkflow(Map<String, dynamic> workflowJson) async {
+          final zipBytes = buildZip({
+            'metadata.json': {'formatVersion': 1, 'platform': 'macos'},
+            'workflow.json': workflowJson,
+          });
+          return app.call(
+            Request(
+              'POST',
+              Uri.parse('http://localhost/api/v1/data/import'),
+              body: zipBytes,
+              headers: {'content-type': 'application/octet-stream'},
+            ),
+          );
+        }
+
+        final invalid = workflowWith(
+          id: 'wf-nonfinite',
+          name: 'Non-finite Restore',
+          steamDuration: 42,
+        ).toJson();
+        final invalidRinse = Map<String, dynamic>.of(
+          invalid['rinseData'] as Map<String, dynamic>,
+        );
+        invalidRinse['flow'] = 'NaN';
+        invalid['rinseData'] = invalidRinse;
+
+        final response = await postWorkflow(invalid);
+        final body =
+            jsonDecode(await response.readAsString()) as Map<String, dynamic>;
+        expect(response.statusCode, 200);
+        expect(body['workflow']['imported'], 1);
+
+        await pumpEventQueue(times: 60);
+
+        expect(admission.spinGuardTriggered, isFalse);
+        expect(admission.machineWriteAttempts, lessThanOrEqualTo(4));
+        expect(machine.currentShotSettings.targetSteamDuration, 42);
+        expect(machine.writeCounts['steamFlow'], 1);
+        expect(machine.writeCounts['shotSettings'], 1);
+        expect(machine.writeCounts['flushFlow'], isNull);
+        expect(machine.writeCounts['flushTimeout'], isNull);
+        expect(machine.writeCounts['flushTemp'], isNull);
+        expect(
+          records.where(
+            (record) =>
+                record.loggerName == 'De1Controller' &&
+                record.level >= Level.WARNING &&
+                record.message.contains('non-finite'),
+          ),
+          hasLength(1),
+          reason: 'one warning for the affected restore request',
+        );
+
+        admission.reset();
+        final valid = workflowWith(
+          id: 'wf-valid-after-nonfinite',
+          name: 'Valid After Non-finite',
+          steamDuration: 42,
+          rinseFlow: 4.5,
+        ).toJson();
+        final secondResponse = await postWorkflow(valid);
+        expect(secondResponse.statusCode, 200);
+        await pumpEventQueue(times: 60);
+
+        expect(machine.actualRinseFlow, 4.5);
+        expect(machine.writeCounts['flushFlow'], 1);
+        expect(machine.writeCounts['flushTimeout'], 1);
+        expect(machine.writeCounts['flushTemp'], 1);
+        expect(admission.spinGuardTriggered, isFalse);
+      });
+
+      test('a backup restore admits the imported workflow write after restoration settles', () async {
+        SharedPreferences.setMockInitialValues({});
+        final plugins = FakeKeyValueStoreService();
+        final ownership = PluginStorageOwnershipRegistry(
+          namespaceIdentity: plugins.namespaceIdentity,
+          preferencesKey: 'workflow.restore.admission.ownership',
+        );
+        await ownership.initialize();
+        await ownership.registerExplicit(
+          pluginId: 'TestPlugin',
+          namespace: 'testplugin',
+        );
+        final initial = workflowWith();
+        final deviceController = DeviceController([
+          MockDeviceDiscoveryService(),
+        ]);
+        await deviceController.initialize();
+        final workflowController = WorkflowController()..setWorkflow(initial);
+        final admission = _CountingRestoreAdmission();
+        final de1Controller = De1Controller(
+          controller: deviceController,
+          admission: admission,
+        );
+        wireWorkflowImports(workflowController, de1Controller);
+        final machine = WorkflowImportMockDe1(initialWorkflow: initial);
+        await connectWorkflowImportDe1(de1Controller, machine);
+        machine.clearRecordedWrites();
+        addTearDown(() async {
+          await de1Controller.dispose();
+          await machine.dispose();
+          deviceController.dispose();
+        });
+
+        final blocking = _BlockingImportSection();
+        final restoreHandler = DataExportHandler(
+          admission: admission,
+          sections: [
+            KvStoreExportSection(
+              store: FakeKeyValueStoreService(),
+              pluginStore: plugins,
+              ownership: ownership,
+              coordinator: StorageOperationCoordinator(),
+              admission: admission,
+            ),
+            WorkflowExportSection(controller: workflowController),
+            blocking,
+          ],
+          tempDirParent: scratchDir,
+        );
+        final updated = workflowWith(
+          id: 'wf-restore-admission',
+          name: 'Restored During Restore',
+          steamDuration: 42,
+          steamFlow: 2.0,
+        );
+        final zip = buildZip({
+          'metadata.json': {'formatVersion': 1, 'platform': 'macos'},
+          'store.json': {
+            'namespaces': {
+              'testplugin': {'key': 'value'},
+            },
+            'ownership': [
+              {'pluginId': 'TestPlugin', 'namespace': 'testplugin'},
+            ],
+          },
+          'workflow.json': updated.toJson(),
+          'profiles.json': <Object?>[],
+        });
+        final zipFile = File('${scratchDir.path}/restore-workflow.zip')
+          ..writeAsBytesSync(zip);
+        final restore = restoreHandler.importFromZipFile(
+          zipFile,
+          ConflictStrategy.overwrite,
+        );
+        await blocking.started.future.timeout(const Duration(seconds: 2));
+        await pumpEventQueue(times: 40);
+        expect(machine.writes, isEmpty);
+        expect(
+          admission.refusedMachineWriteAttempts,
+          1,
+          reason:
+              'restoration deferral must wake on completion instead of '
+              'retrying the refused machine write',
+        );
+
+        blocking.release.complete();
+        final outcome = await restore.timeout(const Duration(seconds: 2));
+        expect(outcome.phase.status, DataTransferStatus.complete);
+        await pumpEventQueue(times: 30);
+        expect(machine.currentShotSettings.targetSteamDuration, 42);
+        expect(machine.actualSteamFlow, 2.0);
+        expect(machine.writeCounts['steamFlow'], 1);
+        expect(admission.refusedMachineWriteAttempts, 1);
+      });
+
+      test(
+        'a backup without an applied workflow section causes no machine writes',
+        () async {
+          final initial = workflowWith();
+          final deviceController = DeviceController([
+            MockDeviceDiscoveryService(),
+          ]);
+          await deviceController.initialize();
+          final workflowController = WorkflowController()..setWorkflow(initial);
+          final de1Controller = De1Controller(controller: deviceController);
+          wireWorkflowImports(workflowController, de1Controller);
+          final machine = WorkflowImportMockDe1(initialWorkflow: initial);
+          await connectWorkflowImportDe1(de1Controller, machine);
+          machine.clearRecordedWrites();
+          addTearDown(() async {
+            await de1Controller.dispose();
+            await machine.dispose();
+            deviceController.dispose();
+          });
+
+          final localHandler = DataExportHandler(
+            sections: [
+              WorkflowExportSection(controller: workflowController),
+              MockExportSection(filename: 'profiles.json'),
+            ],
+            tempDirParent: scratchDir,
+          );
+          final app = Router().plus;
+          localHandler.addRoutes(app);
+
+          Future<Response> postZip(List<int> body) async => await app.call(
+            Request(
+              'POST',
+              Uri.parse('http://localhost/api/v1/data/import'),
+              body: body,
+              headers: {'content-type': 'application/octet-stream'},
+            ),
+          );
+
+          final missingSection = await postZip(
+            buildZip({
+              'metadata.json': {'formatVersion': 1, 'platform': 'macos'},
+              'profiles.json': <Object?>[],
+            }),
+          );
+          expect(missingSection.statusCode, 200);
+          await pumpEventQueue(times: 20);
+          expect(machine.writes, isEmpty);
+
+          final rejectedSection = await postZip(
+            buildZip({
+              'metadata.json': {'formatVersion': 1, 'platform': 'macos'},
+              'workflow.json': {'id': 1},
+            }),
+          );
+          expect(rejectedSection.statusCode, 207);
+          final rejectedBody = jsonDecode(
+            await rejectedSection.readAsString(),
+          ) as Map<String, dynamic>;
+          expect(rejectedBody['workflow']['errors'], hasLength(1));
+          expect(workflowController.currentWorkflow.toJson(), initial.toJson());
+          await pumpEventQueue(times: 20);
+          expect(machine.writes, isEmpty);
+        },
+      );
 
       test('a refused store restore imports no other section', () async {
         final coordinator = StorageOperationCoordinator(

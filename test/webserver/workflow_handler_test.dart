@@ -9,6 +9,7 @@ import 'package:reaprime/src/controllers/workflow_controller.dart';
 import 'package:reaprime/src/controllers/workflow_device_sync.dart';
 import 'package:reaprime/src/models/data/profile.dart';
 import 'package:reaprime/src/models/data/profile_hash.dart';
+import 'package:reaprime/src/models/data/workflow.dart';
 import 'package:reaprime/src/models/device/de1_interface.dart';
 import 'package:reaprime/src/models/device/firmware_update_state.dart';
 import 'package:reaprime/src/models/device/de1_rawmessage.dart';
@@ -24,6 +25,7 @@ import 'package:shelf_plus/shelf_plus.dart';
 
 import '../helpers/mock_device_discovery_service.dart';
 import '../helpers/mock_settings_service.dart';
+import '../helpers/workflow_import_mock_de1.dart';
 import '../helpers/test_scale.dart';
 import '../helpers/test_scale_controller.dart';
 
@@ -78,6 +80,12 @@ class SpyDe1 implements De1Interface {
   double? failHeaterPhase2Flow;
 
   final List<De1ShotSettings> emittedShotSettings = [];
+  bool wireScaleReads = false;
+
+  double _wireRead(double value, double writeScale, double readScale) {
+    if (!wireScaleReads) return value;
+    return (value * writeScale).toInt().toDouble() * readScale;
+  }
 
   @override
   Stream<De1ShotSettings> get shotSettings => _shotSettings.stream.map((e) {
@@ -140,6 +148,15 @@ class SpyDe1 implements De1Interface {
 
   void setConnectionState(ConnectionState state) {
     _connectionState.add(state);
+  }
+
+  void emitMachineState(MachineState state, MachineSubstate substate) {
+    final current = _snapshot.value;
+    _snapshot.add(
+      current.copyWith(
+        state: MachineStateSnapshot(state: state, substate: substate),
+      ),
+    );
   }
 
   final BehaviorSubject<ConnectionState> _connectionState =
@@ -223,20 +240,35 @@ class SpyDe1 implements De1Interface {
   @override
   Future<void> setTankTempThreshold(int temp) async {}
   @override
-  Future<double> getSteamFlow() async =>
-      setSteamFlowCalls.isEmpty ? 2.1 : setSteamFlowCalls.last;
+  Future<double> getSteamFlow() async => _wireRead(
+    setSteamFlowCalls.isEmpty ? 2.1 : setSteamFlowCalls.last,
+    100.0,
+    0.01,
+  );
   @override
-  Future<double> getHotWaterFlow() async =>
-      setHotWaterFlowCalls.isEmpty ? 10.0 : setHotWaterFlowCalls.last;
+  Future<double> getHotWaterFlow() async => _wireRead(
+    setHotWaterFlowCalls.isEmpty ? 10.0 : setHotWaterFlowCalls.last,
+    10.0,
+    0.1,
+  );
   @override
-  Future<double> getFlushFlow() async =>
-      setFlushFlowCalls.isEmpty ? 6.0 : setFlushFlowCalls.last;
+  Future<double> getFlushFlow() async => _wireRead(
+    setFlushFlowCalls.isEmpty ? 6.0 : setFlushFlowCalls.last,
+    10.0,
+    0.1,
+  );
   @override
-  Future<double> getFlushTimeout() async =>
-      setFlushTimeoutCalls.isEmpty ? 10.0 : setFlushTimeoutCalls.last;
+  Future<double> getFlushTimeout() async => _wireRead(
+    setFlushTimeoutCalls.isEmpty ? 10.0 : setFlushTimeoutCalls.last,
+    10.0,
+    0.1,
+  );
   @override
-  Future<double> getFlushTemperature() async =>
-      setFlushTemperatureCalls.isEmpty ? 90.0 : setFlushTemperatureCalls.last;
+  Future<double> getFlushTemperature() async => _wireRead(
+    setFlushTemperatureCalls.isEmpty ? 90.0 : setFlushTemperatureCalls.last,
+    10.0,
+    0.1,
+  );
   @override
   Future<double> getFlowEstimation() async => 1.0;
   @override
@@ -2097,6 +2129,498 @@ void main() {
         'heaterPh1:2.0',
         'heaterPh2:4.0',
       ]);
+    });
+  });
+
+  group('PUT /api/v1/workflow — imported workflow interaction', () {
+    test('an in-flight PUT and concurrent import changing steam settle without duplicate import writes', () async {
+      await _settleHandler(spy);
+      bindImportedWorkflowSync(workflowController, de1Controller);
+      spy.updateShotSettingsCalls.clear();
+      spy.setSteamFlowCalls.clear();
+      spy.setHotWaterFlowCalls.clear();
+      spy.setFlushFlowCalls.clear();
+      spy.setFlushTimeoutCalls.clear();
+      spy.setFlushTemperatureCalls.clear();
+
+      final initial = workflowController.currentWorkflow;
+      final putFlow = initial.steamSettings.flow + 1.0;
+      spy.blockedSteamFlow = putFlow;
+      spy.steamFlowEntered = Completer<void>();
+      spy.steamFlowRelease = Completer<void>();
+      final putFuture = put({
+        'steamSettings': {'flow': putFlow},
+      });
+      await spy.steamFlowEntered!.future.timeout(const Duration(seconds: 2));
+
+      final imported = initial.copyWith(
+        id: initial.id,
+        steamSettings: initial.steamSettings.copyWith(duration: 42),
+      );
+      final sync = applyImportedWorkflow(
+        workflowController,
+        de1Controller,
+        imported,
+      );
+      await pumpEventQueue(times: 20);
+      expect(spy.setSteamFlowCalls, [
+        putFlow,
+      ], reason: 'the import must not supersede the in-flight PUT write');
+
+      spy.steamFlowRelease!.complete();
+      final response = await putFuture.timeout(const Duration(seconds: 2));
+      await sync.timeout(const Duration(seconds: 2));
+
+      expect(response.statusCode, 200);
+      final latest = workflowController.currentWorkflow;
+      expect(latest.steamSettings.duration, 42);
+      expect(latest.steamSettings.flow, putFlow);
+      expect(spy.setSteamFlowCalls, [putFlow, putFlow]);
+      expect(spy.updateShotSettingsCalls, hasLength(2));
+      expect(spy.updateShotSettingsCalls.last.targetSteamDuration, 42);
+      expect(spy.setHotWaterFlowCalls, isEmpty);
+      expect(spy.setFlushFlowCalls, isEmpty);
+      expect(spy.setFlushTimeoutCalls, isEmpty);
+      expect(
+        de1Controller.pendingDeviceWriteCount,
+        0,
+        reason: 'the import must not leave a duplicate write queued',
+      );
+    });
+
+    test('an import pending while busy does not duplicate or overwrite a PUT applied on the same group', () async {
+      await _settleHandler(spy);
+      bindImportedWorkflowSync(workflowController, de1Controller);
+      spy.updateShotSettingsCalls.clear();
+      spy.setSteamFlowCalls.clear();
+      spy.setHotWaterFlowCalls.clear();
+      spy.setFlushFlowCalls.clear();
+      spy.setFlushTimeoutCalls.clear();
+      spy.setFlushTemperatureCalls.clear();
+      spy.emitMachineState(MachineState.espresso, MachineSubstate.pouring);
+      await pumpEventQueue(times: 10);
+
+      final initial = workflowController.currentWorkflow;
+      final imported = initial.copyWith(
+        id: initial.id,
+        steamSettings: initial.steamSettings.copyWith(duration: 42),
+      );
+      final sync = applyImportedWorkflow(
+        workflowController,
+        de1Controller,
+        imported,
+      );
+      await pumpEventQueue(times: 10);
+      expect(spy.setSteamFlowCalls, isEmpty);
+
+      final putFlow = 1.5;
+      final response = await put({
+        'steamSettings': {'flow': putFlow},
+      });
+      expect(response.statusCode, 200);
+      expect(workflowController.currentWorkflow.steamSettings.duration, 42);
+      expect(workflowController.currentWorkflow.steamSettings.flow, putFlow);
+      expect(spy.setSteamFlowCalls, [putFlow]);
+      expect(spy.updateShotSettingsCalls, hasLength(1));
+      expect(spy.updateShotSettingsCalls.single.targetSteamDuration, 42);
+
+      spy.emitMachineState(MachineState.idle, MachineSubstate.idle);
+      await sync.timeout(const Duration(seconds: 2));
+
+      expect(spy.setSteamFlowCalls, [putFlow]);
+      expect(spy.updateShotSettingsCalls, hasLength(1));
+      expect(spy.setHotWaterFlowCalls, isEmpty);
+      expect(spy.setFlushFlowCalls, isEmpty);
+      expect(de1Controller.pendingDeviceWriteCount, 0);
+    });
+
+    test('a pending steam import does not duplicate a PUT after scaled wire readback', () async {
+      await _settleHandler(spy);
+      spy.wireScaleReads = true;
+      bindImportedWorkflowSync(workflowController, de1Controller);
+      spy.updateShotSettingsCalls.clear();
+      spy.setSteamFlowCalls.clear();
+      spy.setHotWaterFlowCalls.clear();
+      spy.setFlushFlowCalls.clear();
+      spy.setFlushTimeoutCalls.clear();
+      spy.setFlushTemperatureCalls.clear();
+      spy.emitMachineState(MachineState.espresso, MachineSubstate.pouring);
+      await pumpEventQueue(times: 10);
+
+      final initial = workflowController.currentWorkflow;
+      final imported = initial.copyWith(
+        id: initial.id,
+        steamSettings: initial.steamSettings.copyWith(duration: 42),
+      );
+      final sync = applyImportedWorkflow(
+        workflowController,
+        de1Controller,
+        imported,
+      );
+      await pumpEventQueue(times: 10);
+      expect(spy.setSteamFlowCalls, isEmpty);
+
+      final response = await put({
+        'steamSettings': {'flow': 1.13},
+      });
+      expect(response.statusCode, 200);
+      expect(workflowController.currentWorkflow.steamSettings.flow, 1.13);
+      expect(spy.setSteamFlowCalls, [1.13]);
+      expect(spy.updateShotSettingsCalls, hasLength(1));
+
+      spy.emitMachineState(MachineState.idle, MachineSubstate.idle);
+      await sync.timeout(const Duration(seconds: 2));
+
+      expect(spy.setSteamFlowCalls, [1.13]);
+      expect(spy.updateShotSettingsCalls, hasLength(1));
+      expect(spy.setHotWaterFlowCalls, isEmpty);
+      expect(spy.setFlushFlowCalls, isEmpty);
+      expect(de1Controller.pendingDeviceWriteCount, 0);
+    });
+
+    test('a pending hot-water import does not duplicate a PUT after scaled wire readback', () async {
+      await _settleHandler(spy);
+      spy.wireScaleReads = true;
+      bindImportedWorkflowSync(workflowController, de1Controller);
+      spy.updateShotSettingsCalls.clear();
+      spy.setSteamFlowCalls.clear();
+      spy.setHotWaterFlowCalls.clear();
+      spy.setFlushFlowCalls.clear();
+      spy.setFlushTimeoutCalls.clear();
+      spy.setFlushTemperatureCalls.clear();
+      spy.emitMachineState(MachineState.espresso, MachineSubstate.pouring);
+      await pumpEventQueue(times: 10);
+
+      final initial = workflowController.currentWorkflow;
+      final imported = initial.copyWith(
+        id: initial.id,
+        hotWaterData: initial.hotWaterData.copyWith(volume: 120),
+      );
+      final sync = applyImportedWorkflow(
+        workflowController,
+        de1Controller,
+        imported,
+      );
+      await pumpEventQueue(times: 10);
+      expect(spy.setHotWaterFlowCalls, isEmpty);
+
+      final response = await put({
+        'hotWaterData': {'flow': 4.1},
+      });
+      expect(response.statusCode, 200);
+      expect(workflowController.currentWorkflow.hotWaterData.flow, 4.1);
+      expect(spy.setHotWaterFlowCalls, [4.1]);
+      expect(spy.updateShotSettingsCalls, hasLength(1));
+
+      spy.emitMachineState(MachineState.idle, MachineSubstate.idle);
+      await sync.timeout(const Duration(seconds: 2));
+
+      expect(spy.setHotWaterFlowCalls, [4.1]);
+      expect(spy.updateShotSettingsCalls, hasLength(1));
+      expect(spy.setSteamFlowCalls, isEmpty);
+      expect(spy.setFlushFlowCalls, isEmpty);
+      expect(de1Controller.pendingDeviceWriteCount, 0);
+    });
+
+    test('a pending rinse import does not duplicate a PUT after scaled wire readback', () async {
+      await _settleHandler(spy);
+      spy.wireScaleReads = true;
+      bindImportedWorkflowSync(workflowController, de1Controller);
+      spy.updateShotSettingsCalls.clear();
+      spy.setSteamFlowCalls.clear();
+      spy.setHotWaterFlowCalls.clear();
+      spy.setFlushFlowCalls.clear();
+      spy.setFlushTimeoutCalls.clear();
+      spy.setFlushTemperatureCalls.clear();
+      spy.emitMachineState(MachineState.espresso, MachineSubstate.pouring);
+      await pumpEventQueue(times: 10);
+
+      final initial = workflowController.currentWorkflow;
+      final imported = initial.copyWith(
+        id: initial.id,
+        rinseData: RinseData(
+          targetTemperature: initial.rinseData.targetTemperature,
+          duration: 8,
+          flow: initial.rinseData.flow,
+        ),
+      );
+      final sync = applyImportedWorkflow(
+        workflowController,
+        de1Controller,
+        imported,
+      );
+      await pumpEventQueue(times: 10);
+      expect(spy.setFlushFlowCalls, isEmpty);
+
+      final response = await put({
+        'rinseData': {'flow': 4.1},
+      });
+      expect(response.statusCode, 200);
+      expect(workflowController.currentWorkflow.rinseData.flow, 4.1);
+      expect(spy.setFlushTimeoutCalls, [8.0]);
+      expect(spy.setFlushFlowCalls, [4.1]);
+      expect(spy.setFlushTemperatureCalls, [90.0]);
+
+      spy.emitMachineState(MachineState.idle, MachineSubstate.idle);
+      await sync.timeout(const Duration(seconds: 2));
+
+      expect(spy.setFlushTimeoutCalls, [8.0]);
+      expect(spy.setFlushFlowCalls, [4.1]);
+      expect(spy.setFlushTemperatureCalls, [90.0]);
+      expect(spy.setSteamFlowCalls, isEmpty);
+      expect(spy.setHotWaterFlowCalls, isEmpty);
+      expect(de1Controller.pendingDeviceWriteCount, 0);
+    });
+
+    test('an import pending while busy does not consume queue capacity from a PUT 503 path', () async {
+      await _settleHandler(spy);
+      bindImportedWorkflowSync(workflowController, de1Controller);
+      spy.updateShotSettingsCalls.clear();
+      spy.setSteamFlowCalls.clear();
+      spy.setHotWaterFlowCalls.clear();
+      spy.setFlushFlowCalls.clear();
+      spy.setFlushTimeoutCalls.clear();
+      spy.setFlushTemperatureCalls.clear();
+      spy.emitMachineState(MachineState.espresso, MachineSubstate.pouring);
+      await pumpEventQueue(times: 10);
+
+      final initial = workflowController.currentWorkflow;
+      final imported = initial.copyWith(
+        id: initial.id,
+        steamSettings: initial.steamSettings.copyWith(duration: 42),
+      );
+      final sync = applyImportedWorkflow(
+        workflowController,
+        de1Controller,
+        imported,
+      );
+      await pumpEventQueue(times: 10);
+      expect(de1Controller.pendingDeviceWriteCount, 0);
+
+      final release = Completer<void>();
+      final started = Completer<void>();
+      final active = de1Controller.runDeviceWrite((_) async {
+        started.complete();
+        await release.future;
+      });
+      await started.future;
+      final pending = List.generate(
+        de1Controller.maxPendingDeviceWrites,
+        (_) => de1Controller.runDeviceWrite((_) async {}),
+      );
+
+      final response = await put({
+        'rinseData': {'flow': 5.5},
+      });
+      expect(response.statusCode, 503);
+      expect(spy.setSteamFlowCalls, isEmpty);
+      expect(spy.setFlushFlowCalls, isEmpty);
+      expect(spy.setFlushTimeoutCalls, isEmpty);
+
+      release.complete();
+      await Future.wait([active, ...pending]);
+      spy.emitMachineState(MachineState.idle, MachineSubstate.idle);
+      await sync.timeout(const Duration(seconds: 2));
+      expect(spy.setSteamFlowCalls, isNotEmpty);
+      expect(spy.setFlushFlowCalls, isEmpty);
+    });
+
+    test('a multi-group PUT excludes a concurrent import until its revision retry settles', () async {
+      await _settleHandler(spy);
+      bindImportedWorkflowSync(workflowController, de1Controller);
+      spy.updateShotSettingsCalls.clear();
+      spy.setSteamFlowCalls.clear();
+      spy.setHotWaterFlowCalls.clear();
+      spy.setFlushFlowCalls.clear();
+      spy.setFlushTimeoutCalls.clear();
+      spy.setFlushTemperatureCalls.clear();
+
+      final initial = workflowController.currentWorkflow;
+      const putSteamFlow = 1.5;
+      const putRinseFlow = 5.5;
+      spy.blockedSteamFlow = putSteamFlow;
+      spy.steamFlowEntered = Completer<void>();
+      spy.steamFlowRelease = Completer<void>();
+      final putFuture = put({
+        'steamSettings': {'flow': putSteamFlow},
+        'rinseData': {'flow': putRinseFlow},
+      });
+      await spy.steamFlowEntered!.future.timeout(const Duration(seconds: 2));
+      expect(spy.setFlushFlowCalls, [putRinseFlow]);
+      expect(spy.setFlushTimeoutCalls, [10.0]);
+      expect(spy.setFlushTemperatureCalls, [90.0]);
+
+      final imported = initial.copyWith(
+        id: initial.id,
+        rinseData: RinseData(
+          targetTemperature: initial.rinseData.targetTemperature,
+          duration: 8,
+          flow: initial.rinseData.flow,
+        ),
+      );
+      final sync = applyImportedWorkflow(
+        workflowController,
+        de1Controller,
+        imported,
+      );
+      await pumpEventQueue(times: 20);
+      expect(spy.setFlushFlowCalls, [putRinseFlow]);
+      expect(spy.setFlushTimeoutCalls, [10.0]);
+
+      spy.steamFlowRelease!.complete();
+      final response = await putFuture.timeout(const Duration(seconds: 2));
+      await sync.timeout(const Duration(seconds: 2));
+
+      expect(response.statusCode, 200);
+      final latest = workflowController.currentWorkflow;
+      expect(latest.steamSettings.flow, putSteamFlow);
+      expect(latest.rinseData.flow, putRinseFlow);
+      expect(latest.rinseData.duration, 8);
+      expect(
+        spy.setFlushFlowCalls,
+        [putRinseFlow, putRinseFlow],
+        reason:
+            'the protected import must never write the stale flow between '
+            'the PUT passes',
+      );
+      expect(spy.setFlushTimeoutCalls, [10.0, 8.0]);
+      expect(spy.setFlushTemperatureCalls, [90.0, 90.0]);
+      expect(spy.setSteamFlowCalls, [putSteamFlow, putSteamFlow]);
+      expect(spy.updateShotSettingsCalls, hasLength(2));
+      expect(spy.setHotWaterFlowCalls, isEmpty);
+      expect(de1Controller.pendingDeviceWriteCount, 0);
+    });
+
+    test('a failed multi-group PUT releases the exclusion and applies the latest pending import', () async {
+      await _settleHandler(spy);
+      bindImportedWorkflowSync(workflowController, de1Controller);
+      spy.updateShotSettingsCalls.clear();
+      spy.setSteamFlowCalls.clear();
+      spy.setHotWaterFlowCalls.clear();
+      spy.setFlushFlowCalls.clear();
+      spy.setFlushTimeoutCalls.clear();
+      spy.setFlushTemperatureCalls.clear();
+
+      final initial = workflowController.currentWorkflow;
+      const putSteamFlow = 1.5;
+      const putRinseFlow = 5.5;
+      spy.blockedSteamFlow = putSteamFlow;
+      spy.failSteamFlow = putSteamFlow;
+      spy.steamFlowEntered = Completer<void>();
+      spy.steamFlowRelease = Completer<void>();
+      final putFuture = put({
+        'steamSettings': {'flow': putSteamFlow},
+        'rinseData': {'flow': putRinseFlow},
+      });
+      await spy.steamFlowEntered!.future.timeout(const Duration(seconds: 2));
+      expect(spy.setFlushFlowCalls, [putRinseFlow]);
+
+      final imported = initial.copyWith(
+        id: initial.id,
+        rinseData: RinseData(
+          targetTemperature: initial.rinseData.targetTemperature,
+          duration: 8,
+          flow: initial.rinseData.flow,
+        ),
+      );
+      final sync = applyImportedWorkflow(
+        workflowController,
+        de1Controller,
+        imported,
+      );
+      await pumpEventQueue(times: 20);
+      expect(spy.setFlushFlowCalls, [putRinseFlow]);
+
+      spy.steamFlowRelease!.complete();
+      final response = await putFuture.timeout(const Duration(seconds: 2));
+      await sync.timeout(const Duration(seconds: 2));
+
+      expect(response.statusCode, 500);
+      final latest = workflowController.currentWorkflow;
+      expect(latest.rinseData.duration, 8);
+      expect(latest.rinseData.flow, initial.rinseData.flow);
+      expect(
+        spy.setFlushFlowCalls,
+        [putRinseFlow, initial.rinseData.flow],
+        reason:
+            'a failed PUT must release the pending import with its latest '
+            'values',
+      );
+      expect(spy.setFlushTimeoutCalls, [10.0, 8.0]);
+      expect(spy.setFlushTemperatureCalls, [90.0, 90.0]);
+      expect(spy.setSteamFlowCalls, [putSteamFlow]);
+      expect(spy.updateShotSettingsCalls, isEmpty);
+      expect(spy.setHotWaterFlowCalls, isEmpty);
+      expect(de1Controller.pendingDeviceWriteCount, 0);
+    });
+
+    test('an import pending on the same group does not change a PUT 409 supersession', () async {
+      await _settleHandler(spy);
+      bindImportedWorkflowSync(workflowController, de1Controller);
+      spy.updateShotSettingsCalls.clear();
+      spy.setSteamFlowCalls.clear();
+      spy.setHotWaterFlowCalls.clear();
+      spy.setFlushFlowCalls.clear();
+      spy.setFlushTimeoutCalls.clear();
+      spy.setFlushTemperatureCalls.clear();
+
+      final release = Completer<void>();
+      final started = Completer<void>();
+      final active = de1Controller.runDeviceWrite((_) async {
+        started.complete();
+        await release.future;
+      });
+      await started.future;
+
+      final responseFuture = put({
+        'rinseData': {'flow': 5.5},
+      });
+      for (
+        var turn = 0;
+        turn < 100 && de1Controller.pendingDeviceWriteCount == 0;
+        turn++
+      ) {
+        await Future<void>.value();
+      }
+      expect(
+        de1Controller.pendingDeviceWriteCount,
+        greaterThan(0),
+        reason:
+            'the PUT must enqueue its replacement write before the import race',
+      );
+
+      final initial = workflowController.currentWorkflow;
+      final imported = initial.copyWith(
+        id: initial.id,
+        rinseData: RinseData(
+          targetTemperature: initial.rinseData.targetTemperature,
+          duration: initial.rinseData.duration,
+          flow: 4.5,
+        ),
+      );
+      final sync = applyImportedWorkflow(
+        workflowController,
+        de1Controller,
+        imported,
+      );
+      await pumpEventQueue(times: 10);
+
+      final replacement = de1Controller.runReplaceableDeviceWrite(
+        'workflow.rinse',
+        (_) async {},
+      );
+      final response = await responseFuture.timeout(const Duration(seconds: 2));
+      expect(response.statusCode, 409);
+
+      release.complete();
+      await Future.wait([active, replacement]);
+      await sync.timeout(const Duration(seconds: 2));
+
+      expect(workflowController.currentWorkflow.rinseData.flow, 4.5);
+      expect(spy.setFlushFlowCalls, [4.5]);
+      expect(spy.setFlushTimeoutCalls, [10.0]);
+      expect(spy.setFlushTemperatureCalls, [90.0]);
+      expect(de1Controller.pendingDeviceWriteCount, 0);
     });
   });
 

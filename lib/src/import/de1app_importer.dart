@@ -280,38 +280,153 @@ class De1appImporter {
             }
           }
 
-          final baseWorkflow =
-              await controller.storageService.loadCurrentWorkflow() ??
-              WorkflowController().newWorkflow();
-          final updatedContext =
-              (baseWorkflow.context ?? const WorkflowContext()).copyWith(
-                targetDoseWeight: settings.doseWeight,
-                targetYield: settings.targetYield,
-                grinderModel: settings.grinderModel,
-                grinderSetting: settings.grinderSetting,
+          Workflow applySettings(Workflow baseWorkflow) {
+            final updatedContext =
+                (baseWorkflow.context ?? const WorkflowContext()).copyWith(
+                  targetDoseWeight: settings.doseWeight,
+                  targetYield: settings.targetYield,
+                  grinderModel: settings.grinderModel,
+                  grinderSetting: settings.grinderSetting,
+                );
+            final updatedSteam = baseWorkflow.steamSettings.copyWith(
+              targetTemperature: settings.steamTemperature,
+              duration: settings.steamDuration,
+              flow: settings.steamFlow,
+            );
+            final updatedWater = baseWorkflow.hotWaterData.copyWith(
+              targetTemperature: settings.hotWaterTemperature,
+              volume: settings.hotWaterVolume,
+            );
+            final updatedRinse = RinseData(
+              targetTemperature: baseWorkflow.rinseData.targetTemperature,
+              duration:
+                  settings.rinseDuration ?? baseWorkflow.rinseData.duration,
+              flow: settings.rinseFlow ?? baseWorkflow.rinseData.flow,
+            );
+            return baseWorkflow.copyWith(
+              context: updatedContext,
+              steamSettings: updatedSteam,
+              hotWaterData: updatedWater,
+              rinseData: updatedRinse,
+            );
+          }
+
+          Workflow applySettingsPreservingConflicts(
+            Workflow latest,
+            Workflow originalBase,
+          ) {
+            final baseContext = originalBase.context ?? const WorkflowContext();
+            final latestContext = latest.context ?? const WorkflowContext();
+            final updatedContext = latestContext.copyWith(
+              targetDoseWeight:
+                  settings.doseWeight != null &&
+                      latestContext.targetDoseWeight ==
+                          baseContext.targetDoseWeight
+                  ? settings.doseWeight
+                  : null,
+              targetYield:
+                  settings.targetYield != null &&
+                      latestContext.targetYield == baseContext.targetYield
+                  ? settings.targetYield
+                  : null,
+              grinderModel:
+                  settings.grinderModel != null &&
+                      latestContext.grinderModel == baseContext.grinderModel
+                  ? settings.grinderModel
+                  : null,
+              grinderSetting:
+                  settings.grinderSetting != null &&
+                      latestContext.grinderSetting == baseContext.grinderSetting
+                  ? settings.grinderSetting
+                  : null,
+            );
+            final baseSteam = originalBase.steamSettings;
+            final latestSteam = latest.steamSettings;
+            final updatedSteam = latestSteam.copyWith(
+              targetTemperature:
+                  settings.steamTemperature != null &&
+                      latestSteam.targetTemperature ==
+                          baseSteam.targetTemperature
+                  ? settings.steamTemperature
+                  : null,
+              duration:
+                  settings.steamDuration != null &&
+                      latestSteam.duration == baseSteam.duration
+                  ? settings.steamDuration
+                  : null,
+              flow:
+                  settings.steamFlow != null &&
+                      latestSteam.flow == baseSteam.flow
+                  ? settings.steamFlow
+                  : null,
+            );
+            final baseWater = originalBase.hotWaterData;
+            final latestWater = latest.hotWaterData;
+            final updatedWater = latestWater.copyWith(
+              targetTemperature:
+                  settings.hotWaterTemperature != null &&
+                      latestWater.targetTemperature ==
+                          baseWater.targetTemperature
+                  ? settings.hotWaterTemperature
+                  : null,
+              volume:
+                  settings.hotWaterVolume != null &&
+                      latestWater.volume == baseWater.volume
+                  ? settings.hotWaterVolume
+                  : null,
+            );
+            final baseRinse = originalBase.rinseData;
+            final latestRinse = latest.rinseData;
+            final updatedRinse = RinseData(
+              targetTemperature: latestRinse.targetTemperature,
+              duration:
+                  settings.rinseDuration != null &&
+                      latestRinse.duration == baseRinse.duration
+                  ? settings.rinseDuration!
+                  : latestRinse.duration,
+              flow:
+                  settings.rinseFlow != null &&
+                      latestRinse.flow == baseRinse.flow
+                  ? settings.rinseFlow!
+                  : latestRinse.flow,
+            );
+            return latest.copyWith(
+              context: updatedContext,
+              steamSettings: updatedSteam,
+              hotWaterData: updatedWater,
+              rinseData: updatedRinse,
+            );
+          }
+
+          final liveController = workflowController;
+          if (liveController == null) {
+            final baseWorkflow =
+                await controller.storageService.loadCurrentWorkflow() ??
+                WorkflowController().newWorkflow();
+            final updatedWorkflow = applySettings(baseWorkflow);
+            await controller.storageService.storeCurrentWorkflow(
+              updatedWorkflow,
+            );
+          } else {
+            final originalBase = liveController.currentWorkflow;
+            while (true) {
+              final revision = liveController.revision;
+              final updatedWorkflow = applySettingsPreservingConflicts(
+                liveController.currentWorkflow,
+                originalBase,
               );
-          final updatedSteam = baseWorkflow.steamSettings.copyWith(
-            targetTemperature: settings.steamTemperature,
-            duration: settings.steamDuration,
-            flow: settings.steamFlow,
-          );
-          final updatedWater = baseWorkflow.hotWaterData.copyWith(
-            targetTemperature: settings.hotWaterTemperature,
-            volume: settings.hotWaterVolume,
-          );
-          final updatedRinse = RinseData(
-            targetTemperature: baseWorkflow.rinseData.targetTemperature,
-            duration: settings.rinseDuration ?? baseWorkflow.rinseData.duration,
-            flow: settings.rinseFlow ?? baseWorkflow.rinseData.flow,
-          );
-          final updatedWorkflow = baseWorkflow.copyWith(
-            context: updatedContext,
-            steamSettings: updatedSteam,
-            hotWaterData: updatedWater,
-            rinseData: updatedRinse,
-          );
-          await controller.storageService.storeCurrentWorkflow(updatedWorkflow);
-          workflowController?.setWorkflow(updatedWorkflow);
+              await controller.storageService.storeCurrentWorkflow(
+                updatedWorkflow,
+              );
+              if (liveController.revision != revision) continue;
+              if (liveController.setWorkflowFromImportIfRevision(
+                updatedWorkflow,
+                revision,
+              )) {
+                break;
+              }
+            }
+          }
 
           settingsApplied = true;
         }

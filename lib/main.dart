@@ -837,6 +837,7 @@ Future<void> startDecaidNormalServices({
     persistenceController.saveWorkflow(workflowController.currentWorkflow);
     de1Controller.defaultWorkflow = workflowController.currentWorkflow;
   });
+  bindImportedWorkflowSync(workflowController, de1Controller);
   // ignore: unused_local_variable
   final workflowDeviceSync = WorkflowDeviceSync(
     workflowController: workflowController,

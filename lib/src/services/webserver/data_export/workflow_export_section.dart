@@ -25,7 +25,7 @@ class WorkflowExportSection implements DataExportSection {
     try {
       final data = await input.readWhole();
       final workflow = Workflow.fromJson(data as Map<String, dynamic>);
-      _controller.setWorkflow(workflow);
+      _controller.setWorkflowFromImport(workflow);
       return const SectionImportResult(imported: 1);
     } catch (e) {
       return SectionImportResult(errors: ['Failed to import workflow: $e']);
