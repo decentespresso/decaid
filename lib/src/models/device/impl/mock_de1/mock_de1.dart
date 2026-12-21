@@ -3,6 +3,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:clock/clock.dart';
+import 'package:flutter/foundation.dart' show protected;
 import 'package:logging/logging.dart';
 import 'package:reaprime/src/models/data/profile.dart';
 import 'package:reaprime/src/models/device/de1_interface.dart';
@@ -12,6 +13,7 @@ import 'package:reaprime/src/models/device/de1_rawmessage.dart';
 import 'package:reaprime/src/models/device/firmware_update_state.dart';
 import 'package:reaprime/src/models/device/impl/de1/de1.models.dart';
 import 'package:reaprime/src/models/device/machine.dart';
+import 'package:reaprime/src/models/device/piston_purge.dart';
 import 'package:reaprime/src/models/device/simulated_device.dart';
 import 'package:reaprime/src/models/errors.dart';
 import 'package:reaprime/src/models/device/transport/data_transport.dart';
@@ -24,7 +26,12 @@ class MockDe1 implements De1Interface, SimulatedDevice {
   MockDe1({
     this._deviceId = "MockDe1",
     this._simulationTickInterval = const Duration(milliseconds: 100),
+    this.groupHeadControllerPresent = const bool.fromEnvironment(
+      'MOCK_DE1_GHC',
+    ),
   });
+
+  bool groupHeadControllerPresent;
 
   /// Wall-clock cadence of the simulation tick. The simulation model still
   /// advances 100ms per tick, so shortening this makes simulated time run
@@ -108,12 +115,17 @@ class MockDe1 implements De1Interface, SimulatedDevice {
       'MOCK_DE1_SERIAL',
       defaultValue: 'mock-de1',
     ),
-    groupHeadControllerPresent: false,
+    groupHeadControllerPresent: groupHeadControllerPresent,
     extra: {},
   );
 
   @override
   Future<void> requestState(MachineState newState) async {
+    if (newState == MachineState.pistonPurge) {
+      throw const PistonPurgeUnsupportedException(
+        'pistonPurge is not supported by the simulator',
+      );
+    }
     _currentState = newState;
     if (_currentState == MachineState.espresso) {
       shotTime = 0.0;
@@ -129,6 +141,9 @@ class MockDe1 implements De1Interface, SimulatedDevice {
     } else if (_currentState == MachineState.hotWater) {
       _simulationType = _SimulationType.hotWater;
       _hotWaterElapsedMs = 0.0;
+    } else if (_currentState == MachineState.steam) {
+      _simulationType = _SimulationType.steam;
+      _steamElapsedMs = 0.0;
     } else if (_currentState == MachineState.skipStep &&
         _simulationType == _SimulationType.espresso &&
         _currentProfile != null) {
@@ -167,10 +182,28 @@ class MockDe1 implements De1Interface, SimulatedDevice {
   DeviceType get type => DeviceType.machine;
 
   DateTime lastIdleSnapshot = clock.now();
+
+  @protected
+  MachineSnapshot? simulateCustomSnapshot() => null;
+
+  @protected
+  void stopSimulationTimer() {
+    _stateTimer?.cancel();
+    _stateTimer = null;
+  }
+
   void _simulateState() {
+    final initial = simulateCustomSnapshot();
+    if (initial != null) _lastSnapshot = initial;
     _snapshotStream.add(_lastSnapshot);
 
     _stateTimer = Timer.periodic(_simulationTickInterval, (t) {
+      final custom = simulateCustomSnapshot();
+      if (custom != null) {
+        _lastSnapshot = custom;
+        _snapshotStream.add(custom);
+        return;
+      }
       MachineSnapshot newSnapshot;
       switch (_simulationType) {
         case _SimulationType.espresso:
@@ -179,13 +212,14 @@ class MockDe1 implements De1Interface, SimulatedDevice {
         case _SimulationType.hotWater:
           newSnapshot = _simulateHotWater();
           break;
+        case _SimulationType.steam:
+          newSnapshot = _simulateSteam();
+          break;
         case _SimulationType.idle:
           if (clock.now().difference(lastIdleSnapshot).inMilliseconds < 500) {
             return;
           }
           lastIdleSnapshot = clock.now();
-          newSnapshot = _simulateIdle();
-        default:
           newSnapshot = _simulateIdle();
       }
       _snapshotStream.add(newSnapshot);
@@ -465,6 +499,52 @@ class MockDe1 implements De1Interface, SimulatedDevice {
       targetGroupTemperature: targetTemp,
       profileFrame: 0,
       steamTemperature: _lastSnapshot.steamTemperature,
+    );
+  }
+
+  double _steamElapsedMs = 0.0;
+  static const double _steamPrepareMs = 500;
+  static const double _steamPuffMs = 1500;
+
+  MachineSnapshot _simulateSteam() {
+    _steamElapsedMs += 100;
+    final settings = _shotSettingsController.value;
+    final steamEndMs = _steamPrepareMs + settings.targetSteamDuration * 1000;
+    if (_steamElapsedMs >= steamEndMs + _steamPuffMs) {
+      _simulationType = _SimulationType.idle;
+      _currentState = MachineState.idle;
+    }
+    final MachineSubstate substate;
+    if (_currentState != MachineState.steam) {
+      substate = MachineSubstate.idle;
+    } else if (_steamElapsedMs < _steamPrepareMs) {
+      substate = MachineSubstate.preparingForShot;
+    } else if (_steamElapsedMs < steamEndMs) {
+      substate = MachineSubstate.pouring;
+    } else {
+      substate = MachineSubstate.puffing;
+    }
+    final targetFlow = substate == MachineSubstate.pouring ? _steamFlow : 0.0;
+    final newFlow =
+        _lastSnapshot.flow + (targetFlow - _lastSnapshot.flow) * 0.35;
+    final targetSteamTemp = settings.targetSteamTemp.toDouble();
+    return MachineSnapshot(
+      timestamp: clock.now(),
+      state: MachineStateSnapshot(state: _currentState, substate: substate),
+      flow: newFlow,
+      pressure: newFlow * 1.5,
+      targetFlow: targetFlow,
+      targetPressure: 0,
+      mixTemperature: _lastSnapshot.mixTemperature,
+      groupTemperature: _lastSnapshot.groupTemperature,
+      targetMixTemperature: _lastSnapshot.targetMixTemperature,
+      targetGroupTemperature: _lastSnapshot.targetGroupTemperature,
+      profileFrame: 0,
+      steamTemperature: _calculateTemperature(
+        current: _lastSnapshot.steamTemperature.toDouble(),
+        target: targetSteamTemp,
+        rate: 2,
+      ).toInt(),
     );
   }
 

@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:reaprime/build_info.dart';
 import 'package:reaprime/src/plugins/plugin_loader_service.dart';
 import 'package:reaprime/src/plugins/plugin_package.dart';
 import 'package:reaprime/src/plugins/plugin_source.dart';
@@ -32,6 +33,8 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('PluginSourceService', () {
+    setUp(useEmptyAssetBundle);
+
     late Directory tempDir;
     late PluginLoaderService loader;
     late PluginSourceService service;
@@ -117,8 +120,13 @@ function createPlugin() {
         if (url.contains('/releases/tags/')) {
           return http.Response(releaseJson(url.split('/').last, assets), 200);
         }
-        if (url.contains('/commits/')) {
-          return http.Response(jsonEncode({'sha': commit}), 200);
+        if (url.contains('/branches/')) {
+          return http.Response(
+            jsonEncode({
+              'commit': {'sha': commit},
+            }),
+            200,
+          );
         }
         if (url.startsWith('https://example.test/assets/')) {
           return http.Response.bytes(releaseArchive ?? pluginArchive(), 200);
@@ -143,9 +151,7 @@ function createPlugin() {
           );
       loader = PluginLoaderService(kvStore: FakeKeyValueStoreService());
       await loader.initialize();
-      for (final plugin in loader.availablePlugins) {
-        await loader.removePlugin(plugin.id);
-      }
+      expect(loader.availablePlugins, isEmpty);
       service = PluginSourceService(loader);
     });
 
@@ -255,6 +261,36 @@ function createPlugin() {
         "Couldn't update the plugin. The plugin manifest is invalid. Check the package and try again.",
       );
       expect(loader.getPluginManifest(id)!.version, '1.0.0');
+    });
+
+    test('release ZIP downloads send the versioned user agent', () async {
+      final seen = <http.Request>[];
+      await http.runWithClient(
+        () => service.installFromGitHubRelease('acme/plugin'),
+        () => MockClient((request) async {
+          seen.add(request);
+          final url = request.url.toString();
+          if (url.contains('/releases/latest')) {
+            return http.Response(releaseJson('v1.0.0', ['plugin.zip']), 200);
+          }
+          if (url.startsWith('https://example.test/assets/')) {
+            return http.Response.bytes(pluginArchive(), 200);
+          }
+          return http.Response('not found: $url', 404);
+        }),
+      );
+
+      final asset = seen.singleWhere(
+        (request) =>
+            request.url.toString() == 'https://example.test/assets/plugin.zip',
+      );
+      expect(asset.headers['user-agent'], 'Decaid/${BuildInfo.version}');
+      expect(asset.followRedirects, isFalse);
+      expect(asset.headers.containsKey('authorization'), isFalse);
+      expect(
+        seen.map((request) => request.headers['user-agent']),
+        everyElement('Decaid/${BuildInfo.version}'),
+      );
     });
 
     test('installs from a GitHub release and records provenance', () async {
@@ -381,8 +417,13 @@ function createPlugin() {
         () => service.installFromGitHubBranch('acme/plugin'),
         () => MockClient((request) async {
           final url = request.url.toString();
-          if (url.contains('/commits/')) {
-            return http.Response(jsonEncode({'sha': 'commit-1'}), 200);
+          if (url.contains('/branches/')) {
+            return http.Response(
+              jsonEncode({
+                'commit': {'sha': 'commit-1'},
+              }),
+              200,
+            );
           }
           if (url.endsWith('/archive/commit-1.zip')) {
             return http.Response.bytes(pluginArchive(version: '1.0.0'), 200);
@@ -408,8 +449,13 @@ function createPlugin() {
         () => service.updateAllPlugins(),
         () => MockClient((request) async {
           final url = request.url.toString();
-          if (url.contains('/commits/')) {
-            return http.Response(jsonEncode({'sha': 'commit-2'}), 200);
+          if (url.contains('/branches/')) {
+            return http.Response(
+              jsonEncode({
+                'commit': {'sha': 'commit-2'},
+              }),
+              200,
+            );
           }
           if (url.endsWith('/archive/commit-2.zip')) {
             return http.Response.bytes(pluginArchive(version: '1.1.0'), 200);
@@ -671,8 +717,13 @@ function createPlugin() {
         () => service.approvePendingUpdate(id),
         () => MockClient((request) async {
           final url = request.url.toString();
-          if (url.contains('/commits/')) {
-            return http.Response(jsonEncode({'sha': 'commit-3'}), 200);
+          if (url.contains('/branches/')) {
+            return http.Response(
+              jsonEncode({
+                'commit': {'sha': 'commit-3'},
+              }),
+              200,
+            );
           }
           if (url.endsWith('/archive/commit-2.zip')) {
             return http.Response.bytes(
@@ -829,8 +880,13 @@ function createPlugin() {
             if (url.contains('broken/plugin')) {
               return http.Response('boom', 500);
             }
-            if (url.contains('/commits/')) {
-              return http.Response(jsonEncode({'sha': 'second'}), 200);
+            if (url.contains('/branches/')) {
+              return http.Response(
+                jsonEncode({
+                  'commit': {'sha': 'second'},
+                }),
+                200,
+              );
             }
             return http.Response.bytes(
               pluginArchive(pluginId: 'other.reaplugin', marker: 'fresh'),
@@ -934,8 +990,13 @@ function createPlugin() {
             if (url.contains('broken/plugin')) {
               return http.Response('boom', 500);
             }
-            if (url.contains('/commits/')) {
-              return http.Response(jsonEncode({'sha': 'second'}), 200);
+            if (url.contains('/branches/')) {
+              return http.Response(
+                jsonEncode({
+                  'commit': {'sha': 'second'},
+                }),
+                200,
+              );
             }
             return http.Response.bytes(
               pluginArchive(pluginId: 'other.reaplugin', marker: 'fresh'),
@@ -982,8 +1043,13 @@ function createPlugin() {
                 Directory(metadata.path).createSync();
                 return http.Response('private upstream diagnostics', 500);
               }
-              if (request.url.path.contains('/commits/')) {
-                return http.Response(jsonEncode({'sha': 'second'}), 200);
+              if (request.url.path.contains('/branches/')) {
+                return http.Response(
+                  jsonEncode({
+                    'commit': {'sha': 'second'},
+                  }),
+                  200,
+                );
               }
               return http.Response.bytes(
                 pluginArchive(pluginId: 'other.reaplugin'),

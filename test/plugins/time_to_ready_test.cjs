@@ -96,7 +96,7 @@ function payload(temperature, target = 70, machineState = 'heating') {
 }
 
 function ready(plugin, temperature, target = 70) {
-  plugin.onEvent({ name: 'stateUpdate', payload: payload(temperature, target, 'ready') });
+  plugin.onEvent({ name: 'stateUpdate', payload: payload(temperature, target, 'idle') });
 }
 
 function replay(plugin, now, temperatures, cadenceMs, target = 70) {
@@ -486,37 +486,111 @@ test('a recorded Bengle ramp tracks the real remaining time', async () => {
   );
 });
 
-test('a recorded DE1 ramp uses the deceleration allowance', async () => {
+test('a recorded DE1 ramp counts down to ten kelvin below target', async () => {
   const fixture = recordedFixtures.find((entry) => entry.name === 'de1_cold_start.json');
-  const series = fixture.data.series;
   const target = fixture.data.target;
-  const reached = series.find((sample) => sample.temp >= target - 0.5);
-  const reachedAt = (reached ? reached.t : series.at(-1).t) * 1000;
-
   const { values } = await replayRecorded(fixture.data, { model: 'DE1Pro' });
-  const heating = values.filter(
-    (value) => value.status === 'heating' && value.timestamp <= reachedAt,
-  );
+  const heating = values.filter((value) => value.status === 'heating');
   assert.ok(heating.length > 0, 'the DE1 recording published no countdown');
+  assert.ok(heating.every((value) => value.currentTemp < target - 10));
+  const firstReached = values.find((value) => value.status === 'reached');
+  assert.ok(firstReached.currentTemp >= target - 10);
+  assert.ok(firstReached.currentTemp < target - 5);
+});
 
-  for (const fraction of [0.25, 0.5, 0.75]) {
-    const estimate = heating[Math.floor((heating.length - 1) * fraction)];
-    const trueRemaining = Math.max(0, (reachedAt - estimate.timestamp) / 1000);
-    const error = estimate.remainingTimeMs / 1000 - trueRemaining;
-    assert.ok(
-      Math.abs(error) <= 20,
-      'DE1 estimate at ' + fraction * 100 + '% was ' + error.toFixed(0) + ' s off',
-    );
+function de1Frame(temperature, substate, target = 94) {
+  return {
+    name: 'stateUpdate',
+    payload: {
+      state: substate === 'sleeping' ? { state: 'sleeping' } : { state: 'idle', substate },
+      groupTemperature: temperature,
+      targetGroupTemperature: target,
+    },
+  };
+}
+
+async function loadDe1() {
+  const now = { value: 0 };
+  const emitted = [];
+  const plugin = loadPlugin(now, emitted, { model: 'DE1Pro' });
+  plugin.onLoad({});
+  await settle();
+  const send = (temperature, substate = 'preparingForShot', target = 94) => {
+    plugin.onEvent(de1Frame(temperature, substate, target));
+    now.value += 1000;
+    return estimates(emitted).at(-1);
+  };
+  return { send };
+}
+
+test('a two-rate DE1 warm-up tracks the ready point after the bend', async () => {
+  const { send } = await loadDe1();
+  const bend = 53;
+  const readyAt = bend + Math.round((83.8 - (19 + 0.8 * bend)) / 0.3);
+  for (let second = 0; second < readyAt; second++) {
+    const temperature = second < bend
+      ? 19 + 0.8 * second
+      : 19 + 0.8 * bend + 0.3 * (second - bend);
+    const value = send(temperature);
+    if (second >= bend + 20) {
+      assert.equal(value.status, 'heating', 'no countdown at ' + second + ' s');
+      const error = value.remainingTimeMs / 1000 - (readyAt - second);
+      assert.ok(Math.abs(error) <= 10, 'estimate at ' + second + ' s was ' + error.toFixed(0) + ' s off');
+    }
   }
+});
 
-  const rises = heating.filter(
-    (value, index) => index > 0 &&
-      value.remainingTimeMs > heating[index - 1].remainingTimeMs,
-  );
-  assert.ok(
-    rises.length < heating.length * 0.05,
-    'the deceleration allowance raised the countdown too often: ' + rises.length,
-  );
+test('a DE1 countdown can rise when the group head slows down', async () => {
+  const { send } = await loadDe1();
+  let lowest = Infinity;
+  for (let second = 0; second < 50; second++) {
+    const value = send(19 + second);
+    if (value.status === 'heating') lowest = Math.min(lowest, value.remainingTimeMs);
+  }
+  let last;
+  for (let second = 1; second <= 40; second++) last = send(68 + 0.2 * second);
+  assert.equal(last.status, 'heating');
+  assert.ok(last.remainingTimeMs > lowest);
+});
+
+test('a DE1 still preparing past the offset keeps a short countdown', async () => {
+  const { send } = await loadDe1();
+  const value = send(86);
+  assert.equal(value.status, 'heating');
+  assert.equal(value.remainingTimeMs, 5000);
+});
+
+test('a DE1 leaving preparingForShot is reached while the group head keeps climbing', async () => {
+  const { send } = await loadDe1();
+  for (let second = 0; second < 60; second++) send(50 + 0.3 * second);
+  for (let second = 0; second < 90; second++) {
+    const value = send(68 + 0.15 * second, 'idle');
+    assert.equal(value.status, 'reached');
+    assert.equal(value.remainingTimeMs, 0);
+  }
+  assert.notEqual(send(70).status, 'reached');
+});
+
+test('raising the target of a ready DE1 drops reached on the first update', async () => {
+  const { send } = await loadDe1();
+  send(83.6);
+  assert.equal(send(83.7, 'idle').status, 'reached');
+  assert.equal(send(83.7, 'idle', 98).status, 'insufficient_data');
+});
+
+test('a sleeping DE1 is not reported as ready below its target', async () => {
+  const { send } = await loadDe1();
+  assert.equal(send(82, 'sleeping').status, 'insufficient_data');
+  assert.equal(send(86, 'sleeping').status, 'insufficient_data');
+  assert.equal(send(94, 'sleeping').status, 'reached');
+});
+
+test('a DE1 going to sleep forgets that it was ready', async () => {
+  const { send } = await loadDe1();
+  send(80);
+  assert.equal(send(80, 'idle').status, 'reached');
+  send(30, 'sleeping');
+  assert.notEqual(send(30, 'idle').status, 'reached');
 });
 
 test('a Bengle never receives the deceleration allowance', async () => {
@@ -828,6 +902,169 @@ test('a 0.01 K/s ramp keeps its countdown and is not treated as stalled', () => 
   assert.ok(
     late.every((value) => value.status !== 'not_heating'),
     'a 0.01 K/s ramp was reported as stalled',
+  );
+});
+
+test('a machine woken with the standby switch on never publishes a countdown', () => {
+  const now = { value: 0 };
+  const emitted = [];
+  const plugin = loadPlugin(now, emitted);
+  const jitter = [0, 0.03, -0.02, 0.04, -0.03, 0.02, -0.04, 0.01];
+  for (let second = 0; second <= 120; second++) {
+    plugin.onEvent({
+      name: 'stateUpdate',
+      payload: payload(60 + jitter[second % jitter.length], 92, 'idle'),
+    });
+    now.value += 1000;
+  }
+  const values = estimates(emitted);
+  assert.ok(values.every((value) => value.status !== 'heating'), 'standby published a countdown');
+  assert.equal(values[31].status, 'not_heating', 'standby was not reported within 30 s');
+  assert.equal(values.at(-1).status, 'not_heating');
+});
+
+test('pressing standby mid-ramp drops the countdown and releasing it starts a new one', () => {
+  const now = { value: 0 };
+  const emitted = [];
+  const plugin = loadPlugin(now, emitted);
+  driveRamp(plugin, now, temperatures(50, 0.5, 40), 1000, 92);
+  assert.equal(estimates(emitted).at(-1).status, 'heating');
+
+  const pressedAt = now.value;
+  driveRamp(plugin, now, Array(45).fill(69.5), 1000, 92);
+  const stalled = estimates(emitted).find((value) => value.status === 'not_heating');
+  assert.ok(stalled, 'standby was never reported');
+  assert.ok(stalled.timestamp - pressedAt <= 31000, 'standby took longer than the 30 s window');
+  assert.equal(estimates(emitted).at(-1).status, 'not_heating');
+
+  const releasedAt = now.value;
+  driveRamp(plugin, now, temperatures(70, 0.5, 30), 1000, 92);
+  const resumed = estimates(emitted).filter(
+    (value) => value.timestamp >= releasedAt && value.status === 'heating',
+  );
+  assert.ok(resumed.length > 0, 'no countdown after the switch was released');
+  assert.ok(
+    Math.abs(resumed[0].remainingTimeMs / 1000 - (92 - resumed[0].currentTemp) / 0.5) <= 10,
+    'the resumed countdown inherited the stalled session',
+  );
+});
+
+test('a machine cooling on standby stays not_heating past the session reset', () => {
+  const now = { value: 0 };
+  const emitted = [];
+  const plugin = loadPlugin(now, emitted);
+  for (let second = 0; second <= 300; second++) {
+    plugin.onEvent({ name: 'stateUpdate', payload: payload(60 - second * 0.01, 92, 'idle') });
+    now.value += 1000;
+  }
+  const settled = estimates(emitted).slice(31);
+  assert.ok(
+    settled.every((value) => value.status === 'not_heating'),
+    'cooling left not_heating when it crossed the 2 K session reset',
+  );
+});
+
+test('recovering from a temperature dip is not reported as not_heating', () => {
+  const now = { value: 0 };
+  const emitted = [];
+  const plugin = loadPlugin(now, emitted);
+  driveRamp(plugin, now, Array(40).fill(85), 1000, 92);
+  driveRamp(plugin, now, temperatures(84.2, -0.8, 10), 1000, 92);
+  const recoveryStart = now.value;
+  driveRamp(plugin, now, temperatures(77, 0.5, 25), 1000, 92);
+
+  const recovering = estimates(emitted).filter(
+    (value) => value.timestamp >= recoveryStart + 2000,
+  );
+  assert.ok(recovering.length > 0);
+  assert.ok(
+    recovering.every((value) => value.status !== 'not_heating'),
+    'a machine climbing out of a dip was reported as not heating',
+  );
+});
+
+function slowRamp(start, ratePerSecond, seconds) {
+  return Array.from({ length: seconds }, (_, index) => start + (index + 1) * ratePerSecond);
+}
+
+function firstCountdownAfter(emitted, timestamp) {
+  return estimates(emitted).find(
+    (value) => value.timestamp >= timestamp && value.status === 'heating',
+  );
+}
+
+test('a slow resume after standby brings the countdown back', () => {
+  const now = { value: 0 };
+  const emitted = [];
+  const plugin = loadPlugin(now, emitted);
+  driveRamp(plugin, now, temperatures(50, 0.5, 40), 1000, 92);
+  driveRamp(plugin, now, Array(45).fill(69.5), 1000, 92);
+  assert.equal(estimates(emitted).at(-1).status, 'not_heating');
+
+  const resumedAt = now.value;
+  driveRamp(plugin, now, slowRamp(69.5, 0.03, 120), 1000, 92);
+
+  const countdown = firstCountdownAfter(emitted, resumedAt);
+  assert.ok(countdown, 'a 0.03 K/s resume never regained its countdown');
+  assert.ok(
+    countdown.timestamp - resumedAt <= 20000,
+    'the countdown took ' + (countdown.timestamp - resumedAt) / 1000 + ' s to return',
+  );
+  assert.equal(estimates(emitted).at(-1).status, 'heating');
+});
+
+test('a slow resume after cooling past the session reset brings the countdown back', () => {
+  const now = { value: 0 };
+  const emitted = [];
+  const plugin = loadPlugin(now, emitted);
+  driveRamp(plugin, now, temperatures(80, 0.5, 20), 1000, 92);
+  assert.equal(estimates(emitted).at(-1).status, 'heating');
+  driveRamp(plugin, now, slowRamp(89.5, -0.1, 130), 1000, 92);
+  assert.equal(estimates(emitted).at(-1).status, 'not_heating');
+
+  const resumedAt = now.value;
+  driveRamp(plugin, now, slowRamp(76.5, 0.03, 120), 1000, 92);
+
+  assert.ok(
+    firstCountdownAfter(emitted, resumedAt),
+    'cooling past the session reset lost the established session',
+  );
+});
+
+test('standby noise after a stall does not bring the countdown back', () => {
+  const now = { value: 0 };
+  const emitted = [];
+  const plugin = loadPlugin(now, emitted);
+  driveRamp(plugin, now, temperatures(50, 0.5, 40), 1000, 92);
+  driveRamp(plugin, now, Array(45).fill(69.5), 1000, 92);
+
+  const stalledAt = now.value;
+  const jitter = [0, 0.03, -0.02, 0.04, -0.03, 0.02, -0.04, 0.01];
+  const noise = Array.from(
+    { length: 120 },
+    (_, second) => 69.5 + jitter[second % jitter.length] + (second % 40 === 39 ? 0.4 : 0),
+  );
+  driveRamp(plugin, now, noise, 1000, 92);
+
+  assert.equal(
+    firstCountdownAfter(emitted, stalledAt),
+    undefined,
+    'stationary noise published a countdown',
+  );
+});
+
+test('a slow rise that never published stays behind the cold-start gate', () => {
+  const now = { value: 0 };
+  const emitted = [];
+  const plugin = loadPlugin(now, emitted);
+  driveRamp(plugin, now, Array(45).fill(60), 1000, 92);
+  assert.equal(estimates(emitted).at(-1).status, 'not_heating');
+
+  driveRamp(plugin, now, slowRamp(60, 0.03, 120), 1000, 92);
+
+  assert.ok(
+    estimates(emitted).every((value) => value.status !== 'heating'),
+    'the cold-start gate was weakened',
   );
 });
 

@@ -9,6 +9,26 @@ explicit API client selects a discovered device and supplies the auxiliary
 connection role. Primary automatic selection excludes reserved auxiliary IDs.
 Disconnect releases only that auxiliary reservation after transport cleanup.
 
+A preferred plugin-driver scale found by the background watch receives a bounded,
+single-use handover claim while its watch advertisement is stopped for GATT. The
+claim remains bound to the physical BLE identity, plugin registry/runtime and
+adapter generations; foreground scan ownership changes, cancellation, plugin
+replacement or adapter shutdown invalidate it. Failed watch connections back off
+before re-arming, while native-driver reconnection and auxiliary reservations
+retain their existing paths.
+
+On Android the background watch scans with an OS-level filter for the preferred
+scale's Bluetooth address, taken from a native scale's ID or from the end of a
+plugin scale's `plugin:<plugin>:<driver>:<address>` ID, so Android does not
+suppress or demote it in the background. Without a usable address the watch
+keeps its unfiltered scan and logs why. A sighting still passes plugin and
+native ownership arbitration before any connection (#1335).
+
+Changing the preferred scale in Settings or through the settings API stops the
+old watch before reacquiring the new preference. Changes received while the
+scan is stopping use the latest preference. Clearing the preference stops the
+watch; restarting still follows the existing machine, power and ownership rules.
+
 When a Bengle is primary, automatic external primary-scale selection remains
 disabled and the integrated Bengle scale remains the ScaleController scale.
 Explicit auxiliary discovery and connection still use the normal device scanner
@@ -34,6 +54,17 @@ Open the management page from Settings > Devices or from the dashboard.
 ## Architecture Overview
 
 Decaid uses a layered architecture for device management:
+
+`AppStartupCoordinator` owns app-lifetime core readiness before scanning. The onboarding controller invokes its permission-safe boundary when the resolved setup stages enter the initialization stage (or directly before a flow with no initialization stage); the loading widget only observes that shared future. The coordinator initializes the device controller and local WebUI, starts the Android foreground watcher once, and exposes degraded or failed reasons without owning scans. Plugin initialization and remote skin refresh are optional background tasks and do not gate discovery. The coordinator is retained by `AppRoot` while its keyed `MyApp` subtree is recreated.
+
+Startup sequence and recovery limits:
+
+1. OS permission UI resolves before the boundary can start the device controller. Omitted welcome, account, consent, or initialization stages do not move this boundary into `shouldShow` evaluation.
+2. Core device/WebUI work completes before the scan step is allowed to proceed. A missing or unreadable configured skin can fall back to the default skin; core failures remain observable and the initialization view offers explicit retry.
+3. Device discovery startup is classified from actual service outcomes and platform applicability, not from the configured service list. `DeviceController.startupOutcome` reports the failures of startup-relevant services and whether scanning is blocked. `main.dart` supplies the pure applicability predicate `isStartupRelevantDiscoveryService`: no-op serial placeholders, simulation with no enabled devices, and plugin device services with no registered adapters are not startup-relevant, while real serial/BLE, initialized Wi-Fi capability (even without current endpoints), enabled simulation, registered plugin adapters, and unknown/custom services are. A platform serial placeholder that initialized successfully therefore cannot rescue a failed real scanner. Only actual relevant failures with no relevant successful service block startup; a platform with zero relevant configured services is not a failure by itself.
+4. Blocking discovery failure keeps the pre-scan loading/error/Retry presentation and does not mount the scan step. Partial discovery failure advances with useful scanning available and keeps a persistent device recovery notice, with Retry, above the guarded import/scan presentation and above the native Launcher route. Both placements use the shared `StartupDiscoveryRecovery` presentation, so normal auto-completion through the scan stage into the launcher cannot drop the recovery action; the notice is presented beside the launcher content instead of gating it, and no notice is repeated inside the skin or Settings screens. The notice observes coordinator state and disables recovery while an attempt is pending, so a pending retry is shared rather than duplicated. Recovery re-initializes only failed services; successfully initialized services keep their single initialization, device stream, and attach subscriptions, and recovery never starts a scan or remounts the guarded step. Recovery clears only the device reason and retains optional plugin/remote-skin diagnostics.
+5. Android foreground start/watch belongs only to the coordinator. Desktop has no foreground-task branch. A foreground start or watch failure is a non-blocking degraded condition: the same shared recovery presentation shows a separate foreground notice whose action (`Retry foreground service`) re-attempts only foreground start and the one-time machine-connection watcher. It never re-runs successful device or WebUI initialization, starts a scan, or clears unrelated diagnostics, it coalesces with any other pending attempt through one shared in-flight future, and it reuses the existing grace-timer and token ownership. The watcher is registered once, and only after a foreground start succeeds. Optional plugin and remote-skin work starts after core readiness and may remain pending or fail without delaying scans.
+6. `AppRoot` owns the coordinator across keyed `MyApp` recreation. Disposal fences new side effects and removes only that coordinator's foreground watcher; native operations already dispatched cannot be cancelled. Retry re-attempts only failed core subsystems, not successful storage initialization or skin serving. Successful fallback remains degraded with its diagnostic reason, but is not replayed. Optional failures cannot mask a failed core or disable explicit recovery. Post-onboarding navigation also rechecks its owner, navigator and a route lease captured after the launcher push, so a Settings screen opened while serving was pending (including a notification View into the updater) is never replaced by the automatic skin. `StartupNavigationGuard` increments a navigation generation only on a genuine top-route change, so removing the onboarding route below the launcher during the launcher transition does not invalidate the lease, while an unchanged launcher still opens the skin once.
 
 ```
 ┌─────────────────────────────────────────────────────────┐
@@ -101,8 +132,10 @@ Discovery services are responsible for scanning and creating device instances. E
   - `lib/src/services/serial/serial_service_android.dart` (Android)
   - `lib/src/services/serial/serial_service.dart` (factory)
 - **Discovery:** Enumerates serial ports, probes for device identification
-- **Desktop serial identity:** One canonical id is resolved once per enumerated port: `usb-{vid}-{pid}-{serial}` (plus `-ifNN` for interfaces above 0) when USB descriptors are available, otherwise `serial-<basename>`. Candidates are deduplicated before probing, so a macOS adapter exposed as both `/dev/cu.X` and `/dev/tty.X` appears once and `/dev/cu.X` is the endpoint probed. The resolved id is injected into the transport and is the value used for scan dedup, `Device.deviceId`, remembered devices and API inventory. `serial-<basename>` stays accepted as a legacy quick-connect alias; after a successful alias connect the remembered record and `preferredMachineId` migrate to the canonical id. Android keeps its existing `UsbDevice.deviceId`-suffixed identities.
+- **Desktop serial identity:** One canonical id is resolved once per enumerated port: `usb-{vid}-{pid}-{serial}` (plus `-ifNN` for interfaces above 0) when USB descriptors are available, otherwise `serial-<basename>`. Candidates are deduplicated before probing, so a macOS adapter exposed as both `/dev/cu.X` and `/dev/tty.X` appears once and `/dev/cu.X` is the endpoint probed. The resolved id is injected into the transport and is the value used for scan dedup, `Device.deviceId`, remembered devices and API inventory. `serial-<basename>` stays accepted as a legacy quick-connect alias; after a successful alias connect the remembered record and `preferredMachineId` migrate to the canonical id. Conflicting Bengle cu/tty aliases retain their independently classified physical owners and log the conflict; within those groups a remembered cu/tty alias is used only for its own path, so a Microprint alias cannot fall through to the primary endpoint. Non-conflicting aliases retain normal cu preference and cross-alias compatibility. Android keeps its existing `UsbDevice.deviceId`-suffixed identities.
+- **Desktop serial lifetime:** Native reads and ordered writes run in separate workers. Disconnect rejects new writes, finishes accepted work and joins both workers before closing the port. Dispose then frees the native handle. Discovery replacement disposes an idle tracked transport before creating the replacement; active or connecting transports are deferred to a later reconciliation scan. Closing a failed serial endpoint also runs off the UI isolate. If later USB metadata positively changes a tracked Bengle role, an idle owner is retired before reclassification; active or connecting ownership is retained internally but omitted from new machine inventory/admission until ordinary cleanup completes.
 - **HDS USB readiness:** `HDSSerial` enables the 10 Hz OpenScale binary stream and remains `connecting` until a checksum-valid weight frame arrives. Its buffered decoder accepts fragmented/coalesced frames mixed with firmware text; only valid weight frames refresh the watchdog.
+- **Serial text decoding:** Android and desktop use one incremental UTF-8 conversion per reader connection. Split Unicode characters retain their bytes until complete; malformed text uses replacement characters without discarding surrounding valid text. Disconnect or reader replacement discards an incomplete prior-session character and invalidates that session before cleanup, so late callbacks cannot contaminate the next decoder. Discovery also decodes its ordered capture set as one conversion. Raw byte streams and raw-only configurations bypass text decoding unchanged; text stream chunks still do not imply protocol record boundaries.
 
   DE1-family detection uses product names and the normal protocol probe:
   1. Exact `productName == "DE1"` creates `UnifiedDe1`; exact
@@ -111,7 +144,13 @@ Discovery services are responsible for scanning and creating device instances. E
      identified through the normal `v13Model` MMR read. Bengle model values
      create `Bengle`; stock-DE1 values create `UnifiedDe1`.
 
-  USB VID/PID values do not participate in Bengle recognition. Devices whose
+  USB VID/PID values do not participate in Bengle machine recognition. For a
+  Bengle product descriptor, interface 0 is the machine; interface 2 is exposed
+  as the existing EBus Tap only when its strict Bengle VID/PID/interface/product
+  predicate matches; interface 4 (Microprint) and every other known nonzero
+  interface are ignored before a transport is allocated. Missing, negative, or
+  unreadable interface metadata retains the legacy exact-product machine
+  fallback and logs the ambiguity. Devices whose
   descriptors match neither a known product name nor the generic serial-name
   rules are outside the current discovery policy.
 
@@ -134,6 +173,27 @@ Discovery services are responsible for scanning and creating device instances. E
     four telemetry slots and firmware whitespace variants. Invalid channel
     readings remain present as `null` in sensor snapshots; valid values and
     channel keys are unchanged.
+  - Serial read chunks are not protocol records. `SensorBasket` and `DebugPort`
+    frame newline-terminated records before parsing, publish every complete
+    record once in arrival order, keep only the incomplete tail and drop it on
+    disconnect, transport error or stream completion. A record longer than
+    `serialLineLengthLimit` (4096 code units) is discarded through its next
+    newline so per-consumer buffering stays bounded. Each connection owns its
+    framing and subscriptions: a transport that reports `disconnected` while the
+    read stream stays open (desktop reader exit, Android USB pipe failure)
+    invalidates the session, publishes `disconnected` and discards the incomplete
+    record so the next connect starts fresh. A session that already ended cannot
+    reset or disconnect its replacement, and transport cleanup is never repeated:
+    a transport that reported the loss is not disconnected again, and overlapping
+    disconnects, read errors and completions share one close. Overlapping connect
+    requests share one session; a connect waits for a pending transport close
+    initiated by that consumer before opening. This consumer-owned waiting
+    guarantee does not extend to transport-initiated native closes. A connect
+    fails with `StateError` instead of reporting `connected` when it is cancelled
+    or the transport is lost while connecting. HDS fallback
+    discovery searches the existing six-byte binary marker across capture boundaries and
+    offsets within one probe, with no state shared between probes. See
+    [`device-notes/sensors.md`](device-notes/sensors.md#serial-record-framing).
   - A DE1 pushes `K` (shot settings) only when the settings change, and
     hardware verification on a stock DE1 over USB showed it never pushes a
     `[K]` on connect, re-arm or write. The app therefore owns the frame on
@@ -218,10 +278,11 @@ Detach and unknown USB actions do not emit attach hints.
 `DeviceController` aggregates notifier streams without adding attach events to
 the required `DeviceScanner` interface. A scanner exposes attach hints only when
 it also implements `DeviceAttachNotifier`, so BLE, Wi-Fi, and simulated scanners
-remain unchanged. It subscribes to each service's attach stream before awaiting
-that service's `initialize()`, so an attach hint emitted from inside
-initialization (such as the serial service's startup enumeration hint) is not
-lost.
+remain unchanged. It subscribes to each service's attach stream for the
+initialization attempt so startup attach hints are not lost, but removes that
+attempt-owned subscription when initialization fails. A retry therefore does not
+accumulate duplicate listeners, while successful initialization keeps attach
+recovery active.
 
 `AttachReconnectCoordinator` owns the attach subscription, configurable 500 ms
 settle timer, burst coalescing, in-flight guard, and disposal. Disposal waits
@@ -315,6 +376,45 @@ because recovery was waiting for its backoff timer; the existing backoff can
 reach 60 seconds. No improved hardware timing is claimed until the rebased path
 is measured on Android hardware.
 
+### macOS native serial failure containment
+
+On macOS only, `SerialServiceDesktop` separates three states for its own backend:
+
+- **Healthy:** port enumeration succeeds, the periodic reconcile timer runs and
+discovery behaves as on every other desktop platform.
+- **Transient:** an enumeration, device or port error (for example a busy or
+  removed port) leaves the backend enabled. `initialize()` keeps its existing
+  contract of rethrowing to `DeviceController`, which records a per-service
+  initialization failure and can retry. A periodic scan reports its handled
+  failure as nonfatal and keeps its timer.
+- **Unavailable for this process:** only a confirmed native serial dependency
+  load or symbol resolution failure counts as permanent, including a lazy lookup
+  during port creation or metadata discovery after successful enumeration. The
+  backend then stops enumerating, cancels its periodic timer and reports the
+  handled failure once. Later `initialize()`, scan and quick-connect calls return
+  without throwing or reporting the failure again.
+
+Anything that is not a confirmed native dependency diagnostic — including an
+`ArgumentError` about an unrelated library — stays transient, so the
+containment cannot hide ordinary serial failures. Other discovery backends,
+their retries and the fatal top-level framework report path are unchanged.
+Other desktop platforms retain their existing handling of native failures.
+
+The handled report travels through the ordinary root-logger record path
+(`forwardLogRecordToTelemetry`), which appends the scrubbed line to the log
+buffer, applies the existing forwarded/transient filters and per-message
+throttle, and records the error as nonfatal with its diagnostic context. No
+other handler's severity changes.
+
+Because a disabled backend returns from `initialize()` instead of failing,
+`DeviceController` cannot use initialization success as evidence that it is
+serving. `SerialServiceDesktop.discoveryAvailable` is read-only, and the
+production startup-relevance predicate used by `main()` treats an unavailable
+desktop serial backend as not relevant. A startup whose only other relevant
+backend failed therefore still blocks and surfaces its failure instead of
+reporting a ready device layer, while the same startup with a working second
+backend proceeds normally.
+
 ---
 
 ## Device Controller
@@ -339,6 +439,12 @@ The DeviceController is the central coordinator for all device discovery service
    - Exposes `scanningStream` for scan lifecycle tracking
    - Coordinates parallel scans across all discovery services
    - Suppresses disconnect/reconnect detection during active scans — intermediate device list changes are transient noise. Genuine disconnects outside of scans are still detected.
+
+4. **Startup Outcome:**
+   - Records each service's initialization success or failure
+   - `startupOutcome` reports startup-relevant failures and whether no relevant
+     service initialized, using the injected applicability predicate
+   - Recovery re-attempts only services that did not initialize
 
 **Note:** DeviceController does **not** handle connection policy. All connection decisions (which device to connect, when to connect) are handled by `ConnectionManager`.
 
@@ -618,20 +724,29 @@ Watch lifecycle details:
 - Never armed while a Bengle is the machine — its integrated scale owns
   the scale slot, mirroring `_runScalePhase`'s rule.
 - Burst scans pause the watch scan (universal_ble has one global scan
-  session) and resume it when they finish; the watch self-restarts
-  every 25 minutes to dodge Android's 30-minute opportunistic-scan
-  downgrade, and survives adapter off/on cycles.
-- While its scan is believed running, the watch probes
-  `UniversalBle.isScanning()` every 90 seconds (a host-side bookkeeping
-  check, no radio use). A dead scan is torn down and restarted through
-  the same failure path as refresh/resume, so a restart that also fails
-  reports watch-unavailable and hands off to the legacy backoff
-  fallback. Probe errors fail open (treated as alive) so an unprovable
-  probe never churns the session. Coverage limit: the probe catches
-  starts the fork's `SafeScanner` throttle silently swallowed, but a
-  native `onScanFailed` after a successful start does not update the
-  host-side bookkeeping, so that flavor stays bounded by the 25-minute
-  refresh — see `doc/AI_BLE_NOTES.md` ("Watch Scan Silent Death").
+  session) and resume it when they finish. The watch self-restarts
+  every 4 minutes so its unfiltered scan never outlives Android's scan
+  timeout, after which Android silently moves the scan to opportunistic
+  mode and delivers nothing (30 minutes through Android 13, 10 minutes
+  from Android 14, 5 minutes observed on a field tablet). It also
+  survives adapter off/on cycles.
+- While its scan is believed running, the watch checks liveness every
+  30 seconds: it probes `UniversalBle.isScanning()` (a host-side
+  bookkeeping check, no radio use) and notes whether any advertisement
+  arrived since the previous check. A scan the plugin no longer tracks,
+  or one that was hearing advertisements and then heard none for a
+  whole interval, is torn down and restarted through the same failure
+  path as refresh/resume, so a restart that also fails reports
+  watch-unavailable and hands off to the legacy backoff fallback. If
+  the native stop that precedes a refresh or silence restart fails,
+  the watch also reports unavailable, drops its request and leaves
+  scan ownership faulted; no scan starts until the adapter recovers.
+  Probe errors fail open (treated as alive) so an unprovable probe
+  never churns the session, and a scan that has heard nothing since it
+  started is not restarted for silence. Coverage limit: with no other
+  BLE advertisers in range, a scan that Android moved to opportunistic
+  mode is only caught by the 4-minute refresh — see
+  `doc/AI_BLE_NOTES.md` ("Watch Scan Silent Death").
 - `ConnectionManager` owns primary-scale wake recovery. Its existing machine
   snapshot listener detects sleeping-to-awake and arms the shared three-second
   deferred scale scan. On expiry it rechecks the current primary slot, machine
@@ -699,6 +814,13 @@ GATT error 133 (`gattError`) is treated as transient — the queue is cleared
 and a `BleTimeoutException` is thrown so `UnifiedDe1Transport` can retry via
 `_handleBleTimeout`. The link is NOT declared dead for GATT-133.
 
+Successful machine timeout recovery keeps the logical connection and existing
+typed subscriptions alive. It retires callbacks and clears cached replay from
+the old physical link before reconnecting, then restores notification
+subscriptions, including Bengle samples when enabled. New snapshot subscribers
+wait for fresh samples instead of receiving the previous link's cached snapshot.
+If recovery fails, normal disconnection handling resumes.
+
 ### Crashlytics Error Filtering (telemetry)
 
 The `DeviceNotConnectedException` thrown from `_handleGattError` and the raw
@@ -726,9 +848,23 @@ This is the safety net. Device implementations should ALSO catch
 
 Device preferences are stored via `SettingsController`:
 - `preferredMachineId` — auto-set on successful machine connection
-- `preferredScaleId` — auto-set on successful scale connection; session-only USB IDs are not persisted
+- `preferredScaleId` — auto-set on successful scale connection; serial-less USB HDS uses the durable `usb-hds:any` family selector rather than an attachment ID
 - `preferredGrinderDeviceId` — auto-set on successful runtime grinder connection
 - Configurable in Settings → Device Management
+
+Serial-less USB Half Decent Scales keep their attachment-scoped runtime IDs for
+inventory, commands and role ownership. Their auto-connect preference is the
+family selector `usb-hds:any`, not a claim to identify the same physical scale
+across reattachment. Only a completed scan with exactly one matching,
+protocol-identified USB HDS not reserved as auxiliary may connect automatically.
+Multiple eligible matches enter the normal scale picker. Family selection waits
+for scan completion rather than connecting the first sighting, and uses the
+existing scale-only scan recovery and bounded retries rather than BLE watching.
+Stable serial-numbered USB scales and other transports keep exact preferences.
+The native device-management page shows one serial-less USB HDS preference;
+explicit connection pickers still list the individual physical attachments.
+Settings API readback presents a unique matching attachment ID for existing
+clients; durable settings and backups always retain the family selector.
 
 Identity remains per transport. BLE and USB IDs for the same physical machine
 are not aliased. If the BLE ID is preferred while Bluetooth is unavailable, a
@@ -769,7 +905,7 @@ Future<void> connectToDe1(De1Interface de1Interface) async {
 }
 ```
 
-On connect, the DE1 firmware calibration is read first, then a nullable saved flow override is applied during startup defaults; absent overrides leave firmware calibration untouched. The persisted value is the **requested** multiplier; after the transport acknowledges the write, the cache holds the **effective** value derived from Decaid's own register encoding (requested value clamped to the raw 130–2000 range, converted back through the read scale), with no post-write read-back. Only an explicit `getFlowEstimation()` returns a value actually **reported** by the machine. The override identity is captured from the raw serial, falling back to device ID, and is not recomputed after connection identity resolution.
+On each DE1 connection, the firmware flow estimation multiplier is read into the live session cache; legacy saved calibration overrides are inert and are never replayed during startup defaults. An explicit calibration write caches the **effective** multiplier derived from Decaid's register encoding (raw 130–2000, converted through the read scale) after acknowledgement when the session is unchanged. Successful transparent BLE recovery triggers a fresh, read-only firmware observation. An explicit write that spans recovery awaits a fresh observation after releasing the MMR gate. Failed or obsolete observations leave the session value unknown without blocking readiness or turning a successful write acknowledgement into a failure. Failed writes neither update the cache nor create a deferred write. Workflow provenance uses the current session cache, not a stored override.
 
 **Key Streams:**
 - `de1`: Current connected DE1 (or null)
@@ -807,7 +943,7 @@ Settings changes need no restart and apply on the next transition or graceful
 exit; they do not reverse a power action already taken while sleeping. Firmware
 auto-sleep and operating-system force stops remain outside these guarantees.
 
-Decent Scale sleep is capability-gated but never intentionally disconnects a healthy link. After a connection is confirmed the scale runs an unawaited profile negotiation: the canonical LED ON/status command (`0A 01`, heartbeat byte `00`) followed by the HDS `0x22` voltage probe. Only a valid `0x22` response promotes the connection to Half Decent Scale capabilities (extended commands and power off). `displayOff` sends the shared `0A 00` display-off command and keeps the connection for unknown, original and pre-modern HDS scales; proven HDS SoftSleep (`0A 04`) is attempted first and falls back to `0A 00` on failure. Wake restores the same connection (`0A 01`, or `0A 04 00` then `0A 01` after SoftSleep). Decent Scale no longer advertises `DisconnectToSleepScale`, so `De1StateManager` does not mark it sleeping on machine sleep. Power-off is withheld unless the profile proves support. Capabilities are re-confirmed on every physical connection and are discarded if a response arrives after a reconnect.
+Decent Scale sleep is capability-gated but never intentionally disconnects a healthy link. After a connection is confirmed the scale runs an unawaited profile negotiation: the canonical LED ON/status command (`0A 01`, heartbeat byte `00`) followed by the HDS `0x22` voltage probe. Only a valid `0x22` response promotes the connection to Half Decent Scale capabilities (extended commands and power off). `displayOff` sends the shared `0A 00` display-off command and keeps the connection for unknown, original and pre-modern HDS scales; proven HDS SoftSleep (`0A 04`) is attempted first and falls back to `0A 00` on failure. Wake restores the same connection (`0A 01`, or `0A 04 00` then `0A 01` after SoftSleep). Decent Scale no longer advertises `DisconnectToSleepScale`, so `De1StateManager` does not mark it sleeping on machine sleep. Power-off is withheld unless the profile proves support. Capabilities are re-confirmed on every physical connection and are discarded if a response arrives after a reconnect. The reported device name follows the same negotiation: a promoted connection reports `Half Decent Scale`, and an unknown or original identity reports `Decent Scale`. Because negotiation finishes after the connected event, a late promotion emits a `DeviceNameChangeCapable.nameChanges` event and `/ws/v1/devices` pushes a fresh snapshot with the same device ID and state; repeated HDS or weight frames do not. Remembered-device records capture the name at the connected event, so a scale promoted later stays stored as `Decent Scale`. Discovery and remembered-device matching still key on the advertised BLE name, which both products share as `Decent Scale`.
 
 **Connection Flow:**
 ```dart
@@ -838,6 +974,49 @@ Future<void> connectToScale(Scale scale) async {
 
 Named sensor behavior lives in
 [`device-notes/sensors.md`](device-notes/sensors.md).
+
+Decent Temp publishes `connected` only after the temperature service is
+discovered and notifications are subscribed. Concurrent connect requests share
+one initialization. A disconnect cancels that attempt: the shared connect
+future fails with `StateError` immediately, so REST/WS callers cannot report a
+connected outcome for a cancelled attempt, and every coalesced caller observes
+the same failure. The published state also flips to `disconnected` at
+cancellation start, before native teardown finishes, so the REST/WS
+already-connected shortcut cannot return a stale connected outcome during
+retirement. Teardown runs once (overlapping disconnects share one transport
+close), and no `connected` state is published for a cancelled generation. A
+teardown failure is reported through `disconnect()` with its original error;
+it is never lost as an unobserved asynchronous error.
+
+Connect requests are never queued behind a disconnect: while a disconnect or
+its teardown is pending, they fail promptly with a `StateError`
+recovery-in-progress result. A cancelled attempt that is still running when
+the disconnect's bounded initialization wait (`initializationTeardownWait`)
+expires is likewise quarantined — further connects fail promptly instead of
+silently joining the cancelled work — until that attempt settles. The
+production BLE admission transport deliberately keeps native ownership until
+teardown is confirmed, and confirmed teardown has no total deadline, so the
+`disconnect()` future itself may remain pending; new requests do not join it.
+
+Every failed teardown — an ordinary disconnect, a failed initialization
+cleanup, or a failed late-link retirement — keeps the connection quarantined
+until a later cleanup is confirmed. While quarantined, connect requests fail
+promptly: the first starts one internal cleanup attempt, concurrent requests
+join it, and none of them wait for it; no automatic reconnect is chained.
+A successful explicit disconnect is itself a confirmed cleanup and clears the
+quarantine; otherwise, once a background cleanup is confirmed, a fresh
+explicit request may initialize. A failed cleanup keeps the quarantine and a
+later request starts another attempt.
+
+Notification callbacks are fenced by connection generation, and a subscription
+installed by a cancelled attempt is removed best-effort when it completes. A
+cancelled attempt whose connect finishes after teardown ends retires the link
+it may have opened (joining an in-flight teardown or issuing one more
+confirmed teardown) before it settles; the quarantine ensures no replacement
+generation can be affected. A failed retirement is never reported as
+recovered. A transport that reports `disconnected` during initialization
+fails that connect; a link loss after `connected` is published is handled as
+an ordinary disconnect.
 
 `PluginDeviceService` is a `DeviceDiscoveryService` that publishes `PluginScale`,
 `PluginGrinder`, and sensor adapters registered by plugin generations. They enter
@@ -1012,15 +1191,23 @@ never retain the disconnected instance beside its connected replacement.
 5. Create ConnectionManager(deviceController, de1Controller, scaleController,
    grinderController, auxiliaryScaleRegistry, settingsController, rememberedDevices)
    ↓
-6. runApp(MyApp(...))
+6. runApp(AppRoot(...)); AppRoot creates an inert AppStartupCoordinator
+   retained across keyed MyApp recreation
    ↓
-7. OnboardingView displayed (steps: android-warning → welcome → login →
-   permissions → initialization → scan)
+7. OnboardingView displayed (conditional steps from one typed descriptor list:
+   android-warning → welcome → login → shot-upload → permissions →
+   initialization → import → scan; see `doc/onboarding.md`)
    ↓
-8. Permissions step grants permissions; initialization step runs
-   deviceController.initialize()
+8. After prior setup/permission stages resolve, the onboarding entry hook
+   starts the coordinator independently of the initialization widget.
+   DeviceController and local WebUI initialize concurrently; Android foreground
+   ownership follows core setup. Plugins and remote skins run in the background.
    ↓
-9. Scan step calls connectionManager.connect()
+9. Initialization observes the shared Future; import/scan retain a readiness
+   guard if the initialization stage is omitted. Blocking discovery failure
+   offers explicit retry without mounting the scan; partial discovery failure
+   advances with a persistent recovery notice in that guard.
+   ScanFlowView calls connectionManager.connect()
    ↓
 10. ConnectionManager: machine-only quick-connect (preferred machine)
      -> publish connectingMachine -> BLE/serial tryQuickConnect ->
@@ -1033,27 +1220,111 @@ never retain the disconnected instance beside its connected replacement.
      ↓
 12. On `ready`, onboarding completes -> navigates to LauncherView, then pushes
     SkinView on top when the platform supports an in-app WebView, the device
-    isn't a degraded Android (SDK < 31), and the skin server is serving.
-    Degraded/unsupported devices stay on the launcher (browser hero card).
+    isn't a degraded Android (SDK < 31), the skin server is serving, and the
+    launcher route captured at navigation is still the visible route.
+    Degraded/unsupported devices, and a **Skip device setup** exit, stay on the
+    launcher (browser hero card). Completion is recorded durably at that
+    terminal transition only; leaving the import screen no longer records it.
 ```
 
 If multiple machines or scales are found without a preferred device set, ConnectionManager emits `pendingAmbiguity: machinePicker` or `scalePicker`, and the UI shows a picker dialog.
 
+### Reset Onboarding (Setup Replay)
+
+Advanced → **Reset onboarding** re-arms the setup presentation for the next cold
+launch without touching accounts, consent, plugin settings, preferences,
+profiles, data, devices, skins or OS permissions. The action only writes the
+one-shot `onboardingReplayRequested` preference, so the running session stays
+usable and a keyed `MyApp`/`AppRoot` restart cannot consume the request before
+the operator closes the app. Cancel writes nothing, a repeated request is
+idempotent, and a failed write is reported instead of acknowledged as success.
+
+`main()` applies an armed request once per process through
+`SettingsController.consumeOnboardingReplayRequest()`, which delegates the
+presentation-only reset to `resetOnboardingPresentationProgress()`. That entry
+point is the shared, non-destructive half a future new-owner reset reuses. The
+startup order is deliberate:
+
+1. The legacy shot-upload `AutoUpload` migration runs first, so it cannot
+   swallow the re-armed shot-upload step.
+2. An armed replay clears `onboardingCompleted`, `accountStepSeen`,
+   `androidWarningDismissed`, `shotUploadStepSeen` and the versioned step-ID
+   progress record, then the marker. The cached progress is reset only after
+   those presentation writes succeed, so a failed progress write leaves the
+   cached progress untouched and the marker armed for the next launch to retry.
+   A failed record clear does the same. The marker is cleared last: a
+   marker-clear failure after a successful progress reset leaves the cached
+   progress already reset and the request still armed, so the next cold launch
+   replays again. That repetition is harmless; it is not an untouched cache.
+3. The CLI `--force-onboarding` / `--bypass-onboarding` flags keep the last word
+   for the launch they were passed to.
+
+Eligibility is unchanged: welcome and import return through
+`onboardingCompleted`, account login only for an unlinked installation,
+shot-upload only after a successful link, and the platform warning only where
+it applies. Replay resets the versioned presentation progress; it never resets
+the underlying settings, and a bundled-skin or device chooser must preselect the
+real current value so skipping or continuing it changes nothing.
+
+### Live Discovery During Scanning
+
+While the scan is active, the onboarding scan lists the recognized Decent
+machines and scales it has found, grouped by the roles Machine and Scale and
+labelled with each device's own display name. Duplicate `deviceId` values are
+collapsed, distinct devices that share a display name stay distinct, and
+missing or blank names fall back to a role label. Long names are ellipsized
+inside a bounded, scrollable region that follows the device stream for
+additions, renames and removals. When nothing is recognized, the scan says it
+is still looking for a Decent machine. The
+list is informational: it is read-only during the active scan, never presents
+Bluetooth addresses or unsupported peripherals, and makes no connection or
+preference call. `ConnectionManager` keeps ownership of connection decisions,
+and completed discovery still uses the existing machine and scale pickers with
+`selectMachine`/`selectScale`.
+
 ### Leaving Initial Discovery
 
-The onboarding scan offers **Continue to Dashboard** immediately while scanning
-or connecting. The 16-second **This is taking a while...** troubleshooting sheet
-remains available when the user keeps waiting.
+The onboarding scan offers **Skip device setup** immediately while scanning,
+while connecting, in the picker, and in the empty, error, Bluetooth-unavailable
+and troubleshooting states. Scanning and connecting also explain that the
+machine can be connected later from the dashboard. The same skip wording is
+used by the 16-second
+**This is taking a while...** sheet and by `ScanResultsSummary`.
+`LauncherScanPage` keeps **Cancel** and receives no onboarding help copy. The
+skip action is presented as a secondary/outline control while scan progress and
+connection actions use the theme's primary treatment.
 
 `ScanFlowView` owns exit cancellation for both onboarding and `LauncherScanPage`.
-Dashboard/Cancel actions and system back finish the flow before calling
+Skip/Cancel actions finish the flow before calling
 `ConnectionManager.cancelActiveScan()` and `DeviceController.stopScan()`, then
-invoke the caller's navigation callback. Disposal of an unfinished scan also
+invoke the caller's navigation callback. System back takes that same exit only
+where the view is the Back owner: standalone `LauncherScanPage`, and the
+onboarding scan stage when no previously visited safe step exists, where it keeps
+its own `PopScope(canPop: false)`. While a safe step is available the wizard owns
+system back, returns to that step, and the scan stage installs no competing
+`PopScope`; the unfinished scan is then cancelled exactly once by its disposal,
+with no skip callback and no flow completion. Disposal of an unfinished scan also
 cancels it. Late status, discovery, guardian events and the threshold timer
 cannot restart the flow or invoke `onConnected` after exit. Successful `ready`
 auto-navigation does not cancel connected devices or their follow-up work.
 `OnboardingController` also ignores advancement and pending initialization after
-disposal so closed subjects cannot receive late completions.
+disposal so closed subjects cannot receive late completions, and a callback that
+carries a superseded `StepVisit` cannot move a newer visit. The onboarding scan
+exit is a controller transition, so skipping device setup records completion
+before the wizard leaves and never marks device setup as performed.
+
+### Back navigation inside onboarding
+
+`OnboardingView` offers an accessible **Back** action only when a previously
+visited, revisit-safe step exists, and its `PopScope` routes system back through
+the same `OnboardingController.back()`. That same condition decides which surface
+owns the system Back gesture: while a safe step exists only the wizard handles it,
+and with none the current stage keeps its own exit, which for the scan is
+cancel-then-skip. Back never re-enters a side-effect stage
+(permissions, initialization, import, scan), so it cannot re-request OS
+permissions, restart a scan, re-import files or reinitialize services. Forward
+navigation re-enters stages normally, which is how a resumed or returning launch
+re-establishes real readiness instead of trusting stored progress.
 
 ### Explicit Retry from Native Device UI
 
@@ -1147,6 +1418,26 @@ De1StateManager({
 ### Legacy DE1 identity resolution (post-connect)
 
 See [`device-notes/de1.md`](device-notes/de1.md#legacy-identity-resolution).
+
+### Espresso tare confirmation
+
+`ShotSequencer` tares the scale only while the machine is getting ready (`preparingForShot`), and never once preinfusion or pouring has started. `preparingForShot` covers the DE1 heating and stabilising substates, the same before-flow phase in which de1app auto-tares. Sending no tare during flow means a tare cannot zero coffee that has already reached the cup.
+
+When the machine starts getting ready, the sequencer sends a tare whenever a scale is connected, even if the scale has not reported a fresh reading yet. The tare is confirmed by a reading within 0.5 g of zero that comes from the current scale connection and arrives after the request. Readings from before the request, or from a replaced scale, never confirm it. Until it is confirmed, recorded weight and weight flow are held at 0, and stop-at-weight and weight step exits see nothing.
+
+While the tare is unconfirmed, the sequencer sends another one at the scale's tare retry interval, up to six attempts. The interval is 1 s by default; a driver can declare its own by implementing `TareRetryIntervalScale`, and `EurekaScale` declares 1.5 s because the Eureka Precisa takes about a second to apply a tare. A reading more than 0.5 g from zero after confirmation (for example a cup placed during warm-up) clears the confirmation at once, so frames built after it are masked, and starts a new round of tares with the same interval as a holdoff.
+
+The decision is made when flow starts:
+
+- Zero confirmed, and the latest reading still within 0.5 g: stop-at-weight is armed.
+- `blockOnNoScale` enabled and zero not confirmed: the shot is aborted with an `abort` decision, reason `tareUnconfirmed`, the machine is sent to idle, and no shot is saved. This includes a connected scale that never reports. If all six preheat attempts fail, the abort happens during preheat instead. Losing or replacing the scale while the tare is unconfirmed aborts the same way.
+- `blockOnNoScale` disabled and zero not confirmed: stop-at-weight is disabled for the shot, the same as losing the scale, and the target volume fallback applies when one is configured.
+
+A tare sent during preheat can still land after flow starts, and the scales give no acknowledgement of when, or whether, a tare was applied. As best-effort detection, for two seconds after the last tare was sent, a reading that falls more than 1 g below the previous one during flow is treated as a late tare. It is handled like losing the scale after a confirmed tare: the shot continues without stop-at-weight. This does not bound the loss: a tare that lands later than that, or while less than 1 g is in the cup, is not detected and shifts the measured yield. The maintainer accepted this residual risk for #1243; a tare acknowledgement and shared confirmation contract are tracked in #1260.
+
+When a tare is confirmed, the scale controller's flow estimators are reset and the confirming reading's flow is zeroed. Otherwise a tare that lands on a cup still reading its weight leaves a large negative flow followed by a positive overshoot lasting several seconds.
+
+Losing the scale after a confirmed tare keeps the existing behaviour: the shot continues without stop-at-weight. Full gateway mode never tares. Cleaning and calibration shots never enable `blockOnNoScale`.
 
 ### Hot water stop-at-weight
 
@@ -1425,6 +1716,25 @@ final stateManager = De1StateManager(
 
 ## Debugging Tips
 
+### Install published Bengle firmware
+
+Connect a compatible Bengle over USB or Bluetooth, then open Machine Debug.
+**Check stable firmware** opens the stable release dialog. Use **Check beta firmware**
+for prereleases. **Update from file** opens the local file picker.
+New releases in a supported format do not require a new Decaid build.
+
+1. Select the release and choose **Prepare install** to download and verify it.
+2. Check the machine serial and proposed build. Read and acknowledge any warnings
+   before choosing **Install now**. If you are unsure about compatibility, contact
+   Decent support before continuing. Reinstalling the current build or installing
+   an older build requires acknowledging the corresponding warning.
+3. Wait for **Firmware staged** before restarting the Bengle. After restarting,
+   reconnect and check the running build in Machine Debug.
+
+If the install outcome is unknown, firmware may have been erased or only
+partially written. Check the machine before retrying. If the update fails or you
+cannot confirm the running build, contact Decent support for recovery guidance.
+
 ### Enable Detailed Logging
 
 Set log level in settings UI or SharedPreferences:
@@ -1623,6 +1933,25 @@ A complete observation proving a required field absent is a definite non-match.
 Pending and conflict exclude native fallback and remain visible in BLE diagnostics
 through the normal scan deadline. Evidence is generation-scoped and replaced as
 whole observations, never merged across packets.
+
+Recognised machine names and aliases (DE1, Bengle, nRF5x) and advertised `a000`
+remain native even with a matching plugin. Shared `ffff` is not positive machine
+identification, but an advertisement carrying it is plugin-eligible only when a
+matching plugin name predicate is present; a service-only `ffff` matcher does not
+grant access.
+
+Before granting plugin GATT authority, the host discovers services on the
+connected device while the session is still connecting. It rejects normalized
+`a000` in the inventory and denies authority on discovery failure, timeout,
+malformed, empty or generic GAP/GATT-only evidence. A rejected attempt retires
+without plugin connect or cleanup authority and leaves native discovery and
+retry available once confirmed teardown releases the physical claim. The verified
+inventory answers the plugin session's `discoverServices` call, so a plugin
+request cannot start another native discovery or BlueZ maintenance reconnect;
+there is no persistent or cross-connection verdict cache. Plugin GATT reads,
+writes, subscriptions and cleanup independently reject normalized `a000` before
+the transport, regardless of discovery results. Native machine access is
+unchanged.
 
 Loading or unloading a driver re-evaluates unconnected candidates. Occupied links
 keep their ownership until teardown; native admission and plugin admission both

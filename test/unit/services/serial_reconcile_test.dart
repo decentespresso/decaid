@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/models/device/device.dart';
 import 'package:reaprime/src/services/serial/serial_reconcile.dart';
+import 'package:reaprime/src/services/serial/usb_ids.dart';
 
 TrackedPortSnapshot _port(
   String path, {
@@ -282,10 +283,12 @@ void main() {
       int? pid,
       String? serial,
       int? interfaceNumber,
+      String? productName,
     }) => SerialPortMetadata(
       path: path,
       name: path.split('/').last,
       transport: 'USB',
+      productName: productName,
       vid: vid,
       pid: pid,
       serial: serial,
@@ -371,6 +374,375 @@ void main() {
         expect(result.single.canonicalId, 'usb-1-2-abc');
       }
     });
+
+    test('positive Bengle interface wins over ambiguous metadata', () {
+      final unknown = metadata(
+        '/dev/ttyUSB0',
+        vid: 0x2e8a,
+        pid: 0x000a,
+        serial: 'abc',
+        productName: 'Bengle',
+      );
+      final primary = metadata(
+        '/dev/ttyUSB1',
+        vid: 0x2e8a,
+        pid: 0x000a,
+        serial: 'abc',
+        interfaceNumber: 0,
+        productName: 'Bengle',
+      );
+
+      for (final batch in [
+        [unknown, primary],
+        [primary, unknown],
+      ]) {
+        final result = dedupeSerialCandidates(batch);
+        expect(result, hasLength(1));
+        expect(result.single.path, primary.path);
+        expect(result.single.interfaceNumber, 0);
+      }
+    });
+
+    test('positive Bengle interface wins across distinct macOS cu aliases', () {
+      final unknown = metadata(
+        '/dev/cu.Unknown',
+        vid: 0x2e8a,
+        pid: 0x000a,
+        serial: 'abc',
+        productName: 'Bengle',
+      );
+      final primary = metadata(
+        '/dev/cu.Primary',
+        vid: 0x2e8a,
+        pid: 0x000a,
+        serial: 'abc',
+        interfaceNumber: 0,
+        productName: 'Bengle',
+      );
+
+      for (final batch in [
+        [unknown, primary],
+        [primary, unknown],
+      ]) {
+        final result = dedupeSerialCandidates(batch);
+        expect(result, hasLength(1));
+        expect(result.single.path, primary.path);
+        expect(result.single.interfaceNumber, 0);
+      }
+    });
+
+    test('unrelated product aliases preserve prior metadata precedence', () {
+      final preferred = metadata(
+        '/dev/cu.X',
+        vid: 1,
+        pid: 2,
+        serial: 'de1',
+        interfaceNumber: 0,
+        productName: 'DE1',
+      );
+      final other = metadata(
+        '/dev/tty.X',
+        vid: 3,
+        pid: 4,
+        serial: 'bengle',
+        interfaceNumber: 4,
+        productName: 'Bengle',
+      );
+
+      final result = dedupeSerialCandidates([preferred, other]);
+
+      expect(result, hasLength(1));
+      expect(result.single.productName, 'DE1');
+      expect(result.single.vid, 1);
+      expect(result.single.pid, 2);
+      expect(result.single.serial, 'de1');
+      expect(result.single.interfaceNumber, 0);
+    });
+
+    test('unrelated product aliases retain partial USB merge behavior', () {
+      final preferred = metadata(
+        '/dev/cu.X',
+        vid: 1,
+        serial: 'preferred',
+        productName: 'DE1',
+      );
+      final other = metadata(
+        '/dev/tty.X',
+        vid: 3,
+        pid: 4,
+        productName: 'Half Decent Scale',
+      );
+
+      final result = dedupeSerialCandidates([preferred, other]);
+
+      expect(result, hasLength(1));
+      expect(result.single.productName, 'DE1');
+      expect(result.single.vid, 3);
+      expect(result.single.pid, 4);
+      expect(result.single.serial, isNull);
+      expect(result.single.interfaceNumber, isNull);
+    });
+
+    test('missing product aliases retain the complete USB donor metadata', () {
+      final preferred = metadata(
+        '/dev/cu.X',
+        vid: 0x2e8a,
+        serial: 'partial',
+        interfaceNumber: 4,
+      );
+      final other = metadata(
+        '/dev/tty.X',
+        vid: 0x1234,
+        pid: 0x5678,
+        serial: 'complete',
+      );
+
+      final result = dedupeSerialCandidates([preferred, other]);
+
+      expect(result, hasLength(1));
+      expect(result.single.path, preferred.path);
+      expect(result.single.productName, isNull);
+      expect(result.single.vid, other.vid);
+      expect(result.single.pid, other.pid);
+      expect(result.single.serial, other.serial);
+      expect(result.single.interfaceNumber, other.interfaceNumber);
+    });
+
+    test('USB aliases preserve cu path and positive Bengle metadata', () {
+      final cuUnknown = metadata(
+        '/dev/cu.X',
+        vid: 1,
+        pid: 2,
+        serial: 'abc',
+        productName: 'Bengle',
+      );
+      final ttyPrimary = metadata(
+        '/dev/tty.X',
+        vid: 1,
+        pid: 2,
+        serial: 'abc',
+        interfaceNumber: 0,
+        productName: 'Bengle',
+      );
+
+      for (final batch in [
+        [cuUnknown, ttyPrimary],
+        [ttyPrimary, cuUnknown],
+      ]) {
+        final result = dedupeSerialCandidates(batch);
+        expect(result, hasLength(1));
+        expect(result.single.path, '/dev/cu.X');
+        expect(result.single.interfaceNumber, 0);
+      }
+    });
+
+    test('known Bengle auxiliary metadata wins over ambiguous aliases', () {
+      final cuUnknown = metadata(
+        '/dev/cu.X',
+        vid: 1,
+        pid: 2,
+        serial: 'abc',
+        productName: 'Bengle',
+      );
+      final ttyAuxiliary = metadata(
+        '/dev/tty.X',
+        vid: 1,
+        pid: 2,
+        serial: 'abc',
+        interfaceNumber: 4,
+        productName: 'Bengle',
+      );
+
+      final result = dedupeSerialCandidates([cuUnknown, ttyAuxiliary]);
+      expect(result, hasLength(1));
+      expect(result.single.path, '/dev/cu.X');
+      expect(result.single.interfaceNumber, 4);
+    });
+
+    test(
+      'partial Bengle aliases preserve known role metadata in both orders',
+      () {
+        final fixtures = [
+          [
+            metadata(
+              '/dev/cu.A',
+              vid: null,
+              pid: 0x000a,
+              serial: 'A',
+              interfaceNumber: 4,
+              productName: 'Bengle',
+            ),
+            metadata(
+              '/dev/tty.A',
+              vid: 0x2e8a,
+              pid: 0x000a,
+              serial: 'A',
+              productName: 'Bengle',
+            ),
+          ],
+          [
+            metadata(
+              '/dev/cu.B',
+              vid: 0x2e8a,
+              pid: 0x000a,
+              serial: 'B',
+              productName: null,
+            ),
+            metadata(
+              '/dev/tty.B',
+              vid: 0x2e8a,
+              pid: 0x000a,
+              serial: 'B',
+              interfaceNumber: 4,
+              productName: 'Bengle',
+            ),
+          ],
+        ];
+
+        for (final fixture in fixtures) {
+          for (final batch in [fixture, fixture.reversed.toList()]) {
+            final result = dedupeSerialCandidates(batch);
+            expect(result, hasLength(1));
+            expect(result.single.path, startsWith('/dev/cu.'));
+            expect(result.single.productName, 'Bengle');
+            expect(result.single.interfaceNumber, 4);
+            expect(result.single.canonicalId, startsWith('usb-2e8a-a-'));
+          }
+        }
+      },
+    );
+
+    test('conflicting Bengle aliases preserve primary and tap roles', () {
+      final cu = metadata(
+        '/dev/cu.X',
+        vid: null,
+        pid: 0x000a,
+        serial: 'abc',
+        interfaceNumber: 2,
+        productName: 'Bengle',
+      );
+      final tty = metadata(
+        '/dev/tty.X',
+        vid: 0x2e8a,
+        pid: 0x000a,
+        serial: 'abc',
+        interfaceNumber: 0,
+        productName: 'Bengle',
+      );
+
+      for (final batch in [
+        [cu, tty],
+        [tty, cu],
+      ]) {
+        final result = dedupeSerialCandidates(batch);
+        expect(result.map((candidate) => candidate.interfaceNumber).toSet(), {
+          0,
+          2,
+        });
+        expect(result.map((candidate) => candidate.path).toSet(), {
+          '/dev/cu.X',
+          '/dev/tty.X',
+        });
+      }
+    });
+
+    test(
+      'conflicting Bengle aliases retain exact owners for every role pair',
+      () {
+        final fixtures = [
+          (
+            4,
+            0,
+            '/dev/cu.X',
+            '/dev/tty.X',
+            'usb-2e8a-a-abc-if04',
+            'usb-2e8a-a-abc',
+          ),
+          (
+            0,
+            4,
+            '/dev/cu.X',
+            '/dev/tty.X',
+            'usb-2e8a-a-abc',
+            'usb-2e8a-a-abc-if04',
+          ),
+          (
+            2,
+            0,
+            '/dev/cu.X',
+            '/dev/tty.X',
+            'usb-2e8a-a-abc-if02',
+            'usb-2e8a-a-abc',
+          ),
+        ];
+        for (final fixture in fixtures) {
+          final cu = metadata(
+            fixture.$3,
+            vid: 0x2e8a,
+            pid: 0x000a,
+            serial: 'abc',
+            interfaceNumber: fixture.$1,
+            productName: 'Bengle',
+          );
+          final tty = metadata(
+            fixture.$4,
+            vid: 0x2e8a,
+            pid: 0x000a,
+            serial: 'abc',
+            interfaceNumber: fixture.$2,
+            productName: 'Bengle',
+          );
+          for (final batch in [
+            [cu, tty],
+            [tty, cu],
+          ]) {
+            final result = dedupeSerialCandidates(batch);
+            expect(result, hasLength(2));
+            final byPath = {
+              for (final candidate in result) candidate.path: candidate,
+            };
+            expect(byPath[fixture.$3]!.canonicalId, fixture.$5);
+            expect(byPath[fixture.$4]!.canonicalId, fixture.$6);
+            expect(byPath[fixture.$3]!.interfaceNumber, fixture.$1);
+            expect(byPath[fixture.$4]!.interfaceNumber, fixture.$2);
+          }
+        }
+      },
+    );
+
+    test(
+      'partial Bengle aliases preserve tap metadata and strict identity',
+      () {
+        final cuTap = metadata(
+          '/dev/cu.X',
+          vid: null,
+          pid: 0x000a,
+          serial: 'abc',
+          interfaceNumber: 2,
+          productName: 'Bengle',
+        );
+        final tty = metadata(
+          '/dev/tty.X',
+          vid: 0x2e8a,
+          pid: 0x1234,
+          serial: 'abc',
+          productName: 'Bengle',
+        );
+
+        final result = dedupeSerialCandidates([cuTap, tty]).single;
+
+        expect(result.interfaceNumber, 2);
+        expect(
+          isBengleEbusTap(
+            vid: result.vid,
+            pid: result.pid,
+            interfaceNumber: result.interfaceNumber,
+            productName: result.productName,
+          ),
+          isFalse,
+        );
+      },
+    );
 
     test('trackedSerialIdentities unions tracked ids and alias ids', () {
       expect(

@@ -43,9 +43,11 @@ class PluginGrinder extends PluginProtocolDevice implements GrinderDevice {
     required super.deviceId,
     required super.name,
     required super.invoke,
+    super.admission,
     required Set<PluginGrinderCapability> capabilities,
     super.transportType,
     super.prepareConnection,
+    super.onSessionDisposed,
     super.onReady,
     super.invocationTimeout,
   }) : observations = Set.unmodifiable(observations),
@@ -58,6 +60,8 @@ class PluginGrinder extends PluginProtocolDevice implements GrinderDevice {
 
   @override
   DeviceType get type => DeviceType.grinder;
+
+  GrinderSnapshot? get latestSnapshot => _latestSnapshot;
 
   @override
   Stream<GrinderSnapshot> get currentSnapshot => Stream.multi((controller) {

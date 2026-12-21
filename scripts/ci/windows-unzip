@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+[[ "${1:-}" == "-q" ]] && shift
+
+overwrite=(-k)
+if [[ "${1:-}" == "-o" ]]; then
+  overwrite=()
+  shift
+fi
+
+if [[ $# -ne 3 || "$2" != "-d" ]]; then
+  echo "Unsupported unzip arguments (expected [-q] [-o] ARCHIVE -d DESTINATION)" >&2
+  exit 2
+fi
+
+archive="$(cygpath -aw "$1")"
+destination="$(cygpath -aw "$3")"
+tar_exe="$(cygpath -u "$WINDIR")/System32/tar.exe"
+
+echo "Extracting ZIP using native Windows tar.exe" >&2
+MSYS2_ARG_CONV_EXCL='*' "$tar_exe" -xf "$archive" "${overwrite[@]}" -C "$destination"

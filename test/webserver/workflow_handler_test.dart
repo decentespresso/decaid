@@ -8,6 +8,7 @@ import 'package:reaprime/src/controllers/device_controller.dart';
 import 'package:reaprime/src/controllers/workflow_controller.dart';
 import 'package:reaprime/src/controllers/workflow_device_sync.dart';
 import 'package:reaprime/src/models/data/profile.dart';
+import 'package:reaprime/src/models/data/profile_hash.dart';
 import 'package:reaprime/src/models/device/de1_interface.dart';
 import 'package:reaprime/src/models/device/firmware_update_state.dart';
 import 'package:reaprime/src/models/device/de1_rawmessage.dart';
@@ -2096,6 +2097,106 @@ void main() {
         'heaterPh1:2.0',
         'heaterPh2:4.0',
       ]);
+    });
+  });
+
+  group('workflow profileHash', () {
+    Future<Map<String, dynamic>> get() async {
+      final response = await handler(
+        Request('GET', Uri.parse('http://localhost/api/v1/workflow')),
+      );
+      expect(response.statusCode, 200);
+      return await decode(response);
+    }
+
+    test('GET reports the embedded profile content hash', () async {
+      final body = await get();
+
+      expect(
+        body['profileHash'],
+        ProfileHash.calculateProfileHash(
+          workflowController.currentWorkflow.profile,
+        ),
+      );
+      expect(body['profileHash'], matches(RegExp(r'^profile:[0-9a-f]{20}$')));
+      expect(
+        body,
+        equals(workflowController.currentWorkflow.toJson()),
+        reason:
+            'REST and the plugin workflowUpdated event share one '
+            'serialization, so both observations agree',
+      );
+    });
+
+    test('a supplied profileHash is ignored and recomputed', () async {
+      await _settleHandler(spy);
+      final computed = ProfileHash.calculateProfileHash(
+        workflowController.currentWorkflow.profile,
+      );
+
+      final response = await put({
+        'profileHash': 'profile:ffffffffffffffffffff',
+        'name': 'Renamed workflow',
+      });
+
+      expect(response.statusCode, 200);
+      expect((await decode(response))['profileHash'], computed);
+      expect(
+        workflowController.currentWorkflow.toJson()['profileHash'],
+        computed,
+        reason: 'a supplied value must never become stored authority',
+      );
+    });
+
+    test(
+      'title-only profile edits keep the hash and recipe edits change it',
+      () async {
+        await _settleHandler(spy);
+        final before = (await get())['profileHash'] as String;
+
+        final renamed = await put({
+          'profile': {'title': 'Renamed profile'},
+        });
+        expect(renamed.statusCode, 200);
+        expect((await decode(renamed))['profileHash'], before);
+
+        final steps =
+            (workflowController.currentWorkflow.profile.toJson()['steps']
+                    as List)
+                .cast<Map<String, dynamic>>();
+        final response = await put({
+          'profile': {
+            'steps': [
+              {...steps.first, 'temperature': 88.0},
+              ...steps.skip(1),
+            ],
+          },
+        });
+
+        expect(response.statusCode, 200);
+        final after = (await decode(response))['profileHash'] as String;
+        expect(after, isNot(before));
+        expect(
+          after,
+          ProfileHash.calculateProfileHash(
+            workflowController.currentWorkflow.profile,
+          ),
+        );
+      },
+    );
+
+    test('a refused malformed profile keeps the previous hash', () async {
+      await _settleHandler(spy);
+      final before = (await get())['profileHash'];
+
+      final future = put({
+        'profile': {'title': ''},
+      });
+      await _settleHandler(spy);
+      final response = await future;
+
+      expect(response.statusCode, 400);
+      expect((await get())['profileHash'], before);
     });
   });
 }

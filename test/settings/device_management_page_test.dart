@@ -21,9 +21,44 @@ import 'package:shadcn_ui/shadcn_ui.dart';
 import '../helpers/mock_device_discovery_service.dart';
 import '../helpers/mock_settings_service.dart';
 import '../helpers/test_scale.dart';
+import '../helpers/test_usb_hds.dart';
 import '../plugins/plugin_test_helpers.dart';
 
 class _UnusedPluginLoaderService extends Fake implements PluginLoaderService {}
+
+class _InformationPluginScale extends PluginScale {
+  _InformationPluginScale({
+    required super.deviceId,
+    required super.name,
+    required super.pluginId,
+    super.surfaces,
+    required String firmwareVersion,
+    int? batteryLevel,
+  }) : _information = BehaviorSubject<DeviceInformation?>.seeded(
+         DeviceInformation(
+           firmwareVersion: firmwareVersion,
+           batteryLevel: batteryLevel,
+         ),
+       ),
+       super(capabilities: const {}, invoke: (_, _) async => const {});
+
+  final BehaviorSubject<DeviceInformation?> _information;
+
+  @override
+  DeviceInformation? get currentDeviceInformation => _information.value;
+
+  @override
+  Stream<DeviceInformation?> get deviceInformation => _information.stream;
+
+  @override
+  void publishInfo(Map<String, dynamic> info, {String? session}) {}
+
+  @override
+  Future<void> dispose() async {
+    await _information.close();
+    await super.dispose();
+  }
+}
 
 class _InformationScale extends TestScale implements DeviceInformationCapable {
   _InformationScale({
@@ -93,6 +128,173 @@ Future<void> registerSettingsDevice(
 );
 
 void main() {
+  testWidgets('USB HDS family preference remains selected after reattachment', (
+    tester,
+  ) async {
+    final discovery = MockDeviceDiscoveryService();
+    final devices = DeviceController([discovery]);
+    await devices.initialize();
+    final store = MockSettingsService();
+    final settings = SettingsController(store);
+    await settings.loadSettings();
+    final first = TestUsbHds(deviceId: 'usb-1a86-7522-unknown-1004');
+    final second = TestUsbHds(deviceId: 'usb-1a86-7522-unknown-1005');
+    discovery.addDevice(first);
+    discovery.addDevice(second);
+
+    await tester.pumpWidget(
+      ShadApp(
+        home: ScaffoldMessenger(
+          child: DeviceManagementPage(
+            settingsController: settings,
+            deviceController: devices,
+            isPluginRuntimeActive: (_) => false,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('Half Decent Scale (USB)'), findsOneWidget);
+    await tester.ensureVisible(find.text('Half Decent Scale (USB)'));
+    await tester.tap(find.text('Half Decent Scale (USB)'));
+    await tester.pumpAndSettle();
+
+    expect(settings.preferredScaleId, 'usb-hds:any');
+    expect(await store.preferredScaleId(), 'usb-hds:any');
+    final scaleSection = find.ancestor(
+      of: find.text('Auto-connect Scale'),
+      matching: find.byType(ShadCard),
+    );
+    expect(
+      find.descendant(
+        of: scaleSection,
+        matching: find.byIcon(Icons.radio_button_checked),
+      ),
+      findsOneWidget,
+    );
+
+    discovery.clear();
+    final replacement = TestUsbHds(deviceId: 'usb-1a86-7522-unknown-1006');
+    discovery.addDevice(replacement);
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Half Decent Scale (USB)'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: scaleSection,
+        matching: find.byIcon(Icons.radio_button_checked),
+      ),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    settings.dispose();
+    devices.dispose();
+    discovery.dispose();
+    first.dispose();
+    second.dispose();
+    replacement.dispose();
+  });
+
+  testWidgets('shows the full device ID instead of a truncated suffix', (
+    tester,
+  ) async {
+    final discovery = MockDeviceDiscoveryService();
+    final devices = DeviceController([discovery]);
+    await devices.initialize();
+    final settings = SettingsController(MockSettingsService());
+    await settings.loadSettings();
+    const deviceId = 'usb-1a86-7522-unknown-1004';
+    final scale = TestScale(deviceId: deviceId);
+    discovery.addDevice(scale);
+
+    await tester.pumpWidget(
+      ShadApp(
+        home: ScaffoldMessenger(
+          child: DeviceManagementPage(
+            settingsController: settings,
+            deviceController: devices,
+            isPluginRuntimeActive: (_) => false,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('ID: $deviceId'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    settings.dispose();
+    devices.dispose();
+    discovery.dispose();
+    scale.dispose();
+  });
+
+  testWidgets(
+    'long plugin IDs keep firmware battery and settings action usable',
+    (tester) async {
+      const deviceId =
+          'plugin:felicita-arc.reaplugin:felicita:e0:ff:f1:40:51:74';
+      final discovery = MockDeviceDiscoveryService();
+      final devices = DeviceController([discovery]);
+      await devices.initialize();
+      final settings = SettingsController(MockSettingsService());
+      await settings.loadSettings();
+      final scale = _InformationPluginScale(
+        deviceId: deviceId,
+        name: 'Bench Scale',
+        pluginId: 'felicita-arc.reaplugin',
+        surfaces: const [
+          PluginDeviceSurface(
+            id: 'panel',
+            role: 'settings',
+            endpoint: 'device-settings',
+          ),
+        ],
+        firmwareVersion: 'R029',
+        batteryLevel: 82,
+      );
+      discovery.addDevice(scale);
+      final launched = <Uri>[];
+
+      await tester.pumpWidget(
+        ShadApp(
+          home: ScaffoldMessenger(
+            child: DeviceManagementPage(
+              settingsController: settings,
+              deviceController: devices,
+              isPluginRuntimeActive: (_) => true,
+              settingsLauncher: (uri) async {
+                launched.add(uri);
+                return true;
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(tester.takeException(), isNull);
+      expect(
+        find.text(
+          'ID: $deviceId · Firmware: R029 · Battery: 82% (device-reported)',
+        ),
+        findsOneWidget,
+      );
+      expect(find.byTooltip('Device settings'), findsOneWidget);
+      await tester.ensureVisible(find.byTooltip('Device settings'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Device settings'));
+      await tester.pump();
+      expect(launched.single.queryParameters['deviceId'], deviceId);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      settings.dispose();
+      devices.dispose();
+      discovery.dispose();
+      await scale.dispose();
+    },
+  );
+
   testWidgets('launches the authority href with opaque IDs encoded once', (
     tester,
   ) async {

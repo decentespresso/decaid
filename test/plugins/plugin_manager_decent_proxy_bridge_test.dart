@@ -27,6 +27,9 @@ class FakeCredentialStore implements CredentialStore {
 }
 
 class FakeKeyValueStoreService implements KeyValueStoreService {
+  @override
+  String namespaceIdentity(String namespace) => namespace;
+
   final Map<String, Map<String, Object>> _store = {};
 
   @override

@@ -7,7 +7,8 @@ import 'package:rxdart/rxdart.dart';
 
 /// Fake [SerialTransport] that can drive [readStream], via [injectSerial], and
 /// records every outbound [writeCommand] in [writes].
-class FakeSerialTransport extends SerialTransport {
+class FakeSerialTransport extends SerialTransport
+    implements GuardedSerialTransport {
   final _connState = BehaviorSubject<ConnectionState>.seeded(
     ConnectionState.connected,
   );
@@ -33,6 +34,14 @@ class FakeSerialTransport extends SerialTransport {
   Future<void> writeHexCommand(Uint8List command) async {}
   @override
   Future<void> writeCommand(String command) async => writes.add(command);
+  @override
+  Future<void> writeCommandGuarded(
+    String command, {
+    required void Function() beforeDispatch,
+  }) async {
+    beforeDispatch();
+    await writeCommand(command);
+  }
 
   void injectSerial(String chunk) => _readCtl.add(chunk);
 

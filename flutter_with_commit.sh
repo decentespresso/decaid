@@ -50,6 +50,29 @@ shift
 EXTRA_ARGS=("$@")
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -d "$SCRIPT_DIR/scripts" ]; then
+  FETCH_AUTO_FLOW_CAL="$SCRIPT_DIR/scripts/fetch_auto_flow_cal_plugin.py"
+  if [ ! -f "$FETCH_AUTO_FLOW_CAL" ]; then
+    echo "Error: missing $FETCH_AUTO_FLOW_CAL" >&2
+    exit 1
+  fi
+  PYTHON_BIN=""
+  for candidate in python3 python; do
+    if command -v "$candidate" >/dev/null 2>&1 &&
+       "$candidate" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' >/dev/null 2>&1; then
+      PYTHON_BIN="$candidate"
+      break
+    fi
+  done
+  if [ -z "$PYTHON_BIN" ]; then
+    echo "Error: Python 3.8 or newer is required to fetch the pinned Auto Flow Calibration plugin" >&2
+    exit 1
+  fi
+  if ! "$PYTHON_BIN" "$FETCH_AUTO_FLOW_CAL"; then
+    echo "Error: failed to acquire the pinned Auto Flow Calibration plugin" >&2
+    exit 1
+  fi
+fi
 if [ "$SKIP_SKINS" = true ]; then
   echo "Skipping skin bundling (--skip-skins)"
 elif [ -f "$SCRIPT_DIR/bundle_skins.sh" ]; then

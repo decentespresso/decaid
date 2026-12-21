@@ -82,6 +82,7 @@ void main() {
       );
       final onboarding = OnboardingController(steps: [step]);
       addTearDown(onboarding.dispose);
+      await onboarding.initialize();
       await tester.pumpWidget(
         ShadApp(home: ScaffoldMessenger(child: step.builder(onboarding))),
       );

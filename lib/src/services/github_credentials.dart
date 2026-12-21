@@ -6,7 +6,6 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:reaprime/src/services/account/credential_store.dart';
-import 'package:reaprime/src/services/account/decent_account_service.dart';
 import 'package:reaprime/src/services/account/encrypted_credential_store.dart';
 import 'package:reaprime/src/services/github_credential_store.dart';
 

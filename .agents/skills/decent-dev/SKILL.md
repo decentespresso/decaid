@@ -40,6 +40,11 @@ Done means: format idempotent on the files you touched, analyze clean, suite gre
 formatting churn in the diff, and the numbers quoted in your report. A focused run is evidence for a
 mid-change check, not for completion.
 
+On this repo the full suite is roughly four minutes for about 10,600 tests (measured 2026-12-11). Budget
+**one candidate-bound full run per candidate**: between passes a writer runs `flutter analyze` plus the
+tests for the files it touched, and the full suite runs against the frozen candidate that review will
+read. A lane that runs it after every small edit spends hours on suites that cannot change.
+
 ### Formatting policy
 
 CI enforces formatting. The `Dart format check` step in `.github/workflows/pr-checks.yml` runs
@@ -56,6 +61,13 @@ workflow pins. So:
   an older one leaves code CI would reflow; either way the failure is not your change. Check out the
   pinned SDK instead of reformatting files to match your local one.
 
+### Anchors
+
+`edit` matches exact text, and these files repeat blocks, so anchors fail often: on 2026-12-11, 61 of
+340 tool errors were `edit` failures (33 anchor not found, 12 overlapping batch, 6 non-unique). Give each
+`oldText` enough surrounding context to be unique, keep batched edits in one call disjoint, and on
+failure re-read the region instead of re-guessing the text.
+
 ## Worktrees
 
 `AGENTS.md` -> "Worktrees and local verification" is authoritative for worktree build inputs and for
@@ -63,11 +75,27 @@ the keystore rules; read it rather than working from memory. What it means in th
 
 - A fresh worktree checks out tracked files only, so `assets/plugins/*.reaplugin` (except the tracked
   `time-to-ready`) and `assets/bundled_skins` are missing. Their `flutter analyze` asset warnings and
-  the bundled-plugin test failures are baseline noise you did not cause. Copy the untracked inputs
-  from the primary checkout when you need a green run.
+  the bundled-plugin test failures are baseline noise you did not cause. Fetch the pinned Auto Flow bundle as described there;
+  copy the other untracked inputs from the primary checkout when you need a green run.
 - Copy `android/app/debug.keystore` only when a debug build needs it, and never overwrite a keystore
   that is already there.
 - Never commit the copies: no gitignored build inputs, no bundled plugin binaries, no keystores.
+
+## Evidence hygiene
+
+Captures live in the worktree and the worktree outlives the task. Copying build output into an
+evidence directory is how a checkout under 1 MB grows to 9 GB.
+
+- Never copy `build/`, `.dart_tool/`, `Pods/`, SPM checkouts, `node_modules/`, or `.gradle/` into
+  `.lane/`, `doc/`, or any evidence directory. They regenerate on the next build and each can be
+  gigabytes — the #1366 lane reached 9 GB from three captures of the same `example/build/macos`.
+- Keep the recipe, not the tree: the exact command, its exit status, the log or digest, and the SHA.
+  Reference the path inside the worktree instead of duplicating it.
+- When a build product *is* the evidence (a resolved framework path, a linked library version), keep
+  the smallest artifact that shows it — the `otool -L` transcript, the `xcodebuild -showBuildSettings`
+  excerpt — and the command that rebuilds it.
+- Before closing a task or lane, run `du -sh .lane build .dart_tool 2>/dev/null` in the worktree and
+  delete captures you have already reported. A lane that leaves gigabytes behind is not finished.
 
 ## Physical Android device
 
@@ -125,14 +153,19 @@ Two things that do work today:
   `flutter run --dart-entrypoint-args=--force-onboarding`. Usable for onboarding logic that is not
   platform-specific; the Android warning step still needs a tablet and manual taps.
 
-Adding a tablet-side way to force onboarding would be a code change, not a documentation update.
+A production tablet has a native onboarding-only reset: **Advanced → Reset onboarding** arms the setup
+screens for the next cold launch without clearing app data, accounts, consent, plugins, devices or
+skins. Reach for it before the `pm clear` above, which stays a full reset.
 
-`--force-onboarding` clears exactly three keys in `lib/main.dart` — `onboardingCompleted`,
-`accountStepSeen`, `androidWarningDismissed`. Other one-time prompts (for example
-`telemetryConsentDialogShown` or consent keys) keep their state. Because the flag re-arms every step it
-does clear, behaviour that depends on "already answered" — a step that must appear only once, an opt-in
-cleared after it has been applied — cannot be verified while the flag is on. Verify those with a plain
-start after completing the flow once.
+`--force-onboarding` clears four presentation keys in `lib/main.dart` — `onboardingCompleted`,
+`accountStepSeen`, `androidWarningDismissed`, and the shot-upload seen flag that
+`prepareOnboardingStartup` re-arms alongside the legacy `AutoUpload` migration — plus the versioned
+step-ID progress record (`onboardingProgress`, see `doc/onboarding.md`), so a forced run always starts
+from the first eligible stage. Other one-time prompts
+(for example `telemetryConsentDialogShown` or consent keys) keep their state. Because the flag re-arms
+every step it does clear, behaviour that depends on "already answered" — a step that must appear only
+once, an opt-in cleared after it has been applied — cannot be verified while the flag is on. Verify those
+with a plain start after completing the flow once.
 
 ## Simulated devices
 

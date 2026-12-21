@@ -286,7 +286,7 @@ void main() {
     final (channel, received) = connect(basket.deviceId);
     await settle();
 
-    transport.injectSerial('24 24.69 NaN  0.04 0.00 bat:4.28V ...');
+    transport.injectSerial('24 24.69 NaN  0.04 0.00 bat:4.28V ...\n');
     await settle();
     expect(received, hasLength(1));
     expect(
@@ -298,12 +298,12 @@ void main() {
     expect(received.single, containsPair('weight', 0.04));
     expect(received.single, containsPair('weightFlow', 0.00));
 
-    transport.injectSerial('24 24.69 Infinity  0.04 0.00 bat:4.28V ...');
+    transport.injectSerial('24 24.69 Infinity  0.04 0.00 bat:4.28V ...\n');
     await settle();
     expect(received, hasLength(2));
     expect(received.last['pressure'], isNull);
 
-    transport.injectSerial('24 24.69 0.04 0.00 0.00 bat:4.28V ...');
+    transport.injectSerial('24 24.69 0.04 0.00 0.00 bat:4.28V ...\n');
     await settle();
     expect(received, hasLength(3));
     expect(

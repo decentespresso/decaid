@@ -7,7 +7,31 @@ import 'package:reaprime/src/models/device/impl/mock_de1/mock_de1.dart';
 
 import '../helpers/mock_device_discovery_service.dart';
 
+final class _HeldSteamReadMachine extends MockDe1 {
+  final entered = Completer<void>();
+  final steamFlow = Completer<double>();
+
+  @override
+  Future<double> getSteamFlow() {
+    if (!entered.isCompleted) entered.complete();
+    return steamFlow.future;
+  }
+}
+
 void main() {
+  test('dispose drops a shot settings read already in flight', () async {
+    final discovery = DeviceController([MockDeviceDiscoveryService()]);
+    await discovery.initialize();
+    final controller = De1Controller(controller: discovery);
+    final machine = _HeldSteamReadMachine();
+    await controller.connectToDe1(machine);
+    await machine.entered.future;
+
+    await controller.dispose();
+    machine.steamFlow.complete(2.5);
+    await pumpEventQueue();
+  });
+
   late MockDe1 mockDe1;
   late DeviceController deviceController;
   late De1Controller de1Controller;

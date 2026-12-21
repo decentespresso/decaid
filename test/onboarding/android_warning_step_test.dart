@@ -44,6 +44,58 @@ void main() {
     });
   });
 
+  testWidgets('a queued tap after the wizard moved on is not acknowledged', (
+    tester,
+  ) async {
+    final controller = OnboardingController(
+      steps: [
+        createAndroidWarningStep(
+          settingsController: settings,
+          sdkVersionProvider: () async => 30,
+        ),
+        OnboardingStep(
+          id: 'next',
+          shouldShow: () async => true,
+          builder: (_) => const Text('next-step'),
+        ),
+      ],
+    );
+    addTearDown(controller.dispose);
+    await controller.initialize();
+
+    await tester.pumpWidget(
+      ShadApp(
+        home: Builder(
+          builder: (context) => controller.currentStep.builder(controller),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final staleTap = tester
+        .widget<ShadButton>(
+          find.ancestor(
+            of: find.text('Continue'),
+            matching: find.byType(ShadButton),
+          ),
+        )
+        .onPressed!;
+
+    await controller.advance();
+    await controller.whenIdle;
+    expect(controller.currentStep.id, 'next');
+
+    staleTap();
+    await tester.pumpAndSettle();
+
+    expect(
+      settings.androidWarningDismissed,
+      isFalse,
+      reason: 'the tap belongs to the earlier visit',
+    );
+    expect(controller.currentStep.id, 'next');
+  });
+
   testWidgets('Continue persists dismissal and advances', (tester) async {
     final controller = OnboardingController(
       steps: [

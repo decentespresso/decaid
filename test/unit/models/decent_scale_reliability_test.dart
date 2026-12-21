@@ -3,12 +3,23 @@ import 'dart:typed_data';
 
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:reaprime/src/controllers/connection_manager.dart';
+import 'package:reaprime/src/controllers/de1_controller.dart';
+import 'package:reaprime/src/controllers/device_controller.dart';
+import 'package:reaprime/src/controllers/remembered_device_sources.dart';
+import 'package:reaprime/src/controllers/remembered_devices_controller.dart';
+import 'package:reaprime/src/controllers/scale_controller.dart';
 import 'package:reaprime/src/models/device/device.dart';
 import 'package:reaprime/src/models/device/impl/decent_scale/protocol.dart';
 import 'package:reaprime/src/models/device/impl/decent_scale/scale.dart';
 import 'package:reaprime/src/models/device/transport/ble_transport.dart';
 import 'package:reaprime/src/models/errors.dart';
+import 'package:reaprime/src/services/webserver_service.dart';
+import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:rxdart/rxdart.dart';
+
+import '../../helpers/mock_device_discovery_service.dart';
+import '../../helpers/mock_settings_service.dart';
 
 class _ReliabilityBleTransport extends BLETransport {
   _ReliabilityBleTransport({
@@ -325,7 +336,9 @@ void main() {
       fakeAsync((async) {
         final transport = _ReliabilityBleTransport(respondToVoltageProbe: true);
         final scale = DecentScale(transport: transport);
+        expect(scale.name, 'Decent Scale');
         _settleConnection(async, scale, transport);
+        expect(scale.name, 'Half Decent Scale');
         transport.writes.clear();
 
         scale.tare();
@@ -452,6 +465,146 @@ void main() {
       expect(transport.nativeState, ConnectionState.disconnected);
       expect(_commandWrites(transport, 0x0A, 0x02), isEmpty);
       _close(async, scale, transport);
+    });
+  });
+
+  group('negotiated device name', () {
+    const hdsVoltageFrame = [0x03, 0x22, 0x01, 0x89, 0x00, 0x00, 0xA9];
+    const weightFrame = [0x03, 0xCE, 0x00, 100, 0x00, 0x00, 0x00];
+
+    test('reports a late HDS identity as exactly one name change', () {
+      fakeAsync((async) {
+        final transport = _ReliabilityBleTransport();
+        final scale = DecentScale(transport: transport);
+        final nameChanges = <String>[];
+        scale.nameChanges.listen(nameChanges.add);
+        String? nameWhenConnected;
+        scale.connectionState.listen((state) {
+          if (state == ConnectionState.connected) {
+            nameWhenConnected ??= scale.name;
+          }
+        });
+
+        _settleConnection(async, scale, transport);
+        expect(nameWhenConnected, 'Decent Scale');
+        expect(scale.name, 'Decent Scale');
+        expect(nameChanges, isEmpty);
+
+        transport.emitNotification(hdsVoltageFrame);
+        async.flushMicrotasks();
+        expect(scale.name, 'Half Decent Scale');
+
+        transport.emitNotification(hdsVoltageFrame);
+        transport.emitNotification(weightFrame);
+        _elapse(async, const Duration(seconds: 2));
+        expect(nameChanges, ['Half Decent Scale']);
+        _close(async, scale, transport);
+      });
+    });
+
+    test('keeps an original Decent Scale named Decent Scale', () {
+      fakeAsync((async) {
+        final transport = _ReliabilityBleTransport();
+        final scale = DecentScale(transport: transport);
+        final nameChanges = <String>[];
+        scale.nameChanges.listen(nameChanges.add);
+
+        _settleConnection(async, scale, transport);
+        transport.emitNotification(weightFrame);
+        _elapse(async, const Duration(seconds: 2));
+
+        expect(scale.name, 'Decent Scale');
+        expect(nameChanges, isEmpty);
+        _close(async, scale, transport);
+      });
+    });
+
+    test(
+      'pushes a late HDS name to existing device-list subscribers',
+      () async {
+        final discovery = MockDeviceDiscoveryService();
+        final deviceController = DeviceController([discovery]);
+        await deviceController.initialize();
+        final settingsController = SettingsController(MockSettingsService());
+        await settingsController.loadSettings();
+        final connectionManager = ConnectionManager(
+          deviceScanner: deviceController,
+          de1Controller: De1Controller(controller: deviceController),
+          scaleController: ScaleController(),
+          settingsController: settingsController,
+        );
+        final aggregator = DevicesStateAggregator(
+          controller: deviceController,
+          connectionManager: connectionManager,
+        );
+        final transport = _ReliabilityBleTransport();
+        final scale = DecentScale(transport: transport);
+        addTearDown(() async {
+          aggregator.dispose();
+          await scale.disconnect();
+          await transport.dispose();
+          connectionManager.dispose();
+          deviceController.dispose();
+        });
+
+        Map<String, dynamic>? scaleEntry(Map<String, dynamic> snapshot) =>
+            (snapshot['devices'] as List)
+                .cast<Map<String, dynamic>>()
+                .where((device) => device['id'] == scale.deviceId)
+                .firstOrNull;
+        final scaleEntries = <Map<String, dynamic>>[];
+        final subscription = aggregator.stateStream.listen((snapshot) {
+          final entry = scaleEntry(snapshot);
+          if (entry != null) scaleEntries.add(entry);
+        });
+        addTearDown(subscription.cancel);
+
+        discovery.addDevice(scale);
+        await scale.onConnect();
+        final connected = await aggregator.stateStream
+            .map(scaleEntry)
+            .firstWhere((entry) => entry?['state'] == 'connected')
+            .timeout(const Duration(seconds: 2));
+        expect(connected!['name'], 'Decent Scale');
+
+        transport.emitNotification(hdsVoltageFrame);
+        final renamed = await aggregator.stateStream
+            .map(scaleEntry)
+            .firstWhere((entry) => entry?['name'] == 'Half Decent Scale')
+            .timeout(const Duration(seconds: 2));
+        expect(renamed!['id'], connected['id']);
+        expect(renamed['state'], 'connected');
+        expect(scaleEntries.last['name'], 'Half Decent Scale');
+      },
+    );
+
+    test('remembered record keeps the name seen at connection when HDS negotiation finishes later', () {
+      fakeAsync((async) {
+        final transport = _ReliabilityBleTransport();
+        final scale = DecentScale(transport: transport);
+        final remembered = RememberedDevicesController(
+          machineConnections: const Stream.empty(),
+          scaleConnections: scale.connectionState.map(
+            (state) => rememberedFromScaleState(state, () => scale),
+          ),
+          settings: MockSettingsService(),
+        );
+        remembered.initialize();
+        _elapse(async, const Duration(seconds: 1));
+
+        _settleConnection(async, scale, transport);
+        _elapse(async, const Duration(seconds: 1));
+        expect(remembered.remembered.single.name, 'Decent Scale');
+
+        transport.emitNotification(hdsVoltageFrame);
+        _elapse(async, const Duration(seconds: 1));
+        expect(scale.name, 'Half Decent Scale');
+        expect(remembered.remembered.single.name, 'Decent Scale');
+
+        remembered.dispose();
+        _close(async, scale, transport);
+        _elapse(async, const Duration(seconds: 1));
+      });
     });
   });
 }

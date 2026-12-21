@@ -5,9 +5,7 @@ import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:logging/logging.dart';
 import 'package:permission_handler/permission_handler.dart';
-import 'package:reaprime/src/controllers/de1_controller.dart';
 import 'package:reaprime/src/onboarding_feature/widgets/onboarding_scaffold.dart';
-import 'package:reaprime/src/services/foreground_service.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:universal_ble/universal_ble.dart';
 
@@ -15,14 +13,12 @@ import '../onboarding_controller.dart';
 
 final _log = Logger('PermissionsStep');
 
-OnboardingStep createPermissionsStep({required De1Controller de1Controller}) {
+OnboardingStep createPermissionsStep() {
   return OnboardingStep(
     id: 'permissions',
     shouldShow: () => _checkPermissionsNeeded(),
-    builder: (controller) => _PermissionsStepView(
-      onboardingController: controller,
-      de1Controller: de1Controller,
-    ),
+    builder: (controller) =>
+        _PermissionsStepView(onboardingController: controller),
   );
 }
 
@@ -47,12 +43,7 @@ Future<bool> _checkPermissionsNeeded() async {
 
 class _PermissionsStepView extends StatefulWidget {
   final OnboardingController onboardingController;
-  final De1Controller de1Controller;
-
-  const _PermissionsStepView({
-    required this.onboardingController,
-    required this.de1Controller,
-  });
+  const _PermissionsStepView({required this.onboardingController});
 
   @override
   State<_PermissionsStepView> createState() => _PermissionsStepViewState();
@@ -60,49 +51,64 @@ class _PermissionsStepView extends StatefulWidget {
 
 class _PermissionsStepViewState extends State<_PermissionsStepView> {
   late final Future<void> _permissionsFuture;
+  late final StepVisit _visit;
 
   @override
   void initState() {
     super.initState();
-    _permissionsFuture = _requestPermissions();
+    _visit = widget.onboardingController.currentVisit;
+    _permissionsFuture = Future<void>(_requestPermissions);
   }
 
   Future<void> _requestPermissions() async {
-    if (Platform.isAndroid) {
-      final sdkVersion = await _getAndroidSdkVersion();
-      if (sdkVersion >= 31) {
-        await Permission.bluetoothScan.request();
-        await Permission.bluetoothConnect.request();
-      } else {
+    final controller = widget.onboardingController;
+    if (!controller.beginStepAction(_visit)) return;
+    try {
+      if (Platform.isAndroid) {
+        final sdkVersion = await _getAndroidSdkVersion();
+        if (!controller.isCurrentVisit(_visit)) return;
+        if (sdkVersion >= 31) {
+          await Permission.bluetoothScan.request();
+          if (!controller.isCurrentVisit(_visit)) return;
+          await Permission.bluetoothConnect.request();
+          if (!controller.isCurrentVisit(_visit)) return;
+        } else {
+          await Permission.bluetooth.request();
+          if (!controller.isCurrentVisit(_visit)) return;
+          await Permission.locationWhenInUse.request();
+          if (!controller.isCurrentVisit(_visit)) return;
+        }
+
+        await Permission.notification.request();
+        if (!controller.isCurrentVisit(_visit)) return;
+
+        final batteryOptStatus =
+            await Permission.ignoreBatteryOptimizations.status;
+        if (!batteryOptStatus.isGranted) {
+          await Permission.ignoreBatteryOptimizations.request();
+          if (!controller.isCurrentVisit(_visit)) return;
+        }
+      } else if (Platform.isIOS) {
         await Permission.bluetooth.request();
-        await Permission.locationWhenInUse.request();
+        if (!controller.isCurrentVisit(_visit)) return;
+      } else {
+        try {
+          await UniversalBle.availabilityStream
+              .firstWhere((e) => e == AvailabilityState.poweredOn)
+              .timeout(Duration(seconds: 5));
+        } on TimeoutException {
+          _log.warning(
+            'Bluetooth availability check timed out, continuing without BLE',
+          );
+        }
+        if (!controller.isCurrentVisit(_visit)) return;
       }
 
-      await Permission.notification.request();
-      await ForegroundTaskService.start();
-
-      ForegroundTaskService.watchMachineConnection(widget.de1Controller.de1);
-
-      final batteryOptStatus =
-          await Permission.ignoreBatteryOptimizations.status;
-      if (!batteryOptStatus.isGranted) {
-        await Permission.ignoreBatteryOptimizations.request();
-      }
-    } else if (Platform.isIOS) {
-      await Permission.bluetooth.request();
-    } else {
-      try {
-        await UniversalBle.availabilityStream
-            .firstWhere((e) => e == AvailabilityState.poweredOn)
-            .timeout(Duration(seconds: 5));
-      } on TimeoutException {
-        _log.warning(
-          'Bluetooth availability check timed out, continuing without BLE',
-        );
-      }
+      if (!mounted) return;
+      await controller.advance(visit: _visit);
+    } finally {
+      controller.endStepAction(_visit);
     }
-
-    widget.onboardingController.advance();
   }
 
   Future<int> _getAndroidSdkVersion() async {

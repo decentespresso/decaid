@@ -88,6 +88,7 @@ void main() {
         function createPlugin(host) {
           let device;
           let transportHandle;
+          let transportRef;
           let pendingSample;
           return {
             id: "humidity.plugin",
@@ -109,6 +110,7 @@ void main() {
                 }]
               }, {
                 connect(transport) {
+                  transportRef = transport;
                   return transport.open({
                     kind: "websocket",
                     url: "ws://127.0.0.1:${humidityServer.port}/sensor"
@@ -125,9 +127,9 @@ void main() {
                     });
                   });
                 },
-                disconnect() {
+                disconnect(_payload, capability) {
                   return transportHandle
-                    ? host.transport.close(transportHandle)
+                    ? transportRef.close(transportHandle, capability)
                     : Promise.resolve();
                 },
                 execute(command) {

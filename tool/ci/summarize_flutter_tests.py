@@ -20,9 +20,11 @@ def _duration(start, end):
 
 def _display_path(value):
     path = str(value).replace("\\", "/")
-    if "/test/" in path:
-        return "test/" + path.rsplit("/test/", 1)[1]
-    return path
+    parts = path.split("/")
+    try:
+        return "/".join(parts[parts.index("test"):])
+    except ValueError:
+        return path
 
 
 def parse_events(lines):
@@ -322,7 +324,9 @@ def main(argv=None):
 
     if args.max_active_ms is not None:
         if report is None:
-            return 0
+            return 1
+        if report["run_success"] is not True or report["failed"]:
+            return 1
         offenders = suites_over_limit(report, args.max_active_ms)
         if offenders:
             print(
