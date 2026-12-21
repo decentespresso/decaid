@@ -1126,6 +1126,7 @@ class UnifiedDe1Transport {
       ]) {
         if (!subject.isClosed) subject.add(null);
       }
+      _clearEstimatorSample();
       await _transport.disconnect();
       await _transport.connect();
       await _bleConnect();

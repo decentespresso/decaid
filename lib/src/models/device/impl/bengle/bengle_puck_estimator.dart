@@ -4,6 +4,8 @@ import 'package:reaprime/src/models/device/bengle_interface.dart';
 import 'package:reaprime/src/models/device/device.dart';
 import 'package:reaprime/src/models/device/device_implementation.dart';
 import 'package:reaprime/src/models/device/impl/de1/unified_de1/bengle_est_sample.dart';
+import 'package:reaprime/src/models/device/impl/de1/unified_de1/unified_de1.dart'
+    show PuckEstimatorCapability;
 import 'package:reaprime/src/models/device/sensor.dart';
 import 'package:reaprime/src/models/device/transport/data_transport.dart';
 import 'package:rxdart/rxdart.dart';
@@ -33,6 +35,8 @@ class BenglePuckEstimator implements Sensor {
       BehaviorSubject.seeded(ConnectionState.disconnected);
   final BehaviorSubject<Map<String, dynamic>> _data = BehaviorSubject();
   StreamSubscription<BengleEstSample>? _sampleSub;
+  StreamSubscription<void>? _clearedSub;
+  bool _estimateCleared = false;
 
   @override
   String get deviceId => _deviceId;
@@ -53,7 +57,8 @@ class BenglePuckEstimator implements Sensor {
   Stream<ConnectionState> get connectionState => _connectionState.stream;
 
   @override
-  Stream<Map<String, dynamic>> get data => _data.stream;
+  Stream<Map<String, dynamic>> get data =>
+      _estimateCleared ? _data.stream.skip(1) : _data.stream;
 
   @override
   SensorInfo get info => SensorInfo(
@@ -122,19 +127,42 @@ class BenglePuckEstimator implements Sensor {
   @override
   Future<void> onConnect() async {
     if (_sampleSub != null) return;
-    _sampleSub = _bengle.puckEstimator.listen((sample) {
-      if (_data.isClosed) return;
-      _data.add(encodeSample(sample));
-    });
+    _sampleSub = _bengle.puckEstimator.listen(_onSample);
+    if (_bengle case final PuckEstimatorCapability capability) {
+      _clearedSub = capability.puckEstimatorCleared.listen(
+        (_) => _clearEstimate(),
+      );
+    }
     if (!_connectionState.isClosed) {
       _connectionState.add(ConnectionState.connected);
     }
+  }
+
+  void _onSample(BengleEstSample sample) {
+    if (_data.isClosed) return;
+    if (_estimateCleared) {
+      _estimateCleared = false;
+      if (!_connectionState.isClosed) {
+        _connectionState.add(ConnectionState.connected);
+      }
+    }
+    _data.add(encodeSample(sample));
+  }
+
+  void _clearEstimate() {
+    if (_estimateCleared || !_data.hasValue || _connectionState.isClosed) {
+      return;
+    }
+    _estimateCleared = true;
+    _connectionState.add(ConnectionState.disconnected);
   }
 
   @override
   Future<void> disconnect() async {
     await _sampleSub?.cancel();
     _sampleSub = null;
+    await _clearedSub?.cancel();
+    _clearedSub = null;
     if (!_connectionState.isClosed) {
       _connectionState.add(ConnectionState.disconnected);
       await _connectionState.close();

@@ -17,4 +17,7 @@ mixin PuckEstimatorCapability on UnifiedDe1 {
       .whereType<BengleEstSample>();
 
   Stream<bool> get puckEstimatorAvailable => _transport.estimatorAvailable;
+
+  Stream<void> get puckEstimatorCleared =>
+      _transport.estimator.where((frame) => frame.lengthInBytes == 0);
 }
