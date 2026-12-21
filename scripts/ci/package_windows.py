@@ -17,6 +17,7 @@ PE_MACHINE_AMD64 = 0x8664
 REQUIRED_RELEASE_FILES = ("Decaid.exe", "flutter_windows.dll")
 REQUIRED_RUNTIME_DLLS = ("vcruntime140.dll", "msvcp140.dll")
 SMOKE_TIMEOUT_SECONDS = 60.0
+STORAGE_PATH_MARKERS = ("support:", "hive:", "drift:", "logs:", "plugins:", "webUi:", "temp:")
 TOOLSET_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 MSVC_COMPILER_VERSION_RE = re.compile(r"^19(?:\.\d+){2,}$")
 REDIST_VERSION_RE = re.compile(r"^\d+(?:\.\d+)+$")
@@ -411,11 +412,51 @@ def validate_extracted_tree(directory, mode):
                 f"PE_ARCH_MISMATCH: {binary} is 0x{machine:04x}, expected 0x{PE_MACHINE_AMD64:04x}")
 
 
+def _captured_presence(value):
+    if value is None:
+        return "unavailable"
+    if isinstance(value, (bytes, bytearray)):
+        return "present" if len(value) else "empty"
+    if isinstance(value, str):
+        return "present" if value else "empty"
+    return "present"
+
+
+def _captured_text(value):
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value).decode("utf-8", errors="replace")
+    return ""
+
+
+def _storage_path_marker_count(value):
+    seen = set()
+    for line in _captured_text(value).splitlines():
+        for marker in STORAGE_PATH_MARKERS:
+            if line.startswith(marker):
+                seen.add(marker)
+    return len(seen)
+
+
+def _timeout_summary(error):
+    stdout = getattr(error, "stdout", None)
+    stderr = getattr(error, "stderr", None)
+    return (
+        f"stdout={_captured_presence(stdout)} "
+        f"storage_path_markers={_storage_path_marker_count(stdout)}/{len(STORAGE_PATH_MARKERS)} "
+        f"stderr={_captured_presence(stderr)}"
+    )
+
+
 def _run_process(command, timeout):
     try:
         return subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired as error:
-        raise PackagingError(f"SMOKE_TIMEOUT: {command[0]} did not exit within {timeout:g}s") from error
+        raise PackagingError(
+            f"SMOKE_TIMEOUT: {command[0]} bounded {timeout:g}s wait did not finish; "
+            f"{_timeout_summary(error)}"
+        ) from error
     except OSError as error:
         raise PackagingError(f"SMOKE_FAILED: {command[0]} could not launch: {error}") from error
 
