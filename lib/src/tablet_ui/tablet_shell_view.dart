@@ -175,7 +175,11 @@ class TabletShellViewState extends State<TabletShellView> {
   void enterPhotoFrame() => _go(TabletDisplayMode.photoFrame);
 
   void wakeFromPhotoFrame() {
-    if (_screen == TabletDisplayMode.photoFrame) _go(TabletDisplayMode.home);
+    if (_screen != TabletDisplayMode.photoFrame) return;
+    _go(TabletDisplayMode.home);
+    if (_machine != null && _snapshot?.state.state == MachineState.sleeping) {
+      unawaited(_request(MachineState.idle));
+    }
   }
 
   void _autoConnect() {

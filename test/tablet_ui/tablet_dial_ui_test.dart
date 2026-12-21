@@ -2058,4 +2058,62 @@ void main() {
       });
     }
   });
+
+  group('screensaver wake-up behavior', () {
+    testWidgets(
+      'tapping screensaver wakes a sleeping machine so heating begins',
+      (tester) async {
+        final harness = _Harness();
+        await _pumpShell(tester, harness, photoFrame: true);
+        await _connectMachine(tester, harness);
+
+        harness.machine.emitStateAndSubstate(
+          MachineState.sleeping,
+          MachineSubstate.idle,
+        );
+        await tester.pump();
+        expect(find.byKey(const Key('ambient-photo-frame')), findsOneWidget);
+        expect(harness.de1.requested, isEmpty);
+
+        await tester.tap(find.byKey(const Key('ambient-photo-frame')));
+        await tester.pump();
+
+        expect(find.byKey(const Key('ambient-photo-frame')), findsNothing);
+        expect(find.byKey(const Key('dial-target-yield')), findsOneWidget);
+        expect(harness.de1.requested, [MachineState.idle]);
+      },
+    );
+
+    testWidgets(
+      'tapping screensaver does not send wake when machine is offline',
+      (tester) async {
+        final offline = _Harness();
+        await _pumpShell(tester, offline, photoFrame: true);
+        await tester.tap(find.byKey(const Key('ambient-photo-frame')));
+        await tester.pump();
+        expect(find.byKey(const Key('dial-target-yield')), findsOneWidget);
+        expect(offline.de1.requested, isEmpty);
+        expect(find.text('Connect your machine first'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'tapping screensaver does not send wake when machine is already heating',
+      (tester) async {
+        final heating = _Harness();
+        await _pumpShell(tester, heating, photoFrame: true);
+        await _connectMachine(tester, heating);
+        heating.machine.emitStateAndSubstate(
+          MachineState.heating,
+          MachineSubstate.idle,
+        );
+        await tester.pump();
+
+        await tester.tap(find.byKey(const Key('ambient-photo-frame')));
+        await tester.pump();
+        expect(find.byKey(const Key('dial-target-yield')), findsOneWidget);
+        expect(heating.de1.requested, isEmpty);
+      },
+    );
+  });
 }

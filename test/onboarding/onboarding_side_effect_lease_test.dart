@@ -111,7 +111,6 @@ void main() {
     test('registering startup before permissions is rejected', () {
       final byId = {for (final step in steps) step.id: step};
       final reordered = <OnboardingStep>[
-        byId['androidWarning']!,
         byId['welcome']!,
         byId['login']!,
         byId['shot-upload']!,
