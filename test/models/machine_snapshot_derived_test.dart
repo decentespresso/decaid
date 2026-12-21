@@ -1,7 +1,5 @@
 // Tests for the derived hydraulic channels R (puckResistanceDerived),
 // Z (loadImpedanceDerived) and W (hydraulicPowerDerived) on MachineSnapshot.
-// Their measured counterparts live on the Bengle puck-estimator sensor and are
-// covered by bengle_puck_estimator_sensor_test.dart.
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
