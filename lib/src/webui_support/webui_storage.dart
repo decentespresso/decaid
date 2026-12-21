@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
@@ -878,6 +879,11 @@ typedef _ConfiguredSkinSources = ({
   Map<String, String> canonicalSkinIds,
 });
 
+/// Host-owned installation identity marker inside an installed skin package.
+///
+/// The host never copies it from an install source and never serves it.
+const String skinHostInstallationMarkerFileName = '.rea_installation_id';
+
 class WebUIStorage {
   static final _log = Logger('WebUIStorage');
   static const _stagingDirName = '.webui-install-staging';
@@ -888,9 +894,12 @@ class WebUIStorage {
   final AssetBundle _bundledSkinAssets;
 
   late Directory _webUIDir;
+  static const _installationIdFileName = skinHostInstallationMarkerFileName;
   final Map<String, WebUISkin> _installedSkins = {};
   final Map<String, List<String>> _skinPaths = {};
   final Map<String, WebUIReaMetadata> _skinMetadata = {};
+  final Set<String> _suspendedPublicationInstallations = {};
+  void Function()? publicationInstallationsChanged;
   bool _initialized = false;
   final ValueNotifier<Future<void>?> _updateCheck = ValueNotifier(null);
   Future<RemoteUpdateReport>? _updateCheckReport;
@@ -901,6 +910,10 @@ class WebUIStorage {
 
   @visibleForTesting
   void Function(String skinId, bool queued)? skinDestinationQueueObserver;
+
+  @visibleForTesting
+  Future<void> Function(File target, String contents)?
+  debugInstallationIdWriter;
   _ConfiguredSkinSources? _configuredSkinSourcesCache;
 
   final GithubRateLimit _rateLimit;
@@ -1026,6 +1039,153 @@ class WebUIStorage {
   }
 
   List<WebUISkin> get installedSkins => _installedSkins.values.toList();
+
+  /// The active host-owned installation identity per skin caller key.
+  ///
+  /// The identity lives inside the installed package directory and moves with
+  /// it through the staged replace/remove operations. Only skins in their
+  /// canonical installed directory with a host metadata record and a readable
+  /// identity file are included; missing metadata, detached or local packages
+  /// and replacements in progress fail closed by being absent from this map.
+  Map<String, String> get publicationInstallations {
+    final active = <String, String>{};
+    for (final skin in _installedSkins.values) {
+      final identity = _publicationInstallationIdForSkin(skin);
+      if (identity == null) continue;
+      active['skin:${skin.id}'] = identity;
+    }
+    return active;
+  }
+
+  String? publicationInstallationIdForPath(String path) {
+    final normalized = p.normalize(path);
+    for (final skin in _installedSkins.values) {
+      if (p.equals(p.normalize(skin.path), normalized)) {
+        return publicationInstallations['skin:${skin.id}'];
+      }
+    }
+    return null;
+  }
+
+  String? _publicationInstallationIdForSkin(WebUISkin skin) {
+    final skinId = skin.id;
+    if (skinId.isEmpty || skinId.trim() != skinId) return null;
+    if (_suspendedPublicationInstallations.contains(skinId)) return null;
+    if (!_skinMetadata.containsKey(skinId)) return null;
+    final normalized = p.normalize(skin.path);
+    if (p.basename(normalized) != skinId) return null;
+    if (!Directory(normalized).existsSync()) return null;
+    return _readInstallationIdSync(normalized);
+  }
+
+  /// Gives existing managed installations a host-owned identity the first time
+  /// the embedded host needs one (upgrade from an installation without one).
+  Future<void> ensurePublicationInstallationIdentities() async {
+    final skinIds = _installedSkins.keys.toList();
+    var changed = false;
+    for (final skinId in skinIds) {
+      if (_suspendedPublicationInstallations.contains(skinId)) continue;
+      if (!_skinMetadata.containsKey(skinId)) continue;
+      final installed = _installedSkins[skinId];
+      if (installed == null || installed.id != skinId) continue;
+      final normalized = p.normalize(installed.path);
+      if (p.basename(normalized) != skinId) continue;
+      if (_readInstallationIdSync(normalized) != null) continue;
+      final assigned = await _serializeSkinDestination(skinId, () async {
+        final skin = _installedSkins[skinId];
+        if (skin == null || skin.id != skinId) return false;
+        if (_suspendedPublicationInstallations.contains(skinId)) return false;
+        if (!_skinMetadata.containsKey(skinId)) return false;
+        final directory = Directory(p.normalize(skin.path));
+        if (p.basename(directory.path) != skinId) return false;
+        if (!directory.existsSync()) return false;
+        if (_readInstallationIdSync(directory.path) != null) return false;
+        try {
+          await _writeInstallationId(directory, _newInstallationId());
+          return true;
+        } catch (error, stackTrace) {
+          _log.warning(
+            'Could not persist publication installation identity for '
+            '"$skinId"',
+            error,
+            stackTrace,
+          );
+          return false;
+        }
+      });
+      if (assigned) changed = true;
+    }
+    if (changed) _notifyPublicationInstallationsChanged();
+  }
+
+  static String _newInstallationId() {
+    final random = Random.secure();
+    return base64Url.encode(List<int>.generate(18, (_) => random.nextInt(256)));
+  }
+
+  static final RegExp _installationIdPattern = RegExp(r'^[A-Za-z0-9_-]+$');
+
+  static String? _readInstallationIdSync(String directoryPath) {
+    try {
+      final file = File(p.join(directoryPath, _installationIdFileName));
+      if (FileSystemEntity.typeSync(file.path, followLinks: false) !=
+          FileSystemEntityType.file) {
+        return null;
+      }
+      final value = file.readAsStringSync().trim();
+      if (value.isEmpty || value.length > 128) return null;
+      if (!_installationIdPattern.hasMatch(value)) return null;
+      return value;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _writeInstallationId(Directory directory, String id) async {
+    final target = File(p.join(directory.path, _installationIdFileName));
+    final writer = debugInstallationIdWriter;
+    if (writer != null) {
+      await writer(target, id);
+      return;
+    }
+    final type = FileSystemEntity.typeSync(target.path, followLinks: false);
+    if (type != FileSystemEntityType.notFound) {
+      if (type != FileSystemEntityType.file) {
+        throw FileSystemException(
+          'Installation identity path is not a regular file',
+          target.path,
+        );
+      }
+      await target.delete();
+    }
+    final temp = File('${target.path}.tmp_${_newInstallationId()}');
+    try {
+      await temp.writeAsString(id, flush: true);
+      await temp.rename(target.path);
+    } catch (_) {
+      try {
+        if (temp.existsSync()) temp.deleteSync();
+      } catch (_) {}
+      rethrow;
+    }
+  }
+
+  Future<void> _revokeInstallationIdentity(Directory directory) async {
+    final target = File(p.join(directory.path, _installationIdFileName));
+    final type = FileSystemEntity.typeSync(target.path, followLinks: false);
+    if (type == FileSystemEntityType.notFound) return;
+    if (type == FileSystemEntityType.directory) {
+      throw FileSystemException(
+        'Installation identity path is not a regular file',
+        target.path,
+      );
+    }
+    await target.delete();
+  }
+
+  void _notifyPublicationInstallationsChanged() {
+    publicationInstallationsChanged?.call();
+  }
 
   WebUISkin? getSkin(String id) => _installedSkins[id];
 
@@ -1685,9 +1845,10 @@ class WebUIStorage {
       await for (final entity in Directory(
         directoryPath,
       ).list(followLinks: false)) {
+        final name = p.basename(entity.path);
+        if (prefix.isEmpty && name == _installationIdFileName) continue;
         entries += 1;
         if (entries > _maxCleanSkinEntries) throw const _CleanSkinRejected();
-        final name = p.basename(entity.path);
         final relativePath = prefix.isEmpty ? name : '$prefix/$name';
         if (!_isCleanSkinRelativePath(relativePath)) {
           throw const _CleanSkinRejected();
@@ -3388,27 +3549,40 @@ class WebUIStorage {
     if (!_installedSkins.containsKey(skinId)) {
       throw Exception('Skin not found: $skinId');
     }
-
-    final skin = _installedSkins[skinId]!;
-
-    if (skin.isBundled) {
+    if (_installedSkins[skinId]!.isBundled) {
       throw Exception('Cannot remove bundled skin: $skinId');
     }
 
-    final skinDir = Directory(skin.path);
-    if (skinDir.existsSync()) {
-      await skinDir.delete(recursive: true);
-      _log.info('Removed skin: $skinId');
-    }
+    await _serializeSkinDestination(skinId, () async {
+      final skin = _installedSkins[skinId];
+      if (skin == null) throw Exception('Skin not found: $skinId');
+      if (skin.isBundled) {
+        throw Exception('Cannot remove bundled skin: $skinId');
+      }
+      _suspendedPublicationInstallations.add(skinId);
+      _notifyPublicationInstallationsChanged();
+      try {
+        await _revokeInstallationIdentity(Directory(skin.path));
 
-    _installedSkins.remove(skinId);
-    _assetBundledProbeMisses.remove(skinId);
-    await _clearDetachedRecovery(skinId);
+        final skinDir = Directory(skin.path);
+        if (skinDir.existsSync()) {
+          await skinDir.delete(recursive: true);
+          _log.info('Removed skin: $skinId');
+        }
 
-    if (_skinMetadata.containsKey(skinId)) {
-      _skinMetadata.remove(skinId);
-      await _saveSkinMetadata();
-    }
+        _installedSkins.remove(skinId);
+        _assetBundledProbeMisses.remove(skinId);
+        await _clearDetachedRecovery(skinId);
+
+        if (_skinMetadata.containsKey(skinId)) {
+          _skinMetadata.remove(skinId);
+          await _saveSkinMetadata();
+        }
+      } finally {
+        _suspendedPublicationInstallations.remove(skinId);
+        _notifyPublicationInstallationsChanged();
+      }
+    });
   }
 
   bool isSkinInstalled(String skinId) {
@@ -3848,6 +4022,7 @@ class WebUIStorage {
     if (!_webUIDir.existsSync()) {
       _installedSkins.clear();
       _skinPaths.clear();
+      _notifyPublicationInstallationsChanged();
       return;
     }
 
@@ -3920,6 +4095,7 @@ class WebUIStorage {
     _skinPaths
       ..clear()
       ..addAll(skinPaths);
+    _notifyPublicationInstallationsChanged();
   }
 
   bool _isBundledSkin(String skinId) {
@@ -4062,6 +4238,8 @@ class WebUIStorage {
     }
 
     final destDir = Directory('${_webUIDir.path}/$skinId');
+    final assignPublicationIdentity =
+        publishMetadata != null && !seedBundledAsset;
 
     return _serializeSkinDestination(skinId, () async {
       final destExists = destDir.existsSync();
@@ -4094,20 +4272,26 @@ class WebUIStorage {
       _assetBundledProbeMisses.remove(skinId);
 
       final restoresDetachedRecovery = await _matchesDetachedRecovery(skinId);
+      _suspendedPublicationInstallations.add(skinId);
+      try {
+        await _replaceInstalledSkin(
+          sourceDir,
+          destDir,
+          skinId: skinId,
+          replaceExisting: destExists,
+          restoreDetachedRecovery: restoresDetachedRecovery,
+          assignPublicationIdentity: assignPublicationIdentity,
+        );
 
-      await _replaceInstalledSkin(
-        sourceDir,
-        destDir,
-        skinId: skinId,
-        replaceExisting: destExists,
-        restoreDetachedRecovery: restoresDetachedRecovery,
-      );
+        _log.info('Installed WebUI skin: $skinId at ${destDir.path}');
 
-      _log.info('Installed WebUI skin: $skinId at ${destDir.path}');
+        await publishMetadata?.call(skinId);
 
-      await publishMetadata?.call(skinId);
-
-      await _clearDetachedRecovery(skinId);
+        await _clearDetachedRecovery(skinId);
+      } finally {
+        _suspendedPublicationInstallations.remove(skinId);
+        _notifyPublicationInstallationsChanged();
+      }
 
       return skinId;
     });
@@ -4157,6 +4341,7 @@ class WebUIStorage {
     required String skinId,
     required bool replaceExisting,
     required bool restoreDetachedRecovery,
+    required bool assignPublicationIdentity,
   }) async {
     final stagingRoot = Directory('${_webUIDir.path}/$_stagingDirName')
       ..createSync(recursive: true);
@@ -4167,6 +4352,9 @@ class WebUIStorage {
     try {
       candidate = stagingRoot.createTempSync('candidate_');
       await copySkinFiles(sourceDir, candidate);
+      if (assignPublicationIdentity) {
+        await _writeInstallationId(candidate, _newInstallationId());
+      }
 
       if (replaceExisting) {
         previous = _reserveDirectoryPath(stagingRoot, 'previous_');
@@ -4247,6 +4435,7 @@ class WebUIStorage {
   Future<void> _copyDirectory(Directory source, Directory destination) async {
     await for (final entity in source.list(recursive: false)) {
       final fileName = p.basename(entity.path);
+      if (fileName == _installationIdFileName) continue;
 
       if (entity is File) {
         final newFile = File(p.join(destination.path, fileName));

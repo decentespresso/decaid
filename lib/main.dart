@@ -81,6 +81,7 @@ import 'package:reaprime/src/services/account/decent_proxy_service.dart';
 import 'package:reaprime/src/services/account/proxy_token_service.dart';
 import 'package:reaprime/src/services/account/shot_publication_authorizer.dart';
 import 'package:reaprime/src/services/account/shot_publication_grant_store.dart';
+import 'package:reaprime/src/services/account/shot_publication_service.dart';
 import 'package:reaprime/src/account/shot_publication_prompter.dart';
 import 'package:reaprime/src/services/account/proxy_token_store.dart';
 import 'package:reaprime/src/controllers/account_tokens_controller.dart';
@@ -316,6 +317,24 @@ ActiveSkinConsent? _activeSkinConsent(String path, WebUIStorage storage) {
     path: value,
   );
 }
+
+ShotPublicationHostView? Function() _shotPublicationHostViewResolver(
+  WebUIService webUIService,
+  WebUIStorage webUIStorage,
+) => () {
+  if (!webUIService.isServing) return null;
+  final servedPath = webUIService.observeServingSelection().servedPath;
+  if (servedPath == null) return null;
+  final skin = _activeSkinConsent(servedPath, webUIStorage);
+  if (skin == null) return null;
+  return ShotPublicationHostView(
+    skinKey: skin.key,
+    skinLabel: skin.name,
+    installationId: webUIStorage.publicationInstallationIdForPath(servedPath),
+    port: webUIService.port,
+    servingGeneration: webUIService.servingGeneration,
+  );
+};
 
 const skinPortAssignmentsPreferenceKey = 'webUISkinPorts';
 
@@ -915,9 +934,8 @@ Future<void> startDecaidNormalServices({
   AccountConsentGate? consentGate;
   AccountConsentStore? accountConsentStore;
   final proxyTokenService = ProxyTokenService();
-  final skinHostContexts = SkinHostContextRegistry();
   ShotPublicationGrantStore? shotPublicationGrants;
-  ShotPublicationAuthorizer? shotPublicationAuthorizer;
+  ShotPublicationService? shotPublicationService;
   final extensionsToken = cliArgs.extensionsToken;
   if (extensionsToken != null &&
       !proxyTokenService.registerProcessToken(
@@ -996,19 +1014,36 @@ Future<void> startDecaidNormalServices({
       baseUrl: decentBaseUrl,
     );
     final accountService = decentAccountService;
-    shotPublicationAuthorizer = ShotPublicationAuthorizer(
+    final authorizer = ShotPublicationAuthorizer(
       grants: grants,
-      contexts: skinHostContexts,
       prompt: ShotPublicationPrompter(
         navigatorKey: NavigationService.navigatorKey,
       ).prompt,
       currentAccountId: accountService.currentAccountId,
-      activeSkinPort: () => webUIService.isServing ? webUIService.port : null,
+      accountGeneration: () => accountService.authenticationGeneration,
       resolveToken: proxyTokenService.validate,
+      activeHostView: _shotPublicationHostViewResolver(
+        webUIService,
+        webUIStorage,
+      ),
     );
-    accountService.identityAuthorityChanges.listen((_) async {
-      if (!await accountService.hasLinkedAccount()) await grants.clear();
+    shotPublicationService = ShotPublicationService(
+      authorizer: authorizer,
+      proxy: decentProxyService,
+      beforeHostAuthorization:
+          webUIStorage.ensurePublicationInstallationIdentities,
+    );
+    accountService.accountBindingChanges.listen((_) {
+      unawaited(grants.clear());
     });
+    webUIStorage.publicationInstallationsChanged = () {
+      unawaited(
+        grants.reconcileInstallations(webUIStorage.publicationInstallations),
+      );
+    };
+    unawaited(
+      grants.reconcileInstallations(webUIStorage.publicationInstallations),
+    );
     accountTokensController = AccountTokensController(
       tokenService: proxyTokenService,
       store: ProxyTokenStore(credentialStore: credentialStore),
@@ -1244,7 +1279,7 @@ Future<void> startDecaidNormalServices({
             decentAccountService: decentAccountService,
             decentProxyService: decentProxyService,
             proxyTokenService: proxyTokenService,
-            shotPublicationAuthorizer: shotPublicationAuthorizer,
+            shotPublicationService: shotPublicationService,
             updateCheckService: updateCheckService,
             firmwareReleaseDiscovery: firmwareReleaseDiscovery,
             credentials: githubCredentials,
@@ -1393,7 +1428,7 @@ Future<void> startDecaidNormalServices({
         displayController: displayController,
         accountConsentStore: accountConsentStore,
         shotPublicationGrants: shotPublicationGrants,
-        skinHostContexts: skinHostContexts,
+        shotPublicationHost: shotPublicationService,
         credentials: githubCredentials,
         firmwareInstallBinding: firmwareInstaller?.bind,
         firmwareReleaseCheck: firmwareReleaseDiscovery == null
@@ -1557,7 +1592,7 @@ class AppRoot extends StatefulWidget {
   final DisplayController displayController;
   final AccountConsentStore? accountConsentStore;
   final ShotPublicationGrantStore? shotPublicationGrants;
-  final SkinHostContextRegistry? skinHostContexts;
+  final SkinPublicationHostEndpoint? shotPublicationHost;
   final GithubCredentialProvider credentials;
   final FirmwareReleaseCheckRequest? firmwareReleaseCheck;
   final FirmwareManagedInstallBindingBuilder? firmwareInstallBinding;
@@ -1592,7 +1627,7 @@ class AppRoot extends StatefulWidget {
     required this.displayController,
     this.accountConsentStore,
     this.shotPublicationGrants,
-    this.skinHostContexts,
+    this.shotPublicationHost,
     required this.credentials,
     this.firmwareReleaseCheck,
     this.firmwareInstallBinding,
@@ -1701,7 +1736,7 @@ class _AppRootState extends State<AppRoot> {
         displayController: widget.displayController,
         accountConsentStore: widget.accountConsentStore,
         shotPublicationGrants: widget.shotPublicationGrants,
-        skinHostContexts: widget.skinHostContexts,
+        shotPublicationHost: widget.shotPublicationHost,
         credentials: widget.credentials,
         firmwareReleaseCheck: widget.firmwareReleaseCheck,
         firmwareInstallBinding: widget.firmwareInstallBinding,

@@ -9,8 +9,10 @@ import 'package:reaprime/src/services/account/decent_proxy_service.dart';
 import 'package:reaprime/src/services/account/proxy_token_service.dart';
 import 'package:reaprime/src/services/account/shot_publication_authorizer.dart';
 import 'package:reaprime/src/services/account/shot_publication_grant_store.dart';
+import 'package:reaprime/src/services/account/shot_publication_service.dart';
 import 'package:reaprime/src/services/webserver/extension_management_auth.dart';
 import 'package:reaprime/src/services/webserver/shot_publication_handler.dart';
+import 'package:reaprime/src/services/webserver_service.dart';
 import 'package:shelf_plus/shelf_plus.dart';
 
 import '../services/account/decent_proxy_service_test.dart'
@@ -18,12 +20,27 @@ import '../services/account/decent_proxy_service_test.dart'
 
 const _path = '/api/v1/account/shots/share';
 const _validBody = '{"serial":"DE1-123","shotId":"1700000000"}';
+const _connectionInfoKey = 'shelf.io.connection_info';
+
+class _SocketPeer implements HttpConnectionInfo {
+  _SocketPeer(String address) : remoteAddress = InternetAddress(address);
+
+  @override
+  final InternetAddress remoteAddress;
+
+  @override
+  int get remotePort => 51000;
+
+  @override
+  int get localPort => 8080;
+}
+
+final _loopbackPeer = _SocketPeer('127.0.0.1');
 
 void main() {
   late FakeCredentialStore store;
   late ProxyTokenService tokens;
   late ShotPublicationGrantStore grants;
-  late SkinHostContextRegistry contexts;
   late List<http.Request> upstream;
   late Future<http.Response> Function(http.Request) respond;
   late List<ShotPublicationPromptDetails> prompts;
@@ -53,7 +70,6 @@ void main() {
       ),
     );
     grants = ShotPublicationGrantStore(credentialStore: FakeCredentialStore());
-    contexts = SkinHostContextRegistry();
     upstream = [];
     respond = (_) async => http.Response(
       '{"url":"https://decentespresso.com/shot/DE1-123/1700000123"}',
@@ -72,18 +88,34 @@ void main() {
     );
     final authorizer = ShotPublicationAuthorizer(
       grants: grants,
-      contexts: contexts,
       prompt: (details) {
         prompts.add(details);
         return answer();
       },
       currentAccountId: () async => await store.read(key: 'email'),
-      activeSkinPort: () => 3001,
+      accountGeneration: () => 1,
       resolveToken: tokens.validate,
+      activeHostView: () => const ShotPublicationHostView(
+        skinKey: 'skin:streamline',
+        skinLabel: 'Streamline',
+        installationId: 'install-1',
+        port: 3001,
+        servingGeneration: 1,
+      ),
+    );
+    final service = ShotPublicationService(
+      authorizer: authorizer,
+      proxy: proxy,
     );
     final app = Router().plus;
-    ShotPublicationHandler(proxy: proxy, authorizer: authorizer).addRoutes(app);
+    ShotPublicationHandler(service: service).addRoutes(app);
+    final browserOrigins = ExtensionManagementBrowserOrigins(
+      apiListenerPort: () => 8080,
+      pagePorts: () => const {3001},
+      deviceAddresses: () async => const {'192.168.50.20'},
+    );
     handler = const Pipeline()
+        .addMiddleware(browserAdmissionMiddleware(browserOrigins))
         .addMiddleware(shotPublicationAuthMiddleware(tokens))
         .addMiddleware(extensionManagementAuthMiddleware(tokens))
         .addHandler(app.call);
@@ -93,6 +125,7 @@ void main() {
     String? token,
     String body = _validBody,
     Map<String, String> headers = const {},
+    Map<String, Object> context = const {},
   }) async => handler(
     Request(
       'POST',
@@ -103,6 +136,7 @@ void main() {
         'authorization': 'Bearer ${token ?? tokens.skinToken}',
         ...headers,
       },
+      context: context,
     ),
   );
 
@@ -232,6 +266,15 @@ void main() {
     expect(body['code'], 'shot_not_found');
   });
 
+  test('a rejected upstream credential maps to account_auth_invalid', () async {
+    respond = (_) async => http.Response('unauthorized', 401);
+
+    final (status, body) = await decoded(post());
+
+    expect(status, 412);
+    expect(body['code'], 'account_auth_invalid');
+  });
+
   test('an upstream failure is reported once, not retried', () async {
     respond = (_) async => http.Response('boom', 500);
 
@@ -253,21 +296,79 @@ void main() {
     expect(upstream, hasLength(1));
   });
 
-  test('a persistent grant publishes from the embedded skin only', () async {
-    await grants.grant(
-      skinKey: 'skin:streamline',
-      skinLabel: 'Streamline',
-      accountId: 'user@example.com',
-    );
-    contexts.register('nonce-1', 3001);
+  test(
+    'HTTP cannot exercise a persistent grant or claim host authority',
+    () async {
+      await grants.grant(
+        skinKey: 'skin:streamline',
+        skinLabel: 'Streamline',
+        accountId: 'user@example.com',
+        installationId: 'install-1',
+      );
 
-    expect(
-      (await post(headers: {'x-decent-skin-context': 'nonce-1'})).statusCode,
-      200,
-    );
-    expect(prompts, isEmpty);
+      expect(
+        (await post(headers: {'x-decent-skin-context': 'nonce-1'})).statusCode,
+        200,
+      );
+      expect(prompts, hasLength(1));
+      expect(prompts.single.offerAlwaysAllow, isFalse);
+      expect(upstream, hasLength(1));
 
-    expect((await post()).statusCode, 200);
+      answer = () async => ShotPublicationChoice.alwaysAllow;
+      expect((await post()).statusCode, 200);
+      expect(prompts, hasLength(2));
+      expect(prompts.last.offerAlwaysAllow, isFalse);
+    },
+  );
+
+  test('an admitted local skin browser origin may publish', () async {
+    final (status, body) = await decoded(
+      post(
+        headers: {'host': 'localhost:8080', 'origin': 'http://localhost:3001'},
+        context: {_connectionInfoKey: _loopbackPeer},
+      ),
+    );
+
+    expect(status, 200);
+    expect(body['shared'], isTrue);
+    expect(upstream, hasLength(1));
     expect(prompts, hasLength(1));
+  });
+
+  for (final origin in [
+    'https://evil.example',
+    'http://evil.example:3001',
+    'http://localhost:9999',
+  ]) {
+    test(
+      'a foreign browser origin $origin is refused before any share call',
+      () async {
+        final response = await post(
+          headers: {'host': 'localhost:8080', 'origin': origin},
+          context: {_connectionInfoKey: _loopbackPeer},
+        );
+
+        expect(response.statusCode, 403);
+        final body =
+            jsonDecode(await response.readAsString()) as Map<String, dynamic>;
+        expect(body['error'], crossOriginRequestError);
+        expect(upstream, isEmpty);
+        expect(prompts, isEmpty);
+      },
+    );
+  }
+
+  test('a foreign Host cannot publish from a local skin origin', () async {
+    final response = await post(
+      headers: {'host': 'evil.example:8080', 'origin': 'http://localhost:3001'},
+      context: {_connectionInfoKey: _loopbackPeer},
+    );
+
+    expect(response.statusCode, 403);
+    final body =
+        jsonDecode(await response.readAsString()) as Map<String, dynamic>;
+    expect(body['error'], untrustedBrowserHostError);
+    expect(upstream, isEmpty);
+    expect(prompts, isEmpty);
   });
 }

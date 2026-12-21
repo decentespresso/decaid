@@ -5,8 +5,11 @@ import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:http/http.dart' as http;
 import 'package:logging/logging.dart';
 import 'package:reaprime/src/services/account/decent_account_service.dart';
+import 'package:reaprime/src/services/account/decent_oauth_client.dart'
+    show DecentOAuthErrorKind, DecentOAuthException;
 import 'package:reaprime/src/services/account/decent_oauth_session_provider.dart'
     show DecentOAuthSessionErrorKind, DecentOAuthSessionException;
+import 'package:reaprime/src/services/account/shot_publication_authorizer.dart';
 
 typedef RequireAccountConsent = Future<bool> Function(String callerId);
 
@@ -77,6 +80,18 @@ class _OutboundRequest {
     if (hasBody) request.bodyBytes = bodyBytes;
     return request;
   }
+}
+
+class _PublicationBox {
+  ShotPublicationAuthorization? authorization;
+
+  bool get invalidated => authorization?.invalidated ?? false;
+  bool get dispatched => authorization?.dispatched ?? false;
+  bool get preDispatchInvalidated => invalidated && !dispatched;
+
+  bool stillValid() => authorization?.checkBeforeDispatch() ?? true;
+  void markDispatched() => authorization?.markDispatched();
+  void invalidate() => authorization?.invalidate();
 }
 
 class DecentProxyService {
@@ -213,7 +228,7 @@ class DecentProxyService {
     required String callerId,
     required String serial,
     required String shotId,
-    required Future<bool> Function() authorize,
+    required Future<ShotPublicationAuthorization> Function() authorize,
   }) async {
     if (!_shotShareSerial.hasMatch(serial) || serial.startsWith('-')) {
       throw ArgumentError.value(serial, 'serial');
@@ -232,11 +247,37 @@ class DecentProxyService {
       contentType: null,
       contentEncoding: null,
     );
-    final response = await _send(
-      callerId: callerId,
-      outbound: outbound,
-      authorize: authorize,
-    );
+    final publication = _PublicationBox();
+    final DecentProxyResponse response;
+    try {
+      response = await _send(
+        callerId: callerId,
+        outbound: outbound,
+        authorize: () async {
+          final minted = await authorize();
+          if (publication.authorization != null ||
+              minted.skinKey != callerId ||
+              minted.serial != serial ||
+              minted.shotId != shotId) {
+            throw ShotPublicationChangedException();
+          }
+          minted.claim();
+          publication.authorization = minted;
+          return true;
+        },
+        publication: publication,
+      );
+    } on ShotPublicationException {
+      rethrow;
+    } on Object {
+      if (publication.preDispatchInvalidated) {
+        throw ShotPublicationChangedException();
+      }
+      rethrow;
+    }
+    if (publication.preDispatchInvalidated) {
+      throw ShotPublicationChangedException();
+    }
     _log.info(
       'caller=$callerId POST /support/api/shot_share action=share '
       '-> ${response.statusCode}',
@@ -252,6 +293,7 @@ class DecentProxyService {
     required String callerId,
     required _OutboundRequest outbound,
     required Future<bool> Function() authorize,
+    _PublicationBox? publication,
   }) {
     final account = _accountService;
     return account != null
@@ -260,11 +302,13 @@ class DecentProxyService {
             callerId: callerId,
             outbound: outbound,
             authorize: authorize,
+            publication: publication,
           )
         : _sendWithStoredCredential(
             callerId: callerId,
             outbound: outbound,
             authorize: authorize,
+            publication: publication,
           );
   }
 
@@ -340,6 +384,7 @@ class DecentProxyService {
     required String callerId,
     required _OutboundRequest outbound,
     required Future<bool> Function() authorize,
+    _PublicationBox? publication,
   }) async {
     final generation = account.authenticationGeneration;
     if (!await account.hasLinkedAccount()) {
@@ -359,6 +404,10 @@ class DecentProxyService {
       throw DecentProxyConsentDeniedException();
     }
     if (generation != account.authenticationGeneration) {
+      if (publication != null) {
+        publication.invalidate();
+        throw ShotPublicationChangedException();
+      }
       if (!await account.hasLinkedAccount()) {
         throw DecentAccountNotLinkedException();
       }
@@ -369,10 +418,43 @@ class DecentProxyService {
     try {
       response = await account.sendAccountRequest(
         outbound.build,
-        stillAllowed: () => generation == account.authenticationGeneration,
+        stillAllowed: () {
+          final allowed = publication?.stillValid() ?? true;
+          return generation == account.authenticationGeneration && allowed;
+        },
+        beforeDispatch: publication?.markDispatched,
       );
+    } on DecentOAuthException catch (error) {
+      if (publication != null &&
+          publication.dispatched &&
+          error.kind == DecentOAuthErrorKind.transportAmbiguous) {
+        throw ShotPublicationOutcomeUnknownException();
+      }
+      rethrow;
     } on DecentOAuthSessionException catch (error) {
+      if (publication != null) {
+        if (!publication.dispatched) {
+          publication.stillValid();
+          if (publication.preDispatchInvalidated ||
+              error.kind == DecentOAuthSessionErrorKind.superseded) {
+            throw ShotPublicationChangedException();
+          }
+        } else if (error.kind == DecentOAuthSessionErrorKind.superseded) {
+          throw ShotPublicationOutcomeUnknownException();
+        }
+      }
       throw _mappedSessionError(error);
+    } on Object {
+      if (publication != null && !publication.dispatched) {
+        publication.stillValid();
+        if (publication.preDispatchInvalidated) {
+          throw ShotPublicationChangedException();
+        }
+      }
+      rethrow;
+    }
+    if (publication != null && publication.preDispatchInvalidated) {
+      throw ShotPublicationChangedException();
     }
     return _relayed(response);
   }
@@ -398,6 +480,7 @@ class DecentProxyService {
     required String callerId,
     required _OutboundRequest outbound,
     required Future<bool> Function() authorize,
+    _PublicationBox? publication,
   }) async {
     if (await _credentials() == null) {
       throw DecentAccountNotLinkedException();
@@ -418,6 +501,10 @@ class DecentProxyService {
     final generation = authenticationGeneration?.call();
     final credentials = await _credentials();
     if (generation != authenticationGeneration?.call()) {
+      if (publication != null) {
+        publication.invalidate();
+        throw ShotPublicationChangedException();
+      }
       throw StateError('Decent account changed while reading credentials');
     }
     if (credentials == null) throw DecentAccountNotLinkedException();
@@ -425,6 +512,10 @@ class DecentProxyService {
       throw DecentAccountAuthInvalidException();
     }
     if (generation != authenticationGeneration?.call()) {
+      if (publication != null) {
+        publication.invalidate();
+        throw ShotPublicationChangedException();
+      }
       throw StateError('Decent account changed while checking authentication');
     }
 
@@ -432,6 +523,10 @@ class DecentProxyService {
       utf8.encode('${credentials.email}:${credentials.password}'),
     );
     final request = outbound.build()..headers['authorization'] = 'Basic $basic';
+    if (publication != null && !publication.stillValid()) {
+      throw ShotPublicationChangedException();
+    }
+    publication?.markDispatched();
 
     final streamed = await _httpClient.send(request);
     final response = await http.Response.fromStream(streamed);

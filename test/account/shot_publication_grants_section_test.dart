@@ -7,11 +7,28 @@ import 'package:shadcn_ui/shadcn_ui.dart';
 import '../services/account/decent_proxy_service_test.dart'
     show FakeCredentialStore;
 
+class _FailingCredentialStore extends FakeCredentialStore {
+  String? failingWriteKey;
+  int? remainingWriteFailures;
+
+  @override
+  Future<void> write({required String key, required String value}) async {
+    if (key == failingWriteKey && (remainingWriteFailures ?? 0) > 0) {
+      remainingWriteFailures = remainingWriteFailures! - 1;
+      throw StateError('write failed');
+    }
+    await super.write(key: key, value: value);
+  }
+}
+
 void main() {
   late ShotPublicationGrantStore store;
+  late _FailingCredentialStore credentials;
 
-  ShotPublicationGrantStore newStore() =>
-      store = ShotPublicationGrantStore(credentialStore: FakeCredentialStore());
+  ShotPublicationGrantStore newStore() {
+    credentials = _FailingCredentialStore();
+    return store = ShotPublicationGrantStore(credentialStore: credentials);
+  }
 
   Future<void> pump(WidgetTester tester) => tester.pumpWidget(
     ShadApp(
@@ -30,6 +47,7 @@ void main() {
       skinKey: 'skin:other-account',
       skinLabel: 'Elsewhere',
       accountId: 'acct-2',
+      installationId: 'install-other',
     );
     await pump(tester);
     await tester.pumpAndSettle();
@@ -37,6 +55,36 @@ void main() {
     expect(find.text('Shot publishing'), findsOneWidget);
     expect(find.textContaining('No skin can publish'), findsOneWidget);
     expect(find.text('Elsewhere'), findsNothing);
+  });
+
+  testWidgets('shows revoke failure and retries it visibly', (tester) async {
+    newStore();
+    await store.grant(
+      skinKey: 'skin:streamline',
+      skinLabel: 'Streamline',
+      accountId: 'acct-1',
+      installationId: 'install-1',
+    );
+    await pump(tester);
+    await tester.pumpAndSettle();
+
+    credentials.failingWriteKey = ShotPublicationGrantStore.storageKey;
+    credentials.remainingWriteFailures = 1;
+    await tester.tap(find.text('Revoke'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Streamline'), findsOneWidget);
+    expect(find.text('Retry'), findsOneWidget);
+    expect(find.textContaining('may return after restart'), findsOneWidget);
+
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(find.text('Streamline'), findsNothing);
+    expect(
+      await ShotPublicationGrantStore(credentialStore: credentials)
+          .list('acct-1'),
+      isEmpty,
+    );
   });
 
   testWidgets('lists and revokes grants for the linked account', (
@@ -47,6 +95,7 @@ void main() {
       skinKey: 'skin:streamline',
       skinLabel: 'Streamline',
       accountId: 'acct-1',
+      installationId: 'install-1',
     );
     await pump(tester);
     await tester.pumpAndSettle();
@@ -56,6 +105,6 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Streamline'), findsNothing);
-    expect(await store.has('skin:streamline', 'acct-1'), isFalse);
+    expect(await store.has('skin:streamline', 'install-1', 'acct-1'), isFalse);
   });
 }

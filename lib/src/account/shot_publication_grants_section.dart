@@ -21,6 +21,7 @@ class ShotPublicationGrantsSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context).textTheme;
+    final colors = Theme.of(context).colorScheme;
     return ListenableBuilder(
       listenable: store,
       builder: (context, _) =>
@@ -42,6 +43,13 @@ class ShotPublicationGrantsSection extends StatelessWidget {
                               'decentespresso.com without asking.',
                     style: theme.bodySmall,
                   ),
+                  if (store.persistenceError != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      store.persistenceError!,
+                      style: theme.bodySmall?.copyWith(color: colors.error),
+                    ),
+                  ],
                   for (final grant in grants)
                     Padding(
                       padding: const EdgeInsets.only(top: 12),
@@ -52,8 +60,32 @@ class ShotPublicationGrantsSection extends StatelessWidget {
                             size: ShadButtonSize.sm,
                             onPressed: accountId == null
                                 ? null
-                                : () => store.revoke(grant.skinKey, accountId),
-                            child: const Text('Revoke'),
+                                : () async {
+                                    try {
+                                      if (store.isRevocationPending(
+                                        grant.skinKey,
+                                        accountId,
+                                      )) {
+                                        await store.retryRevoke(
+                                          grant.skinKey,
+                                          accountId,
+                                        );
+                                      } else {
+                                        await store.revoke(
+                                          grant.skinKey,
+                                          accountId,
+                                        );
+                                      }
+                                    } catch (_) {}
+                                  },
+                            child: Text(
+                              store.isRevocationPending(
+                                    grant.skinKey,
+                                    accountId ?? '',
+                                  )
+                                  ? 'Retry'
+                                  : 'Revoke',
+                            ),
                           ),
                         ],
                       ),

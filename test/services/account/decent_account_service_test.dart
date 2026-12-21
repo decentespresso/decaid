@@ -482,6 +482,22 @@ void main() {
         expect(await service.currentAccountId(), isNull);
       });
 
+      test('account binding changes mark login, relink and unlink', () async {
+        var bindings = 0;
+        final subscription = service.accountBindingChanges.listen(
+          (_) => bindings++,
+        );
+        addTearDown(subscription.cancel);
+
+        await service.login('test@example.com', 'hunter2');
+        expect(bindings, 1);
+        await service.logout();
+        expect(bindings, 2);
+        await service.login('test@example.com', 'hunter2');
+        expect(bindings, 3);
+        expect(service.authenticationGeneration, greaterThanOrEqualTo(3));
+      });
+
       test('isLoggedIn returns false after logout', () async {
         await service.login('test@example.com', 'hunter2');
         await service.logout();

@@ -15,10 +15,11 @@ const _skin = ProxyCaller(
 
 void main() {
   late ShotPublicationGrantStore grants;
-  late SkinHostContextRegistry contexts;
   late Map<String, ProxyCaller> tokens;
   late String? accountId;
-  late int? activePort;
+  late int accountGeneration;
+  late ShotPublicationHostView? activeView;
+  late bool sessionLive;
   late DateTime now;
   late List<ShotPublicationPromptDetails> prompts;
   late Future<ShotPublicationChoice?> Function(ShotPublicationPromptDetails)
@@ -26,10 +27,17 @@ void main() {
 
   setUp(() {
     grants = ShotPublicationGrantStore(credentialStore: FakeCredentialStore());
-    contexts = SkinHostContextRegistry();
     tokens = {'skin-token': _skin};
     accountId = 'acct-1';
-    activePort = 3001;
+    accountGeneration = 1;
+    activeView = const ShotPublicationHostView(
+      skinKey: 'skin:streamline',
+      skinLabel: 'Streamline',
+      installationId: 'install-1',
+      port: 3001,
+      servingGeneration: 1,
+    );
+    sessionLive = true;
     now = DateTime(2026, 12, 18, 12);
     prompts = [];
     answer = (_) async => ShotPublicationChoice.publishOnce;
@@ -37,30 +45,43 @@ void main() {
 
   ShotPublicationAuthorizer build() => ShotPublicationAuthorizer(
     grants: grants,
-    contexts: contexts,
     prompt: (details) {
       prompts.add(details);
       return answer(details);
     },
     currentAccountId: () async => accountId,
-    activeSkinPort: () => activePort,
+    accountGeneration: () => accountGeneration,
     resolveToken: (token) => tokens[token],
+    activeHostView: () => activeView,
     now: () => now,
   );
 
-  Future<void> authorize(
+  ShotPublicationHostSession session({int port = 3001}) =>
+      ShotPublicationHostSession(port: port, isLive: () => sessionLive);
+
+  Future<ShotPublicationAuthorization> authorizeHttp(
     ShotPublicationAuthorizer authorizer, {
     String token = 'skin-token',
-    String? hostContext,
+    String callerId = 'skin:streamline',
     String shotId = '1700000000',
-  }) => authorizer.authorize(
+  }) => authorizer.authorizeFromHttp(
     token: token,
-    hostContext: hostContext,
+    callerId: callerId,
     serial: 'DE1-123',
     shotId: shotId,
   );
 
-  test('only skin callers may publish', () async {
+  Future<ShotPublicationAuthorization> authorizeHost(
+    ShotPublicationAuthorizer authorizer, {
+    String shotId = '1700000000',
+    int port = 3001,
+  }) => authorizer.authorizeFromHost(
+    session: session(port: port),
+    serial: 'DE1-123',
+    shotId: shotId,
+  );
+
+  test('only skin callers may publish over HTTP', () async {
     tokens['api-token'] = const ProxyCaller(
       id: 'api:my-client',
       scopes: {
@@ -76,34 +97,61 @@ void main() {
 
     for (final token in ['api-token', 'plugin-token']) {
       await expectLater(
-        authorize(authorizer, token: token),
+        authorizeHttp(authorizer, token: token, callerId: tokens[token]!.id),
         throwsA(isA<ShotPublicationNotPermittedException>()),
       );
     }
     await expectLater(
-      authorize(authorizer, token: 'unknown'),
+      authorizeHttp(authorizer, token: 'unknown', callerId: 'skin:streamline'),
+      throwsA(isA<ShotPublicationNotPermittedException>()),
+    );
+    await expectLater(
+      authorizeHttp(authorizer, callerId: 'skin:other'),
       throwsA(isA<ShotPublicationNotPermittedException>()),
     );
     expect(prompts, isEmpty);
   });
 
-  test('an approved single publication stores no grant', () async {
+  test(
+    'a single HTTP approval stores no grant and never offers always allow',
+    () async {
+      await grants.grant(
+        skinKey: 'skin:streamline',
+        skinLabel: 'Streamline',
+        accountId: 'acct-1',
+        installationId: 'install-1',
+      );
+      final authorizer = build();
+
+      await authorizeHttp(authorizer);
+
+      expect(prompts.single.skinLabel, 'Streamline');
+      expect(prompts.single.serial, 'DE1-123');
+      expect(prompts.single.shotId, '1700000000');
+      expect(prompts.single.offerAlwaysAllow, isFalse);
+    },
+  );
+
+  test('an HTTP caller cannot exercise an existing persistent grant', () async {
+    await grants.grant(
+      skinKey: 'skin:streamline',
+      skinLabel: 'Streamline',
+      accountId: 'acct-1',
+      installationId: 'install-1',
+    );
     final authorizer = build();
 
-    await authorize(authorizer);
+    await authorizeHttp(authorizer);
+    await authorizeHttp(authorizer, shotId: '1700000001');
 
-    expect(prompts.single.skinLabel, 'Streamline');
-    expect(prompts.single.serial, 'DE1-123');
-    expect(prompts.single.shotId, '1700000000');
-    expect(prompts.single.offerAlwaysAllow, isFalse);
-    expect(await grants.has('skin:streamline', 'acct-1'), isFalse);
+    expect(prompts, hasLength(2));
   });
 
   test('each request needs its own approval', () async {
     final authorizer = build();
 
-    await authorize(authorizer);
-    await authorize(authorizer, shotId: '1700000001');
+    await authorizeHttp(authorizer);
+    await authorizeHttp(authorizer, shotId: '1700000001');
 
     expect(prompts.map((p) => p.shotId), ['1700000000', '1700000001']);
   });
@@ -113,7 +161,7 @@ void main() {
       answer = (_) async => choice;
 
       await expectLater(
-        authorize(build()),
+        authorizeHttp(build()),
         throwsA(isA<ShotPublicationDeniedException>()),
       );
     });
@@ -123,7 +171,7 @@ void main() {
     answer = (_) async => throw ShotPublicationUnavailableException();
 
     await expectLater(
-      authorize(build()),
+      authorizeHttp(build()),
       throwsA(isA<ShotPublicationUnavailableException>()),
     );
   });
@@ -132,20 +180,20 @@ void main() {
     final authorizer = build();
     answer = (_) async => ShotPublicationChoice.deny;
     await expectLater(
-      authorize(authorizer),
+      authorizeHttp(authorizer),
       throwsA(isA<ShotPublicationDeniedException>()),
     );
 
     answer = (_) async => ShotPublicationChoice.publishOnce;
     now = now.add(const Duration(seconds: 5));
     await expectLater(
-      authorize(authorizer),
+      authorizeHttp(authorizer),
       throwsA(isA<ShotPublicationBusyException>()),
     );
     expect(prompts, hasLength(1));
 
     now = now.add(const Duration(seconds: 6));
-    await authorize(authorizer);
+    await authorizeHttp(authorizer);
     expect(prompts, hasLength(2));
   });
 
@@ -154,10 +202,10 @@ void main() {
     answer = (_) => pending.future;
     final authorizer = build();
 
-    final first = authorize(authorizer);
+    final first = authorizeHttp(authorizer);
     await Future<void>.delayed(Duration.zero);
     await expectLater(
-      authorize(authorizer, shotId: '1700000001'),
+      authorizeHttp(authorizer, shotId: '1700000001'),
       throwsA(isA<ShotPublicationBusyException>()),
     );
 
@@ -166,65 +214,85 @@ void main() {
     expect(prompts, hasLength(1));
   });
 
-  group('persistent grant', () {
-    setUp(() => contexts.register('nonce-1', 3001));
-
-    test('always-allow from the embedded skin stores a grant', () async {
-      answer = (_) async => ShotPublicationChoice.alwaysAllow;
-      final authorizer = build();
-
-      await authorize(authorizer, hostContext: 'nonce-1');
-      await authorize(authorizer, hostContext: 'nonce-1', shotId: '17');
-
-      expect(prompts.single.offerAlwaysAllow, isTrue);
-      expect(await grants.has('skin:streamline', 'acct-1'), isTrue);
-      expect((await grants.list('acct-1')).single.skinLabel, 'Streamline');
-    });
-
+  group('host bridge', () {
     test(
-      'always-allow without the host context is a single approval',
+      'always allow stores a grant bound to the live installation',
       () async {
         answer = (_) async => ShotPublicationChoice.alwaysAllow;
+        final authorizer = build();
 
-        await authorize(build(), hostContext: 'forged');
+        await authorizeHost(authorizer);
+        await authorizeHost(authorizer, shotId: '17');
 
-        expect(prompts.single.offerAlwaysAllow, isFalse);
-        expect(await grants.has('skin:streamline', 'acct-1'), isFalse);
+        expect(prompts.single.offerAlwaysAllow, isTrue);
+        expect(
+          await grants.has('skin:streamline', 'install-1', 'acct-1'),
+          isTrue,
+        );
+        expect((await grants.list('acct-1')).single.skinLabel, 'Streamline');
       },
     );
 
-    test('a grant is not exercised without the current host context', () async {
-      await grants.grant(
-        skinKey: 'skin:streamline',
-        skinLabel: 'Streamline',
-        accountId: 'acct-1',
-      );
-      final authorizer = build();
+    test(
+      'a grant is exercised only by the live host view and installation',
+      () async {
+        await grants.grant(
+          skinKey: 'skin:streamline',
+          skinLabel: 'Streamline',
+          accountId: 'acct-1',
+          installationId: 'install-1',
+        );
+        final authorizer = build();
 
-      await authorize(authorizer);
-      await authorize(authorizer, hostContext: 'other');
-      activePort = 3002;
-      await authorize(authorizer, hostContext: 'nonce-1');
-      activePort = 3001;
-      contexts.unregister('nonce-1');
-      await authorize(authorizer, hostContext: 'nonce-1');
+        await authorizeHost(authorizer);
+        expect(prompts, isEmpty);
 
-      expect(prompts, hasLength(4));
-    });
+        sessionLive = false;
+        await expectLater(
+          authorizeHost(authorizer, shotId: '2'),
+          throwsA(isA<ShotPublicationChangedException>()),
+        );
+        sessionLive = true;
+        activeView = const ShotPublicationHostView(
+          skinKey: 'skin:streamline',
+          skinLabel: 'Streamline',
+          installationId: 'install-2',
+          port: 3001,
+          servingGeneration: 1,
+        );
+        await authorizeHost(authorizer, shotId: '3');
+        activeView = const ShotPublicationHostView(
+          skinKey: 'skin:streamline',
+          skinLabel: 'Streamline',
+          installationId: 'install-1',
+          port: 3001,
+          servingGeneration: 2,
+        );
+        await authorizeHost(authorizer, shotId: '4');
+        await expectLater(
+          authorizeHost(authorizer, shotId: '5', port: 3002),
+          throwsA(isA<ShotPublicationChangedException>()),
+        );
+
+        expect(prompts, hasLength(1));
+      },
+    );
 
     test('a grant for another skin or account does not apply', () async {
       await grants.grant(
         skinKey: 'skin:other',
         skinLabel: 'Other',
         accountId: 'acct-1',
+        installationId: 'install-1',
       );
       await grants.grant(
         skinKey: 'skin:streamline',
         skinLabel: 'Streamline',
         accountId: 'acct-2',
+        installationId: 'install-1',
       );
 
-      await authorize(build(), hostContext: 'nonce-1');
+      await authorizeHost(build());
 
       expect(prompts, hasLength(1));
     });
@@ -234,15 +302,80 @@ void main() {
         skinKey: 'skin:streamline',
         skinLabel: 'Streamline',
         accountId: 'acct-1',
+        installationId: 'install-1',
       );
       final authorizer = build();
-      await authorize(authorizer, hostContext: 'nonce-1');
+      await authorizeHost(authorizer);
       expect(prompts, isEmpty);
 
       await grants.revoke('skin:streamline', 'acct-1');
-      await authorize(authorizer, hostContext: 'nonce-1');
+      answer = (_) async => ShotPublicationChoice.publishOnce;
+      await authorizeHost(authorizer);
 
       expect(prompts, hasLength(1));
+    });
+
+    test('a null-bound host session cannot use a persistent grant', () async {
+      activeView = const ShotPublicationHostView(
+        skinKey: 'skin:streamline',
+        skinLabel: 'Streamline',
+        installationId: 'install-2',
+        port: 3001,
+        servingGeneration: 1,
+      );
+      await grants.grant(
+        skinKey: 'skin:streamline',
+        skinLabel: 'Streamline',
+        accountId: 'acct-1',
+        installationId: 'install-2',
+      );
+      final authorization = await build().authorizeFromHost(
+        session: ShotPublicationHostSession(
+          port: 3001,
+          boundView: const ShotPublicationHostView(
+            skinKey: 'skin:streamline',
+            skinLabel: 'Streamline',
+            installationId: null,
+            port: 3001,
+            servingGeneration: 1,
+          ),
+          isLive: () => sessionLive,
+        ),
+        serial: 'DE1-123',
+        shotId: '1700000000',
+      );
+
+      expect(authorization.usedGrant, isFalse);
+      expect(prompts.single.offerAlwaysAllow, isFalse);
+    });
+
+    test(
+      'without an installation identity persistent permission is not offered',
+      () async {
+        activeView = const ShotPublicationHostView(
+          skinKey: 'skin:path:abc',
+          skinLabel: 'Local skin',
+          installationId: null,
+          port: 3001,
+          servingGeneration: 1,
+        );
+        answer = (_) async => ShotPublicationChoice.alwaysAllow;
+
+        await authorizeHost(build());
+
+        expect(prompts.single.offerAlwaysAllow, isFalse);
+        expect(await grants.list('acct-1'), isEmpty);
+      },
+    );
+
+    test('a stale session is rejected before prompting', () async {
+      sessionLive = false;
+
+      await expectLater(
+        authorizeHost(build()),
+        throwsA(isA<ShotPublicationChangedException>()),
+      );
+      expect(prompts, isEmpty);
     });
   });
 
@@ -253,7 +386,7 @@ void main() {
         return ShotPublicationChoice.publishOnce;
       };
       await expectLater(
-        authorize(build()),
+        authorizeHttp(build()),
         throwsA(isA<ShotPublicationChangedException>()),
       );
     }
@@ -275,25 +408,155 @@ void main() {
       return expectChanged(() => accountId = 'acct-2');
     });
 
+    test('an account generation change invalidates the approval', () {
+      return expectChanged(() => accountGeneration = 2);
+    });
+
     test('an unlinked account invalidates the approval', () {
       return expectChanged(() => accountId = null);
     });
 
-    test(
-      'always-allow does not store a grant after an account switch',
-      () async {
-        contexts.register('nonce-1', 3001);
-        answer = (_) async {
-          accountId = 'acct-2';
-          return ShotPublicationChoice.alwaysAllow;
-        };
+    test('grant revocation invalidates a pending approval', () {
+      return expectChanged(() => grants.revoke('skin:other', 'acct-9'));
+    });
+  });
 
-        await expectLater(
-          authorize(build(), hostContext: 'nonce-1'),
-          throwsA(isA<ShotPublicationChangedException>()),
+  group('host changes while the prompt is open', () {
+    Future<void> expectHostChanged(void Function() change) async {
+      answer = (_) async {
+        change();
+        return ShotPublicationChoice.alwaysAllow;
+      };
+      await expectLater(
+        authorizeHost(build()),
+        throwsA(isA<ShotPublicationChangedException>()),
+      );
+      expect(await grants.list('acct-1'), isEmpty);
+    }
+
+    test('a navigated or disposed view invalidates the approval', () {
+      return expectHostChanged(() => sessionLive = false);
+    });
+
+    test('a replacement installation invalidates the approval', () {
+      return expectHostChanged(
+        () => activeView = const ShotPublicationHostView(
+          skinKey: 'skin:streamline',
+          skinLabel: 'Streamline',
+          installationId: 'install-2',
+          port: 3001,
+          servingGeneration: 1,
+        ),
+      );
+    });
+
+    test('an account switch invalidates the approval', () {
+      return expectHostChanged(() => accountGeneration = 2);
+    });
+
+    test('a serving generation change invalidates the approval', () {
+      return expectHostChanged(
+        () => activeView = const ShotPublicationHostView(
+          skinKey: 'skin:streamline',
+          skinLabel: 'Streamline',
+          installationId: 'install-1',
+          port: 3001,
+          servingGeneration: 2,
+        ),
+      );
+    });
+  });
+
+  group('dispatch authorization', () {
+    test('a single-use approval cannot be reused', () async {
+      final authorization = await authorizeHttp(build());
+
+      authorization.claim();
+      expect(
+        authorization.claim,
+        throwsA(isA<ShotPublicationChangedException>()),
+      );
+    });
+
+    test(
+      'HTTP approval is invalidated by a token change before dispatch',
+      () async {
+        final authorization = await authorizeHttp(build());
+        final replaced = await authorizeHttp(build());
+
+        expect(authorization.checkBeforeDispatch(), isTrue);
+        tokens.remove('skin-token');
+        expect(authorization.checkBeforeDispatch(), isFalse);
+        expect(authorization.invalidated, isTrue);
+        expect(replaced.checkBeforeDispatch(), isFalse);
+      },
+    );
+
+    test(
+      'account and grant generation changes invalidate before dispatch',
+      () async {
+        final authorization = await authorizeHttp(build());
+
+        accountGeneration = 2;
+        expect(authorization.checkBeforeDispatch(), isFalse);
+      },
+    );
+
+    test('grant generation change invalidates a pending approval', () async {
+      final authorization = await authorizeHttp(build());
+
+      await grants.revoke('skin:other', 'acct-2');
+      expect(authorization.checkBeforeDispatch(), isFalse);
+    });
+
+    test(
+      'after dispatch starts changes do not reclassify the outcome',
+      () async {
+        final authorization = await authorizeHttp(build());
+        expect(authorization.checkBeforeDispatch(), isTrue);
+        authorization.markDispatched();
+
+        tokens.remove('skin-token');
+        accountGeneration = 9;
+        await grants.clear();
+
+        expect(authorization.checkBeforeDispatch(), isTrue);
+        expect(authorization.invalidated, isFalse);
+      },
+    );
+
+    test(
+      'host grant approval requires the live view and grant until dispatch',
+      () async {
+        await grants.grant(
+          skinKey: 'skin:streamline',
+          skinLabel: 'Streamline',
+          accountId: 'acct-1',
+          installationId: 'install-1',
         );
-        expect(await grants.has('skin:streamline', 'acct-1'), isFalse);
-        expect(await grants.has('skin:streamline', 'acct-2'), isFalse);
+        final authorization = await authorizeHost(build());
+        expect(authorization.usedGrant, isTrue);
+        expect(authorization.checkBeforeDispatch(), isTrue);
+
+        await grants.revoke('skin:streamline', 'acct-1');
+        expect(authorization.checkBeforeDispatch(), isFalse);
+      },
+    );
+
+    test(
+      'a disposed host view invalidates the approval before dispatch',
+      () async {
+        await grants.grant(
+          skinKey: 'skin:streamline',
+          skinLabel: 'Streamline',
+          accountId: 'acct-1',
+          installationId: 'install-1',
+        );
+        final authorization = await authorizeHost(build());
+        expect(authorization.checkBeforeDispatch(), isTrue);
+
+        sessionLive = false;
+        expect(authorization.checkBeforeDispatch(), isFalse);
       },
     );
   });
@@ -302,7 +565,7 @@ void main() {
     accountId = null;
 
     await expectLater(
-      authorize(build()),
+      authorizeHttp(build()),
       throwsA(isA<ShotPublicationChangedException>()),
     );
     expect(prompts, isEmpty);

@@ -589,10 +589,12 @@ class DecentOAuthSessionProvider {
     http.BaseRequest Function() request, {
     bool replaySafe = false,
     bool Function()? stillAllowed,
+    void Function()? onDispatch,
   }) async {
     final generation = _generation;
     final lease = await _lease(generation);
     _requireDispatchable(generation, stillAllowed);
+    onDispatch?.call();
     var response = await _client.sendAuthenticated(
       request(),
       accessToken: lease.accessToken,
@@ -603,6 +605,7 @@ class DecentOAuthSessionProvider {
     if (!replaySafe) return response;
     final retry = await _lease(generation);
     _requireDispatchable(generation, stillAllowed);
+    onDispatch?.call();
     response = await _client.sendAuthenticated(
       request(),
       accessToken: retry.accessToken,

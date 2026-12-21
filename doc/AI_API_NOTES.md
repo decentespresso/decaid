@@ -669,52 +669,6 @@ flutter test test/unit/services/webserver/api_docs_server_port_test.dart
 flutter test test/unit/ui/webserver_port_conflict_app_test.dart
 ```
 
-## Skin Shot Publication (issue #1351)
-
-`POST /api/v1/account/shots/share` replaces the rejected #1352 design, which
-gave skin tokens `account:proxy:write`. Remembered consent is keyed by caller,
-not by operation, so widening the skin token would have turned every past
-"Allow" into silent permission to publish. The skin proxy stays read-only.
-
-- `DecentProxyService.publishShot` builds the fixed
-  `support/api/shot_share?action=share&sn=&id=` request and sends it through
-  the same linked, auth-valid and generation-fenced path as the proxy, with
-  the publication authorizer in place of `_requireConsent`. One attempt, no
-  retry.
-- `ShotPublicationAuthorizer` accepts only `skin:` callers and ignores
-  `--trust-consent` / `--trust-all-consent`. With no grant it shows one native
-  prompt at a time, then after the prompt checks again that the token still
-  maps to the same caller and that the account id is unchanged.
-- Host-verified context is `SkinView`'s main-frame nonce (the one
-  `switchSkin`/`exitApp` already use). `SkinView` registers it with
-  `SkinHostContextRegistry` for its port and unregisters on dispose. Only one
-  skin token exists at a time, so a valid skin token plus a nonce registered
-  for the serving port pins the request to the embedded active skin. A LAN
-  browser has the token but not the nonce.
-- `ShotPublicationGrantStore` uses its own credential-store key
-  (`shot_publication_grants`), so upgrades start with no grants and need no
-  migration. Grants are keyed by skin key and `DecentAccountService.currentAccountId`
-  (OAuth `accountId` or the normalized legacy email) and cleared when an
-  identity change leaves no linked account.
-- Verified live on 2026-12-18 against decentespresso.com (the linked account,
-  serial 10035, a "coffee sensor test" shot): the share `id` is the Decaid
-  shot UUID; success is 200 with JSON carrying
-  `url: https://decentespresso.com/shot/<serial>/<server ts>` (the page path
-  uses the server's shot second, not the id, so Decaid relays the upstream URL
-  rather than building one); sharing an already-shared shot answers 200 with
-  the same URL; an unknown id answers 404. The page was then readable without
-  authentication, and an unshared sibling shot stayed 404.
-- `extensionManagementAuthMiddleware` strips any `Authorization` header that
-  carries a host token before handlers run, so the share route resolves its
-  bearer in `shotPublicationAuthMiddleware`, which sits before it in
-  `buildWebServerHandler` and stores the token and caller in the request
-  context. A handler that reads the header itself always sees none.
-
-Focused tests: `test/services/account/shot_publication_*_test.dart`,
-`test/services/account/decent_proxy_publish_shot_test.dart`,
-`test/webserver/shot_publication_handler_test.dart`,
-`test/account/shot_publication_*_test.dart`.
-
 ## Keeping Notes Fresh
 
 Add protocol compatibility rules, API versioning decisions, and endpoint design rationale. Prune when specs are updated.
@@ -905,3 +859,113 @@ behavior is documented.
 - Metadata refreshes do not emit inventory updates. Do not add a metadata WebSocket until a concrete live-update need exists.
 - `GET /api/v1/scale/info` reports only the currently connected scale. Disconnected requests return `503`; a connected scale with unknown metadata returns `{}`. `firmwareVersion` is optional and opaque.
 - Keep connected-scale metadata separate from remembered-device inventory state; use the scale-info endpoint for it.
+
+## Skin Shot Publication (issue #1351)
+
+`POST /api/v1/account/shots/share` replaces the rejected #1352 design, which
+gave skin tokens `account:proxy:write`. Remembered consent is keyed by caller,
+not by operation, so widening the skin token would have turned every past
+"Allow" into silent permission to publish. The skin proxy stays read-only.
+
+- `ShotPublicationService` is the single fixed execution path for both the
+  HTTP handler and the embedded host bridge. `DecentProxyService.publishShot`
+  builds the fixed `support/api/shot_share?action=share&sn=&id=` request and
+  sends it through the same linked, auth-valid and generation-fenced path as
+  the proxy, skipping `_requireConsent` (publication authorization is the
+  operation-specific consent). One attempt, no retry.
+- The HTTP route is confirmation-only. It never consults or stores a
+  persistent grant and trusts no page-supplied header or nonce;
+  `X-Decent-Skin-Context` and its CORS entry were removed. The previous
+  design's switch nonce was page-readable JavaScript, so it could not prove
+  the request came from the live embedded frame.
+- Persistent permission is only offered through the native WebView message
+  bridge (`SkinPublicationBridge`), which must supply native origin and
+  main-frame provenance. Pinned plugin facts: Android uses
+  `androidx.webkit.WebViewCompat.WebMessageListener.onPostMessage` with native
+  `sourceOrigin`/`isMainFrame` and needs the runtime
+  `WebViewFeature.WEB_MESSAGE_LISTENER` guard; iOS/macOS in the pinned
+  `flutter_inappwebview` fork build `onPostMessage` from
+  `WKScriptMessage.frameInfo`; Windows implements the listener in JavaScript
+  and the Linux package is a no-op stub, so both are treated as unavailable
+  (confirmation-only). The plugin's JavaScript `callHandler` bridge is not
+  used: Android computes its origin/frame metadata in page JavaScript.
+- The bridge requires `isMainFrame == true`, exactly
+  `http://localhost:<skin port>` as native origin, a live `SkinView` session
+  (mounted view, current controller attempt, current document/navigation
+  generation and trusted main-frame URI), and an active serving view whose
+  port, serving generation and hosted installation match. `SkinView` does not
+  force plugin scripts main-frame only: that global setting also governs
+  unrelated plugin scripts, and provenance comes from the native listener's
+  own `sourceOrigin` and `isMainFrame` metadata plus the native message codec.
+  For publication-enabled views on provenance-capable platforms, the plugin's
+  initial URL request is withheld until the native listener registration
+  settles and the skin document is loaded explicitly only while that
+  controller attempt is still current; a registration failure still loads the
+  skin once so the confirmation-only HTTP path remains available, and no-host
+  or unsupported views keep the plugin's initial request.
+  `onLoadStart` captures the document generation and a synchronous host
+  snapshot (skin key, port, serving generation, installation id) before any
+  async host setup; the `onLoadStop` commit binds only when that generation and
+  served installation are unchanged at completion, so a same-URL reload,
+  content-process termination or installation replacement while the commit is
+  awaiting cannot reauthorize the old bytes. The page supplies only
+  `{serial, shotId}` (plus a correlation id); the reply carries the same
+  `{status, body}` shape as HTTP.
+- `ShotPublicationAuthorizer` accepts only `skin:` callers and ignores
+  `--trust-consent` / `--trust-all-consent`. It returns a single-use
+  `ShotPublicationAuthorization` recording the operation, account id and
+  generation, HTTP token or live host view/session, installation and grant
+  generation. The proxy claims it once and re-checks it synchronously
+  immediately before the upstream send, after any credential read or OAuth
+  renewal awaits (`stillAllowed` plus the new `beforeDispatch`/`onDispatch`
+  hooks in `DecentAccountService` and `DecentOAuthSessionProvider`). The
+  minted authorization records the account and grant generations that the
+  awaited `_requireUnchanged` check verified, not freshly read values, and
+  that check re-reads the grant generation after its awaits, so a revocation
+  that lands while a required future is pending refuses instead of being
+  absorbed into a new approval. Invalidated pre-send gives
+  `409 authorization_changed` with zero upstream calls and no retry or HTTP
+  fallback. Once dispatch starts the guard no longer changes the outcome; a
+  lost post-send result is `502 outcome_unknown`.
+- `ShotPublicationGrantStore` keeps grants under its own credential-store key
+  (`shot_publication_grants`), keyed by skin key, host installation id and
+  `DecentAccountService.currentAccountId` (OAuth `accountId` or normalized
+  legacy email). Records without an installation id are dropped, so upgrades
+  (including `account_proxy_consent` and pre-fix grant shapes) start with no
+  grants and no consent reset. The installation id lives in the host-owned
+  hidden file `.rea_installation_id` inside the installed skin directory
+  (never in public skin JSON or `.rea_metadata.json`, and never accepted from
+  an install source): the host strips that reserved name at any depth from a
+  staged package, regular file or symlink, even when no new identity is
+  allocated, and the main skin server answers `404` for it on any path case
+  or nesting (redirect-only alias and entry listeners never serve files). It
+  is removed and persisted before a replacement becomes visible and rotated on
+  every successful install/replace/repair; existing managed installs receive
+  one on first host need after upgrade. Removal drops the id and prunes
+  grants. Detached/local packages without host metadata stay
+  confirmation-only. The main skin server and the cross-skin asset API answer
+  `404` for the marker at any path case or nesting; redirect-only alias and
+  entry listeners never serve files.
+  `DecentAccountService.accountBindingChanges`
+  emits synchronously on login/link, unlink, replacement, return and rejected
+  sessions, and revocation disables the affected grants in-process before
+  awaiting persistence. A failed revoke keeps the row visible with a retry
+  warning; until retry succeeds, a restart is not guaranteed to observe the
+  revoke, but no current request can use the disabled grant.
+- `extensionManagementAuthMiddleware` strips any `Authorization` header that
+  carries a host token before handlers run, so the share route resolves its
+  bearer in `shotPublicationAuthMiddleware`, which sits before it in
+  `buildWebServerHandler` and stores the token and caller in the request
+  context. A handler that reads the header itself always sees none.
+- Upstream facts verified in the original PR on 2026-12-18 (to re-verify
+  live with an authorized disposable shot): success is 200 with `url`
+  (`https://decentespresso.com/shot/<serial>/<server ts>`), sharing an
+  already-shared shot answers 200 with the same URL, and an unknown id
+  answers 404. Decaid relays the upstream URL rather than building one.
+
+Focused tests: `test/services/account/shot_publication_*_test.dart`,
+`test/services/account/decent_proxy_publish_shot_test.dart`,
+`test/unit/skin_feature/skin_publication_bridge_test.dart`,
+`test/webserver/shot_publication_handler_test.dart`,
+`test/webui_support/shot_publication_installation_test.dart`,
+`test/account/shot_publication_*_test.dart`.

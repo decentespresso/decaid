@@ -229,22 +229,29 @@ if (window.decentApp?.shareShot) {
 }
 ```
 
-It posts `{serial, shotId}` to `POST /api/v1/account/shots/share` on port 8080
-with the page's skin token. Inside the embedded skin view it also sends the
-page nonce in `X-Decent-Skin-Context`. Decaid then shows a native confirmation
-that names the skin and the shot and warns that the shot becomes public. In
-the embedded view the user can choose **Always allow**, after which later
-calls from this skin publish without a prompt until the grant is revoked on the
-Decent Account page or the account is unlinked. A browser on the network that
-loads the skin never has the nonce, so it gets a confirmation for every shot.
+It posts through the native WebView bridge when the skin runs inside the
+embedded `SkinView`, and falls back to `POST /api/v1/account/shots/share` on
+port 8080 with the page's skin token outside it. Decaid then shows a native
+confirmation that names the skin and the shot and warns that the shot becomes
+public. Only the embedded bridge can offer **Always allow**: the native host
+verifies the live main frame and the installed skin there, without trusting
+any page-supplied header or nonce. After that, later calls from this skin
+installation publish without a prompt until the grant is revoked on the
+Decent Account page, the skin is removed or replaced, or the account is
+unlinked or replaced. The HTTP route is confirmation-only, so a browser that
+loads the skin always gets a confirmation for every shot. Windows, Linux,
+Android WebViews without `WEB_MESSAGE_LISTENER` and local packages without
+host metadata cannot use the bridge's persistent permission and are also
+confirmation-only.
 
 Statuses to handle: `403 denied` (user declined or the prompt expired),
 `429 busy` (another confirmation is open, or the user just declined; wait and
 let the user retry), `404 shot_not_found` (not uploaded; Decaid does not
-upload it for you), `412 account_not_linked`, `503 confirmation_unavailable`
-(headless), and `502 outcome_unknown` (the request may or may not have
-succeeded; do not retry automatically). The full list is in
-`assets/api/rest_v1.yml`.
+upload it for you), `409 authorization_changed` (account, session,
+installation or grant changed; nothing was published, ask the user to retry),
+`412 account_not_linked`, `503 confirmation_unavailable` (headless), and
+`502 outcome_unknown` (the request may or may not have succeeded; do not
+retry automatically). The full list is in `assets/api/rest_v1.yml`.
 
 Decaid versions without this feature have no `shareShot` and answer `404` or
 `405` for the route. Treat that as "not supported". Do not fall back to the

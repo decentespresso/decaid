@@ -314,6 +314,10 @@ class WebUIHandler {
       log.warning('rejected skin-asset path traversal: $id -> $filepath');
       return jsonForbidden({'error': 'Invalid asset path'});
     }
+    if (isReservedSkinHostMarkerPath(filepath) ||
+        isReservedSkinHostMarkerPath(target)) {
+      return jsonNotFound({'error': 'Asset not found'});
+    }
 
     final resource = File(target);
     if (!await resource.exists()) {

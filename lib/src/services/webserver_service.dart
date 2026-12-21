@@ -103,7 +103,7 @@ import 'package:reaprime/src/services/installed_components.dart';
 import 'package:reaprime/src/services/account/decent_account_service.dart';
 import 'package:reaprime/src/services/account/decent_proxy_service.dart';
 import 'package:reaprime/src/services/account/proxy_token_service.dart';
-import 'package:reaprime/src/services/account/shot_publication_authorizer.dart';
+import 'package:reaprime/src/services/account/shot_publication_service.dart';
 import 'package:reaprime/src/services/webserver/extension_management_auth.dart';
 import 'package:reaprime/src/services/webserver/proxy_auth_middleware.dart';
 import 'package:reaprime/src/controllers/battery_controller.dart';
@@ -196,7 +196,7 @@ Future<ApiListener> startWebServer(
   DecentAccountService? decentAccountService,
   DecentProxyService? decentProxyService,
   ProxyTokenService? proxyTokenService,
-  ShotPublicationAuthorizer? shotPublicationAuthorizer,
+  ShotPublicationService? shotPublicationService,
   UpdateCheckService? updateCheckService,
   FirmwareReleaseDiscoveryService? firmwareReleaseDiscovery,
   required PluginSourceService pluginSourceService,
@@ -289,14 +289,9 @@ Future<ApiListener> startWebServer(
       ? null
       : AccountProxyHandler(proxy: decentProxyService, enableWrites: true);
   final shotPublicationHandler =
-      decentProxyService == null ||
-          shotPublicationAuthorizer == null ||
-          proxyTokenService == null
+      shotPublicationService == null || proxyTokenService == null
       ? null
-      : ShotPublicationHandler(
-          proxy: decentProxyService,
-          authorizer: shotPublicationAuthorizer,
-        );
+      : ShotPublicationHandler(service: shotPublicationService);
 
   final derekHandler = DerekHandler();
 

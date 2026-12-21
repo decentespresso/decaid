@@ -7887,32 +7887,27 @@ paths:
         authorize publication.
 
 
-        Each request needs native confirmation on the Decaid device, which
-        names the skin and the shot and warns that the shot becomes public.
-        Inside the embedded skin view the user may instead choose "Always
-        allow", a persistent grant bound to that skin and the linked account,
-        revocable on the Account page and cleared when the account is
-        unlinked. A grant is used only when the request carries
-        `X-Decent-Skin-Context` with the current embedded skin's page nonce,
-        which `window.decentApp.shareShot` sends automatically; a browser on
-        the network never has it and always gets the per-shot confirmation.
-        One confirmation may be pending at a time and a denial starts a short
-        cooldown. A failed upstream request is never retried. Older Decaid
-        versions answer 404 for this route; skins should treat 404 or 405 as
-        "not supported" and must not fall back to the account proxy.
+        Each request to this HTTP route needs native confirmation on the
+        Decaid device, which names the skin and the shot and warns that the
+        shot becomes public. The HTTP route is confirmation-only: it never
+        uses or creates a persistent grant and no request header is trusted as
+        host authority. Persistent permission ("Always allow") is offered
+        only to `window.decentApp.shareShot` inside the embedded skin view,
+        which posts the request through the native WebView message bridge.
+        The host verifies native main-frame origin and the live served skin
+        installation there; the grant is bound to the host-owned installation
+        identity and the linked account, revocable on the Account page and
+        invalidated when the skin is removed or replaced or the account is
+        unlinked. One confirmation may be pending at a time and a denial
+        starts a short cooldown. Authorization is re-checked immediately
+        before the upstream send, after any credential or session wait; a
+        failure before dispatch is 409 `authorization_changed` with zero
+        upstream calls. A failed upstream request is never retried. Older
+        Decaid versions answer 404 for this route; skins should treat 404 or
+        405 as "not supported" and must not fall back to the account proxy.
       tags: [Account]
       security:
         - skinToken: []
-      parameters:
-        - name: X-Decent-Skin-Context
-          in: header
-          required: false
-          description: >
-            The embedded skin view's page nonce. Set by
-            `window.decentApp.shareShot`; required for a persistent grant to
-            apply and for "Always allow" to be offered.
-          schema:
-            type: string
       requestBody:
         required: true
         content:
@@ -7976,8 +7971,9 @@ paths:
                 $ref: "#/components/schemas/ShotPublicationError"
         "409":
           description: >
-            `authorization_changed`: the account or skin session changed while
-            confirming. Nothing was sent upstream.
+            `authorization_changed`: the account, caller token, serving view,
+            installation or grant changed before dispatch. Nothing was sent
+            upstream; the caller may request again.
           content:
             application/json:
               schema:
