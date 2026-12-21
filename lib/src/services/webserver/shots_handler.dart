@@ -5,6 +5,7 @@ import 'package:reaprime/src/controllers/persistence_controller.dart';
 import 'package:reaprime/src/import/parsers/enjoyment_scale.dart';
 import 'package:reaprime/src/models/data/shot_record.dart';
 import 'package:reaprime/src/services/storage/bean_storage_service.dart';
+import 'package:reaprime/src/services/storage/storage_service.dart';
 import 'package:reaprime/src/services/webserver/bounded_request_body.dart';
 import 'package:reaprime/src/services/webserver/json_response.dart';
 import 'package:shelf_plus/shelf_plus.dart';
@@ -122,20 +123,38 @@ class ShotsHandler {
         });
       }
 
-      final shots = await _controller.storageService.getShotsPaginated(
-        limit: limit.clamp(1, 100),
-        offset: offset.clamp(0, 1 << 30),
-        grinderId: grinderId,
-        grinderModel: grinderModel,
-        beanBatchId: beanBatchId,
-        beanBatchIds: beanBatchIds,
-        coffeeName: coffeeName,
-        coffeeRoaster: coffeeRoaster,
-        profileTitle: profileTitle,
-        search: search,
-        minEnjoyment: minEnjoyment,
-        ascending: ascending,
-      );
+      final storage = _controller.storageService;
+      final clampedLimit = limit.clamp(1, 100);
+      final clampedOffset = offset.clamp(0, 1 << 30);
+      final shots = storage is PaginatedShotMetaStorage
+          ? await (storage as PaginatedShotMetaStorage).getShotsPaginatedMeta(
+              limit: clampedLimit,
+              offset: clampedOffset,
+              grinderId: grinderId,
+              grinderModel: grinderModel,
+              beanBatchId: beanBatchId,
+              beanBatchIds: beanBatchIds,
+              coffeeName: coffeeName,
+              coffeeRoaster: coffeeRoaster,
+              profileTitle: profileTitle,
+              search: search,
+              minEnjoyment: minEnjoyment,
+              ascending: ascending,
+            )
+          : await storage.getShotsPaginated(
+              limit: clampedLimit,
+              offset: clampedOffset,
+              grinderId: grinderId,
+              grinderModel: grinderModel,
+              beanBatchId: beanBatchId,
+              beanBatchIds: beanBatchIds,
+              coffeeName: coffeeName,
+              coffeeRoaster: coffeeRoaster,
+              profileTitle: profileTitle,
+              search: search,
+              minEnjoyment: minEnjoyment,
+              ascending: ascending,
+            );
 
       final total = await _controller.storageService.countShots(
         grinderId: grinderId,

@@ -171,6 +171,8 @@ class WebUIService implements SkinServingSelectionSource {
   final Future<void> Function(Map<String, int>)? _saveSkinPortAssignments;
   final Duration _wifiIpResolutionTimeout;
   final Duration _deviceAddressTimeout;
+  final Duration _deviceAddressesCacheTtl;
+  ({List<String> addresses, DateTime expiresAt})? _cachedDeviceAddresses;
   HttpServer? _server;
   HttpServer? _entryServer;
   final Map<int, HttpServer> _aliasServers = {};
@@ -232,6 +234,8 @@ class WebUIService implements SkinServingSelectionSource {
   static const int _temporarySkinPortAttempts = 8;
   static const Duration _skinPortBindRetryDelay = Duration(milliseconds: 150);
 
+  static const Duration defaultDeviceAddressesCacheTtl = Duration(seconds: 30);
+
   static const int _resolvedHostLimit = 128;
   final Map<String, _ResolvedHost> _resolvedHosts = {};
 
@@ -241,7 +245,13 @@ class WebUIService implements SkinServingSelectionSource {
     this._saveSkinPortAssignments,
     this._wifiIpResolutionTimeout = const Duration(seconds: 2),
     this._deviceAddressTimeout = const Duration(seconds: 1),
-  }) : _listLocalAddresses = listLocalAddresses ?? _listDeviceAddresses;
+    Duration? deviceAddressesCacheTtl,
+  }) : _listLocalAddresses = listLocalAddresses ?? _listDeviceAddresses,
+       _deviceAddressesCacheTtl =
+           deviceAddressesCacheTtl ??
+           (listLocalAddresses == null
+               ? defaultDeviceAddressesCacheTtl
+               : Duration.zero);
 
   Future<String> _resolveLocalIP() async {
     try {
@@ -320,6 +330,7 @@ class WebUIService implements SkinServingSelectionSource {
   }
 
   Future<void> serveFolderAtPath(String path, {int port = 3000}) async {
+    _cachedDeviceAddresses = null;
     final version = ++_lifecycleVersion;
     _pendingRecoveryGeneration = null;
     _servingVersion = version;
@@ -441,7 +452,7 @@ class WebUIService implements SkinServingSelectionSource {
     final handler = const Pipeline()
         .addMiddleware(_hostAdmission)
         .addMiddleware(frameAncestorsMiddleware(() => const <int>[]))
-        .addMiddleware(logRequests())
+        .addMiddleware(kDebugMode ? logRequests() : _passThrough)
         .addMiddleware(expirationModifier)
         .addMiddleware(skinApiInjector)
         .addHandler(skinHandler);
@@ -1169,13 +1180,31 @@ class WebUIService implements SkinServingSelectionSource {
   /// [_deviceAddressTimeout]; when it fails or stalls, the cached Wi-Fi
   /// address stands in.
   Future<List<String>> _deviceAddresses() async {
+    final cached = _cachedDeviceAddresses;
+    if (cached != null && DateTime.now().isBefore(cached.expiresAt)) {
+      return cached.addresses;
+    }
     try {
-      return await _listLocalAddresses().timeout(_deviceAddressTimeout);
+      final addresses = await _listLocalAddresses().timeout(
+        _deviceAddressTimeout,
+      );
+      _cacheDeviceAddresses(addresses);
+      return addresses;
     } catch (e) {
       _log.fine('Failed to enumerate network interfaces: $e');
       return [?_localIP];
     }
   }
+
+  void _cacheDeviceAddresses(List<String> addresses) {
+    if (_deviceAddressesCacheTtl <= Duration.zero) return;
+    _cachedDeviceAddresses = (
+      addresses: List.unmodifiable(addresses),
+      expiresAt: DateTime.now().add(_deviceAddressesCacheTtl),
+    );
+  }
+
+  static Handler _passThrough(Handler inner) => inner;
 
   Future<Set<String>> currentBrowserOriginAddresses() async => {
     for (final address in await _deviceAddresses()) ?_numericAddress(address),
@@ -1187,6 +1216,7 @@ class WebUIService implements SkinServingSelectionSource {
   }
 
   Future<void> stopServing() async {
+    _cachedDeviceAddresses = null;
     final version = ++_lifecycleVersion;
     _pendingRecoveryGeneration = null;
     final server = _server;

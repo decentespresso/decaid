@@ -87,6 +87,16 @@ class SettingsController with ChangeNotifier {
   bool _showSkinExitInstructions = true;
   bool _enableSimulatedWebViews = false;
   bool _mockDe1GhcPresent = false;
+  bool _tabletNativeUiEnabled = false;
+  bool _leanModeEnabled = false;
+  bool _mcpServerEnabled = false;
+  int _mcpServerPort = defaultMcpServerPort;
+  String _dialThemeFinish = defaultDialThemeFinish;
+  bool _dialAutoDayNight = false;
+  int _photoFrameIntervalSeconds = defaultPhotoFrameIntervalSeconds;
+  String _photoFrameTransition = defaultPhotoFrameTransition;
+  bool _photoFrameShuffle = defaultPhotoFrameShuffle;
+  String _photoFrameFillMode = defaultPhotoFrameFillMode;
 
   final Map<FeatureFlag, bool> _featureFlags = {};
   Future<void> _featureFlagSave = Future.value();
@@ -135,6 +145,16 @@ class SettingsController with ChangeNotifier {
   bool get showSkinExitInstructions => _showSkinExitInstructions;
   bool get enableSimulatedWebViews => _enableSimulatedWebViews;
   bool get mockDe1GhcPresent => _mockDe1GhcPresent;
+  bool get tabletNativeUiEnabled => _tabletNativeUiEnabled;
+  bool get leanModeEnabled => _leanModeEnabled;
+  bool get mcpServerEnabled => _mcpServerEnabled;
+  int get mcpServerPort => _mcpServerPort;
+  String get dialThemeFinish => _dialThemeFinish;
+  bool get dialAutoDayNight => _dialAutoDayNight;
+  int get photoFrameIntervalSeconds => _photoFrameIntervalSeconds;
+  String get photoFrameTransition => _photoFrameTransition;
+  bool get photoFrameShuffle => _photoFrameShuffle;
+  String get photoFrameFillMode => _photoFrameFillMode;
 
   bool isFeatureFlagEnabled(FeatureFlag flag) =>
       _featureFlags[flag] ?? defaultFeatureFlagValues[flag]!;
@@ -196,6 +216,26 @@ class SettingsController with ChangeNotifier {
         .showSkinExitInstructions();
     _enableSimulatedWebViews = await _settingsService.enableSimulatedWebViews();
     _mockDe1GhcPresent = await _settingsService.mockDe1GhcPresent();
+    _tabletNativeUiEnabled = await _settingsService.tabletNativeUiEnabled();
+    _leanModeEnabled = await _settingsService.leanModeEnabled();
+    _mcpServerEnabled = await _settingsService.mcpServerEnabled();
+    _mcpServerPort = _clampMcpServerPort(
+      await _settingsService.mcpServerPort(),
+    );
+    _dialThemeFinish = _validDialThemeFinish(
+      await _settingsService.dialThemeFinish(),
+    );
+    _dialAutoDayNight = await _settingsService.dialAutoDayNight();
+    _photoFrameIntervalSeconds = _clampPhotoFrameInterval(
+      await _settingsService.photoFrameIntervalSeconds(),
+    );
+    _photoFrameTransition = _validPhotoFrameTransition(
+      await _settingsService.photoFrameTransition(),
+    );
+    _photoFrameShuffle = await _settingsService.photoFrameShuffle();
+    _photoFrameFillMode = _validPhotoFrameFillMode(
+      await _settingsService.photoFrameFillMode(),
+    );
 
     for (final flag in FeatureFlag.values) {
       final stored = await _settingsService.featureFlag(flag);
@@ -651,6 +691,98 @@ class SettingsController with ChangeNotifier {
     await _settingsService.setMockDe1GhcPresent(value);
     notifyListeners();
   }
+
+  Future<void> setTabletNativeUiEnabled(bool value) async {
+    if (value == _tabletNativeUiEnabled) return;
+    _tabletNativeUiEnabled = value;
+    await _settingsService.setTabletNativeUiEnabled(value);
+    notifyListeners();
+  }
+
+  Future<void> setLeanModeEnabled(bool value) async {
+    if (value == _leanModeEnabled) return;
+    _leanModeEnabled = value;
+    await _settingsService.setLeanModeEnabled(value);
+    notifyListeners();
+  }
+
+  Future<void> setMcpServerEnabled(bool value) async {
+    if (value == _mcpServerEnabled) return;
+    _mcpServerEnabled = value;
+    await _settingsService.setMcpServerEnabled(value);
+    notifyListeners();
+  }
+
+  Future<void> setMcpServerPort(int port) async {
+    final clamped = _clampMcpServerPort(port);
+    if (clamped == _mcpServerPort) return;
+    _mcpServerPort = clamped;
+    await _settingsService.setMcpServerPort(clamped);
+    notifyListeners();
+  }
+
+  Future<void> setDialThemeFinish(String finish) async {
+    if (!dialThemeFinishes.contains(finish)) return;
+    if (finish == _dialThemeFinish) return;
+    _dialThemeFinish = finish;
+    await _settingsService.setDialThemeFinish(finish);
+    notifyListeners();
+  }
+
+  Future<void> setDialAutoDayNight(bool value) async {
+    if (value == _dialAutoDayNight) return;
+    _dialAutoDayNight = value;
+    await _settingsService.setDialAutoDayNight(value);
+    notifyListeners();
+  }
+
+  Future<void> setPhotoFrameIntervalSeconds(int seconds) async {
+    final clamped = _clampPhotoFrameInterval(seconds);
+    if (clamped == _photoFrameIntervalSeconds) return;
+    _photoFrameIntervalSeconds = clamped;
+    await _settingsService.setPhotoFrameIntervalSeconds(clamped);
+    notifyListeners();
+  }
+
+  Future<void> setPhotoFrameTransition(String transition) async {
+    if (!photoFrameTransitions.contains(transition)) return;
+    if (transition == _photoFrameTransition) return;
+    _photoFrameTransition = transition;
+    await _settingsService.setPhotoFrameTransition(transition);
+    notifyListeners();
+  }
+
+  Future<void> setPhotoFrameShuffle(bool value) async {
+    if (value == _photoFrameShuffle) return;
+    _photoFrameShuffle = value;
+    await _settingsService.setPhotoFrameShuffle(value);
+    notifyListeners();
+  }
+
+  Future<void> setPhotoFrameFillMode(String mode) async {
+    if (!photoFrameFillModes.contains(mode)) return;
+    if (mode == _photoFrameFillMode) return;
+    _photoFrameFillMode = mode;
+    await _settingsService.setPhotoFrameFillMode(mode);
+    notifyListeners();
+  }
+
+  static String _validPhotoFrameFillMode(String mode) =>
+      photoFrameFillModes.contains(mode) ? mode : defaultPhotoFrameFillMode;
+
+  static int _clampPhotoFrameInterval(int seconds) =>
+      seconds.clamp(minPhotoFrameIntervalSeconds, maxPhotoFrameIntervalSeconds);
+
+  static String _validPhotoFrameTransition(String transition) =>
+      photoFrameTransitions.contains(transition)
+      ? transition
+      : defaultPhotoFrameTransition;
+
+  static int _clampMcpServerPort(int port) =>
+      port.clamp(minMcpServerPort, maxMcpServerPort);
+
+  static String _validDialThemeFinish(String finish) =>
+      dialThemeFinishes.contains(finish) ? finish : defaultDialThemeFinish;
 
   Future<void> setFeatureFlag(FeatureFlag flag, bool value) {
     final save = _featureFlagSave.then((_) async {

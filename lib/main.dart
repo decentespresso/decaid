@@ -9,7 +9,6 @@ import 'package:path/path.dart' as p;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:logging/logging.dart';
@@ -139,6 +138,13 @@ import 'package:reaprime/src/services/telemetry/log_buffer.dart';
 import 'package:reaprime/src/services/telemetry/error_report_throttle.dart';
 import 'package:reaprime/src/services/telemetry/telemetry_forwarder_filter.dart';
 import 'package:reaprime/src/services/webview_log_service.dart';
+import 'package:reaprime/src/services/mcp/decaid_mcp_controller_bindings.dart';
+import 'package:reaprime/src/services/mcp/decaid_mcp_tools.dart';
+import 'package:reaprime/src/services/mcp/mcp_server_service.dart';
+import 'package:reaprime/src/services/photos/google_photos_picker_service.dart';
+import 'package:reaprime/src/services/weather/weather_service.dart';
+import 'package:reaprime/src/tablet_ui/tablet_display_controller.dart';
+import 'package:reaprime/src/tablet_ui/tablet_service_wiring.dart';
 import 'package:reaprime/src/skin_feature/simulated_webview_device.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 
@@ -466,12 +472,11 @@ void main(List<String> args) async {
   if (cliArgs.printStoragePaths) {
     await _printStoragePaths();
   }
-  SemanticsBinding.instance.ensureSemantics();
   SystemChrome.setEnabledSystemUIMode(
     SystemUiMode.manual,
     overlays: [SystemUiOverlay.top],
   );
-  Logger.root.level = Level.FINE;
+  Logger.root.level = Level.INFO;
   Logger.root.clearListeners();
   PrintAppender(formatter: ColorFormatter()).attachToLogger(Logger.root);
 
@@ -1312,12 +1317,59 @@ Future<void> startDecaidNormalServices({
       Level.LEVELS.firstWhereOrNull(
         (e) => e.name == settingsController.logLevel,
       ) ??
-      Level.FINE;
+      Level.INFO;
 
   updateCheckService.scheduleInitialize();
   firmwareReleaseDiscovery?.triggerAutomaticCheck();
 
   final warmupLogger = WarmupLogger(machines: de1Controller.de1);
+
+  final tabletDisplayController = TabletDisplayController();
+  final weatherService = WeatherService(preferences: sharedPreferences);
+  final googlePhotosService = GooglePhotosPickerService(
+    preferences: sharedPreferences,
+    cacheRoot: await defaultPhotosCacheRoot(),
+    tokenStore: const SecureGooglePhotosTokenStore(),
+  );
+  final mcpAuthTokenStore = FallbackMcpAuthTokenStore(
+    primary: const SecureMcpAuthTokenStore(),
+    fallback: SharedPreferencesMcpAuthTokenStore(sharedPreferences),
+  );
+  final mcpAuthToken = await loadOrCreateMcpAuthToken(mcpAuthTokenStore);
+  final mcpServerService = McpServerService(
+    authToken: mcpAuthToken,
+    authTokenStore: mcpAuthTokenStore,
+  );
+  final mcpBindings = DecaidControllerMcpBindings(
+    de1Controller: de1Controller,
+    workflowController: workflowController,
+    profileController: profileController,
+    storage: persistenceController.storageService,
+    scaleController: scaleController,
+    wakeSchedulesJson: () => settingsController.wakeSchedules,
+    weather: () async => weatherService.mcpSummary(),
+    controlDisplay: (action, theme) => applyMcpDisplayAction(
+      action,
+      theme,
+      display: tabletDisplayController,
+      settings: settingsController,
+      photos: googlePhotosService,
+    ),
+    displayMode: () => tabletDisplayController.modeName,
+  );
+  registerDefaultDecaidMcpTools(
+    tools: mcpServerService.registry,
+    resources: mcpServerService.resourceRegistry,
+    bindings: mcpBindings.toBindings(),
+  );
+  startTabletServicesInBackground(
+    weather: weatherService,
+    photos: googlePhotosService,
+  );
+  final mcpSettingsSync = McpServerSettingsSync(
+    settings: settingsController,
+    server: mcpServerService,
+  )..apply();
 
   WidgetsBinding.instance.addObserver(
     AppLifecycleObserver(
@@ -1331,6 +1383,11 @@ Future<void> startDecaidNormalServices({
       closeFirmwareInstallClient: firmwareInstallClient.close,
       settingsController: settingsController,
       listenerRecoveryCoordinator: listenerRecoveryCoordinator,
+      mcpServerService: mcpServerService,
+      mcpBindings: mcpBindings,
+      mcpSettingsSync: mcpSettingsSync,
+      weatherService: weatherService,
+      googlePhotosService: googlePhotosService,
     ),
   );
 
@@ -1377,6 +1434,11 @@ Future<void> startDecaidNormalServices({
                 channel: firmwareAutomaticCheckChannel,
               ),
         listenerRecoveryCoordinator: listenerRecoveryCoordinator,
+        profileController: profileController,
+        weatherService: weatherService,
+        googlePhotosService: googlePhotosService,
+        mcpServerService: mcpServerService,
+        tabletDisplayController: tabletDisplayController,
       ),
     ),
   );
@@ -1394,6 +1456,11 @@ class AppLifecycleObserver with WidgetsBindingObserver {
   final void Function()? closeFirmwareInstallClient;
   final SettingsController? settingsController;
   final ListenerRecoveryCoordinator? listenerRecoveryCoordinator;
+  final McpServerService? mcpServerService;
+  final DecaidControllerMcpBindings? mcpBindings;
+  final McpServerSettingsSync? mcpSettingsSync;
+  final WeatherService? weatherService;
+  final GooglePhotosPickerService? googlePhotosService;
 
   late Timer _memTimer;
   Future<void>? _detachFuture;
@@ -1409,6 +1476,11 @@ class AppLifecycleObserver with WidgetsBindingObserver {
     this.closeFirmwareInstallClient,
     this.settingsController,
     this.listenerRecoveryCoordinator,
+    this.mcpServerService,
+    this.mcpBindings,
+    this.mcpSettingsSync,
+    this.weatherService,
+    this.googlePhotosService,
   }) {
     _memTimer = Timer.periodic(Duration(minutes: 5), (t) {
       final rss = ProcessInfo.currentRss / (1024 * 1024);
@@ -1496,6 +1568,32 @@ class AppLifecycleObserver with WidgetsBindingObserver {
     }
     await warmupLogger?.dispose();
     appLogUploadService?.dispose();
+    await _disposeTabletServices();
+  }
+
+  Future<void> _disposeTabletServices() async {
+    mcpSettingsSync?.dispose();
+    try {
+      await mcpServerService?.stop();
+      mcpServerService?.dispose();
+    } catch (error, stackTrace) {
+      _log.warning('MCP server disposal failed', error, stackTrace);
+    }
+    try {
+      await mcpBindings?.dispose();
+    } catch (error, stackTrace) {
+      _log.warning('MCP bindings disposal failed', error, stackTrace);
+    }
+    try {
+      weatherService?.dispose();
+    } catch (error, stackTrace) {
+      _log.warning('Weather service disposal failed', error, stackTrace);
+    }
+    try {
+      googlePhotosService?.dispose();
+    } catch (error, stackTrace) {
+      _log.warning('Google Photos service disposal failed', error, stackTrace);
+    }
   }
 
   void dispose() {
@@ -1534,6 +1632,11 @@ class AppRoot extends StatefulWidget {
   final FirmwareReleaseCheckRequest? firmwareReleaseCheck;
   final FirmwareManagedInstallBindingBuilder? firmwareInstallBinding;
   final ListenerRecoveryCoordinator? listenerRecoveryCoordinator;
+  final ProfileController? profileController;
+  final WeatherService? weatherService;
+  final GooglePhotosPickerService? googlePhotosService;
+  final McpServerService? mcpServerService;
+  final TabletDisplayController? tabletDisplayController;
 
   const AppRoot({
     super.key,
@@ -1567,6 +1670,11 @@ class AppRoot extends StatefulWidget {
     this.firmwareReleaseCheck,
     this.firmwareInstallBinding,
     this.listenerRecoveryCoordinator,
+    this.profileController,
+    this.weatherService,
+    this.googlePhotosService,
+    this.mcpServerService,
+    this.tabletDisplayController,
   });
 
   static void restart(BuildContext context) {
@@ -1594,6 +1702,7 @@ class _AppRootState extends State<AppRoot> {
       webUIStorage: widget.webUIStorage,
       webUIService: widget.webUIService,
       listenerRecoveryCoordinator: widget.listenerRecoveryCoordinator,
+      leanModeEnabled: () => widget.settingsController.leanModeEnabled,
     );
     if (Platform.isWindows) {
       _windowChannel.setMethodCallHandler(_handleWindowMethod);
@@ -1675,6 +1784,11 @@ class _AppRootState extends State<AppRoot> {
         firmwareInstallBinding: widget.firmwareInstallBinding,
         listenerRecoveryCoordinator: widget.listenerRecoveryCoordinator,
         startupCoordinator: _startupCoordinator,
+        profileController: widget.profileController,
+        weatherService: widget.weatherService,
+        googlePhotosService: widget.googlePhotosService,
+        mcpServerService: widget.mcpServerService,
+        tabletDisplayController: widget.tabletDisplayController,
       ),
     );
 

@@ -530,6 +530,10 @@ Future<ApiListener> startWebServer(
     '${apiListener.addressString}:${apiListener.port}',
   );
 
+  if (settingsController.leanModeEnabled) {
+    log.info('API docs server skipped in lean mode');
+    return apiListener;
+  }
   final apiDocsServer = await startApiDocsServer(
     deviceAddresses: deviceAddresses,
   );

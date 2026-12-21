@@ -1,0 +1,11 @@
+name = "decaid-photos-relay"
+main = "src/index.js"
+compatibility_date = "2025-10-01"
+
+[[kv_namespaces]]
+binding = "SESSIONS"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
+
+# Secrets are set with `wrangler secret put` and are never committed:
+#   GOOGLE_CLIENT_ID
+#   GOOGLE_CLIENT_SECRET

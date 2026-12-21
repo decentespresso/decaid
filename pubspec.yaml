@@ -209,3 +209,11 @@ flutter:
     - assets/firmware/
     - assets/firmware/de1/
     - skin_sources.json
+
+  fonts:
+    - family: Lato
+      fonts:
+        - asset: assets/fonts/Lato-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Lato-Bold.ttf
+          weight: 700

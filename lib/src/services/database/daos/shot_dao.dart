@@ -238,6 +238,74 @@ class ShotDao extends DatabaseAccessor<AppDatabase> with _$ShotDaoMixin {
     return row == null ? null : shotRecords.map(row.data);
   }
 
+  Future<List<ShotRecord>> _rowsMetaInOrder(List<String> ids) async {
+    if (ids.isEmpty) return const [];
+    final cols = shotRecords.$columns
+        .where((c) => c.$name != 'measurements_json')
+        .map((c) => c.$name)
+        .join(', ');
+    final placeholders = List.filled(ids.length, '?').join(', ');
+    final rows = await customSelect(
+      "SELECT $cols, '[]' AS measurements_json "
+      'FROM shot_records WHERE id IN ($placeholders)',
+      variables: [for (final id in ids) Variable.withString(id)],
+      readsFrom: {shotRecords},
+    ).get();
+    final byId = <String, ShotRecord>{
+      for (final r in rows) (r.data['id'] as String): shotRecords.map(r.data),
+    };
+    return [
+      for (final id in ids)
+        if (byId[id] != null) byId[id]!,
+    ];
+  }
+
+  Future<List<ShotRecord>> _pageMeta(Selectable<TypedResult> idQuery) =>
+      transaction(
+        () async => _rowsMetaInOrder(
+          (await idQuery.get()).map((r) => r.read(shotRecords.id)!).toList(),
+        ),
+      );
+
+  Future<List<ShotRecord>> getShotsPaginatedMeta({
+    int limit = 20,
+    int offset = 0,
+    String? grinderId,
+    String? grinderModel,
+    String? beanBatchId,
+    List<String>? beanBatchIds,
+    String? coffeeName,
+    String? coffeeRoaster,
+    String? profileTitle,
+    String? search,
+    double? minEnjoyment,
+    bool ascending = false,
+  }) async {
+    if (beanBatchIds != null && beanBatchIds.isEmpty) return [];
+
+    final query = selectOnly(shotRecords)..addColumns([shotRecords.id]);
+    final filter = _shotFilter(
+      grinderId: grinderId,
+      grinderModel: grinderModel,
+      beanBatchId: beanBatchId,
+      beanBatchIds: beanBatchIds,
+      coffeeName: coffeeName,
+      coffeeRoaster: coffeeRoaster,
+      profileTitle: profileTitle,
+      search: search,
+      minEnjoyment: minEnjoyment,
+    );
+    if (filter != null) {
+      query.where(filter);
+    }
+
+    query
+      ..orderBy(_chronological(shotRecords, asc: ascending))
+      ..limit(limit, offset: offset);
+
+    return _pageMeta(query);
+  }
+
   Future<ShotRecord?> getLatestShotMeta() async {
     final cols = shotRecords.$columns
         .where((c) => c.$name != 'measurements_json')
