@@ -2258,7 +2258,7 @@ void main() {
       {for (final entry in shipped) entry['repo']: entry['skinId']},
       {
         'decentespresso/streamline-js': 'streamline.js',
-        'tadelv/passione': 'passione',
+        'decentespresso/passione': 'passione',
         'rotium/OverDose': 'overdose',
         'giladger/Beanie': 'beanie',
         'NilsBruch/NSX': 'NSX-skin',
@@ -2366,7 +2366,7 @@ void main() {
     final passione =
         (jsonDecode(File(_sourcesAsset).readAsStringSync()) as List)
             .cast<Map<String, dynamic>>()
-            .singleWhere((entry) => entry['repo'] == 'tadelv/passione');
+            .singleWhere((entry) => entry['repo'] == 'decentespresso/passione');
     expect(passione['skinId'], 'passione');
     configuredSources = [..._configuredSources, passione];
     _installSkin(root, 'passione', version: '0.9.7');
@@ -2402,6 +2402,10 @@ void main() {
     await storage.initialize(downloadRemote: false);
 
     expect(_readMetadata(root).keys.toList(), ['passione']);
+    expect(
+      _readMetadata(root)['passione']['sourceUrl'],
+      'github_release:decentespresso/passione@v0.9.7',
+    );
     expect(_readRemoteBundledRegistry(root), ['passione']);
     for (final skinId in detachedFiles.keys) {
       expect(
@@ -2414,7 +2418,7 @@ void main() {
     expect(settings.defaultSkinId, 'passione-nightly');
     expect(storage.defaultSkin!.id, 'passione-nightly');
 
-    github.releases['tadelv/passione'] = _Release(
+    github.releases['decentespresso/passione'] = _Release(
       tag: 'v0.10.0',
       id: 'passione',
       version: '0.10.0',
@@ -2426,7 +2430,9 @@ void main() {
     );
 
     expect(
-      report.singleWhere((result) => result.item == 'tadelv/passione').status,
+      report
+          .singleWhere((result) => result.item == 'decentespresso/passione')
+          .status,
       RemoteUpdateStatus.updated,
     );
     expect(storage.getSkin('passione')!.version, '0.10.0');
@@ -2491,7 +2497,7 @@ void main() {
       ..._configuredSources,
       {
         'type': 'github_release',
-        'repo': 'tadelv/passione',
+        'repo': 'decentespresso/passione',
         'skinId': 'passione',
       },
     ];

@@ -166,11 +166,14 @@ function createPlugin() {
       Future<void> installBundledCopy({
         String pluginId = dye2Id,
         String version = '0.1.4',
+        List<String> permissions = const [],
       }) async {
         final staging = Directory('${tempDir.path}/bundled_$pluginId')
           ..createSync(recursive: true);
         File('${staging.path}/manifest.json').writeAsStringSync(
-          jsonEncode(manifestJson(pluginId, version: version)),
+          jsonEncode(
+            manifestJson(pluginId, version: version, permissions: permissions),
+          ),
         );
         File('${staging.path}/plugin.js').writeAsStringSync(pluginJs(pluginId));
         await loader.installPluginPackage(staging);
@@ -245,7 +248,7 @@ function createPlugin() {
 
         final source = service.sourceFor(pluginId)!;
         expect(source.kind, PluginSourceKind.githubRelease);
-        expect(source.repo, 'tadelv/decaid-de1-autocal-plugin');
+        expect(source.repo, 'decentespresso/decaid-de1-autocal-plugin');
         expect(source.releaseTag, 'v2.1.1');
         expect(source.assetName, isNull);
       });
@@ -254,8 +257,13 @@ function createPlugin() {
         'versioned auto flow release asset updates through the normal selector',
         () async {
           const pluginId = 'auto-flow-cal.reaplugin';
-          await installBundledCopy(pluginId: pluginId, version: '2.1.1');
+          await installBundledCopy(
+            pluginId: pluginId,
+            version: '2.1.1',
+            permissions: const ['api'],
+          );
           service.seedBundledSources();
+          await loader.setMachineControlGrant(pluginId, true);
           final requested = <String>[];
 
           await http.runWithClient(() => service.updateAllPlugins(), () {
@@ -273,7 +281,12 @@ function createPlugin() {
               }
               if (url.endsWith('/auto-flow-cal-v2.2.0.zip')) {
                 return http.Response.bytes(
-                  pluginArchive(pluginId: pluginId, version: '2.2.0'),
+                  pluginArchive(
+                    pluginId: pluginId,
+                    version: '2.2.0',
+                    permissions: const ['api'],
+                    marker: 'new code',
+                  ),
                   200,
                 );
               }
@@ -281,8 +294,19 @@ function createPlugin() {
             });
           });
 
+          expect(
+            requested.first,
+            contains(
+              '/repos/decentespresso/decaid-de1-autocal-plugin/releases/latest',
+            ),
+          );
           expect(loader.getPluginManifest(pluginId)?.version, '2.2.0');
           expect(service.sourceFor(pluginId)?.releaseTag, 'v2.2.0');
+          expect(loader.machineControlGranted(pluginId), isFalse);
+          expect(
+            loader.pluginManager.notifications.value.single.message,
+            contains('Allow machine control'),
+          );
           expect(
             requested,
             contains('https://example.test/assets/auto-flow-cal-v2.2.0.zip'),
@@ -784,7 +808,7 @@ function createPlugin() {
 
     group('auto flow calibration permission policy', () {
       const autoFlowId = 'auto-flow-cal.reaplugin';
-      const canonicalRepo = 'tadelv/decaid-de1-autocal-plugin';
+      const canonicalRepo = 'decentespresso/decaid-de1-autocal-plugin';
 
       Future<void> installFrom(String repo) => http.runWithClient(
         () => service.installFromGitHubRelease(

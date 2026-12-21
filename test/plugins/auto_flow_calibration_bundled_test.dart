@@ -547,6 +547,87 @@ void main() {
     expect(harness.host.flowMultiplier, 1.0);
   });
 
+  for (final (version, granted) in [
+    ('2.1.1', true),
+    ('2.1.0', true),
+    ('2.1.0', false),
+  ]) {
+    test(
+      'transfer of Auto Flow $version with grant $granted only notifies on grant loss',
+      () async {
+        final replaced = version == '2.1.0';
+        final harness = await _Harness.start(
+          initialPrefs: {'plugin.machineControl.$_id': granted},
+          seedFiles: (pluginsDir) {
+            _writeInstalled(
+              pluginsDir,
+              version,
+              replaced ? '// old' : File(_scriptAsset).readAsStringSync(),
+            );
+            File('${pluginsDir.path}/$_id/.rea_source.json').writeAsStringSync(
+              jsonEncode({
+                'kind': 'github_release',
+                'repo': 'tadelv/decaid-de1-autocal-plugin',
+                'releaseTag': 'v$version',
+                'installedAt': DateTime(2026).toIso8601String(),
+              }),
+            );
+          },
+        );
+        addTearDown(harness.dispose);
+        final source = File('${harness.pluginsDir.path}/$_id/.rea_source.json');
+        expect(
+          jsonDecode(source.readAsStringSync())['repo'],
+          'decentespresso/decaid-de1-autocal-plugin',
+        );
+        expect(harness.loader.machineControlGranted(_id), granted && !replaced);
+        final notices = harness.pluginManager.notifications;
+        await notices.settled;
+        final prompts = notices.value.where(
+          (n) => n.sourceId == _id && n.id == machineControlNoticeId,
+        );
+        if (granted && replaced) {
+          expect(prompts.single.message, contains('Allow machine control'));
+          await harness.loader.setMachineControlGrant(_id, true);
+          expect(
+            notices.value.where((n) => n.id == machineControlNoticeId),
+            isEmpty,
+          );
+        } else {
+          expect(prompts, isEmpty);
+        }
+        await harness.restart();
+        expect(harness.loader.machineControlGranted(_id), granted);
+        expect(harness.pluginManager.notifications.value, isEmpty);
+        expect(harness.host.nonGetRequests, isEmpty);
+      },
+    );
+  }
+
+  test('an explicit Auto Flow branch is not a transferred release', () async {
+    const repo = 'tadelv/decaid-de1-autocal-plugin';
+    final harness = await _Harness.start(
+      seedFiles: (pluginsDir) {
+        _writeInstalled(
+          pluginsDir,
+          '2.1.1',
+          File(_scriptAsset).readAsStringSync(),
+        );
+        File('${pluginsDir.path}/$_id/.rea_source.json').writeAsStringSync(
+          jsonEncode({
+            'kind': 'github_branch',
+            'repo': repo,
+            'branch': 'dev',
+            'installedAt': DateTime(2026).toIso8601String(),
+          }),
+        );
+      },
+    );
+    addTearDown(harness.dispose);
+    final source = File('${harness.pluginsDir.path}/$_id/.rea_source.json');
+    expect(jsonDecode(source.readAsStringSync())['repo'], repo);
+  });
+
   for (final autoLoad in [false, true]) {
     test('upgrade preserves calibration and outstanding intent across restart '
         'with auto-load $autoLoad', () async {

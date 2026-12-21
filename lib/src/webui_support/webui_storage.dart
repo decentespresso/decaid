@@ -999,7 +999,7 @@ class WebUIStorage {
 
     await _pruneDetachedRecoveryFingerprints();
 
-    await _detachLegacyConfiguredSourceBindings();
+    await _reconcileConfiguredSourceBindings();
 
     await _reconcileLegacyConfiguredSecondaryRemoteBundledMarker();
 
@@ -2955,20 +2955,35 @@ class WebUIStorage {
     );
   }
 
-  Future<void> _detachLegacyConfiguredSourceBindings() async {
+  Future<void> _reconcileConfiguredSourceBindings() async {
     final canonicalSkinIds = (await _configuredSkinSources()).canonicalSkinIds;
     if (canonicalSkinIds.isEmpty) return;
     final detachedSkinIds = <String>[];
+    var transferred = false;
     for (final entry in _skinMetadata.entries.toList()) {
-      final canonicalSkinId =
-          canonicalSkinIds[_SkinDistributionSource.parse(entry.value.sourceUrl)
-              ?.key];
+      final url = entry.value.sourceUrl;
+      var key = _SkinDistributionSource.parse(url)?.key;
+      const passione = 'decentespresso/passione';
+      if (key == 'release:tadelv/passione' &&
+          canonicalSkinIds['release:$passione'] == 'passione') {
+        key = 'release:$passione';
+        if (entry.key == 'passione') {
+          final suffix = url!.substring(
+            'github_release:tadelv/passione'.length,
+          );
+          _skinMetadata[entry.key] = entry.value.copyWith(
+            sourceUrl: 'github_release:$passione$suffix',
+          );
+          transferred = true;
+        }
+      }
+      final canonicalSkinId = canonicalSkinIds[key];
       if (canonicalSkinId == null || entry.key == canonicalSkinId) continue;
       await _recordDetachedRecovery(entry.key);
       _skinMetadata.remove(entry.key);
       detachedSkinIds.add(entry.key);
     }
-    if (detachedSkinIds.isEmpty) return;
+    if (detachedSkinIds.isEmpty && !transferred) return;
     detachedSkinIds.sort();
     final clearedRemoteBundled = [
       for (final skinId in detachedSkinIds)
@@ -2976,6 +2991,7 @@ class WebUIStorage {
     ];
     if (clearedRemoteBundled.isNotEmpty) await _saveRemoteBundledSkinIds();
     await _saveSkinMetadata();
+    if (detachedSkinIds.isEmpty) return;
     _log.info(
       'Detached legacy source bindings $detachedSkinIds; their files stay as '
       'locally installed skins',

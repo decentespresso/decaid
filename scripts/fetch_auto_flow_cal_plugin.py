@@ -49,7 +49,7 @@ class ReleasePin:
 
 
 PINNED_RELEASE = ReleasePin(
-    repository="tadelv/decaid-de1-autocal-plugin",
+    repository="decentespresso/decaid-de1-autocal-plugin",
     tag="v2.1.1",
     asset="auto-flow-cal-v2.1.1.zip",
     sha256=CANONICAL_SHA256,
