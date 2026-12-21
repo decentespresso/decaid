@@ -884,42 +884,34 @@ Returns current machine state snapshot.
 }
 ```
 
-**Machine States:**
-- `idle` - Machine ready
-- `booting` - Starting up
-- `sleeping` - Power saving mode
-- `heating` - Warming up
-- `preheating` - Preparing for shot
-- `espresso` - Brewing espresso
-- `hotWater` - Dispensing hot water
-- `flush` - Flushing group
-- `steam` - Steaming mode
-- `steamRinse` - Cleaning steam wand
-- `cleaning` - Cleaning cycle
-- `descaling` - Descaling cycle
-- `needsWater` - Water tank empty
-- `error` - Error state
+**Machine States and Substates:**
 
-**Machine Substates:**
-- `idle` - Idle
-- `preparingForShot` - Pre-shot preparation
-- `preinfusion` - Pre-infusion phase
-- `pouring` - Extracting espresso
-- `pouringDone` - Shot complete
-- `cleaningStart` - Starting cleaning
-- `cleaingGroup` - Cleaning group head
-- `cleanSoaking` - Soaking during clean
-- `cleaningSteam` - Steam cleaning
-- `pausedSteam` - Steam paused between pours
-- `puffing` - Steam purge after steam stops
-- `refillStopped` - Refill kit has given up; reports with the `needsWater` state
+The complete `MachineState` and `MachineSubstate` value sets are defined by the
+authoritative API specifications: [`assets/api/rest_v1.yml`](../assets/api/rest_v1.yml)
+for REST and [`assets/api/websocket_v1.yml`](../assets/api/websocket_v1.yml)
+for the WebSocket snapshot. Regenerate clients from the current specifications;
+regenerated clients may expose corrected enum members, such as `cleaningGroup`,
+`schedIdle` and the `error*` substates, and no `transportMode` in the WebSocket
+specification. Existing serialized payloads are unchanged.
+
+Useful semantics:
+- `pausedSteam` and `puffing` report as themselves during steam pauses and the
+  post-steam purge after steam stops on time or on milk temperature.
+- `refillStopped` reports with the `needsWater` state when the refill kit has
+  given up.
+- `pistonPurge` and the `purge*` substates describe piston-purge recovery on
+  machines that support it.
 
 #### Request State Change
 ```http
 PUT /api/v1/machine/state/{newState}
 ```
 
-Request a machine state change. Valid states: `idle`, `sleeping`, `espresso`, `steam`, `hotWater`, `flush`.
+Request a machine state change, for example `idle`, `sleeping`, `espresso`,
+`steam`, `hotWater` or `flush`. The `MachineState` schema lists the serialized
+state values; requesting one still depends on the connected machine and
+firmware, so a documented state is not guaranteed to be requestable on every
+machine or firmware version.
 
 **Example:**
 ```javascript
