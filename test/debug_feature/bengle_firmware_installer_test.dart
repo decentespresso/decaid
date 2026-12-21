@@ -156,6 +156,9 @@ final class _FakeBengle extends TestDe1
   Stream<BengleEstSample> get puckEstimator => const Stream.empty();
 
   @override
+  Stream<bool> get puckEstimatorAvailable => const Stream.empty();
+
+  @override
   Future<void> tareIntegratedScale() => throw UnimplementedError();
 
   @override
