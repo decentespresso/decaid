@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/controllers/connection_error.dart';
 import 'package:reaprime/src/models/device/impl/de1/unified_de1/unified_de1.dart';
@@ -1348,292 +1349,342 @@ void main() {
           groupTemp: 94.0,
         ),
       );
-      await Future<void>.delayed(const Duration(milliseconds: 150));
+      await _elapse(const Duration(milliseconds: 150));
       return controller;
     }
 
-    test('a refused profile parks: attempted once, no auto-retry, and a '
-        'workflow change re-attempts', () async {
-      final refusing = _RefusingDe1(refuseTitle: 'Lever demo');
-      final controller = await connect(refusing);
-      final s = WorkflowDeviceSync(
-        workflowController: wf,
-        de1Controller: controller,
-        retryDelays: const [
-          Duration(milliseconds: 20),
-          Duration(milliseconds: 40),
-        ],
-      );
-      activeSync = s;
-      // Attaching to an already-connected machine triggers the on-connect push
-      // (the current workflow profile) once via initSettled. Let it land, then
-      // reset the counter so this test measures only the refusal cycle.
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      refusing.totalCalls = 0;
-      refusing.setProfileCalls.clear();
-      // Select the unsupported lever profile — refused once at the gate.
-      wf.setWorkflow(
-        wf.currentWorkflow.copyWith(profile: _profile('Lever demo')),
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      expect(refusing.totalCalls, 1, reason: 'attempted exactly once');
+    test(
+      'a refused profile parks: attempted once, no auto-retry, and a '
+      'workflow change re-attempts',
+      () => _runInFakeTime(() async {
+        final refusing = _RefusingDe1(refuseTitle: 'Lever demo');
+        final controller = await connect(refusing);
+        final s = WorkflowDeviceSync(
+          workflowController: wf,
+          de1Controller: controller,
+          retryDelays: const [
+            Duration(milliseconds: 20),
+            Duration(milliseconds: 40),
+          ],
+        );
+        activeSync = s;
+        // Attaching to an already-connected machine triggers the on-connect push
+        // (the current workflow profile) once via initSettled. Let it land, then
+        // reset the counter so this test measures only the refusal cycle.
+        await _elapse(const Duration(milliseconds: 10));
+        refusing.totalCalls = 0;
+        refusing.setProfileCalls.clear();
+        // Select the unsupported lever profile — refused once at the gate.
+        wf.setWorkflow(
+          wf.currentWorkflow.copyWith(profile: _profile('Lever demo')),
+        );
+        await _elapse(const Duration(milliseconds: 10));
+        expect(refusing.totalCalls, 1, reason: 'attempted exactly once');
 
-      // Wait past every backoff delay: a permanent refusal must NOT retry.
-      await Future<void>.delayed(const Duration(milliseconds: 120));
-      expect(
-        refusing.totalCalls,
-        1,
-        reason: 'a permanent capability refusal must never be retried',
-      );
+        // Wait past every backoff delay: a permanent refusal must NOT retry.
+        await _elapse(const Duration(milliseconds: 120));
+        expect(
+          refusing.totalCalls,
+          1,
+          reason: 'a permanent capability refusal must never be retried',
+        );
 
-      // A genuine workflow-profile change clears the park and re-attempts.
-      wf.setWorkflow(
-        wf.currentWorkflow.copyWith(profile: _profile('Adaptive')),
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      expect(refusing.setProfileCalls.map((p) => p.title), [
-        'Lever demo',
-        'Adaptive',
-      ], reason: 'a workflow change triggers a fresh attempt');
-    });
+        // A genuine workflow-profile change clears the park and re-attempts.
+        wf.setWorkflow(
+          wf.currentWorkflow.copyWith(profile: _profile('Adaptive')),
+        );
+        await _elapse(const Duration(milliseconds: 10));
+        expect(refusing.setProfileCalls.map((p) => p.title), [
+          'Lever demo',
+          'Adaptive',
+        ], reason: 'a workflow change triggers a fresh attempt');
+      }),
+    );
 
-    test('re-selecting the same refused profile does not re-attempt', () async {
-      final refusing = _RefusingDe1(refuseTitle: 'Lever demo');
-      final controller = await connect(refusing);
-      final s = WorkflowDeviceSync(
-        workflowController: wf,
-        de1Controller: controller,
-        retryDelays: const [Duration(milliseconds: 20)],
-      );
-      activeSync = s;
-      // Let the on-connect push (current workflow profile) land, then reset so
-      // this test measures only the refusal cycle.
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      refusing.totalCalls = 0;
-      refusing.setProfileCalls.clear();
+    test(
+      're-selecting the same refused profile does not re-attempt',
+      () => _runInFakeTime(() async {
+        final refusing = _RefusingDe1(refuseTitle: 'Lever demo');
+        final controller = await connect(refusing);
+        final s = WorkflowDeviceSync(
+          workflowController: wf,
+          de1Controller: controller,
+          retryDelays: const [Duration(milliseconds: 20)],
+        );
+        activeSync = s;
+        // Let the on-connect push (current workflow profile) land, then reset so
+        // this test measures only the refusal cycle.
+        await _elapse(const Duration(milliseconds: 10));
+        refusing.totalCalls = 0;
+        refusing.setProfileCalls.clear();
 
-      wf.setWorkflow(
-        wf.currentWorkflow.copyWith(profile: _profile('Lever demo')),
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      expect(refusing.totalCalls, 1);
+        wf.setWorkflow(
+          wf.currentWorkflow.copyWith(profile: _profile('Lever demo')),
+        );
+        await _elapse(const Duration(milliseconds: 10));
+        expect(refusing.totalCalls, 1);
 
-      // Re-select the SAME (still-refused) profile: no new attempt.
-      wf.setWorkflow(
-        wf.currentWorkflow.copyWith(profile: _profile('Lever demo')),
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 60));
-      expect(
-        refusing.totalCalls,
-        1,
-        reason: 'parked on the same refused profile — no re-attempt',
-      );
-    });
+        // Re-select the SAME (still-refused) profile: no new attempt.
+        wf.setWorkflow(
+          wf.currentWorkflow.copyWith(profile: _profile('Lever demo')),
+        );
+        await _elapse(const Duration(milliseconds: 60));
+        expect(
+          refusing.totalCalls,
+          1,
+          reason: 'parked on the same refused profile — no re-attempt',
+        );
+      }),
+    );
 
-    test('a power-exit refusal parks identically (the park is exception-driven, '
-        'so it inherits for a power exit with no park-side change)', () async {
-      // The gate throws the same ProfileModeUnsupportedException for a power
-      // exit as for a lever step, so the park path needs no per-reason branch.
-      final refusing = _RefusingDe1(refuseTitle: 'Power exit demo');
-      final controller = await connect(refusing);
-      final s = WorkflowDeviceSync(
-        workflowController: wf,
-        de1Controller: controller,
-        retryDelays: const [
-          Duration(milliseconds: 20),
-          Duration(milliseconds: 40),
-        ],
-      );
-      activeSync = s;
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      refusing.totalCalls = 0;
-      refusing.setProfileCalls.clear();
+    test(
+      'a power-exit refusal parks identically (the park is exception-driven, '
+      'so it inherits for a power exit with no park-side change)',
+      () => _runInFakeTime(() async {
+        // The gate throws the same ProfileModeUnsupportedException for a power
+        // exit as for a lever step, so the park path needs no per-reason branch.
+        final refusing = _RefusingDe1(refuseTitle: 'Power exit demo');
+        final controller = await connect(refusing);
+        final s = WorkflowDeviceSync(
+          workflowController: wf,
+          de1Controller: controller,
+          retryDelays: const [
+            Duration(milliseconds: 20),
+            Duration(milliseconds: 40),
+          ],
+        );
+        activeSync = s;
+        await _elapse(const Duration(milliseconds: 10));
+        refusing.totalCalls = 0;
+        refusing.setProfileCalls.clear();
 
-      wf.setWorkflow(
-        wf.currentWorkflow.copyWith(profile: _profile('Power exit demo')),
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      expect(refusing.totalCalls, 1, reason: 'attempted exactly once');
+        wf.setWorkflow(
+          wf.currentWorkflow.copyWith(profile: _profile('Power exit demo')),
+        );
+        await _elapse(const Duration(milliseconds: 10));
+        expect(refusing.totalCalls, 1, reason: 'attempted exactly once');
 
-      await Future<void>.delayed(const Duration(milliseconds: 120));
-      expect(
-        refusing.totalCalls,
-        1,
-        reason: 'a permanent power-exit refusal must never be retried',
-      );
+        await _elapse(const Duration(milliseconds: 120));
+        expect(
+          refusing.totalCalls,
+          1,
+          reason: 'a permanent power-exit refusal must never be retried',
+        );
 
-      wf.setWorkflow(
-        wf.currentWorkflow.copyWith(profile: _profile('Adaptive')),
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      expect(refusing.setProfileCalls.map((p) => p.title), [
-        'Power exit demo',
-        'Adaptive',
-      ], reason: 'a workflow change clears the park and re-attempts');
-    });
+        wf.setWorkflow(
+          wf.currentWorkflow.copyWith(profile: _profile('Adaptive')),
+        );
+        await _elapse(const Duration(milliseconds: 10));
+        expect(refusing.setProfileCalls.map((p) => p.title), [
+          'Power exit demo',
+          'Adaptive',
+        ], reason: 'a workflow change clears the park and re-attempts');
+      }),
+    );
 
-    test('a refusal of an in-flight profile still uploads the newer '
-        'selection', () async {
-      final gated = _GatedRefusingDe1(refuseTitle: 'Lever demo');
-      final controller = await connect(gated);
-      final s = WorkflowDeviceSync(
-        workflowController: wf,
-        de1Controller: controller,
-        retryDelays: const [Duration(milliseconds: 20)],
-      );
-      activeSync = s;
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      while (gated.pendingUploads > 0) {
+    test(
+      'a refusal of an in-flight profile still uploads the newer '
+      'selection',
+      () => _runInFakeTime(() async {
+        final gated = _GatedRefusingDe1(refuseTitle: 'Lever demo');
+        final controller = await connect(gated);
+        final s = WorkflowDeviceSync(
+          workflowController: wf,
+          de1Controller: controller,
+          retryDelays: const [Duration(milliseconds: 20)],
+        );
+        activeSync = s;
+        await _elapse(const Duration(milliseconds: 10));
+        while (gated.pendingUploads > 0) {
+          gated.completeNext();
+          await _elapse(const Duration(milliseconds: 10));
+        }
+        gated.setProfileCalls.clear();
+
+        wf.setWorkflow(
+          wf.currentWorkflow.copyWith(profile: _profile('Lever demo')),
+        );
+        await _elapse(const Duration(milliseconds: 10));
+        expect(gated.setProfileCalls.map((p) => p.title), ['Lever demo']);
+
+        wf.setWorkflow(
+          wf.currentWorkflow.copyWith(profile: _profile('Adaptive')),
+        );
+        await _elapse(const Duration(milliseconds: 10));
+        expect(gated.setProfileCalls.length, 1);
+
         gated.completeNext();
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-      }
-      gated.setProfileCalls.clear();
+        await _elapse(const Duration(milliseconds: 10));
+        expect(gated.setProfileCalls.map((p) => p.title), [
+          'Lever demo',
+          'Adaptive',
+        ], reason: 'the newer selection must not be stranded by the refusal');
 
-      wf.setWorkflow(
-        wf.currentWorkflow.copyWith(profile: _profile('Lever demo')),
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      expect(gated.setProfileCalls.map((p) => p.title), ['Lever demo']);
+        gated.completeNext();
+        await _elapse(const Duration(milliseconds: 60));
+        expect(gated.setProfileCalls.map((p) => p.title), [
+          'Lever demo',
+          'Adaptive',
+        ], reason: 'Adaptive uploads once and Lever demo is not retried');
+        expect(gated.pendingUploads, 0);
+      }),
+    );
 
-      wf.setWorkflow(
-        wf.currentWorkflow.copyWith(profile: _profile('Adaptive')),
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      expect(gated.setProfileCalls.length, 1);
+    test(
+      'a refusal surfaces once via onUploadError with its reason, is not '
+      'retried, and a good selection clears it',
+      () => _runInFakeTime(() async {
+        final refusing = _RefusingDe1(refuseTitle: 'Lever demo');
+        final controller = await connect(refusing);
+        final errors = <ConnectionError>[];
+        var cleared = 0;
+        final s = WorkflowDeviceSync(
+          workflowController: wf,
+          de1Controller: controller,
+          retryDelays: const [
+            Duration(milliseconds: 20),
+            Duration(milliseconds: 40),
+          ],
+          onUploadError: errors.add,
+          onUploadErrorCleared: () => cleared++,
+        );
+        activeSync = s;
+        await _elapse(const Duration(milliseconds: 10));
+        refusing.totalCalls = 0;
+        refusing.setProfileCalls.clear();
 
-      gated.completeNext();
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      expect(gated.setProfileCalls.map((p) => p.title), [
-        'Lever demo',
-        'Adaptive',
-      ], reason: 'the newer selection must not be stranded by the refusal');
+        wf.setWorkflow(
+          wf.currentWorkflow.copyWith(profile: _profile('Lever demo')),
+        );
+        await _elapse(const Duration(milliseconds: 120));
+        expect(refusing.totalCalls, 1, reason: 'no retry of a refusal');
+        expect(errors.length, 1, reason: 'the refusal is shown exactly once');
+        expect(errors.single.kind, ConnectionErrorKind.profileUploadFailed);
+        expect(
+          errors.single.message,
+          contains('does not support the Lever pump mode'),
+        );
+        expect(cleared, 0);
 
-      gated.completeNext();
-      await Future<void>.delayed(const Duration(milliseconds: 60));
-      expect(gated.setProfileCalls.map((p) => p.title), [
-        'Lever demo',
-        'Adaptive',
-      ], reason: 'Adaptive uploads once and Lever demo is not retried');
-      expect(gated.pendingUploads, 0);
-    });
+        wf.setWorkflow(
+          wf.currentWorkflow.copyWith(profile: _profile('Adaptive')),
+        );
+        await _elapse(const Duration(milliseconds: 10));
+        expect(refusing.setProfileCalls.map((p) => p.title), [
+          'Lever demo',
+          'Adaptive',
+        ]);
+        expect(cleared, 1);
+        expect(errors.length, 1);
+      }),
+    );
 
-    test('a refusal surfaces once via onUploadError with its reason, is not '
-        'retried, and a good selection clears it', () async {
-      final refusing = _RefusingDe1(refuseTitle: 'Lever demo');
-      final controller = await connect(refusing);
-      final errors = <ConnectionError>[];
-      var cleared = 0;
-      final s = WorkflowDeviceSync(
-        workflowController: wf,
-        de1Controller: controller,
-        retryDelays: const [
-          Duration(milliseconds: 20),
-          Duration(milliseconds: 40),
-        ],
-        onUploadError: errors.add,
-        onUploadErrorCleared: () => cleared++,
-      );
-      activeSync = s;
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      refusing.totalCalls = 0;
-      refusing.setProfileCalls.clear();
+    test(
+      'a transient failure after a refusal replaces the refusal '
+      'message',
+      () => _runInFakeTime(() async {
+        final refusing = _RefusingDe1(refuseTitle: 'Lever demo');
+        final controller = await connect(refusing);
+        final errors = <ConnectionError>[];
+        var cleared = 0;
+        final s = WorkflowDeviceSync(
+          workflowController: wf,
+          de1Controller: controller,
+          retryDelays: const [Duration(milliseconds: 20)],
+          onUploadError: errors.add,
+          onUploadErrorCleared: () => cleared++,
+        );
+        activeSync = s;
+        await _elapse(const Duration(milliseconds: 10));
 
-      wf.setWorkflow(
-        wf.currentWorkflow.copyWith(profile: _profile('Lever demo')),
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 120));
-      expect(refusing.totalCalls, 1, reason: 'no retry of a refusal');
-      expect(errors.length, 1, reason: 'the refusal is shown exactly once');
-      expect(errors.single.kind, ConnectionErrorKind.profileUploadFailed);
-      expect(
-        errors.single.message,
-        contains('does not support the Lever pump mode'),
-      );
-      expect(cleared, 0);
+        wf.setWorkflow(
+          wf.currentWorkflow.copyWith(profile: _profile('Lever demo')),
+        );
+        await _elapse(const Duration(milliseconds: 10));
+        expect(errors.length, 1);
 
-      wf.setWorkflow(
-        wf.currentWorkflow.copyWith(profile: _profile('Adaptive')),
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      expect(refusing.setProfileCalls.map((p) => p.title), [
-        'Lever demo',
-        'Adaptive',
-      ]);
-      expect(cleared, 1);
-      expect(errors.length, 1);
-    });
+        refusing.transientFailures = 1;
+        wf.setWorkflow(
+          wf.currentWorkflow.copyWith(profile: _profile('Adaptive')),
+        );
+        await _elapse(const Duration(milliseconds: 10));
+        expect(errors.length, 2, reason: 'the stale refusal must not hide it');
+        expect(errors.last.message, contains('retrying automatically'));
+        expect(cleared, 0);
 
-    test('a transient failure after a refusal replaces the refusal '
-        'message', () async {
-      final refusing = _RefusingDe1(refuseTitle: 'Lever demo');
-      final controller = await connect(refusing);
-      final errors = <ConnectionError>[];
-      var cleared = 0;
-      final s = WorkflowDeviceSync(
-        workflowController: wf,
-        de1Controller: controller,
-        retryDelays: const [Duration(milliseconds: 20)],
-        onUploadError: errors.add,
-        onUploadErrorCleared: () => cleared++,
-      );
-      activeSync = s;
-      await Future<void>.delayed(const Duration(milliseconds: 10));
+        await _elapse(const Duration(milliseconds: 40));
+        expect(refusing.setProfileCalls.last.title, 'Adaptive');
+        expect(cleared, 1);
+        expect(errors.length, 2);
+      }),
+    );
 
-      wf.setWorkflow(
-        wf.currentWorkflow.copyWith(profile: _profile('Lever demo')),
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      expect(errors.length, 1);
+    test(
+      'a transient failure then a refusal shows the refusal, and a '
+      'disconnect clears it',
+      () => _runInFakeTime(() async {
+        final refusing = _RefusingDe1(
+          refuseTitle: 'Lever demo',
+          transientFailures: 1,
+        );
+        final controller = await connect(refusing);
+        final errors = <ConnectionError>[];
+        var cleared = 0;
+        final s = WorkflowDeviceSync(
+          workflowController: wf,
+          de1Controller: controller,
+          retryDelays: const [Duration(milliseconds: 20)],
+          onUploadError: errors.add,
+          onUploadErrorCleared: () => cleared++,
+        );
+        activeSync = s;
+        await _elapse(const Duration(milliseconds: 5));
+        expect(errors.length, 1, reason: 'the on-connect push failed once');
 
-      refusing.transientFailures = 1;
-      wf.setWorkflow(
-        wf.currentWorkflow.copyWith(profile: _profile('Adaptive')),
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      expect(errors.length, 2, reason: 'the stale refusal must not hide it');
-      expect(errors.last.message, contains('retrying automatically'));
-      expect(cleared, 0);
+        wf.setWorkflow(
+          wf.currentWorkflow.copyWith(profile: _profile('Lever demo')),
+        );
+        await _elapse(const Duration(milliseconds: 60));
+        expect(errors.length, 2);
+        expect(
+          errors.last.message,
+          contains('does not support the Lever pump mode'),
+        );
+        expect(cleared, 0);
 
-      await Future<void>.delayed(const Duration(milliseconds: 40));
-      expect(refusing.setProfileCalls.last.title, 'Adaptive');
-      expect(cleared, 1);
-      expect(errors.length, 2);
-    });
+        refusing.setConnectionState(ConnectionState.disconnected);
+        await _elapse(const Duration(milliseconds: 10));
+        expect(cleared, 1);
+      }),
+    );
+  });
+}
 
-    test('a transient failure then a refusal shows the refusal, and a '
-        'disconnect clears it', () async {
-      final refusing = _RefusingDe1(
-        refuseTitle: 'Lever demo',
-        transientFailures: 1,
-      );
-      final controller = await connect(refusing);
-      final errors = <ConnectionError>[];
-      var cleared = 0;
-      final s = WorkflowDeviceSync(
-        workflowController: wf,
-        de1Controller: controller,
-        retryDelays: const [Duration(milliseconds: 20)],
-        onUploadError: errors.add,
-        onUploadErrorCleared: () => cleared++,
-      );
-      activeSync = s;
-      await Future<void>.delayed(const Duration(milliseconds: 5));
-      expect(errors.length, 1, reason: 'the on-connect push failed once');
+Future<void> _elapse(Duration duration) {
+  // real-time-test: virtual time; every caller runs inside _runInFakeTime
+  return Future<void>.delayed(duration);
+}
 
-      wf.setWorkflow(
-        wf.currentWorkflow.copyWith(profile: _profile('Lever demo')),
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 60));
-      expect(errors.length, 2);
-      expect(
-        errors.last.message,
-        contains('does not support the Lever pump mode'),
-      );
-      expect(cleared, 0);
-
-      refusing.setConnectionState(ConnectionState.disconnected);
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      expect(cleared, 1);
-    });
+void _runInFakeTime(Future<void> Function() body) {
+  fakeAsync((async) {
+    var finished = false;
+    Object? failure;
+    StackTrace? failureStack;
+    body().then(
+      (_) => finished = true,
+      onError: (Object error, StackTrace stack) {
+        failure = error;
+        failureStack = stack;
+        finished = true;
+      },
+    );
+    final deadline = async.elapsed + const Duration(seconds: 30);
+    while (!finished && async.elapsed < deadline) {
+      async.elapse(const Duration(milliseconds: 1));
+    }
+    if (failure != null) {
+      Error.throwWithStackTrace(failure!, failureStack!);
+    }
+    expect(finished, isTrue, reason: 'the body must finish in virtual time');
   });
 }
