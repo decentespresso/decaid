@@ -342,6 +342,7 @@ class _RecoveringBengleHoldInitTransport extends RecoveringFirmwareTransport {
     queueMmrResponseInt(MMRItem.heaterV, 230);
     queueMmrResponseInt(MMRItem.refillKitPresent, 0);
     queueMmrResponseInt(MMRItem.calFlowEst, 1000);
+    queueMmrResponseInt(MMRItem.profileModeCaps, 0);
     queuePaletteHydrationResponses();
     queueMmrResponseInt(BengleMmr.featureCaps, 2);
     queueMmrResponseInt(BengleMmr.pumpPurgeStatus, 0);
