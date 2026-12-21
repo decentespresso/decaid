@@ -877,7 +877,7 @@ void main() {
           await tester.pump(const Duration(milliseconds: 40));
           expect(sceneIn(tester), same(scene));
           expect(isFlattened('photo-frame-in-weather-'), isFalse);
-          expect(scene.seconds, greaterThan(0));
+          expect((scene.seconds * 1e6).round(), 140000);
 
           await pumpSlide('photo-b', photo, hold: false);
           await tester.pump(const Duration(milliseconds: 40));
