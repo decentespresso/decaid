@@ -679,7 +679,10 @@ void main() {
         expect(rebuilt, isEmpty);
         expect(paintCount('weather-backdrop-layer'), backdropPaints);
         expect(paintCount('weather-foreground-layer'), foregroundPaints);
-        expect(paintCount('weather-atmosphere-layer'), atmospherePaints + 30);
+        expect(
+          paintCount('weather-atmosphere-layer'),
+          atmospherePaints + (mood.movesSlowly ? 15 : 30),
+        );
         expect(((scene.seconds - startSeconds) * 1e6).round(), 480000);
 
         final root = find.byKey(const Key('weather-cinema-ribbon'));
@@ -694,6 +697,28 @@ void main() {
         expect(tester.binding.transientCallbackCount, 0);
       });
     }
+
+    test('only soft drifting moods run at the reduced frame rate', () {
+      expect(WeatherAtmosphereMood.values.where((mood) => mood.movesSlowly), [
+        WeatherAtmosphereMood.sunny,
+        WeatherAtmosphereMood.partlyCloudy,
+        WeatherAtmosphereMood.clearNight,
+      ]);
+    });
+
+    testWidgets('slow moods request no frames while they rest', (tester) async {
+      useTabletSurface(tester);
+      await tester.pumpWidget(
+        MaterialApp(home: ribbon(WeatherAtmosphereMood.clearNight)),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(tester.binding.hasScheduledFrame, isFalse);
+      await tester.binding.delayed(const Duration(milliseconds: 24));
+      expect(tester.binding.hasScheduledFrame, isFalse);
+      await tester.binding.delayed(const Duration(milliseconds: 1));
+      expect(tester.binding.hasScheduledFrame, isTrue);
+      await tester.pumpWidget(const SizedBox());
+    });
 
     testWidgets('swaps animation when weather changes on the same slide', (
       tester,
@@ -1103,6 +1128,65 @@ void main() {
         await tester.pumpWidget(const SizedBox());
       },
     );
+
+    for (final decoded in const [true, false]) {
+      testWidgets(
+        decoded
+            ? 'flattens the entering weather once its art is decoded'
+            : 'keeps the entering weather live while its art still decodes',
+        (tester) async {
+          tester.view.physicalSize = const Size(1280, 800);
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.reset);
+          imageCache.clear();
+          imageCache.clearLiveImages();
+          await importPhotos(tester, 4);
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: AmbientPhotoFrameView(
+                photosService: photos,
+                weatherService: weather,
+                readiness: const MachineReadiness(
+                  MachineReadinessKind.sleeping,
+                  'Sleeping',
+                ),
+                now: DateTime(2026, 6, 9, 7, 42),
+                onWake: () {},
+                transition: PhotoFrameTransition.crossfade,
+                weatherEnabled: true,
+              ),
+            ),
+          );
+          if (decoded) {
+            final context = tester.element(find.byType(AmbientPhotoFrameView));
+            await tester.runAsync(() async {
+              for (final provider in [
+                weatherArtImageProvider(WeatherArtMood.sunny),
+                weatherArtTintImageProvider(WeatherArtMood.sunny),
+              ]) {
+                await precacheImage(provider, context);
+              }
+            });
+            await tester.pump();
+          }
+
+          await tester.tap(find.byKey(const Key('ambient-weather')));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 100));
+          final entering = tester.widget<SnapshotWidget>(
+            find.ancestor(
+              of: find.byKey(const Key('weather-cinema-ribbon')),
+              matching: find.byType(SnapshotWidget),
+            ),
+          );
+          expect(entering.controller.allowSnapshotting, decoded);
+
+          photos.togglePause();
+          await tester.pumpWidget(const SizedBox());
+        },
+      );
+    }
 
     testWidgets(
       'stays on Cinema Ribbon when weather is enabled without photos',
