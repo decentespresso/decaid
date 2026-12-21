@@ -215,9 +215,10 @@ extension UnifiedDe1Profile on UnifiedDe1 {
           );
         }
         if (step is ProfileStepPressure) {
-          // HOLD-pressure (Mode 3): pass the optional flow limiter through
-          // data[1]/[2] (else 0/0); MaxFlow stays live over the held pressure.
-          final limiter = step.limiter;
+          // HOLD-pressure (Mode 3): the flow limiter, with the same default
+          // as a plain pressure step, goes in data[1]/[2]; MaxFlow stays live
+          // over the held pressure.
+          final limiter = _uploadStepLimiter(step, policy, scale);
           final hasFlowCap = limiter != null && limiter.value != 0;
           data[1] = hasFlowCap ? _encodeFlowPressure(limiter.value) : 0;
           data[2] = hasFlowCap ? _encodeFlowPressure(limiter.range) : 0;
