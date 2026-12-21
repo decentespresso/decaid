@@ -18,6 +18,7 @@ import 'package:reaprime/src/models/device/impl/skale/skale2_scale.dart';
 import 'package:reaprime/src/models/device/impl/smartchef/smartchef_scale.dart';
 import 'package:reaprime/src/models/device/impl/varia/varia_aku_scale.dart';
 import 'package:reaprime/src/models/device/device.dart';
+import 'package:reaprime/src/models/device/device_implementation.dart';
 import 'package:reaprime/src/models/device/transport/ble_transport.dart';
 import 'package:reaprime/src/services/device_matcher.dart';
 
@@ -391,6 +392,109 @@ void main() {
       );
 
       expect(device, isNull);
+    });
+
+    group('Microbalance discovery', () {
+      test(
+        'valid Microbalance prefix: implementationForName returns difluidScale',
+        () {
+          expect(
+            DeviceMatcher.implementationForName('Microbalance 1234'),
+            DeviceImplementation.difluidScale,
+          );
+        },
+      );
+
+      test('valid Microbalance prefix: match returns DifluidScale', () async {
+        final device = await DeviceMatcher.match(
+          transport: mockTransport,
+          advertisedName: 'Microbalance 1234',
+        );
+
+        expect(device, isA<DifluidScale>());
+        expect(device!.type, DeviceType.scale);
+      });
+
+      test(
+        'lowercase microbalance: implementationForName returns difluidScale',
+        () {
+          expect(
+            DeviceMatcher.implementationForName('microbalance 5678'),
+            DeviceImplementation.difluidScale,
+          );
+        },
+      );
+
+      test('lowercase microbalance: match returns DifluidScale', () async {
+        final device = await DeviceMatcher.match(
+          transport: mockTransport,
+          advertisedName: 'microbalance 5678',
+        );
+
+        expect(device, isA<DifluidScale>());
+      });
+
+      test(
+        'Foo Microbalance rejection: implementationForName returns null',
+        () {
+          expect(
+            DeviceMatcher.implementationForName('Foo Microbalance'),
+            isNull,
+          );
+        },
+      );
+
+      test('Foo Microbalance rejection: match returns null', () async {
+        final device = await DeviceMatcher.match(
+          transport: mockTransport,
+          advertisedName: 'Foo Microbalance',
+        );
+
+        expect(device, isNull);
+      });
+
+      test('other Microbalance prefix name: implementationForName returns difluidScale', () {
+        expect(
+          DeviceMatcher.implementationForName('Microbalance XYZ'),
+          DeviceImplementation.difluidScale,
+        );
+      });
+
+      test(
+        'other Microbalance prefix name: match returns DifluidScale',
+        () async {
+          final device = await DeviceMatcher.match(
+            transport: mockTransport,
+            advertisedName: 'Microbalance XYZ',
+          );
+
+          expect(device, isA<DifluidScale>());
+        },
+      );
+
+      test(
+        'Difluid R2: implementationForName still returns difluidR2Sensor',
+        () {
+          expect(
+            DeviceMatcher.implementationForName('Difluid R2'),
+            DeviceImplementation.difluidR2Sensor,
+          );
+        },
+      );
+
+      test(
+        'Difluid Microbalance: implementationForName returns difluidScale',
+        () {
+          expect(
+            DeviceMatcher.implementationForName('Difluid Microbalance'),
+            DeviceImplementation.difluidScale,
+          );
+        },
+      );
+
+      test('unknown name: implementationForName returns null', () {
+        expect(DeviceMatcher.implementationForName('Unknown Device'), isNull);
+      });
     });
   });
 }

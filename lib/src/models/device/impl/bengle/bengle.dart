@@ -8,6 +8,7 @@ import 'package:reaprime/src/models/device/impl/de1/de1.models.dart';
 import 'package:reaprime/src/models/device/impl/de1/unified_de1/bengle_shot_sample.dart';
 import 'package:reaprime/src/models/device/impl/de1/unified_de1/unified_de1.dart';
 import 'package:reaprime/src/models/device/machine.dart';
+import 'package:reaprime/src/models/device/piston_purge.dart';
 import 'package:reaprime/src/models/device/transport/data_transport.dart';
 import 'package:reaprime/src/models/errors.dart';
 import 'package:rxdart/rxdart.dart';
@@ -19,7 +20,8 @@ class Bengle extends UnifiedDe1
         ScaleCalibrationCapability,
         CupWarmerCapability,
         WakeScheduleCapability,
-        PuckEstimatorCapability
+        PuckEstimatorCapability,
+        PistonPurgeDevice
     implements BengleInterface {
   Bengle({required super.transport});
 
@@ -103,23 +105,56 @@ class Bengle extends UnifiedDe1
 
   @override
   Future<void> onConnect() async {
-    await super.onConnect();
+    final owner = Object();
+    final connecting = connectSession(owner);
+    await connecting;
+    if (!identical(currentPistonPurgeSessionOwner, owner)) {
+      throw const PistonPurgeSessionChangedException();
+    }
     if (!isBengleModelValue(connectedModelValue)) {
+      if (!identical(currentPistonPurgeSessionOwner, owner)) {
+        throw const PistonPurgeSessionChangedException();
+      }
       await dispose();
       throw DeviceIdentityMismatchException(
         expected: 'Bengle',
         actualModelValue: connectedModelValue,
       );
     }
-    await enableBengleShotSample();
-    // Optional: only firmware that registers the characteristic has it, and on
-    // serial it is already subscribed at connect. A false here is normal, not
-    // an error -- the puck-estimator sensor simply never registers.
-    await enableEstimator();
-    _probeSub = notificationsFor(Endpoint.bengleShotSample)
-        .listen(_handleProbeSample);
-    await initIntegratedScale();
-    await initLedStrip();
+    try {
+      await enableBengleShotSample();
+      if (!identical(currentPistonPurgeSessionOwner, owner)) {
+        throw const PistonPurgeSessionChangedException();
+      }
+      // Optional: only firmware that registers the characteristic has it, and on
+      // serial it is already subscribed at connect. A false here is normal, not
+      // an error -- the puck-estimator sensor simply never registers.
+      await enableEstimator();
+      if (!identical(currentPistonPurgeSessionOwner, owner)) {
+        throw const PistonPurgeSessionChangedException();
+      }
+      final previousProbeSub = _probeSub;
+      final probeSub = notificationsFor(Endpoint.bengleShotSample)
+          .listen(_handleProbeSample);
+      if (!identical(currentPistonPurgeSessionOwner, owner)) {
+        await probeSub.cancel();
+        throw const PistonPurgeSessionChangedException();
+      }
+      _probeSub = probeSub;
+      if (previousProbeSub != null) unawaited(previousProbeSub.cancel());
+      await initIntegratedScale();
+      if (!identical(currentPistonPurgeSessionOwner, owner)) {
+        throw const PistonPurgeSessionChangedException();
+      }
+      await initLedStrip();
+      if (!identical(currentPistonPurgeSessionOwner, owner)) {
+        throw const PistonPurgeSessionChangedException();
+      }
+      markPistonPurgeReady(owner: owner);
+    } catch (_) {
+      invalidatePistonPurgeNegotiation(owner: owner);
+      rethrow;
+    }
   }
 
   @override

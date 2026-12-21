@@ -20,6 +20,9 @@ import 'package:reaprime/src/models/device/transport/ble_transport.dart';
 import 'package:reaprime/src/models/device/impl/weighmaster/weighmaster_scale.dart';
 
 class DeviceMatcher {
+  static bool _matchesDifluidScaleName(String nameLower) =>
+      nameLower.contains('difluid') || nameLower.startsWith('microbalance');
+
   static List<String> serviceUuidsFor(DeviceType type) => switch (type) {
     DeviceType.scale => [
       DecentScale.serviceIdentifier.long,
@@ -95,7 +98,9 @@ class DeviceMatcher {
     if (nameLower.contains('hiroia') || nameLower.contains('jimmy')) {
       return DeviceImplementation.hiroiaScale;
     }
-    if (nameLower.contains('difluid')) return DeviceImplementation.difluidScale;
+    if (_matchesDifluidScaleName(nameLower)) {
+      return DeviceImplementation.difluidScale;
+    }
     if (nameLower.contains('atomheart') || nameLower.contains('eclair')) {
       return DeviceImplementation.atomheartScale;
     }
@@ -164,7 +169,7 @@ class DeviceMatcher {
     if (nameLower.contains('hiroia') || nameLower.contains('jimmy')) {
       return HiroiaScale(transport: transport);
     }
-    if (nameLower.contains('difluid')) {
+    if (_matchesDifluidScaleName(nameLower)) {
       return DifluidScale(transport: transport);
     }
     if (nameLower.contains('atomheart') || nameLower.contains('eclair')) {

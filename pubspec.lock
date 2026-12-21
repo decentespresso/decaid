@@ -941,8 +941,8 @@ packages:
     dependency: "direct overridden"
     description:
       path: "."
-      ref: "fix/reader-isolate-uhandled-throw"
-      resolved-ref: "4df4db2334446fdb6fcb8f632f70841889b1353d"
+      ref: "0feae27eaea03f7633787b92e70a8a322306f0ae"
+      resolved-ref: "0feae27eaea03f7633787b92e70a8a322306f0ae"
       url: "https://github.com/tadelv/libserialport.dart"
     source: git
     version: "0.3.0+1"
@@ -1190,10 +1190,10 @@ packages:
     dependency: transitive
     description:
       name: permission_handler_windows
-      sha256: "1a790728016f79a41216d88672dbc5df30e686e811ad4e698bfc51f76ad91f1e"
+      sha256: "f411872409a099a7f4826f80cb98cb903317be890cbf8a2e6d062024cd88e4fb"
       url: "https://pub.dev"
     source: hosted
-    version: "0.2.1"
+    version: "0.2.3"
   petitparser:
     dependency: transitive
     description:
@@ -1499,7 +1499,7 @@ packages:
     source: hosted
     version: "1.4.2"
   shelf_cors_headers:
-    dependency: "direct main"
+    dependency: "direct dev"
     description:
       name: shelf_cors_headers
       sha256: a127c80f99bbef3474293db67a7608e3a0f1f0fcdb171dad77fa9bd2cd123ae4
@@ -1699,8 +1699,8 @@ packages:
     dependency: "direct main"
     description:
       path: "."
-      ref: "7c8b6f86937d039bdec1037be6b627c52fa36845"
-      resolved-ref: "7c8b6f86937d039bdec1037be6b627c52fa36845"
+      ref: "29d3849d2ad5f1410a39ee4681d0a20f9702e816"
+      resolved-ref: "29d3849d2ad5f1410a39ee4681d0a20f9702e816"
       url: "https://github.com/tadelv/universal_ble.git"
     source: git
     version: "2.2.6"

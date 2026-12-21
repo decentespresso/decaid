@@ -564,8 +564,11 @@ void main() {
     test(
       'a SensorBasket frame from before the bind is not in the first samples',
       () async {
-        final basket = SensorBasket(transport: _BasketTransport());
-        basket.onData('24 24.69 1.20 0.04 0.00');
+        final transport = _BasketTransport();
+        final basket = SensorBasket(transport: transport);
+        await basket.onConnect();
+        transport.lines.add('24 24.69 1.20 0.04 0.00\n');
+        await pumpEventQueue();
         await sensorController.register(basket);
 
         final first = await takeSample();
@@ -577,12 +580,15 @@ void main() {
     );
 
     test('a SensorBasket frame after the bind is recorded', () async {
-      final basket = SensorBasket(transport: _BasketTransport());
-      basket.onData('24 24.69 1.20 0.04 0.00');
+      final transport = _BasketTransport();
+      final basket = SensorBasket(transport: transport);
+      await basket.onConnect();
+      transport.lines.add('24 24.69 1.20 0.04 0.00\n');
+      await pumpEventQueue();
       await sensorController.register(basket);
       await takeSample();
 
-      basket.onData('24 25.00 1.30 0.05 0.00');
+      transport.lines.add('24 25.00 1.30 0.05 0.00\n');
       await pumpEventQueue();
 
       expect(

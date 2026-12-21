@@ -32,7 +32,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -49,7 +49,7 @@ jobs:
           pub-cache: true
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           java-version: '17'
@@ -64,7 +64,7 @@ jobs:
           echo "${{ secrets.ANDROID_KEYSTORE_B64 }}" | base64 --decode > android/app/debug.keystore
 
       - name: Cache Gradle
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~/.gradle
           key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
@@ -103,7 +103,7 @@ jobs:
     runs-on: macos-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -249,7 +249,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -303,7 +303,7 @@ jobs:
     runs-on: ubuntu-22.04-arm     # ARM64 hosted runner label
     steps:
       - name: Check out repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -362,7 +362,7 @@ jobs:
     runs-on: macos-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -426,13 +426,14 @@ jobs:
 
   build-windows:
     if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'windows'
-    # Pinned: windows-latest rolled to VS 18 / MSVC 14.51, which hard-errors on
-    # <experimental/coroutine> still used by flutter_inappwebview_windows and
-    # permission_handler_windows. Revisit when plugins migrate to C++20 <coroutine>.
-    runs-on: windows-2022
+    # Explicit Server 2025 runner image; the previous runner configuration is
+    # the documented rollback in doc/RELEASE.md.
+    runs-on: windows-2025
+    env:
+      FLUTTER_VERSION: '3.47.9'
     steps:
       - name: Check out repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -441,21 +442,51 @@ jobs:
         shell: bash
         run: echo "short_sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
+      - name: Ensure Windows ZIP extraction support
+        shell: bash
+        run: bash scripts/ci/ensure-windows-unzip.sh
+
+      - name: Log runner context
+        shell: bash
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: echo "BUILD_SHA=$GITHUB_SHA PR_HEAD_SHA=$PR_HEAD_SHA RUNNER_IMAGE_OS=$ImageOS RUNNER_IMAGE_VERSION=$ImageVersion RUNNER_OS=$RUNNER_OS RUNNER_ARCH=$RUNNER_ARCH"
+
       - name: Set up Flutter
+        id: flutter
         uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
-          flutter-version: '3.47.9'
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
           pub-cache: true
 
+      - name: Report Flutter setup
+        shell: bash
+        env:
+          CACHE_HIT: ${{ steps.flutter.outputs.CACHE-HIT }}
+          PUB_CACHE_HIT: ${{ steps.flutter.outputs.PUB-CACHE-HIT }}
+        run: |
+          set -euo pipefail
+          state=warm-up
+          if [[ "$CACHE_HIT" == "true" && "$PUB_CACHE_HIT" == "true" ]]; then state=hit; fi
+          echo "FLUTTER_CACHE_STATE=$state CACHE_HIT=${CACHE_HIT:-missing} PUB_CACHE_HIT=${PUB_CACHE_HIT:-missing}"
+          flutter --version
+          flutter --version --machine > "$RUNNER_TEMP/decaid-flutter-version.json"
+          python scripts/ci/package_windows.py check-flutter --json "$RUNNER_TEMP/decaid-flutter-version.json" --expected "$FLUTTER_VERSION"
+
       - name: Install nuget
-        uses: nuget/setup-nuget@v3
+        uses: nuget/setup-nuget@v4
         with:
           nuget-version: 'latest'
 
-      - name: Install dependencies
-        run: flutter pub get
+      - name: Install dependencies and log native plugin versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter pub get --enforce-lockfile
+          flutter pub deps --json > "$RUNNER_TEMP/decaid-pub-deps.json"
+          python scripts/ci/package_windows.py check-plugins --json "$RUNNER_TEMP/decaid-pub-deps.json"
 
       - name: Fetch external plugins
         shell: bash
@@ -467,14 +498,58 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build Windows app (unsigned)
+        id: build
         shell: bash
         run: ./flutter_with_commit.sh build windows --release
         env:
           FEEDBACK_TOKEN: ${{ secrets.FEEDBACK_TOKEN }}
 
+      - name: Log actual build metadata after failed build
+        if: failure() && steps.build.outcome == 'failure'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'build/windows/x64/CMakeCache.txt')) {
+            Write-Host "BUILD_METADATA_DIAGNOSTIC_SKIPPED: build/windows/x64/CMakeCache.txt not found"
+            exit 0
+          }
+          python scripts/ci/package_windows.py diagnose --build-dir build/windows/x64
+
+      - name: Verify fetched inputs and record toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          for path in \
+            assets/plugins/dye2.reaplugin/manifest.json \
+            assets/plugins/shot-upload.reaplugin/manifest.json \
+            assets/plugins/dcamp.reaplugin/manifest.json \
+            assets/plugins/auto-flow-cal.reaplugin/manifest.json \
+            assets/bundled_skins/manifest.json; do
+            test -s "$path" || { echo "FETCH_CHAIN_MISSING: $path" >&2; exit 1; }
+            echo "FETCH_CHAIN=$path"
+          done
+          python scripts/ci/package_windows.py prepare --mode development --build-dir build/windows/x64
+
       - name: Create Windows archive
         shell: pwsh
         run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath decaid-windows-x64-develop-${{ steps.build-id.outputs.short_sha }}.zip
+
+      - name: Verify Windows archive clean extraction and launch
+        shell: pwsh
+        run: |
+          $zip = 'decaid-windows-x64-develop-${{ steps.build-id.outputs.short_sha }}.zip'
+          $extract = Join-Path $env:RUNNER_TEMP "windows-develop-extract-${{ github.run_id }}-${{ github.run_attempt }}"
+          if (Test-Path $extract) { throw "Extraction directory already exists: $extract" }
+          Expand-Archive -Path $zip -DestinationPath $extract
+          Write-Host "CLEAN_EXTRACTION_DIR=$extract"
+          python scripts/ci/package_windows.py verify --mode development --extracted-dir "$extract" --timeout 60
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Record Windows archive SHA-256
+        shell: pwsh
+        run: |
+          $zip = 'decaid-windows-x64-develop-${{ steps.build-id.outputs.short_sha }}.zip'
+          $digest = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLowerInvariant()
+          Write-Host "WINDOWS_ARCHIVE_SHA256=$digest  $zip"
 
       - name: Upload Windows app
         uses: actions/upload-artifact@v7

@@ -17,6 +17,8 @@ linked, so a *granted* plugin reaches the service and gets
 
 ## Preconditions
 
+[Prepare the bundled assets](../../../../README.md#development-build) before running Flutter directly below.
+
 Fixture plugins live under `AppDirectories.plugins`, which is scanned at boot.
 Resolve the current path from the app instead of assuming an OS-specific location:
 

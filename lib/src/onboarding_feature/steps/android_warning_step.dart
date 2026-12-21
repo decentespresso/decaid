@@ -27,6 +27,7 @@ OnboardingStep createAndroidWarningStep({
     builder: (controller) => _AndroidWarningStepView(
       onboardingController: controller,
       settingsController: settingsController,
+      visit: controller.currentVisit,
     ),
   );
 }
@@ -41,14 +42,24 @@ class _AndroidWarningStepView extends StatelessWidget {
   final OnboardingController onboardingController;
   final SettingsController settingsController;
 
+  final StepVisit visit;
+
   const _AndroidWarningStepView({
     required this.onboardingController,
     required this.settingsController,
+    required this.visit,
   });
 
   Future<void> _continue() async {
-    await settingsController.setAndroidWarningDismissed(true);
-    onboardingController.advance();
+    if (!onboardingController.beginStepAction(visit)) return;
+    try {
+      await settingsController.setAndroidWarningDismissed(true);
+      await onboardingController.advance(visit: visit);
+    } catch (error) {
+      onboardingController.failStepAction(visit, error, retry: _continue);
+    } finally {
+      onboardingController.endStepAction(visit);
+    }
   }
 
   @override

@@ -2,6 +2,8 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/models/device/de1_rawmessage.dart';
+import 'package:reaprime/src/models/device/impl/bengle/bengle.dart';
+import 'package:reaprime/src/models/device/impl/de1/de1.models.dart';
 import 'package:reaprime/src/models/device/impl/de1/unified_de1/unified_de1.dart';
 
 import '../../helpers/fake_ble_transport.dart';
@@ -90,6 +92,103 @@ void main() {
       expect(receipt.characteristicUUID, 'A00F');
       expect(receipt.operation, De1RawOperationType.write);
       expect(receipt.payload, '0102030405');
+    });
+  });
+
+  group('raw ReadFromMMR reservation for managed PumpPurgeStatus', () {
+    String mmrReadRequest(int start, int words) {
+      final bytes = List<int>.filled(20, 0);
+      bytes[0] = words - 1;
+      bytes[1] = (start >> 16) & 0xFF;
+      bytes[2] = (start >> 8) & 0xFF;
+      bytes[3] = start & 0xFF;
+      return bytes
+          .map((b) => b.toRadixString(16).padLeft(2, '0'))
+          .join()
+          .toUpperCase();
+    }
+
+    De1RawMessage rawMmrWrite(String payload) => De1RawMessage(
+      type: De1RawMessageType.request,
+      operation: De1RawOperationType.write,
+      characteristicUUID: Endpoint.readFromMMR.uuid,
+      payload: payload,
+    );
+
+    const statusAddress = 0x00803994;
+
+    Future<({Bengle bengle, FakeBleTransport transport})> openBengle() async {
+      final transport = FakeBleTransport();
+      final bengle = Bengle(transport: transport);
+      bengle.initRawStream();
+      addTearDown(bengle.dispose);
+      return (bengle: bengle, transport: transport);
+    }
+
+    Future<void> sendRaw(Bengle bengle, String payload) async {
+      bengle.sendRawMessage(rawMmrWrite(payload));
+      await pumpEventQueue();
+    }
+
+    test('BENGLE_RAW_STATUS_EXACT_REJECTED_ZERO_WIRE', () async {
+      final h = await openBengle();
+      await sendRaw(h.bengle, mmrReadRequest(statusAddress, 1));
+      expect(
+        h.transport.writes.where(
+          (w) => w.characteristicUUID == Endpoint.readFromMMR.uuid,
+        ),
+        isEmpty,
+      );
+    });
+
+    test('BENGLE_RAW_STATUS_FIVE_WORDS_AT_803984_REJECTED', () async {
+      final h = await openBengle();
+      await sendRaw(h.bengle, mmrReadRequest(0x00803984, 5));
+      expect(
+        h.transport.writes.where(
+          (w) => w.characteristicUUID == Endpoint.readFromMMR.uuid,
+        ),
+        isEmpty,
+      );
+    });
+
+    test('BENGLE_RAW_ADJACENT_CHUNK_ALIGNED_REQUESTS_ALLOWED', () async {
+      for (final (start, words) in [
+        (0x00803984, 4),
+        (0x00803984, 1),
+        (0x00803990, 2),
+        (0x00803998, 1),
+        (0x00803980, 1),
+      ]) {
+        final h = await openBengle();
+        final receipt = h.bengle.rawOutStream.first;
+        h.bengle.sendRawMessage(rawMmrWrite(mmrReadRequest(start, words)));
+        final result = await receipt.timeout(const Duration(seconds: 2));
+        expect(result.operation, De1RawOperationType.write);
+        expect(
+          h.transport.writes.where(
+            (w) => w.characteristicUUID == Endpoint.readFromMMR.uuid,
+          ),
+          hasLength(1),
+          reason: 'start=0x${start.toRadixString(16)} words=$words',
+        );
+      }
+    });
+
+    test('DE1_RAW_STATUS_COLLISION_PRESERVED', () async {
+      final de1Transport = FakeBleTransport();
+      final de1 = UnifiedDe1(transport: de1Transport);
+      de1.initRawStream();
+      final receipt = de1.rawOutStream.first;
+      de1.sendRawMessage(rawMmrWrite(mmrReadRequest(statusAddress, 1)));
+      final result = await receipt.timeout(const Duration(seconds: 2));
+      expect(result.operation, De1RawOperationType.write);
+      expect(
+        de1Transport.writes.where(
+          (w) => w.characteristicUUID == Endpoint.readFromMMR.uuid,
+        ),
+        hasLength(1),
+      );
     });
   });
 }

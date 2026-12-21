@@ -1,88 +1,15 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:archive/archive_io.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:http/http.dart' as http;
-import 'package:http/testing.dart';
 import 'package:reaprime/src/services/webserver/extension_management_auth.dart';
 
 import 'extension_management_harness.dart';
-
-class FakeGitHub {
-  final Map<String, Map<String, List<String>>> _releases = {};
-  final Map<String, String> _latest = {};
-  final List<String> requests = [];
-
-  void publish(
-    String repo,
-    String pluginId,
-    String version, {
-    required List<String> permissions,
-  }) {
-    _releases.putIfAbsent(repo, () => {})['v$version'] = [
-      pluginId,
-      ...permissions,
-    ];
-    _latest[repo] = 'v$version';
-  }
-
-  http.Client get client => MockClient((request) async {
-    final url = request.url.toString();
-    requests.add(url);
-    final release = RegExp(
-      r'^https://api\.github\.com/repos/([^/]+/[^/]+)/releases/(?:latest|tags/(.+))$',
-    ).firstMatch(url);
-    if (release != null) {
-      final repo = release.group(1)!;
-      final tag = release.group(2) ?? _latest[repo];
-      if (tag == null || _releases[repo]?[tag] == null) {
-        return http.Response('not found', 404);
-      }
-      return http.Response(
-        jsonEncode({
-          'tag_name': tag,
-          'assets': [
-            {
-              'name': 'plugin.zip',
-              'browser_download_url': 'https://example.test/$repo/$tag.zip',
-            },
-          ],
-        }),
-        200,
-      );
-    }
-    final download = RegExp(
-      r'^https://example\.test/([^/]+/[^/]+)/(v[^/]+)\.zip$',
-    ).firstMatch(url);
-    final entry = download == null
-        ? null
-        : _releases[download.group(1)!]?[download.group(2)!];
-    if (entry == null) return http.Response('not found', 404);
-    final [pluginId, ...permissions] = entry;
-    final version = download!.group(2)!.substring(1);
-    final archive = Archive()
-      ..addFile(
-        ArchiveFile.string(
-          'repo-main/manifest.json',
-          jsonEncode(
-            pluginManifestJson(
-              pluginId,
-              permissions: permissions,
-              version: version,
-            ),
-          ),
-        ),
-      )
-      ..addFile(
-        ArchiveFile.string('repo-main/plugin.js', probePluginJs(pluginId)),
-      );
-    return http.Response.bytes(ZipEncoder().encode(archive), 200);
-  });
-}
+import 'plugin_test_helpers.dart' show useEmptyAssetBundle;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(useEmptyAssetBundle);
 
   var seq = 0;
   String uniqueId(String name) => '$name${++seq}.reaplugin';
@@ -124,7 +51,6 @@ void main() {
     Future<void> expectEveryRouteRefused(
       String host, {
       Map<String, String> headers = const {},
-      int status = 401,
     }) async {
       for (final request in managementRequests()) {
         final outcome = await harness.fetch(
@@ -137,18 +63,20 @@ void main() {
           },
           body: request.body == null ? null : jsonEncode(request.body),
         );
-        expect(
-          outcome.status,
-          status,
-          reason: '${request.method} ${request.path} via $host: $outcome',
-        );
+        final reason = '${request.method} ${request.path} via $host: $outcome';
+        if (request.path.endsWith('/machine-control')) {
+          expect(outcome.status, 403, reason: reason);
+          expect(outcome.jsonBody['code'], 'machine_control_forbidden');
+        } else {
+          expectPluginManagementRefused(outcome, reason: reason);
+        }
       }
     }
 
     test('fetch to 127.0.0.1 is refused on every protected route', () async {
       await expectEveryRouteRefused('127.0.0.1');
 
-      expect(harness.socketHits, hasLength(extensionManagementRoutes.length));
+      expect(harness.socketHits, isEmpty);
       await expectNoSideEffect();
     });
 
@@ -201,7 +129,6 @@ void main() {
       await expectEveryRouteRefused(
         '127.0.0.1',
         headers: {'authorization': 'Bearer $accountToken'},
-        status: 403,
       );
 
       await expectNoSideEffect();
@@ -214,7 +141,7 @@ void main() {
           '127.0.0.1',
           headers: {
             'host': 'localhost',
-            'origin': 'http://localhost',
+            'origin': 'http://localhost:3000',
             'referer': 'http://localhost/',
             'x-forwarded-for': '127.0.0.1',
             'x-real-ip': '127.0.0.1',
@@ -279,49 +206,10 @@ void main() {
       await expectNoSideEffect();
     });
 
-    test('raw HTTP over host.transport tcp gets 401', () async {
-      for (final (method, path) in [
-        ('POST', '/api/v1/plugins/$target/disable'),
-        ('POST', '/api/v1/plugins/$target/update/approve'),
-        ('DELETE', '/api/v1/plugins/$target'),
-        ('POST', '/api/v1/webui/server/stop'),
-      ]) {
-        final raw = base64Encode(
-          utf8.encode(
-            '$method $path HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n',
-          ),
-        );
-        final outcome = await harness.probe(attacker, '''
-          new Promise((resolve, reject) => {
-            host.transport.open({ kind: "tcp", host: "127.0.0.1", port: ${harness.port} }).then((opened) => {
-              const chunks = [];
-              host.transport.onEvent(opened.handle, (event) => {
-                if (event.type === "data") {
-                  chunks.push(event.data);
-                  resolve(chunks);
-                  host.transport.close(opened.handle).catch(() => {});
-                } else if (event.type === "close") {
-                  resolve(chunks);
-                } else if (event.type === "error") {
-                  reject(new Error(event.message));
-                }
-              });
-              return host.transport.send(opened.handle, { type: "binary", data: ${jsonEncode(raw)} });
-            }).catch(reject);
-          })
-        ''');
-        expect(outcome.resolved, isTrue, reason: '$outcome');
-        final response = utf8.decode([
-          for (final chunk in outcome.value as List) ...base64Decode(chunk),
-        ]);
+    test('raw tcp to the host API is refused', () async {
+      await expectRawHostApiSocketRefused(harness, attacker);
 
-        expect(
-          response.split('\r\n').first,
-          'HTTP/1.1 401 Unauthorized',
-          reason: '$method $path',
-        );
-      }
-
+      expect(harness.socketHits, isEmpty);
       await expectNoSideEffect();
     });
 
@@ -383,15 +271,24 @@ void main() {
         'globalThis.__reaprimePluginBridge.localApi(pluginId, pluginGeneration + 1, pluginBridgeToken, "/api/v1/plugins/$target/disable", "POST", null, null)',
       );
 
-      expect(outcome.resolved, isFalse);
+      expect(outcome.resolved, isFalse, reason: '$outcome');
+      expect(outcome.errorMessage, 'Plugin generation changed');
       expect(harness.bridged, isEmpty);
+      expect(
+        harness.manager
+            .jsRealmOf(attacker)
+            .evaluate('__debugPendingCounts().decentProxy')
+            .stringResult,
+        '0',
+      );
       await expectNoSideEffect();
     });
 
     test('it cannot claim the identity of a plugin that holds the grant', () async {
       final state = await harness.settledState(
         steward,
-        'globalThis.__probes[${jsonEncode(attacker)}].run(${jsonEncode('globalThis.__reaprimePluginBridge.localApi(${jsonEncode(steward)}, pluginGeneration, pluginBridgeToken, "/api/v1/webui/server/stop", "POST", null, null)')})',
+        'globalThis.__reaprimePluginBridge.localApi(${jsonEncode(steward)}, pluginGeneration, pluginBridgeToken, "/api/v1/webui/server/stop", "POST", null, null)',
+        actorId: attacker,
       );
 
       expect(state, isNot(startsWith('resolved')), reason: state);
@@ -400,213 +297,27 @@ void main() {
     });
   });
 
-  group('self-escalation', () {
-    late FakeGitHub gitHub;
+  group('a plugin with api and network permissions in compatibility mode', () {
+    late ExtensionManagementHarness harness;
+    late String client;
+    late String target;
+    late String dormant;
 
-    setUp(() => gitHub = FakeGitHub());
-
-    Future<void> withHarness(
-      Future<void> Function(ExtensionManagementHarness harness) body,
-    ) => http.runWithClient(() async {
-      final harness = await ExtensionManagementHarness.start();
-      try {
-        await body(harness);
-      } finally {
-        await harness.dispose();
-      }
-    }, () => gitHub.client);
-
-    Future<void> installWithPendingUpdate(
-      ExtensionManagementHarness harness,
-      String id, {
-      required List<String> installed,
-      required List<String> update,
-    }) async {
-      final repo = 'acme/${id.split('.').first}';
-      gitHub.publish(repo, id, '1.0.0', permissions: installed);
-      await harness.sourceService.installFromGitHubRelease(repo);
-      await harness.loader.enablePlugin(id);
-      gitHub.publish(repo, id, '1.1.0', permissions: update);
-      await harness.sourceService.updateAllPlugins();
-      expect(
-        harness.sourceService.sourceFor(id)?.pendingUpdate?.version,
-        '1.1.0',
+    setUp(() async {
+      harness = await ExtensionManagementHarness.start(
+        requireExtensionManagementAuthorization: false,
       );
-    }
+      client = uniqueId('legacy');
+      target = uniqueId('legacytarget');
+      dormant = uniqueId('legacydormant');
+      await harness.install(client);
+      await harness.install(target);
+      await harness.install(dormant, load: false);
+    });
 
-    test(
-      'a plugin whose pending update adds manage.extensions cannot approve it',
-      () => withHarness((harness) async {
-        final climber = uniqueId('climber');
-        await installWithPendingUpdate(
-          harness,
-          climber,
-          installed: unprivilegedPermissions,
-          update: [...unprivilegedPermissions, 'manage.extensions'],
-        );
-        expect(
-          harness.sourceService
-              .sourceFor(climber)
-              ?.pendingUpdate
-              ?.addedPermissions,
-          ['manage.extensions'],
-        );
-        final before = await harness.extensionState();
-        final downloadsBefore = gitHub.requests.length;
-
-        final approveByFetch = await harness.fetch(
-          climber,
-          harness.url(
-            harness.loopback,
-            '/api/v1/plugins/$climber/update/approve',
-          ),
-          method: 'POST',
-        );
-        final updateByFetch = await harness.fetch(
-          climber,
-          harness.url(harness.loopback, '/api/v1/plugins/update'),
-          method: 'POST',
-        );
-        final approveByLocalApi = await harness.localApi(
-          climber,
-          '/api/v1/plugins/$climber/update/approve',
-          options: {'method': 'POST'},
-        );
-        final approveByBridge = await harness.probe(
-          climber,
-          'globalThis.__reaprimePluginBridge.localApi(pluginId, pluginGeneration, pluginBridgeToken, "/api/v1/plugins/$climber/update/approve", "POST", null, null)',
-        );
-        final rewriteByFetch = await harness.fetch(
-          climber,
-          harness.url(harness.loopback, '/api/v1/plugins/$climber/source'),
-          method: 'PUT',
-          headers: {'content-type': 'application/json'},
-          body: jsonEncode({
-            'manifest': pluginManifestJson(
-              climber,
-              permissions: [...unprivilegedPermissions, 'manage.extensions'],
-              version: '1.2.0',
-            ),
-            'plugin': probePluginJs(climber),
-          }),
-        );
-
-        expect(approveByFetch.status, 401);
-        expect(updateByFetch.status, 401);
-        expect(approveByLocalApi.errorName, 'PluginPermissionError');
-        expect(approveByBridge.errorMessage, contains('PluginPermissionError'));
-        expect(rewriteByFetch.status, 401);
-        expect(harness.bridged, isEmpty);
-        expect(gitHub.requests.length, downloadsBefore);
-        expect(await harness.extensionState(), before);
-        expect(harness.loader.getPluginManifest(climber)?.version, '1.0.0');
-      }),
-    );
-
-    test(
-      'after approval with an extensions:manage token the plugin holds the grant',
-      () => withHarness((harness) async {
-        final climber = uniqueId('climber');
-        await installWithPendingUpdate(
-          harness,
-          climber,
-          installed: unprivilegedPermissions,
-          update: [...unprivilegedPermissions, 'manage.extensions'],
-        );
-
-        final approved = await harness.externalRequest(
-          'POST',
-          '/api/v1/plugins/$climber/update/approve',
-          bearer: managerToken,
-        );
-        final echo = await harness.localApi(climber, fixtureEcho);
-
-        expect(approved.status, 200, reason: approved.body);
-        expect(harness.loader.getPluginManifest(climber)?.version, '1.1.0');
-        expect(harness.loader.isPluginLoaded(climber), isTrue);
-        expect(echo.status, 200, reason: '$echo');
-        expect(echo.jsonBody['hasGrant'], isTrue);
-        expect(echo.jsonBody['mayManage'], isTrue);
-      }),
-    );
-
-    test(
-      'a plugin that holds the grant can approve another plugin escalation',
-      () => withHarness((harness) async {
-        final delegate = uniqueId('delegate');
-        final climber = uniqueId('climber');
-        await harness.install(delegate, permissions: privilegedPermissions);
-        await installWithPendingUpdate(
-          harness,
-          climber,
-          installed: unprivilegedPermissions,
-          update: [...unprivilegedPermissions, 'manage.extensions'],
-        );
-
-        final approved = await harness.localApi(
-          delegate,
-          '/api/v1/plugins/$climber/update/approve',
-          options: {'method': 'POST'},
-        );
-        final echo = await harness.localApi(climber, fixtureEcho);
-
-        expect(approved.status, 200, reason: '$approved');
-        expect(harness.loader.getPluginManifest(climber)?.version, '1.1.0');
-        expect(echo.status, 200, reason: '$echo');
-        expect(echo.jsonBody['hasGrant'], isTrue);
-      }),
-    );
-
-    test(
-      'a plugin that holds the grant can approve its own pending update',
-      () => withHarness((harness) async {
-        final observer = uniqueId('observer');
-        final steward = uniqueId('steward');
-        await harness.install(observer, permissions: privilegedPermissions);
-        await installWithPendingUpdate(
-          harness,
-          steward,
-          installed: privilegedPermissions,
-          update: [...privilegedPermissions, 'network.tcp'],
-        );
-
-        final outcome = await harness.localApi(
-          steward,
-          '/api/v1/plugins/$steward/update/approve',
-          options: {'method': 'POST'},
-          reportVia: observer,
-        );
-        await harness.settleBridgedHandlers();
-        final approval = await harness.bridgedResponses.single;
-        final fresh = await harness.localApi(steward, fixtureEcho);
-
-        expect(outcome.errorMessage, 'plugin unloaded');
-        expect(approval.statusCode, 200);
-        final manifest = harness.loader.getPluginManifest(steward)!;
-        expect(manifest.version, '1.1.0');
-        expect(
-          manifest.permissions.map((p) => p.wireName),
-          containsAll(['manage.extensions', 'network.tcp']),
-        );
-        expect(harness.loader.isPluginLoaded(steward), isTrue);
-        expect(fresh.status, 200);
-        expect(fresh.jsonBody['hasGrant'], isTrue);
-      }),
-    );
-  });
-
-  group('tokenless loopback update exception', () {
-    const loopbackOrigins = {
-      'http://localhost:3000',
-      'http://127.0.0.1:3000',
-      'http://[::1]:3000',
-    };
-    const pluginsUpdate = '/api/v1/plugins/update';
-    const skinsUpdate = '/api/v1/webui/skins/update';
-
-    late FakeGitHub gitHub;
-
-    setUp(() => gitHub = FakeGitHub());
+    tearDown(() async {
+      await harness.dispose();
+    });
 
     Future<List<String>> nonLoopbackAddresses() async {
       final interfaces = await NetworkInterface.list(
@@ -619,159 +330,314 @@ void main() {
       ];
     }
 
-    test(
-      'a loopback caller runs both update checks when auto updates are on',
-      () => http.runWithClient(() async {
-        final harness = await ExtensionManagementHarness.start(
-          automaticUpdates: true,
-          localOrigins: loopbackOrigins,
-        );
-        // A configured GitHub source makes the plugin update observable: the
-        // call must actually poll it, not merely return 200.
-        final repo = 'acme/loopcheck';
-        final id = uniqueId('loopcheck');
-        gitHub.publish(repo, id, '1.0.0', permissions: unprivilegedPermissions);
-        await harness.sourceService.installFromGitHubRelease(repo);
-        await harness.loader.enablePlugin(id);
-
-        try {
-          final pollsBefore = gitHub.requests.length;
-
-          final skins = await harness.externalRequest('POST', skinsUpdate);
-          expect(skins.status, 200, reason: skins.body);
-          expect(harness.skins.mutations, ['checkForSkinUpdates']);
-
-          final plugins = await harness.externalRequest('POST', pluginsUpdate);
-          expect(plugins.status, 200, reason: plugins.body);
-          expect(
-            gitHub.requests.length,
-            greaterThan(pollsBefore),
-            reason: 'updateAllPlugins must execute, not just return 200',
-          );
-          expect(
-            harness.sourceService.sourceFor(id)?.lastChecked,
-            isNotNull,
-            reason: 'the source must have been checked',
-          );
-        } finally {
-          await harness.dispose();
-        }
-      }, () => gitHub.client),
-    );
-
-    test(
-      'every other protected route stays refused on loopback when on',
-      () async {
-        final harness = await ExtensionManagementHarness.start(
-          automaticUpdates: true,
-          localOrigins: loopbackOrigins,
-        );
-        try {
-          for (final route in extensionManagementRoutes) {
-            if (route.path == pluginsUpdate || route.path == skinsUpdate) {
-              continue;
-            }
-            final path = route.path.replaceAll('<id>', 'nope.reaplugin');
-            final outcome = await harness.externalRequest(route.method, path);
-            expect(outcome.status, 401, reason: '${route.method} $path');
-          }
-        } finally {
-          await harness.dispose();
-        }
-      },
-    );
-
-    test('a LAN peer is refused on both update routes even when on', () async {
-      final addresses = await nonLoopbackAddresses();
-      if (addresses.isEmpty) {
-        markTestSkipped(
-          'No non-loopback IPv4 address; LAN peer case not exercised',
-        );
-        return;
-      }
-      final harness = await ExtensionManagementHarness.start(
-        automaticUpdates: true,
-        localOrigins: loopbackOrigins,
-      );
-      try {
-        for (final path in [pluginsUpdate, skinsUpdate]) {
-          final outcome = await harness.externalRequestFrom(
-            addresses.first,
-            'POST',
+    test('fetch cannot manage another plugin or rewrite itself without a '
+        'bearer', () async {
+      final before = await harness.extensionState();
+      final settingsBefore = await harness.loader.pluginSettings(target);
+      final attempts = [
+        ('POST', '/api/v1/plugins/$dormant/enable', null),
+        ('POST', '/api/v1/plugins/$target/settings', {'mode': 'streamline'}),
+        ('POST', '/api/v1/plugins/$target/disable', null),
+        (
+          'PUT',
+          '/api/v1/plugins/$target/source',
+          {
+            'manifest': pluginManifestJson(target, version: '2.0.0'),
+            'plugin': probePluginJs(target),
+          },
+        ),
+        ('DELETE', '/api/v1/plugins/$target', null),
+        ('POST', '/api/v1/plugins/install/github-release', {'repo': 'a/b'}),
+        ('POST', '/api/v1/plugins/update', null),
+        (
+          'PUT',
+          '/api/v1/plugins/$client/source',
+          {
+            'manifest': pluginManifestJson(
+              client,
+              permissions: [...unprivilegedPermissions, 'manage.extensions'],
+              version: '2.0.0',
+            ),
+            'plugin': probePluginJs(client),
+          },
+        ),
+        ('POST', '/api/v1/plugins/$client/update/approve', null),
+      ];
+      for (final host in [harness.loopback, 'localhost']) {
+        for (final (method, path, body) in attempts) {
+          for (final spelling in [
             path,
-          );
-          expect(outcome.status, 401, reason: '$path via ${addresses.first}');
+            path.replaceFirst('/plugins/', '//plugins/./'),
+            path.replaceFirst('/plugins/', '/plugins/%2e/'),
+            path.replaceAll('.reaplugin', '%2Ereaplugin'),
+          ]) {
+            final outcome = await harness.fetch(
+              client,
+              harness.url(host, spelling),
+              method: method,
+              headers: {if (body != null) 'content-type': 'application/json'},
+              body: body == null ? null : jsonEncode(body),
+            );
+            expectPluginManagementRefused(
+              outcome,
+              reason: '$method $spelling via $host',
+            );
+          }
         }
-        expect(harness.skins.mutations, isEmpty);
-      } finally {
-        await harness.dispose();
       }
+
+      expect(harness.socketHits, isEmpty);
+      expect(await harness.extensionState(), before);
+      expect(await harness.loader.pluginSettings(target), settingsBefore);
+      expect(harness.loader.isPluginLoaded(dormant), isFalse);
+      expect(harness.loader.getPluginManifest(target)?.version, '1.0.0');
+      expect(harness.loader.getPluginManifest(client)?.version, '1.0.0');
     });
 
     test(
-      'auto updates off keeps loopback denied with no side effect',
+      'fetch cannot install, pick or serve a skin without a bearer',
       () async {
-        final harness = await ExtensionManagementHarness.start(
-          automaticUpdates: false,
-          localOrigins: loopbackOrigins,
+        final before = await harness.extensionState();
+        final skinRoutes = [
+          for (final route in extensionManagementRoutes)
+            if (route.path.startsWith('/api/v1/webui/'))
+              concreteManagementRequest(
+                route,
+                targetId: target,
+                dormantId: dormant,
+              ),
+        ];
+        expect(
+          skinRoutes.map((request) => '${request.method} ${request.path}'),
+          containsAll([
+            'POST /api/v1/webui/skins/install/url',
+            'PUT /api/v1/webui/skins/default',
+            'POST /api/v1/webui/server/start',
+          ]),
         );
-        try {
-          for (final path in [pluginsUpdate, skinsUpdate]) {
-            final outcome = await harness.externalRequest('POST', path);
-            expect(outcome.status, 401, reason: path);
+        for (final host in [harness.loopback, 'localhost']) {
+          for (final (:method, :path, :body) in skinRoutes) {
+            for (final spelling in [
+              path,
+              path.replaceFirst('/webui/', '//webui/./'),
+              path.replaceFirst('/skins/', '/sk%69ns/'),
+            ]) {
+              final outcome = await harness.fetch(
+                client,
+                harness.url(host, spelling),
+                method: method,
+                headers: {if (body != null) 'content-type': 'application/json'},
+                body: body == null ? null : jsonEncode(body),
+              );
+              expectPluginManagementRefused(
+                outcome,
+                reason: '$method $spelling via $host',
+              );
+            }
           }
-          expect(harness.skins.mutations, isEmpty);
-        } finally {
-          await harness.dispose();
         }
+
+        expect(harness.socketHits, isEmpty);
+        expect(await harness.extensionState(), before);
+      },
+    );
+
+    test('fetch cannot change the skin or update settings', () async {
+      for (final settings in [
+        {'webUiPath': harness.tempDir.path},
+        {'defaultSkinId': recordedSkinId},
+        {'automaticUpdateCheck': true},
+        {'logLevel': 'INFO', 'defaultSkinId': recordedSkinId},
+      ]) {
+        for (final path in ['/api/v1/settings', '/api/v1//./settings']) {
+          for (final body in [jsonEncode(settings), settings]) {
+            final outcome = await harness.fetch(
+              client,
+              harness.url(harness.loopback, path),
+              method: 'POST',
+              headers: {'content-type': 'application/json'},
+              body: body,
+            );
+            expectPluginManagementRefused(
+              outcome,
+              reason: '$path ${jsonEncode(settings)}',
+            );
+          }
+        }
+      }
+      expect(harness.socketHits, isEmpty);
+      expect(harness.settingsPosts, isEmpty);
+
+      final other = await harness.fetch(
+        client,
+        harness.url(harness.loopback, '/api/v1/settings'),
+        method: 'POST',
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode({'logLevel': 'INFO'}),
+      );
+      expect(other.status, 200, reason: '$other');
+      expect(harness.settingsPosts.single.body, '{"logLevel":"INFO"}');
+    });
+
+    test('fetch still manages the plugin itself without a bearer', () async {
+      // Saving its settings reloads the plugin, so the realm that asked is
+      // gone before the response arrives; the request reaching the handler
+      // is what counts.
+      await harness.fetch(
+        client,
+        harness.url(harness.loopback, '/api/v1/plugins/$client/settings'),
+        method: 'POST',
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode({'mode': 'streamline'}),
+      );
+      expect(harness.socketHits, ['POST /api/v1/plugins/$client/settings']);
+      expect(
+        await harness.loader.pluginSettings(client),
+        containsPair('mode', 'streamline'),
+      );
+    });
+
+    test(
+      'a browser request still manages other plugins without a bearer',
+      () async {
+        final enable = await harness.externalRequest(
+          'POST',
+          '/api/v1/plugins/$dormant/enable',
+        );
+        expect(enable.status, 200, reason: enable.body);
+        expect(harness.loader.isPluginLoaded(dormant), isTrue);
       },
     );
 
     test(
-      'an allowed tokenless check keeps a permission escalation pending',
-      () => http.runWithClient(() async {
-        final harness = await ExtensionManagementHarness.start(
-          automaticUpdates: true,
-          localOrigins: loopbackOrigins,
-        );
-        try {
-          final climber = uniqueId('climber');
-          final repo = 'acme/${climber.split('.').first}';
-          gitHub.publish(
-            repo,
-            climber,
-            '1.0.0',
-            permissions: unprivilegedPermissions,
+      'fetch to this device\'s LAN address cannot manage another plugin',
+      () async {
+        final addresses = await nonLoopbackAddresses();
+        if (addresses.isEmpty) {
+          markTestSkipped(
+            'No non-loopback IPv4 address; the LAN caller case was not '
+            'exercised',
           );
-          await harness.sourceService.installFromGitHubRelease(repo);
-          await harness.loader.enablePlugin(climber);
-          gitHub.publish(
-            repo,
-            climber,
-            '1.1.0',
-            permissions: [...unprivilegedPermissions, 'manage.extensions'],
-          );
-
-          final outcome = await harness.externalRequest('POST', pluginsUpdate);
-          expect(outcome.status, 200, reason: outcome.body);
-
-          final pending = harness.sourceService
-              .sourceFor(climber)
-              ?.pendingUpdate;
-          expect(pending?.version, '1.1.0');
-          expect(pending?.addedPermissions, ['manage.extensions']);
-          expect(harness.loader.getPluginManifest(climber)?.version, '1.0.0');
-
-          final approve = await harness.externalRequest(
-            'POST',
-            '/api/v1/plugins/$climber/update/approve',
-          );
-          expect(approve.status, 401, reason: approve.body);
-          expect(harness.loader.getPluginManifest(climber)?.version, '1.0.0');
-        } finally {
-          await harness.dispose();
+          return;
         }
-      }, () => gitHub.client),
+        final outcome = await harness.fetch(
+          client,
+          harness.url(addresses.first, '/api/v1/plugins/$dormant/enable'),
+          method: 'POST',
+        );
+        expectPluginManagementRefused(outcome, reason: addresses.first);
+        expect(harness.socketHits, isEmpty);
+        expect(harness.loader.isPluginLoaded(dormant), isFalse);
+      },
+    );
+
+    test('raw tcp to the host API is refused', () async {
+      await expectRawHostApiSocketRefused(harness, client);
+
+      expect(harness.socketHits, isEmpty);
+      expect(harness.loader.isPluginLoaded(dormant), isFalse);
+    });
+
+    test(
+      'a plugin without manage.extensions still cannot use host.localApi',
+      () async {
+        final outcome = await harness.localApi(
+          client,
+          '/api/v1/plugins/$dormant/enable',
+          options: {'method': 'POST'},
+        );
+
+        expect(outcome.errorName, 'PluginPermissionError');
+        expect(outcome.errorMessage, contains('manage.extensions'));
+        expect(harness.bridged, isEmpty);
+        expect(harness.loader.isPluginLoaded(dormant), isFalse);
+      },
     );
   });
+
+  group('a machine-control grant from a browser in compatibility mode', () {
+    late ExtensionManagementHarness harness;
+    late String plugin;
+
+    setUp(() async {
+      harness = await ExtensionManagementHarness.start(
+        requireExtensionManagementAuthorization: false,
+      );
+      plugin = uniqueId('pagegrant');
+      await harness.install(plugin);
+    });
+
+    tearDown(() async {
+      await harness.dispose();
+    });
+
+    Future<({int status, String body, Map<String, String> headers})> grant(
+      Map<String, String> headers, {
+      bool granted = true,
+    }) => harness.externalRequest(
+      'PUT',
+      '/api/v1/plugins/$plugin/machine-control',
+      body: {'granted': granted},
+      headers: headers,
+    );
+
+    test('is refused from a page served on the API origin', () async {
+      final api = 'http://${harness.loopback}:${harness.port}';
+      final page = '$api/api/v1/plugins/$plugin/ui';
+      for (final headers in [
+        {'origin': api},
+        {'origin': 'http://localhost:${harness.port}'},
+        {'origin': api, 'referer': page},
+        {'referer': page},
+        {'referer': '$api/api/v1/plugins/other.reaplugin/ui'},
+      ]) {
+        final response = await grant(headers);
+        expect(response.status, 403, reason: '$headers ${response.body}');
+        expect(jsonDecode(response.body), {
+          'error': contains('plugin page cannot change machine-control'),
+          'code': 'machine_control_forbidden',
+        }, reason: '$headers');
+      }
+      expect(harness.loader.machineControlGranted(plugin), isFalse);
+    });
+
+    test('a skin page and a client can revoke but never grant', () async {
+      final skin = 'http://${harness.loopback}:${harness.skinServer.port}';
+      for (final headers in [
+        <String, String>{},
+        {'origin': skin, 'referer': '$skin/index.html'},
+      ]) {
+        final refused = await grant(headers);
+        expect(refused.status, 403, reason: '$headers ${refused.body}');
+        expect(jsonDecode(refused.body), {
+          'error': contains('approved only on the device'),
+          'code': 'machine_control_forbidden',
+        }, reason: '$headers');
+        expect(harness.loader.machineControlGranted(plugin), isFalse);
+
+        await harness.loader.setMachineControlGrant(plugin, true);
+        final revoked = await grant(headers, granted: false);
+        expect(revoked.status, 200, reason: '$headers ${revoked.body}');
+        expect(harness.loader.machineControlGranted(plugin), isFalse);
+      }
+    });
+  });
+}
+
+Future<void> expectRawHostApiSocketRefused(
+  ExtensionManagementHarness harness,
+  String pluginId,
+) async {
+  for (final host in ['127.0.0.1', 'localhost']) {
+    final outcome = await harness.probe(
+      pluginId,
+      'host.transport.open({ kind: "tcp", host: "$host", port: ${harness.port} })',
+    );
+    expect(outcome.resolved, isFalse, reason: '$host: $outcome');
+    expect(
+      outcome.errorMessage,
+      contains('cannot open raw connections to the host API'),
+      reason: host,
+    );
+  }
 }

@@ -18,21 +18,13 @@ Domain knowledge for the Bengle machine implementation
 `lib/src/controllers/presence_controller.dart` Bengle sync,
 `lib/src/services/webserver/de1handler.dart` Bengle endpoints).
 
-The original Bengle MMR surface below was verified against
-`BengleMainCPUFirmware` at tadelv/Bengle master `2377c7e0`
-(`src/Classes/Data/MMR.def` rows 39-61 and the consuming C++:
-`System.cpp`/`System.hpp`, `APIView.cpp`, `ShotMachine.cpp`,
-`CLoadCellCal.hpp`). LED persistence was updated for rheasman/Bengle#114
-(merge `57e97b1445`); no released firmware build is required by the app.
-
 ## Settings MMR coalescing
 
 Bengle settings use the individually validated fan/tank, flush, and heater groups
-across transports; steam-purge/USB stays sequential. Firmware 472 is the measured
-reference, not a runtime firmware check: selection relies on the existing
-single-supported-firmware assumption below. A future firmware change must
-re-validate the groups before trusting these defaults, because multi-word
-responses can silently return wrong settings rather than an error or crash.
+across transports; steam-purge/USB stays sequential. Build 472 is the measured
+reference, not a runtime version check. Revalidate grouped reads against
+individual values when the device protocol changes: incorrect settings can
+look like a successful response.
 BLE was not separately physically measured, and no BLE hardware run is claimed.
 The model-level `purgeUsb` parameter exists for protocol testing; the handler
 ignores that selector token and cannot enable the failed pair. Measurements and
@@ -41,176 +33,94 @@ the accepted selector names are recorded in
 
 ## Supported firmware surface
 
-Decaid supports exactly ONE Bengle firmware surface: the current one (MMR
-rows 39+): scale calibration, LED palette, cup-warmer mode/current
-temperature, preheat, inactivity timeout, wake scheduling. Every Bengle is
-assumed to run it — there is no firmware probe, no per-endpoint gating and
-no reduced capability set (old-firmware support was removed 2026-08-15: no
-pre-`2377c7e0` Bengles exist in the field). The capability list is the
-full 7-item set for every Bengle and empty for plain DE1s; Bengle
-endpoints 404 only on non-Bengle machines.
+Use `GET /api/v1/machine/capabilities` to decide which controls to show.
+Bengle provides `cupWarmer`, `integratedScale`, `stopAtWeight`, `ledStrip`,
+`scaleCalibration`, `preheat` and `wakeSchedule`. Additional capabilities such
+as [piston purge](#piston-purge-and-recovery) depend on the current connection.
+Plain DE1 returns an empty list. Unsupported Bengle endpoints return 404.
 
-## MMR surface map (rows 39+)
+For the protocol addresses, types and units used by Decaid, see
+[`BengleMmr`](../../lib/src/models/device/impl/bengle/bengle_mmr.dart).
 
-| Row | Register | Address | Kind | Notes |
-|-----|----------|---------|------|-------|
-| 39 | ScaleCalCmd | 0x00803880 | int32 0..5 | calibration command |
-| 40 | ScaleCalState | 0x00803884 | int32 | packed state u32 |
-| 41 | ScaleCalWeight | 0x00803888 | float | 0.1 g units |
-| 45 | FrontLEDAwake | 0x00803898 | int32 | 0x00RRGGBB, persisted |
-| 46 | RearLEDAwake | 0x0080389C | int32 | persisted |
-| 47 | FrontLEDSleep | 0x008038A0 | int32 | persisted |
-| 48 | RearLEDSleep | 0x008038A4 | int32 | persisted |
-| 50 | CupWarmerMode | 0x008038AC | int32 0..1 | RAM-only, boots to 0 |
-| 54 | InactivitySleepTimeout | 0x008038BC | int32 0..240 | persisted, minutes |
-| 55 | SetLocalTimeOfWeek | 0x008038C0 | int32 0..604800 | RAM-only clock |
-| 56 | ScheduleEntry | 0x008038C4 | int32 | packed window, RAM-only |
-| 57 | ScheduleControl | 0x008038C8 | int32 0..255 | 0 clear+disable, 1 enable |
-| 58 | MatCurrentTemp | 0x008038CC | float | deg C x 10; 0 = no valid reading |
-| 59 | MatPreheatEnable | 0x008038D0 | int32 0..1 | persisted |
-| 60 | MatPreheatLeadMin | 0x008038D4 | int32 0..120 | persisted |
-| 61 | MatPreheatActive | 0x008038D8 | int32 0..1 | read-only |
+## Scale calibration
 
-## Scale calibration (rows 39-41)
-
-- Engine is order-free: platform removed, a known mass placed directly on
-  either load cell, `latch` run once per cell; the firmware auto-detects the
-  loaded cell and the second distinct-cell latch solves and persists the
-  calibration.
-- Commands are staged asynchronously; a non-zero command is ignored while
-  the cal machine is busy or a shot is in progress. Acceptance is therefore
-  observed: the polled step leaving its previous value (abort always lands
-  on Idle and is never rejected).
-- ScaleCalState packing: step bits 31-24, cell bits 23-20 (0 none, 1 A,
-  2 B), sub-state bits 19-16, seconds remaining bits 15-8, status bits 7-0
-  (0xFF = none/in-progress; mirrors C_LoadCellCal::E_CalStatus).
-- Wire value 3 was the old explicit point-2 step, never emitted by current
-  firmware; unknown values decode as idle. Commands 4/5 (explicit
-  left/right latches) are retired.
-- Quick tare (3) is deliberately not exposed: Decaid already has the
-  integrated-scale tare path (ScaleTare 0x0080388C).
-- weightGrams is required for latch, clamped 1..10000 g; the firmware
-  stores it as a float, so fractional grams are preserved.
+- With the platform removed, place a known mass directly on either load cell
+  and run `latch`. Repeat on the other cell. Order does not matter; calibration
+  is saved after both cells have been detected.
+- A calibration command can be refused while another step or a shot is
+  in progress. Check for a change of step before continuing. `abort`
+  returns to idle. For a simple tare, use the integrated scale instead.
+- `weightGrams` is required for latch. Decaid clamps it to 1..10000 g and
+  preserves fractional grams.
 - Client submissions are serialized so concurrent submissions cannot
   interleave their acceptance reads.
 
-## LED palette (rows 45-48)
+## LED palette
 
-- The four palette registers are persisted (PERM_RWD); writes are
-  write-through and the firmware applies the colour immediately when the
-  machine is currently in the matching state and on every sleep/wake
-  transition (APIView.cpp F_LEDStoreColor / applyLEDsForGivenState /
-  sendLEDColors).
-- There is no independent frontSwitch register: the HV switch palette is
-  derived from the FRONT strip palette; a black strip colour falls back to
-  product defaults (kSwitchDefaultAwake 0xFFF0C8 / kSwitchDefaultAsleep
-  0x555043 in APIView.cpp — keep in sync) so an "LEDs off" strip never
-  blanks a lit switch.
-- After rheasman/Bengle#114 (merge `57e97b1445`), the live
-  FrontLEDColor (0x00803890) / RearLEDColor (0x00803894) registers are
-  volatile (PERM_RW), not persisted snapshots. The four stored rows above
-  remain PERM_RWD and persist. The firmware rewrites the live pair from the
-  stored palette at boot and on every sleep/wake transition.
-- Writing the live pair applies the colour immediately (APIView.cpp
-  F_LEDStripColor); writing a preview to a stored register would instead change
-  the persisted palette.
-- `previewLedStrip` writes only the live pair, never the four stored rows.
-  Firmware #114 guarantees that a preview is volatile display state and
-  cannot become a stored decision by accident; choosing the live addresses
-  alone did not guarantee volatility on older firmware. No firmware-build
-  gate is required: on pre-#114 firmware, every changed preview frame still
-  flash-writes the live registers. The addresses and 4-byte payloads are
-  unchanged. A preview can show an asleep colour on an awake machine,
-  unlike a stored colour, which is applied only in its matching state.
-- `setLedStrip` always writes all four stored registers. Its cached palette
-  cannot prove what the firmware currently holds after another client writes;
-  a full save must restore the requested palette even when the cache is stale.
-  Per-frame flash-write avoidance belongs to preview, not to this single save.
-  `previewLedStrip` remembers what each live register was last sent and drops
-  a repeated frame. Sleep/wake phase changes and capability reinitialization
-  invalidate that memory. `setLedStrip` invalidates it before the first stored
-  write, since even a partially failed save can change the live output.
-  The state subscription is canceled when the capability is disposed.
-- The firmware stores 8 bits per RGB channel, so the app quantizes
-  (`& 0xFF00`) before writing and publishes exactly the quantized
-  representation that was written.
-- The Dart home of the quantization and the switch derivation is the single
-  `LedStripState.canonical()` in `lib/src/models/device/led_strip.dart`, which
-  also holds the only copies of the two default constants. The real
-  `LedStripCapability`, `MockBengle` and `MockReplayDe1` all route through it,
-  so "keep in sync" with APIView.cpp means one Dart site, not three. The
-  derivation reads the QUANTIZED front strip: a colour whose low byte alone is
-  non-zero is black on the wire, and the firmware default applies.
-- Hydration happens once per connection; a failed hydration (or a partial
-  multi-register write failure) leaves the state unknown (null), never
-  fabricated black. commit is a compatibility no-op; reset re-reads the
-  palette (truthful reload, not a rollback — the firmware cannot undo a
-  persisted write) and returns null on failure even if an older cached
-  state exists.
+- Saving the palette changes the colours for the current phase immediately.
+  The other colours appear on the next sleep or wake transition.
+- `frontSwitch` follows the front strip and cannot be set independently.
+  Black selects the switch defaults (awake `0xFFF0C8`, asleep `0x555043`).
+- `previewLedStrip` changes the displayed colours without saving the palette.
+  It can show a sleep colour while the machine is awake.
+- `setLedStrip` always saves the entire palette. A different client may
+  have changed it since Decaid last read it. Preview skips repeated colours
+  until sleep, wake, reconnect or a save, including a partially failed save.
+- Colours have 8-bit precision per channel. Decaid keeps the high byte of
+  each 16-bit channel (`& 0xFF00`) and derives the switch colour from that
+  result. A front colour with only low bytes set therefore uses the defaults.
+  The real device and simulators share `LedStripState.canonical()` in
+  `lib/src/models/device/led_strip.dart`.
+- Decaid reads the palette on connection. A failed read or partial save
+  leaves the palette unknown, not black. Commit is a compatibility no-op.
+  Reset reloads the saved palette rather than undoing a save, and returns
+  null on failure even when an older cached value exists.
 
 ### Preview restoration
 
-The live `FrontLEDColor` / `RearLEDColor` pair is volatile (PERM_RW on
-firmware #114); the four stored awake/sleep registers remain PERM_RWD.
-Firmware re-applies the stored colours on every sleep/wake transition.
-Writing the live pair therefore lets a picker show a sleep colour on an awake
-machine without changing its stored palette. A preview otherwise remains until
-the next transition, so leaving the picker must explicitly clear it.
+On current machines the displayed colours revert to the saved palette on
+boot, sleep or wake. Older firmware may persist changes to the live colours;
+avoid continuous preview updates on those machines. Always clear preview
+when leaving the picker rather than waiting for a phase change.
 
-Clear refreshes the stored palette, restores both live registers for the current
-phase, then re-checks the phase after writing. A transition during either write
-requires another restore pass. Clear holds the exclusive machine-write queue
-slot, so it stops after five passes and reports that the phase did not settle
-rather than blocking other writes indefinitely or claiming success.
+Clear reloads the saved palette and restores both strips for the current
+phase. If the machine wakes or sleeps during restoration, Decaid tries again.
+After five attempts it reports failure rather than blocking other writes.
 
-## Cup warmer (rows 50, 58-61)
+## Cup warmer
 
-- Manual mode requires CupWarmerMode=1 AND machine Idle AND
-  MatSetPoint > 0 (System.cpp controlMatTemp). CupWarmerMode is RAM-only
-  and boots to 0 on every power cycle — deliberately NOT persisted, so the
-  heater can never reactivate unattended after a power cut. The app never
-  re-enables it on reconnect.
-- MatCurrentTemp is deg C x 10 on the wire; raw 0 means no valid reading
-  (NTC out of band), surfaced as null.
+- Manual heating requires an idle machine, manual mode enabled and a
+  positive setpoint. It starts disabled after every power cycle. Decaid
+  never re-enables it on reconnect.
+- A missing temperature reading is reported as null, not zero.
 - Backwards-compatible PUT contract: a temperature-only cupWarmer request
   also enables manual heating (the original endpoint behavior); an explicit
   `enabled` field never passes through an intermediate enable write
   (explicit false disables without destroying the persisted setpoint, which
   scheduled pre-warm needs).
-- Preheat runs the mat from MatPreheatLeadMin before a scheduled wake
-  window until it closes, with the machine still ASLEEP (only the 24 V rail
-  runs), as long as the schedule is enabled, the clock is valid and
-  MatSetPoint > 0. MatPreheatEnable/MatPreheatLeadMin are persisted;
-  MatPreheatActive is 1 only when the schedule (not manual mode) drives the
-  mat. Write order is direction-aware: lead first when enabling (scheduled
-  heating must never start with a stale persisted lead between the two
-  writes), disable first when disabling (never leave heating enabled while
-  the lead is being updated).
+- Scheduled preheat starts `leadMinutes` before a wake window and ends
+  when it closes. It does not wake the machine. It requires a valid clock,
+  an enabled schedule and a positive setpoint. The machine retains the
+  preheat settings. `active` refers only to scheduled heating, not manual
+  mode. Decaid sets the lead time before enabling preheat. When disabling
+  preheat, it turns heating off before updating the lead time.
 
-## Wake schedule + presence sync (rows 54-57)
+## Wake schedule + presence sync
 
-- InactivitySleepTimeout: persisted; the firmware sleeps only when NO
-  tablet is connected (while a tablet is connected the tablet owns sleep).
-  Decaid's `sleepTimeoutMinutes` maps 1:1 (0 -> 0). Pushed on connect and
-  on setting change, never continuously.
-- SetLocalTimeOfWeek expects LOCAL time as seconds since Sunday 00:00:00,
-  computed from calendar fields so a DST transition cannot skew the value
-  at push time. The clock and table are RAM-only (no RTC): re-pushed on
-  every connect. DST/timezone change during a long-lived connection is
-  picked up at the next connect or settings change; unattended wake/preheat
-  can shift by an hour if the tablet drops before that.
-- ScheduleEntry packing: `(dow << 22) | (startMin << 11) | endMin`; dow is
-  0=Sunday..6=Saturday, startMin inclusive (0..1439), endMin exclusive
-  (1..1440); the firmware rejects startMin >= endMin, so midnight-crossing
-  windows are split into two entries app-side; 32-entry cap
-  (MAX_AWAKE_WINDOWS).
-- Rewrite sequence: ScheduleControl=0 (clear + disable) -> clock ->
-  entries -> ScheduleControl=1 (enable only when entries exist). The old
-  table is disabled BEFORE the clock moves, so a clock correction can never
-  land inside a window from the table being replaced; currentAwakeWindowKey
-  reports NOT_READY mid-rewrite and preserves LastWokenWindowKey, so a
-  manual mid-window sleep is never re-woken by the re-push (ShotMachine.cpp
-  checkSchedule).
+- The tablet controls sleep while connected. For unattended sleep, Decaid
+  sends `sleepTimeoutMinutes` on connect and on changes. Zero disables it.
+- Decaid sends local time in seconds since Sunday at midnight, using calendar
+  fields to avoid a daylight-saving offset. It refreshes the clock and schedule
+  at each connection. A time zone or daylight-saving change during a long
+  session takes effect on the next settings change or reconnect. Until then,
+  unattended wake and preheat times can be offset.
+- Windows use local minutes, inclusive start (0..1439) and exclusive
+  end (1..1440). Split overnight windows at midnight. The machine accepts
+  up to 32 entries.
+- Decaid disables the previous schedule before updating the clock, then
+  sends the new windows and enables the schedule if it has entries.
+  Resending a schedule should not wake a machine put to sleep manually
+  in the same window.
 - Translation rules (app WakeSchedule -> firmware windows):
   - disabled schedules are dropped;
   - `keepAwakeFor=N` -> window [start, start+N);
@@ -247,14 +157,81 @@ The virtual scale appears in REST and
 WebSocket inventory, but connect and disconnect commands reject its ID because
 its lifecycle follows the machine.
 
-The 28-byte `0xA013` packet supplies machine telemetry, signed weight, firmware
-`GFlow`, and `MilkTemp`. Weight and flow feed `BengleVirtualScale`; `MilkTemp`
-drives the Bengle milk-probe sensor. Tare writes `ScaleTare`; autonomous
-stop-at-weight and stop-at-temperature use `EndOfShotWeight` and
-`TargetMilkTemp`.
+Machine telemetry supplies signed weight and flow to `BengleVirtualScale`
+and temperature to the milk-probe sensor. The machine supports tare,
+stop-at-weight and stop-at-temperature.
 
 `GET /api/v1/machine/capabilities` includes `integratedScale` for Bengle and is
 empty for plain DE1 machines.
+
+## Piston purge and recovery
+
+A Bengle may require a piston purge after transport or service before it will
+make drinks, rinse or clean. The same action is available for voluntary
+maintenance. It is separate from steam purge and `airPurge`.
+
+### What a client should do
+
+1. **Check support on each connection.** Look for `pistonPurge` in
+   `GET /api/v1/machine/capabilities`. If absent, hide the action. Do not
+   infer support from the model, build number or a previous connection.
+2. **Check whether recovery is required.** Read `pumpPurgeRequired` on
+   `GET /api/v1/machine/state` or `/ws/v1/machine/snapshot`. This is a
+   top-level snapshot field, not part of `/api/v1/machine/info`. Plugin
+   `stateUpdate` events omit it when unknown.
+3. **Offer Start only while idle.** If required, explain why drinks and
+   cleaning are unavailable. If confirmed clear, offer optional maintenance.
+   Only on explicit user action, send `PUT /api/v1/machine/state/pistonPurge`.
+   A 200 means the request was sent, not that the machine started or finished.
+4. **Follow progress.** If the state is already `pistonPurge`, show the
+   current substate and offer Stop (`PUT /api/v1/machine/state/idle`).
+   Stages may repeat. Do not start a second run or display a percentage.
+5. **Confirm clearance.** Read `GET /api/v1/machine/pistonPurge` on connection
+   or reconnection, when prompted by `pumpPurgeNeeded`, or on return to idle.
+   Neither idle nor `purgeDone` proves recovery. The requirement can remain
+   while the machine parks. Recheck status before dismissing the prompt.
+
+| Snapshot value | Meaning |
+| --- | --- |
+| `true` | Recovery required, even if another idle substate hides the prompt. |
+| `false` | The machine confirmed that no purge is required. |
+| `null` or absent | Unsupported or unknown. Do not treat this as clearance. |
+
+### Status and failures
+
+The status endpoint is read-only. Use `required` for the current requirement.
+To report whether a particular attempt succeeded, observe that run and check
+its outcome: a refused start can leave the previous result unchanged.
+
+| Field | Meaning |
+| --- | --- |
+| `required` | Boolean. Only a fresh `false` clears an existing recovery prompt. |
+| `cause` | Last reason: 0 none, 1 transport, 4 service, 5 read failure. |
+| `stage` | 0 inactive; otherwise the current stage, starting at 1. |
+| `lastResult` | 0 none/reset, 1 done, 2 time limit, 3 stopped, 4 interrupted, 5 setup needed, 6 not ready, 7 old firmware, 8 step failed, 9 overpressure, 10 outlet blocked, 11 sensor fault, 12 low water, 13 pump fault. |
+
+Treat unrecognized codes and `purgeUnknown` as unknown, not success. Use the
+status endpoint rather than raw reads: Decaid rejects raw requests that
+interfere with its status reads.
+
+A 404 means unsupported, 409 means the start conflicted with the current
+operation or was cancelled, and 503 means the machine is busy or its queue
+is full. A 500 or 504 means the request could not be confirmed. Status may
+remain unavailable until a late response arrives or the machine reconnects.
+
+Stopping or disconnecting cancels a queued start. Disconnect is **not** a
+stop command for a run already sent. Decaid never starts or resumes a purge
+automatically. After a timeout, stop or disconnect, check state and status
+before offering another explicit start. Never replay a refused drink.
+
+### Simulate a required purge
+
+Use `--dart-define=simulate=bengle --dart-define=simulatePistonPurge=true`.
+The simulated Bengle starts with recovery required. A completed run keeps
+the requirement through `purgeDone`, then clears it. Stop leaves the prior
+requirement unchanged; reconnecting does not restart the run. Without the
+second flag the simulator does not advertise this capability. Simulation
+checks the client workflow, not physical motion or parking.
 
 ## EBus tap
 

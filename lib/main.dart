@@ -40,9 +40,12 @@ import 'package:reaprime/src/controllers/scale_controller.dart';
 import 'package:reaprime/src/controllers/sensor_controller.dart';
 import 'package:reaprime/src/controllers/workflow_controller.dart';
 import 'package:reaprime/src/controllers/workflow_device_sync.dart';
+import 'package:reaprime/src/debug_feature/bengle_firmware_installer.dart';
+import 'package:reaprime/src/debug_feature/firmware_managed_install.dart';
 import 'package:reaprime/src/models/data/workflow.dart';
 import 'package:reaprime/src/models/device/device.dart';
 import 'package:reaprime/src/models/device/simulated_device.dart';
+import 'package:reaprime/src/onboarding_feature/onboarding_progress.dart';
 import 'package:reaprime/src/plugins/plugin_device_service.dart';
 import 'package:reaprime/src/plugins/plugin_loader_service.dart';
 import 'package:reaprime/src/plugins/plugin_source_service.dart';
@@ -56,7 +59,14 @@ import 'package:reaprime/src/services/database/mappers/shot_mapper.dart';
 import 'package:reaprime/src/services/database/mappers/steam_mapper.dart';
 import 'package:reaprime/src/services/database/mappers/bean_mapper.dart';
 import 'package:reaprime/src/services/database/mappers/grinder_mapper.dart';
+import 'package:reaprime/src/new_owner_recovery_view.dart';
 import 'package:reaprime/src/services/storage/app_directories.dart';
+import 'package:reaprime/src/services/storage/native_plugin_admission.dart';
+import 'package:reaprime/src/services/storage/plugin_storage_ownership.dart';
+import 'package:reaprime/src/services/storage/new_owner_recovery_owner.dart';
+import 'package:reaprime/src/services/storage/new_owner_recovery_startup.dart';
+import 'package:reaprime/src/services/device_operation_admission.dart';
+import 'package:reaprime/src/ui/startup_failure_shell.dart';
 import 'package:reaprime/src/services/storage/windows_preferences.dart';
 import 'package:reaprime/src/services/storage/drift_bean_storage.dart';
 import 'package:reaprime/src/services/storage/drift_grinder_storage.dart';
@@ -73,24 +83,35 @@ import 'package:reaprime/src/services/account/proxy_token_service.dart';
 import 'package:reaprime/src/services/account/proxy_token_store.dart';
 import 'package:reaprime/src/controllers/account_tokens_controller.dart';
 import 'package:reaprime/src/services/account/credential_store_factory.dart';
+import 'package:reaprime/src/services/account/decent_oauth_client.dart';
+import 'package:reaprime/src/services/account/decent_oauth_session_provider.dart';
 import 'package:reaprime/src/services/account/development_identity.dart';
+import 'package:reaprime/src/services/account/loopback_oauth_browser_adapter.dart';
+import 'package:reaprime/src/services/account/mobile_oauth_browser_adapter.dart';
 import 'package:reaprime/src/services/app_log_upload_service.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 import 'package:reaprime/src/services/storage/hive_store_service.dart';
 import 'package:reaprime/src/database_failure_view.dart';
 import 'package:reaprime/src/services/export/support_package.dart';
+
 import 'package:reaprime/src/services/storage/database_recovery.dart';
 import 'package:reaprime/src/services/universal_ble_discovery_service.dart';
 import 'package:reaprime/src/services/simulated_device_service.dart';
 import 'package:reaprime/src/services/webserver/data_export/backup_data_sources.dart';
 import 'package:reaprime/src/services/webserver_service.dart';
 import 'package:reaprime/src/services/webserver/port_binding.dart';
+import 'package:reaprime/src/services/webserver/api_listener.dart';
+import 'package:reaprime/src/services/listener_recovery_coordinator.dart';
 import 'package:reaprime/src/ui/webserver_port_conflict_app.dart';
 import 'package:reaprime/src/services/macos_updater.dart';
 import 'package:reaprime/src/services/update_check_service.dart';
+import 'package:reaprime/src/services/firmware/bengle_firmware_release.dart';
+import 'package:reaprime/src/services/firmware/firmware_activation_store.dart';
+import 'package:reaprime/src/services/firmware/firmware_release_discovery_service.dart';
 import 'package:reaprime/src/webui_support/webui_service.dart';
 import 'package:reaprime/src/cli/cli_args.dart';
+import 'package:reaprime/src/cli/native_dependency_smoke.dart';
 import 'package:reaprime/src/webui_support/webui_storage.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -98,26 +119,65 @@ import 'package:reaprime/src/controllers/scan_state_guardian.dart';
 
 import 'src/app.dart';
 import 'src/launcher/launcher_view.dart';
+import 'src/services/app_startup_coordinator.dart';
 import 'src/services/foreground_service.dart';
 import 'src/services/network/multicast_lock_service.dart';
+import 'src/settings/firmware_release_check_section.dart';
 import 'src/settings/machine_settings_store.dart';
 import 'src/settings/settings_controller.dart';
 import 'src/settings/settings_service.dart';
 import 'src/services/serial/serial_service.dart';
+import 'src/services/serial/serial_service_desktop.dart';
 
 import 'package:firebase_core/firebase_core.dart';
 
 import 'firebase_options.dart';
 
 import 'package:reaprime/src/services/telemetry/telemetry_service.dart';
+import 'package:reaprime/src/services/warmup_logger.dart';
 import 'package:reaprime/src/services/telemetry/boot_timing.dart';
 import 'package:reaprime/src/services/telemetry/log_buffer.dart';
-import 'package:reaprime/src/services/telemetry/anonymization.dart';
 import 'package:reaprime/src/services/telemetry/error_report_throttle.dart';
 import 'package:reaprime/src/services/telemetry/telemetry_forwarder_filter.dart';
 import 'package:reaprime/src/services/webview_log_service.dart';
 import 'package:reaprime/src/skin_feature/simulated_webview_device.dart';
 import 'package:device_info_plus/device_info_plus.dart';
+
+void assertProductionDeviceOperationWiring({
+  required DeviceOperationAdmission admission,
+  required De1Controller de1Controller,
+  required ScaleController scaleController,
+  required GrinderController grinderController,
+  required AuxiliaryScaleRegistry auxiliaryScaleRegistry,
+  required ConnectionManager connectionManager,
+  required PluginLoaderService pluginLoaderService,
+}) {
+  final mismatched = <String>[];
+  if (!identical(admission, de1Controller.admission)) {
+    mismatched.add('de1Controller');
+  }
+  if (!identical(admission, scaleController.admission)) {
+    mismatched.add('scaleController');
+  }
+  if (!identical(admission, grinderController.admission)) {
+    mismatched.add('grinderController');
+  }
+  if (!identical(admission, auxiliaryScaleRegistry.admission)) {
+    mismatched.add('auxiliaryScaleRegistry');
+  }
+  if (!identical(admission, connectionManager.admission)) {
+    mismatched.add('connectionManager');
+  }
+  if (!identical(admission, pluginLoaderService.admission)) {
+    mismatched.add('pluginLoaderService');
+  }
+  if (mismatched.isNotEmpty) {
+    throw StateError(
+      'Production device operation admission wiring mismatch: '
+      '${mismatched.join(', ')}',
+    );
+  }
+}
 
 Future<void> _setSystemInfoKeys(TelemetryService telemetryService) async {
   try {
@@ -165,6 +225,18 @@ Set<SimulatedDevicesTypes> _parseSimulateFlag(String value) {
       .toSet();
 }
 
+bool isStartupRelevantDiscoveryService(DeviceDiscoveryService service) {
+  if (service is NoOpSerialService) return false;
+  if (service is SerialServiceDesktop && !service.discoveryAvailable) {
+    return false;
+  }
+  if (service is SimulatedDeviceService) {
+    return service.enabledDevices.isNotEmpty;
+  }
+  if (service is PluginDeviceService) return service.hasRegistrations;
+  return true;
+}
+
 Future<List<domain.ShotRecord>> pageShotsForExport(
   AppDatabase appDatabase,
   int limit, {
@@ -199,6 +271,34 @@ Future<void> _printStoragePaths() async {
   stdout.writeln('temp: ${await AppDirectories.temp}');
   await stdout.flush();
   exit(0);
+}
+
+Future<NewOwnerRecoveryStartup> _openNewOwnerRecoveryStartup() async =>
+    NewOwnerRecoveryStartup.open(
+      recoveryDirectory: await AppDirectories.newOwnerRecovery,
+    );
+
+Future<void> _runNativeDependencyCheckAndExit({
+  required CliArgs cliArgs,
+  required Map<String, String> environment,
+}) async {
+  if (!Platform.isMacOS) {
+    stdout.writeln(
+      '$nativeDependencyCheckFailedPrefix: --check-native-dependencies is '
+      'supported on macOS only',
+    );
+    await stdout.flush();
+    exit(nativeDependencyCheckFailureExitCode);
+  }
+  final exitCode = await runNativeDependencyCheck(
+    environment: environment,
+    openRecoveryStartup: _openNewOwnerRecoveryStartup,
+  );
+  if (exitCode == 0 && cliArgs.printStoragePaths) {
+    await _printStoragePaths();
+  }
+  await stdout.flush();
+  exit(exitCode);
 }
 
 ActiveSkinConsent? _activeSkinConsent(String path, WebUIStorage storage) {
@@ -246,7 +346,7 @@ Future<void> persistSkinPortAssignments(Map<String, int> assignments) async {
   );
 }
 
-Future<void> prepareShotUploadStartup(
+Future<void> prepareOnboardingStartup(
   SettingsController settings, {
   required bool forceOnboarding,
   required bool bypassOnboarding,
@@ -255,6 +355,7 @@ Future<void> prepareShotUploadStartup(
       await persistedShotUploadAutoUploadEnabled()) {
     await settings.setShotUploadStepSeen(true);
   }
+  await _applyOnboardingReplayRequest(settings);
   if (bypassOnboarding && !forceOnboarding) {
     await settings.setShotUploadStepSeen(true);
   }
@@ -263,10 +364,106 @@ Future<void> prepareShotUploadStartup(
   }
 }
 
+Future<void> _applyOnboardingReplayRequest(SettingsController settings) async {
+  try {
+    if (await settings.consumeOnboardingReplayRequest()) {
+      Logger('Main')
+          .info('Reset onboarding from Advanced applied for this cold launch');
+    }
+  } catch (e, st) {
+    Logger('Main').warning(
+      'Reset onboarding not applied; the request stays armed for the next '
+      'launch',
+      e,
+      st,
+    );
+  }
+}
+
+Future<void> loadSettingsBeforeWebServer({
+  required SettingsController settingsController,
+  required SimulatedDeviceService simulatedDevicesService,
+  required Future<void> Function() startWebServer,
+}) async {
+  settingsController.addListener(() {
+    const simEnv = String.fromEnvironment("simulate");
+    final dartDefineDevices = simEnv.isNotEmpty
+        ? _parseSimulateFlag(simEnv)
+        : <SimulatedDevicesTypes>{};
+    simulatedDevicesService.enabledDevices = {
+      ...dartDefineDevices,
+      ...settingsController.simulatedDevices,
+    };
+    simulatedDevicesService.mockDe1GhcPresent =
+        settingsController.mockDe1GhcPresent;
+  });
+  await settingsController.loadSettings();
+  await startWebServer();
+}
+
+class _NativePluginAdmissionFailureApp extends StatelessWidget {
+  const _NativePluginAdmissionFailureApp({
+    required this.detail,
+    required this.logFilePath,
+  });
+
+  final String detail;
+  final String logFilePath;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return StartupFailureShell(
+      child: Scaffold(
+        body: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(24),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 520),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 12,
+                  children: [
+                    Text(
+                      'Decaid could not start its services',
+                      style: theme.textTheme.headlineSmall,
+                    ),
+                    Text(
+                      'The native plugins this app runs on were not '
+                      'registered, so Decaid stopped instead of starting in a '
+                      'reduced state. Restart Decaid; if this repeats, send '
+                      'the log file below.',
+                      style: theme.textTheme.bodyMedium,
+                    ),
+                    SelectableText(detail),
+                    Text(
+                      'Log file: $logFilePath',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   if (Platform.isWindows) await initializeWindowsPreferences();
-  final cliArgs = parseCliArgs(args, environment: Platform.environment);
+  final environment = Platform.environment;
+  final cliArgs = parseCliArgs(args, environment: environment);
+  if (cliArgs.checkNativeDependencies) {
+    await _runNativeDependencyCheckAndExit(
+      cliArgs: cliArgs,
+      environment: environment,
+    );
+  }
   if (cliArgs.printStoragePaths) {
     await _printStoragePaths();
   }
@@ -280,6 +477,178 @@ void main(List<String> args) async {
   PrintAppender(formatter: ColorFormatter()).attachToLogger(Logger.root);
 
   final log = Logger("Main");
+
+  late String logDir;
+  late WebViewLogService webViewLogService;
+
+  await runNewOwnerRecoveryStartup(
+    open: _openNewOwnerRecoveryStartup,
+    openNormalDiagnostics: () async {
+      logDir = await AppDirectories.logs;
+      await Directory(logDir).create(recursive: true);
+      RotatingFileAppender(baseFilePath: '$logDir/log.txt')
+          .attachToLogger(Logger.root);
+      webViewLogService = WebViewLogService(logDirectoryPath: logDir);
+      await webViewLogService.initialize();
+      Logger.root.info("==== Decent starting ====");
+      BootTiming.start();
+      Logger.root.info(
+        "build: ${BuildInfo.commitShort}, branch: ${BuildInfo.branch}",
+      );
+      Logger.root.info(
+        "version: ${BuildInfo.version}, platform: ${Platform.operatingSystem}",
+      );
+    },
+    startNormalServices: () => startDecaidNormalServices(
+      log: log,
+      logDir: logDir,
+      cliArgs: cliArgs,
+      webViewLogService: webViewLogService,
+    ),
+    writeRecoveryDiagnostics: (message) async {
+      final logDirectory = await AppDirectories.logs;
+      return writeNewOwnerRecoveryDiagnostics(
+        logDirectory: logDirectory,
+        message: message,
+      );
+    },
+    presentRecovery: (admission, logFilePath) {
+      Logger.root.warning(
+        'new-owner recovery state "${admission.kind.name}" blocks normal '
+        'startup: ${admission.detail}',
+      );
+      runApp(
+        NewOwnerRecoveryApp(admission: admission, logFilePath: logFilePath),
+      );
+    },
+    presentFailure: (error, stackTrace, logFilePath) {
+      log.severe('Decaid could not start', error, stackTrace);
+      runApp(
+        NewOwnerRecoveryStartupErrorApp(
+          detail: '$error',
+          logFilePath: logFilePath,
+        ),
+      );
+    },
+  );
+}
+
+/// Build-time gate of the production OAuth account session.
+///
+/// There is deliberately no dart-define, environment variable or runtime
+/// override that can flip it.
+const bool decentOAuthActivationEnabled = true;
+
+const String decentCanonicalBaseUrl = 'https://decentespresso.com';
+
+const String _decentBaseUrlOverride = String.fromEnvironment(
+  'DECENT_BASE_URL',
+  defaultValue: decentCanonicalBaseUrl,
+);
+
+const Duration decentOAuthReachabilityTimeout = Duration(seconds: 5);
+
+final Uri decentOAuthLoopbackRedirect = Uri.parse(
+  'http://127.0.0.1:8721/callback',
+);
+
+/// Account origin used by the account and proxy transports.
+///
+/// Only a debug build may redirect it at a fixture host through
+/// `--dart-define=DECENT_BASE_URL`; release and profile builds stay on the
+/// canonical origin so the proxy accepts the value.
+String get decentAccountBaseUrl =>
+    kDebugMode ? _decentBaseUrlOverride : decentCanonicalBaseUrl;
+
+typedef DecentOAuthComposition = ({
+  DecentOAuthClient client,
+  DecentOAuthSessionProvider session,
+});
+
+/// Builds the interactive OAuth client and shared session provider.
+///
+/// Returns null, without touching a platform browser, keychain or keystore,
+/// for the development identity and while [decentOAuthActivationEnabled] is
+/// false.
+///
+/// [quarantineStore] is the exact legacy credential store that bootstrap
+/// created, so the token-free session quarantine lives in storage independent
+/// of the OAuth session store without being instantiated a second time.
+Future<DecentOAuthComposition?> composeDecentOAuthSession({
+  required bool developmentIdentity,
+  CredentialStore? quarantineStore,
+}) async {
+  if (developmentIdentity) return null;
+  if (!decentOAuthActivationEnabled) return null;
+  final store = await createOAuthCredentialStore(
+    developmentIdentity: developmentIdentity,
+  );
+  final mobile = Platform.isAndroid || Platform.isIOS;
+  final redirectUri = mobile
+      ? kDecentOAuthMobileRedirect
+      : decentOAuthLoopbackRedirect;
+  final OAuthBrowserAdapter browserAdapter = mobile
+      ? MobileOAuthBrowserAdapter(redirectUri: redirectUri)
+      : LoopbackOAuthBrowserAdapter(redirectUri: redirectUri);
+  final client = DecentOAuthClient(
+    httpClient: IOClient(
+      HttpClient()..connectionTimeout = const Duration(seconds: 30),
+    ),
+    browserAdapter: browserAdapter,
+    redirectUri: redirectUri,
+  );
+  final session = DecentOAuthSessionProvider(
+    client: client,
+    credentialStore: store,
+    quarantine: quarantineStore,
+    originReachable: isDecentOAuthOriginReachable,
+  );
+  await session.load();
+  return (client: client, session: session);
+}
+
+/// Auth-free, bounded reachability probe of the approved account origin.
+Future<bool> isDecentOAuthOriginReachable() async {
+  final client = HttpClient()
+    ..connectionTimeout = decentOAuthReachabilityTimeout;
+  try {
+    final request = await client
+        .headUrl(Uri.parse(decentCanonicalBaseUrl))
+        .timeout(decentOAuthReachabilityTimeout);
+    final response = await request.close().timeout(
+      decentOAuthReachabilityTimeout,
+    );
+    await response.drain<void>().timeout(decentOAuthReachabilityTimeout);
+    return response.statusCode < 500;
+  } on Exception {
+    return false;
+  } finally {
+    client.close(force: true);
+  }
+}
+
+Future<void> startDecaidNormalServices({
+  required Logger log,
+  required String logDir,
+  required CliArgs cliArgs,
+  required WebViewLogService webViewLogService,
+}) async {
+  try {
+    await admitNativePlugins();
+  } catch (error, stackTrace) {
+    log.severe(
+      'Plugin registration failed, so normal services stay blocked',
+      error,
+      stackTrace,
+    );
+    runApp(
+      _NativePluginAdmissionFailureApp(
+        detail: '$error',
+        logFilePath: '$logDir/log.txt',
+      ),
+    );
+    return;
+  }
 
   if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
     await WindowManager.instance.ensureInitialized();
@@ -300,26 +669,7 @@ void main(List<String> args) async {
     }
   }
 
-  final logDir = await AppDirectories.logs;
-  await Directory(logDir).create(recursive: true);
-
-  RotatingFileAppender(baseFilePath: '$logDir/log.txt')
-      .attachToLogger(Logger.root);
-
-  final webViewLogService = WebViewLogService(logDirectoryPath: logDir);
-  await webViewLogService.initialize();
-
-  Logger.root.info("==== Decent starting ====");
-  BootTiming.start();
-
   unawaited(MulticastLockService().acquire());
-
-  Logger.root.info(
-    "build: ${BuildInfo.commitShort}, branch: ${BuildInfo.branch}",
-  );
-  Logger.root.info(
-    "version: ${BuildInfo.version}, platform: ${Platform.operatingSystem}",
-  );
 
   final isDebugOrSimulate =
       kDebugMode || const String.fromEnvironment("simulate").isNotEmpty;
@@ -348,19 +698,12 @@ void main(List<String> args) async {
   await _setSystemInfoKeys(telemetryService);
 
   Logger.root.onRecord.listen((record) {
-    if (record.level >= Level.WARNING) {
-      final scrubbed = Anonymization.scrubString(
-        '${record.level.name}: ${record.loggerName}: ${record.message}',
-      );
-      logBuffer.append(scrubbed);
-
-      if (!shouldForwardToTelemetry(record)) return;
-
-      if (errorReportThrottle.shouldReport(scrubbed)) {
-        final error = record.error ?? scrubbed;
-        telemetryService.recordError(error, record.stackTrace);
-      }
-    }
+    forwardLogRecordToTelemetry(
+      record,
+      logBuffer: logBuffer,
+      throttle: errorReportThrottle,
+      telemetry: telemetryService,
+    );
   });
 
   final List<DeviceDiscoveryService> services = [];
@@ -370,6 +713,7 @@ void main(List<String> args) async {
 
   final bleDiscoveryService = UniversalBleDiscoveryService(
     pluginBleService: () => pluginService.pluginManager.bleService,
+    appLifecycleState: () => WidgetsBinding.instance.lifecycleState,
   );
   if (!cliArgs.serial) {
     services.add(bleDiscoveryService);
@@ -431,21 +775,32 @@ void main(List<String> args) async {
   final settingsController = SettingsController(
     SharedPreferencesSettingsService(),
   );
+  settingsController.onboardingProgressStore =
+      SharedPreferencesOnboardingProgressStore();
   settingsController.telemetryService = telemetryService;
 
   final profileController = ProfileController(storage: profileStorage);
   await profileController.initialize();
 
-  final deviceController = DeviceController(services);
+  final deviceController = DeviceController(
+    services,
+    startupRelevance: isStartupRelevantDiscoveryService,
+  );
   deviceController.telemetryService = telemetryService;
   final machineSettings = SharedPreferencesMachineSettingsStore();
+  final deviceOperationAdmission = DeviceOperationAdmission();
   final de1Controller = De1Controller(
     controller: deviceController,
     machineSettings: machineSettings,
+    admission: deviceOperationAdmission,
   )..defaultWorkflow = workflowController.currentWorkflow;
-  final scaleController = ScaleController();
-  final grinderController = GrinderController();
-  final auxiliaryScaleRegistry = AuxiliaryScaleRegistry();
+  final scaleController = ScaleController(admission: deviceOperationAdmission);
+  final grinderController = GrinderController(
+    admission: deviceOperationAdmission,
+  );
+  final auxiliaryScaleRegistry = AuxiliaryScaleRegistry(
+    admission: deviceOperationAdmission,
+  );
   final sensorController = SensorController(controller: deviceController);
 
   final rememberedDevicesController = RememberedDevicesController(
@@ -464,6 +819,7 @@ void main(List<String> args) async {
     scaleController: scaleController,
     grinderController: grinderController,
     auxiliaryScaleRegistry: auxiliaryScaleRegistry,
+    admission: deviceOperationAdmission,
     settingsController: settingsController,
     rememberedDevices: rememberedDevicesController,
   );
@@ -549,6 +905,11 @@ void main(List<String> args) async {
     rateLimit: githubRateLimit,
     credentials: githubCredentials,
   );
+  webUIService.legacySkinPathsProvider = webUIStorage.legacySkinPaths;
+  webUIService.publicSkinIdProvider = (path) =>
+      _activeSkinConsent(path, webUIStorage)?.id;
+  webUIService.allowedHostNamesProvider = () =>
+      settingsController.allowedHostNames;
 
   DecentAccountService? decentAccountService;
   DecentProxyService? decentProxyService;
@@ -607,10 +968,6 @@ void main(List<String> args) async {
       trustAllConsent: cliArgs.trustAllConsent,
     );
     consentGate = gate;
-    const decentBaseUrl = String.fromEnvironment(
-      'DECENT_BASE_URL',
-      defaultValue: 'https://decentespresso.com',
-    );
     final accountHttpClient = useDevelopmentIdentity
         ? DevelopmentIdentityHttpClient()
         : IOClient(
@@ -619,20 +976,23 @@ void main(List<String> args) async {
     final proxyHttpClient = useDevelopmentIdentity
         ? DevelopmentIdentityHttpClient()
         : http.Client();
+    final decentBaseUrl = decentAccountBaseUrl;
+    final decentOAuth = await composeDecentOAuthSession(
+      developmentIdentity: useDevelopmentIdentity,
+      quarantineStore: credentialStore,
+    );
     decentAccountService = DecentAccountService(
       httpClient: accountHttpClient,
       credentialStore: credentialStore,
       baseUrl: decentBaseUrl,
+      oauthClient: decentOAuth?.client,
+      oauthSessionProvider: decentOAuth?.session,
     );
     decentProxyService = DecentProxyService(
       httpClient: proxyHttpClient,
-      credentialStore: credentialStore,
+      accountService: decentAccountService,
       requireConsent: gate.requireConsent,
       baseUrl: decentBaseUrl,
-      onAuthFailure: () => decentAccountService!.reportAuthenticationFailure(),
-      isAuthKnownInvalid: decentAccountService.isAuthKnownInvalid,
-      authenticationGeneration: () =>
-          decentAccountService!.authenticationGeneration,
     );
     accountTokensController = AccountTokensController(
       tokenService: proxyTokenService,
@@ -677,21 +1037,49 @@ void main(List<String> args) async {
   };
   webUIService.skinProxyTokenRevoker = proxyTokenService.revokeSkinToken;
 
-  final notificationCenter = NotificationCenter(
-    preferences: await SharedPreferences.getInstance(),
+  final sharedPreferences = await SharedPreferences.getInstance();
+  final notificationCenter = NotificationCenter(preferences: sharedPreferences);
+  final pluginStorageStore = HiveStoreService(defaultNamespace: "plugins");
+  await pluginStorageStore.initialize();
+  late PluginLoaderService configuredPluginService;
+  Future<T> serializePublication<T>(
+    Set<String> namespaces,
+    Future<T> Function() action,
+  ) => configuredPluginService.pluginManager.storageCoordinator
+      .serializePublication(namespaces, action);
+  final ownershipRegistry = PluginStorageOwnershipRegistry(
+    namespaceIdentity: pluginStorageStore.namespaceIdentity,
+    preferences: sharedPreferences,
+    serializePublication: serializePublication,
   );
-  pluginService = PluginLoaderService(
+  pluginService = configuredPluginService = PluginLoaderService(
     notifications: notificationCenter,
-    kvStore: HiveStoreService(defaultNamespace: "plugins")..initialize(),
+    kvStore: pluginStorageStore,
+    ownershipRegistry: ownershipRegistry,
     decentProxyService: decentProxyService,
     credentialStore: credentialStore,
+    accountConsentStore: accountConsentStore,
     deviceService: pluginDeviceService,
+    admission: deviceOperationAdmission,
     decentAccountChanges: decentAccountService?.identityAuthorityChanges,
   );
+  assertProductionDeviceOperationWiring(
+    admission: deviceOperationAdmission,
+    de1Controller: de1Controller,
+    scaleController: scaleController,
+    grinderController: grinderController,
+    auxiliaryScaleRegistry: auxiliaryScaleRegistry,
+    connectionManager: connectionManager,
+    pluginLoaderService: pluginService,
+  );
+  await pluginService.initializeOwnership();
   await pluginService.pluginManager.attachDe1Controller(de1Controller);
   pluginService.pluginManager.attachWorkflowController(workflowController);
   persistenceController.onShotStored = (shotId) =>
       pluginService.pluginManager.broadcastEvent('shotStored', {'id': shotId});
+  persistenceController.onShotsImported = (shotIds) => pluginService
+      .pluginManager
+      .broadcastEvent('shotsImported', {'source': 'de1app', 'ids': shotIds});
   persistenceController.onShotUpdated = (record, patch) =>
       pluginService.pluginManager.broadcastEvent('shotUpdated', {
         'id': record.id,
@@ -727,96 +1115,146 @@ void main(List<String> args) async {
     credentials: githubCredentials,
   );
 
+  FirmwareReleaseDiscoveryService? firmwareReleaseDiscovery;
+  try {
+    final support = await AppDirectories.support;
+    firmwareReleaseDiscovery = FirmwareReleaseDiscoveryService(
+      client: http.Client(),
+      stateDirectory: Directory(
+        p.join(support, firmwareReleaseDiscoveryDirectoryName),
+      ),
+      automaticChecksEnabled:
+          SharedPreferencesSettingsService().automaticUpdateCheck,
+    );
+  } catch (error, stackTrace) {
+    log.warning(
+      'Firmware release discovery unavailable; metadata checks report '
+      'discovery_unconfigured',
+      error,
+      stackTrace,
+    );
+  }
+
+  final firmwareInstallClient = http.Client();
+  BengleFirmwareInstaller? firmwareInstaller;
+  try {
+    final releases = BengleFirmwareRelease(client: firmwareInstallClient);
+    firmwareInstaller = BengleFirmwareInstaller(
+      controller: de1Controller,
+      store: FirmwareActivationStore(supportRoot: await AppDirectories.support),
+      checkRelease: releases.check,
+      packageAcquirer: releases,
+    );
+  } catch (error, stackTrace) {
+    log.warning(
+      'Published firmware installation unavailable',
+      error,
+      stackTrace,
+    );
+  }
+
   final macosUpdater = Platform.isMacOS && !BuildInfo.appStore
       ? MacOSUpdater()
       : null;
 
+  ApiListener? apiListener;
   try {
-    await startWebServer(
-      deviceController,
-      de1Controller,
-      scaleController,
-      settingsController,
-      sensorController,
-      workflowController,
-      persistenceController,
-      pluginService,
-      webUIService,
-      webUIStorage,
-      profileController,
-      '$logDir/log.txt',
-      webViewLogService,
-      batteryController,
-      presenceController,
-      displayController,
-      pluginSourceService: pluginSourceService,
-      beanStorage: beanStorage,
-      grinderStorage: grinderStorage,
-      connectionManager: connectionManager,
-      backupSources: BackupDataSources(
-        pageShots: (limit, {afterTimestamp, afterCreatedAt, afterId}) =>
-            pageShotsForExport(
-              appDatabase,
-              limit,
-              afterTimestamp: afterTimestamp,
-              afterCreatedAt: afterCreatedAt,
-              afterId: afterId,
+    await loadSettingsBeforeWebServer(
+      settingsController: settingsController,
+      simulatedDevicesService: simulatedDevicesService,
+      startWebServer: () async {
+        try {
+          apiListener = await startWebServer(
+            deviceController,
+            de1Controller,
+            scaleController,
+            settingsController,
+            sensorController,
+            workflowController,
+            persistenceController,
+            pluginService,
+            webUIService,
+            webUIStorage,
+            profileController,
+            '$logDir/log.txt',
+            webViewLogService,
+            batteryController,
+            presenceController,
+            displayController,
+            pluginSourceService: pluginSourceService,
+            beanStorage: beanStorage,
+            grinderStorage: grinderStorage,
+            connectionManager: connectionManager,
+            backupSources: BackupDataSources(
+              pageShots: (limit, {afterTimestamp, afterCreatedAt, afterId}) =>
+                  pageShotsForExport(
+                    appDatabase,
+                    limit,
+                    afterTimestamp: afterTimestamp,
+                    afterCreatedAt: afterCreatedAt,
+                    afterId: afterId,
+                  ),
+              pageSteams:
+                  (limit, {afterTimestamp, afterCreatedAt, afterId}) async {
+                    final rows = await appDatabase.steamDao.getSteamsForExport(
+                      limit: limit,
+                      cursorTimestamp: afterTimestamp,
+                      cursorId: afterId,
+                    );
+                    return rows.map(SteamMapper.fromRow).toList();
+                  },
+              pageBeans:
+                  (limit, {afterTimestamp, afterCreatedAt, afterId}) async {
+                    final rows = await appDatabase.beanDao.getBeansForExport(
+                      limit: limit,
+                      cursorCreatedAt: afterCreatedAt,
+                      cursorId: afterId,
+                    );
+                    return rows.map(BeanMapper.fromRow).toList();
+                  },
+              pageGrinders:
+                  (limit, {afterTimestamp, afterCreatedAt, afterId}) async {
+                    final rows = await appDatabase.grinderDao
+                        .getGrindersForExport(
+                          limit: limit,
+                          cursorCreatedAt: afterCreatedAt,
+                          cursorId: afterId,
+                        );
+                    return rows.map(GrinderMapper.fromRow).toList();
+                  },
             ),
-        pageSteams: (limit, {afterTimestamp, afterCreatedAt, afterId}) async {
-          final rows = await appDatabase.steamDao.getSteamsForExport(
-            limit: limit,
-            cursorTimestamp: afterTimestamp,
-            cursorId: afterId,
+            wifiScaleDiscoveryService: wifiScaleDiscoveryService,
+            rememberedDevicesController: rememberedDevicesController,
+            decentAccountService: decentAccountService,
+            decentProxyService: decentProxyService,
+            proxyTokenService: proxyTokenService,
+            updateCheckService: updateCheckService,
+            firmwareReleaseDiscovery: firmwareReleaseDiscovery,
+            credentials: githubCredentials,
           );
-          return rows.map(SteamMapper.fromRow).toList();
-        },
-        pageBeans: (limit, {afterTimestamp, afterCreatedAt, afterId}) async {
-          final rows = await appDatabase.beanDao.getBeansForExport(
-            limit: limit,
-            cursorCreatedAt: afterCreatedAt,
-            cursorId: afterId,
-          );
-          return rows.map(BeanMapper.fromRow).toList();
-        },
-        pageGrinders: (limit, {afterTimestamp, afterCreatedAt, afterId}) async {
-          final rows = await appDatabase.grinderDao.getGrindersForExport(
-            limit: limit,
-            cursorCreatedAt: afterCreatedAt,
-            cursorId: afterId,
-          );
-          return rows.map(GrinderMapper.fromRow).toList();
-        },
-      ),
-      wifiScaleDiscoveryService: wifiScaleDiscoveryService,
-      rememberedDevicesController: rememberedDevicesController,
-      decentAccountService: decentAccountService,
-      decentProxyService: decentProxyService,
-      proxyTokenService: proxyTokenService,
-      updateCheckService: updateCheckService,
-      credentials: githubCredentials,
+        } on WebServerPortInUse {
+          rethrow;
+        } catch (e, st) {
+          log.severe('failed to start web server', e, st);
+        }
+      },
     );
   } on WebServerPortInUse catch (e) {
+    await firmwareReleaseDiscovery?.dispose();
     log.severe(
       'port ${e.port} already in use; refusing to boot without the API',
     );
     runApp(WebServerPortConflictApp(port: e.port));
     return;
-  } catch (e, st) {
-    log.severe('failed to start web server', e, st);
   }
   BootTiming.mark('webserver_up');
-  settingsController.addListener(() {
-    const simEnv = String.fromEnvironment("simulate");
-    final dartDefineDevices = simEnv.isNotEmpty
-        ? _parseSimulateFlag(simEnv)
-        : <SimulatedDevicesTypes>{};
-    simulatedDevicesService.enabledDevices = {
-      ...dartDefineDevices,
-      ...settingsController.simulatedDevices,
-    };
-  });
-  await settingsController.loadSettings();
-  await prepareShotUploadStartup(
+  final listenerRecoveryCoordinator = apiListener == null
+      ? null
+      : ListenerRecoveryCoordinator(
+          apiListener: apiListener!,
+          webUIService: webUIService,
+        );
+  await prepareOnboardingStartup(
     settingsController,
     forceOnboarding: cliArgs.forceOnboarding,
     bypassOnboarding: cliArgs.bypassOnboarding,
@@ -855,6 +1293,7 @@ void main(List<String> args) async {
     await settingsController.setOnboardingCompleted(false);
     await settingsController.setAccountStepSeen(false);
     await settingsController.setAndroidWarningDismissed(false);
+    await settingsController.clearOnboardingProgress();
   }
   if (cliArgs.skinId != null) {
     log.info('--skin: setting default skin to ${cliArgs.skinId}');
@@ -882,9 +1321,10 @@ void main(List<String> args) async {
       ) ??
       Level.FINE;
 
-  Future.delayed(Duration(minutes: 10), () async {
-    await updateCheckService.initialize();
-  });
+  updateCheckService.scheduleInitialize();
+  firmwareReleaseDiscovery?.triggerAutomaticCheck();
+
+  final warmupLogger = WarmupLogger(machines: de1Controller.de1);
 
   WidgetsBinding.instance.addObserver(
     AppLifecycleObserver(
@@ -892,6 +1332,12 @@ void main(List<String> args) async {
       pluginLoaderService: pluginService,
       connectionManager: connectionManager,
       appLogUploadService: appLogUploadService,
+      warmupLogger: warmupLogger,
+      updateCheckService: updateCheckService,
+      firmwareReleaseDiscovery: firmwareReleaseDiscovery,
+      closeFirmwareInstallClient: firmwareInstallClient.close,
+      settingsController: settingsController,
+      listenerRecoveryCoordinator: listenerRecoveryCoordinator,
     ),
   );
 
@@ -931,6 +1377,14 @@ void main(List<String> args) async {
         displayController: displayController,
         accountConsentStore: accountConsentStore,
         credentials: githubCredentials,
+        firmwareInstallBinding: firmwareInstaller?.bind,
+        firmwareReleaseCheck: firmwareReleaseDiscovery == null
+            ? null
+            : () => firmwareReleaseDiscovery!.check(
+                family: firmwareAutomaticCheckFamily,
+                channel: firmwareAutomaticCheckChannel,
+              ),
+        listenerRecoveryCoordinator: listenerRecoveryCoordinator,
       ),
     ),
   );
@@ -942,6 +1396,12 @@ class AppLifecycleObserver with WidgetsBindingObserver {
   final PluginLoaderService? pluginLoaderService;
   final ConnectionManager? connectionManager;
   final AppLogUploadService? appLogUploadService;
+  final WarmupLogger? warmupLogger;
+  final UpdateCheckService? updateCheckService;
+  final FirmwareReleaseDiscoveryService? firmwareReleaseDiscovery;
+  final void Function()? closeFirmwareInstallClient;
+  final SettingsController? settingsController;
+  final ListenerRecoveryCoordinator? listenerRecoveryCoordinator;
 
   late Timer _memTimer;
   Future<void>? _detachFuture;
@@ -951,6 +1411,12 @@ class AppLifecycleObserver with WidgetsBindingObserver {
     this.pluginLoaderService,
     this.connectionManager,
     this.appLogUploadService,
+    this.warmupLogger,
+    this.updateCheckService,
+    this.firmwareReleaseDiscovery,
+    this.closeFirmwareInstallClient,
+    this.settingsController,
+    this.listenerRecoveryCoordinator,
   }) {
     _memTimer = Timer.periodic(Duration(minutes: 5), (t) {
       final rss = ProcessInfo.currentRss / (1024 * 1024);
@@ -970,7 +1436,26 @@ class AppLifecycleObserver with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       _log.info("state: resumed");
 
+      updateCheckService?.onAppResumed();
+      firmwareReleaseDiscovery?.triggerAutomaticCheck();
+      final recoverListeners = listenerRecoveryCoordinator?.onResumed();
+      if (recoverListeners != null) {
+        unawaited(
+          recoverListeners.catchError((error, stackTrace) {
+            _log.warning(
+              'Listener recovery failed after resume',
+              error,
+              stackTrace,
+            );
+            return false;
+          }),
+        );
+      }
       unawaited(displayController?.onAppResumed() ?? Future<void>.value());
+      final settings = settingsController;
+      if (settings != null) {
+        unawaited(settings.currentRequireExtensionManagementAuthorization());
+      }
     }
   }
 
@@ -992,6 +1477,22 @@ class AppLifecycleObserver with WidgetsBindingObserver {
 
   Future<void> _handleDetached() async {
     try {
+      listenerRecoveryCoordinator?.dispose();
+    } catch (error, stackTrace) {
+      _log.warning('Listener recovery disposal failed', error, stackTrace);
+    }
+    try {
+      updateCheckService?.dispose();
+    } catch (error, stackTrace) {
+      _log.warning('Update service disposal failed', error, stackTrace);
+    }
+    try {
+      await firmwareReleaseDiscovery?.dispose();
+    } catch (error, stackTrace) {
+      _log.warning('Firmware discovery disposal failed', error, stackTrace);
+    }
+    closeFirmwareInstallClient?.call();
+    try {
       await connectionManager?.shutdown();
     } catch (error, stackTrace) {
       _log.warning('Connection shutdown failed', error, stackTrace);
@@ -1001,6 +1502,7 @@ class AppLifecycleObserver with WidgetsBindingObserver {
     } catch (error, stackTrace) {
       _log.severe('Plugin loader disposal failed', error, stackTrace);
     }
+    await warmupLogger?.dispose();
     appLogUploadService?.dispose();
   }
 
@@ -1038,6 +1540,9 @@ class AppRoot extends StatefulWidget {
   final DisplayController displayController;
   final AccountConsentStore? accountConsentStore;
   final GithubCredentialProvider credentials;
+  final FirmwareReleaseCheckRequest? firmwareReleaseCheck;
+  final FirmwareManagedInstallBindingBuilder? firmwareInstallBinding;
+  final ListenerRecoveryCoordinator? listenerRecoveryCoordinator;
 
   const AppRoot({
     super.key,
@@ -1069,6 +1574,9 @@ class AppRoot extends StatefulWidget {
     required this.displayController,
     this.accountConsentStore,
     required this.credentials,
+    this.firmwareReleaseCheck,
+    this.firmwareInstallBinding,
+    this.listenerRecoveryCoordinator,
   });
 
   static void restart(BuildContext context) {
@@ -1082,12 +1590,21 @@ class AppRoot extends StatefulWidget {
 class _AppRootState extends State<AppRoot> {
   final Logger _log = Logger("AppRoot");
   Key _key = UniqueKey();
+  late final AppStartupCoordinator _startupCoordinator;
 
   static const _windowChannel = MethodChannel('net.tadel.reaprime/window');
 
   @override
   void initState() {
     super.initState();
+    _startupCoordinator = AppStartupCoordinator(
+      deviceController: widget.deviceController,
+      de1Controller: widget.de1Controller,
+      pluginLoaderService: widget.pluginLoaderService,
+      webUIStorage: widget.webUIStorage,
+      webUIService: widget.webUIService,
+      listenerRecoveryCoordinator: widget.listenerRecoveryCoordinator,
+    );
     if (Platform.isWindows) {
       _windowChannel.setMethodCallHandler(_handleWindowMethod);
     }
@@ -1098,6 +1615,7 @@ class _AppRootState extends State<AppRoot> {
     if (Platform.isWindows) {
       _windowChannel.setMethodCallHandler(null);
     }
+    _startupCoordinator.dispose();
     super.dispose();
   }
 
@@ -1164,6 +1682,10 @@ class _AppRootState extends State<AppRoot> {
         displayController: widget.displayController,
         accountConsentStore: widget.accountConsentStore,
         credentials: widget.credentials,
+        firmwareReleaseCheck: widget.firmwareReleaseCheck,
+        firmwareInstallBinding: widget.firmwareInstallBinding,
+        listenerRecoveryCoordinator: widget.listenerRecoveryCoordinator,
+        startupCoordinator: _startupCoordinator,
       ),
     );
 

@@ -34,6 +34,13 @@ servers:
       WebSocket server providing live updates. Upgrade and open-connection
       admission is independent from REST admission. Rejected upgrades return
       429 for per-client limits or 503 for global limits with Retry-After: 1.
+      A browser upgrade whose `Origin` is not the device's own origin (the
+      live skin page port, the API port or the API docs port on a loopback or
+      current local numeric address, or a name explicitly listed in
+      `allowedHostNames` matching the request host) is refused with 403 on
+      every channel, as is a browser upgrade with an inadmissible `Host`
+      or one that carries `Forwarded` or `X-Forwarded-*` headers. Upgrades without an `Origin` header (native clients) are not
+      affected.
     variables:
       tablet-ip:
         default: localhost
@@ -125,6 +132,16 @@ channels:
       instance swap — see MachineSnapshot. Commands are delivered to the machine
       the socket is currently bound to, not the one present when the socket was
       opened.
+      For UnifiedDe1 transports, state info, DE1/Bengle shot samples, shot
+      settings, water levels and MMR notification frames are mirrored once at
+      BLE/serial ingress, independently of typed subscribers. Initial reads,
+      replayed values, serial settings seeds and local settings writes do not
+      emit notify frames. Firmware-map and calibration notifications retain
+      typed-only delivery. Raw command read/write receipts are unchanged.
+      On Bengle, raw reads that interfere with managed status requests are rejected.
+      When extension-management protection is ON, the upgrade needs
+      `Authorization: Bearer <token>` scoped `extensions:manage` and is
+      answered 401/403 without one; when it is OFF no credential is needed.
     address: ws/v1/machine/raw
     messages:
       machineRawMessage:
@@ -237,6 +254,12 @@ channels:
       - `{"command": "install"}` — on Android: auto-check if needed, then
         download + launch the system installer. On other platforms this is not
         supported and replies with a transient `{"error", "url"}`.
+        Android installation authorization is checked before metadata checks or
+        downloading. If missing, only the requesting client receives
+        `{"error":"Installation requires approval on the Android device",
+        "reason":"local_approval_required"}`. No settings activity, download,
+        global state change or rejection broadcast occurs. The client must
+        explicitly retry after permission is granted locally.
       Command-level problems (unknown command, unsupported platform or
       externally managed build) come back as a direct `{"error": ...}` reply;
       operational outcomes (download/install progress and failures) flow
@@ -246,6 +269,59 @@ channels:
         $ref: '#/components/messages/UpdateState'
       updateCommand:
         $ref: '#/components/messages/UpdateCommand'
+      updateRejection:
+        $ref: '#/components/messages/UpdateRejection'
+  AppEvents:
+    address: ws/v1/app/events
+    description: |
+      Read-only, versioned app lifecycle feed. It is not a command channel:
+      nothing a client sends is dispatched, and subscribing never authorizes
+      skin switching, WebView control or any other state change.
+
+      Every subscription first receives exactly one `workflow.snapshot` frame
+      carrying the complete current workflow and its revision, then the live
+      occurrences the server emits. The snapshot is connection-specific: it is
+      not event history, and an occurrence published before the subscription is
+      never replayed. Live occurrences are best-effort broadcasts; each one is
+      encoded once, so every connected client sees the same `id`, `timestamp`,
+      `event` and `data` for that occurrence, in the same order per connection.
+
+      Reconnect and reconcile: on reconnect, take the new `workflow.snapshot` as
+      the authoritative state and treat `workflow.updated` revisions as
+      strictly increasing. Revisions are process-local, so they restart from the
+      new snapshot after an app restart. Missing an occurrence is recoverable:
+      reconnect for a fresh snapshot, or read `GET /api/v1/workflow` and the
+      WebUI state. There is no durable history, replay, or exactly-once
+      delivery.
+
+      Lifecycle events are published after the state change succeeded.
+      `webui.server.ready` means the active skin HTTP listener and the entry
+      redirect are serving (`port` is the skin port) — not that an embedded
+      WebView has adopted that port. No native SkinView readiness event is
+      defined. A superseded server generation publishes no readiness and a
+      failed bind publishes no readiness. `webui.server.stopped` is published
+      after the previously serving skin listener actually closed, with that
+      listener's `skinId` and `port`: on an explicit stop, on an intentional
+      replacement (before the new `ready`), and when recovery confirms closure
+      of the previously active listener. Recovery emits stopped before the
+      replacement ready even when the same port is reused; entry-only repairs
+      emit no skin lifecycle events. Failed replacement binds emit no readiness
+      and retries do not repeat the previous shutdown. Timestamps describe
+      emission/observation rather than an inferred earlier listener loss.
+      An attempt that never served publishes no stop,
+      and a losing generation never publishes a stop for the generation that
+      won. `skinId` is the authoritative public ID of the
+      served skin from the installed-skin registry (or an explicit skin ID
+      override); filesystem paths and directory names are never published, and
+      it is omitted when the served directory has no known public ID, such as an
+      arbitrary `--skin-path`.
+
+      Forward compatibility: consumers must tolerate unknown `event` values,
+      unknown fields inside `data`, and absent optional envelope fields. Additive
+      data fields do not change `version`; a breaking envelope change does.
+    messages:
+      appEvent:
+        $ref: '#/components/messages/AppEvent'
 
 operations:
   machineSnapshot:
@@ -336,12 +412,19 @@ operations:
       $ref: '#/channels/Update'
     messages:
       - $ref: '#/channels/Update/messages/updateState'
+      - $ref: '#/channels/Update/messages/updateRejection'
   updateCommand:
     action: send
     channel:
       $ref: '#/channels/Update'
     messages:
       - $ref: '#/channels/Update/messages/updateCommand'
+  appEvents:
+    action: receive
+    channel:
+      $ref: '#/channels/AppEvents'
+    messages:
+      - $ref: '#/channels/AppEvents/messages/appEvent'
 
 components:
   messages:
@@ -464,7 +547,175 @@ components:
       summary: Command sent by the client to check for or install an app update.
       payload:
         $ref: '#/components/schemas/UpdateCommand'
+    UpdateRejection:
+      name: UpdateRejection
+      title: Update command rejected
+      summary: Transient reply sent only to the requesting connection.
+      payload:
+        $ref: '#/components/schemas/UpdateRejection'
+    AppEvent:
+      name: AppEvent
+      title: Decaid app lifecycle event
+      summary: >-
+        One versioned app lifecycle occurrence. The v1 catalogue is
+        workflow.snapshot, workflow.updated, webui.server.ready and
+        webui.server.stopped; it is illustrative, so consumers tolerate unknown
+        event values.
+      payload:
+        $ref: '#/components/schemas/AppEventEnvelope'
   schemas:
+    AppEventEnvelope:
+      type: object
+      description: >
+        Stable v1 envelope for one app lifecycle occurrence on
+        `ws/v1/app/events`. Every frame carries `version`, `id`, `event` and
+        `timestamp`; `data` is present only when the occurrence has a payload,
+        and event-specific fields may be added without an envelope version bump.
+        The envelope is open by design: `event` accepts values outside the v1
+        catalogue, and `data` accepts unknown fields and unknown event payloads.
+        Known payload shapes are documented per event and referenced from the
+        non-constraining `x-event-data-schemas` metadata rather than validated
+        as one union.
+      required: [version, id, event, timestamp]
+      properties:
+        version:
+          type: integer
+          minimum: 1
+          description: >
+            Envelope schema version. Currently 1. A breaking envelope change
+            increments it; additive data fields do not.
+          example: 1
+        id:
+          type: string
+          format: uuid
+          description: >
+            Unique identifier of this occurrence. Two occurrences never share
+            an id, and one live occurrence has the same id for every connected
+            client. It is not an event type or a request correlation token.
+          example: b8c5b8a0-9c6a-4a29-8102-73c02ab463e5
+        event:
+          type: string
+          description: >
+            Stable, namespaced event type. The value is open: the v1 catalogue
+            below is illustrative, not exhaustive, and consumers must tolerate
+            unknown values and unknown fields inside `data`.
+          examples:
+            - workflow.snapshot
+            - workflow.updated
+            - webui.server.ready
+            - webui.server.stopped
+        timestamp:
+          type: string
+          format: date-time
+          description: >
+            UTC RFC 3339 timestamp of emission. Fractional seconds may be
+            present.
+          example: '2026-11-06T07:10:00Z'
+        data:
+          type: object
+          additionalProperties: true
+          description: >
+            Optional event-specific object, omitted when the occurrence has no
+            payload. Any object is valid here, including a payload this version
+            does not document. Known v1 payloads: `workflow.snapshot` and
+            `workflow.updated` use WorkflowEventData, `webui.server.ready` uses
+            WebuiServerReadyData and `webui.server.stopped` uses
+            WebuiServerStoppedData.
+      x-event-data-schemas:
+        workflow.snapshot: '#/components/schemas/WorkflowEventData'
+        workflow.updated: '#/components/schemas/WorkflowEventData'
+        webui.server.ready: '#/components/schemas/WebuiServerReadyData'
+        webui.server.stopped: '#/components/schemas/WebuiServerStoppedData'
+      examples:
+        - version: 1
+          id: b8c5b8a0-9c6a-4a29-8102-73c02ab463e5
+          event: webui.server.ready
+          timestamp: '2026-11-06T07:10:00Z'
+          data:
+            skinId: streamline
+            port: 43210
+    WorkflowEventData:
+      type: object
+      description: >
+        Payload for `workflow.snapshot` (the complete current workflow, sent
+        once per subscription) and `workflow.updated` (after each committed
+        revision from any source: REST, native UI or plugins). Revisions are
+        strictly increasing on one connection.
+      required: [revision, workflow]
+      properties:
+        revision:
+          type: integer
+          minimum: 0
+          description: >
+            Process-local WorkflowController revision. It increases by one for
+            every committed change, including no-op writes, and restarts from
+            the new snapshot after an app restart.
+          example: 7
+        workflow:
+          type: object
+          additionalProperties: true
+          description: >
+            Complete workflow JSON (`WorkflowController.currentWorkflow`), the
+            same shape as the workflow resource in the REST API. That includes
+            the top-level derived `profileHash` documented on
+            `WorkflowRequest` in `rest_v1.yml`: the host-computed content hash
+            of the workflow's own embedded profile, recomputed for every
+            occurrence and never taken from a client-supplied value.
+      examples:
+        - revision: 7
+          workflow:
+            id: 0f9c2f04-6ce1-4d3c-9d5f-2c9a44d0f0f4
+            name: Morning espresso
+            description: ''
+            profileHash: profile:a3f2c8b4d1e6f9a21c7d
+    WebuiServerReadyData:
+      type: object
+      description: >
+        Payload for `webui.server.ready`, published after the active skin
+        listener and the entry redirect are both serving this generation. It
+        does not mean an embedded WebView adopted that port.
+      required: [port]
+      properties:
+        skinId:
+          type: string
+          description: >
+            Authoritative public ID of the served skin, taken from the installed
+            skin registry or an explicit skin ID override. Omitted when the
+            served directory has no known public ID; filesystem paths and
+            directory names are never published.
+          example: streamline
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          description: Actual skin HTTP port the entry redirect targets.
+          example: 43210
+      examples:
+        - skinId: streamline
+          port: 43210
+    WebuiServerStoppedData:
+      type: object
+      description: >
+        Payload for `webui.server.stopped`, published after the skin listener of
+        the previous serving generation actually closed. `port` and `skinId`
+        identify that listener, not the generation that replaced it.
+      required: [port]
+      properties:
+        skinId:
+          type: string
+          description: >
+            Public ID of the skin that was serving, when it was known. Omitted
+            for a serving generation with no known public ID.
+          example: streamline
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          description: Skin HTTP port that was serving before the shutdown.
+          example: 43210
+      examples:
+        - skinId: streamline
+          port: 43210
     Error:
       type: object
       properties:
@@ -520,6 +771,21 @@ components:
         command:
           type: string
           enum: [check, install]
+    UpdateRejection:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+        reason:
+          type: string
+          enum: [local_approval_required]
+        url:
+          type: string
+          format: uri
+      examples:
+        - error: Installation requires approval on the Android device
+          reason: local_approval_required
     ConnectionError:
       type: object
       required: [kind, severity, timestamp, message]
@@ -709,7 +975,8 @@ components:
               enum: [advance, stop, abort, terminal, finalize]
               description: >
                 advance = profile moved to the next step; stop = pour ended;
-                abort = shot blocked before it ran; terminal = abnormal end
+                abort = shot blocked or cancelled before extraction (no scale, or no
+                confirmed scale zero by the time flow started); terminal = abnormal end
                 (error/disconnect); finalize = post-stop settling window
                 closed (not why the shot stopped).
             reason:
@@ -717,8 +984,8 @@ components:
               description: >
                 OPEN SET — tolerate unknown values from newer builds. Known:
                 targetWeight, targetVolume, apiStop, appStop, machineEnded,
-                profileAdvance, profileSkip, noScale, error, disconnected,
-                stoppingBackstop.
+                profileAdvance, profileSkip, noScale, tareUnconfirmed, error,
+                disconnected, stoppingBackstop.
             details:
               type: string
               nullable: true
@@ -800,6 +1067,11 @@ components:
             (this 0.3/0.3 gate versus the firmware's own gate and its
             not-yet-observed sentinel), so a client switching source mid-shot
             sees gaps in different places.
+        pumpPurgeRequired:
+          type:
+            - boolean
+            - 'null'
+          description: Whether recovery is required. Null means unknown or unsupported.
     MachineState:
       type: string
       enum:
@@ -816,8 +1088,10 @@ components:
         - cleaning
         - descaling
         - transportMode
+        - airPurge
         - needsWater
         - error
+        - pistonPurge
       example: espresso
     MachineSubstate:
       type: string
@@ -834,6 +1108,22 @@ components:
         - pausedSteam
         - puffing
         - refillStopped
+        - pumpPurgeNeeded
+        - purgeCheck
+        - purgeOpen
+        - purgeFill
+        - purgeFast
+        - purgeBottom
+        - purgeRetractM1
+        - purgeWalkM1
+        - purgeSeatM1
+        - purgeRetractM2
+        - purgeWalkM2
+        - purgeSeatM2
+        - purgeRetractSlow
+        - purgeFlush
+        - purgeDone
+        - purgeUnknown
       example: preparingForShot
     ShotSettings:
       type: object
@@ -1112,6 +1402,8 @@ components:
             restriction. A preferred scale sighting requests scan termination;
             connection begins only after successful teardown, without restarting
             exhaustive discovery. Ineligible requests retain full explicit scans.
+            The usb-hds:any family preference always waits for scan completion
+            to detect multiple matching scales.
             Failed or uncertain BLE teardown never starts an early connection.
             If an early-stop request fails but the scan later completes normally
             with BLE ownership released, normal post-scan connection policy applies.

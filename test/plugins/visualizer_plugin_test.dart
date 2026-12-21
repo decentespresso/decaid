@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter_js/flutter_js.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/plugins/plugin_manager.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
@@ -51,8 +52,10 @@ Future<PluginManager> _loadPlugin(
   String fetchSource, {
   Map<String, dynamic> settings = const {},
 }) async {
-  final manager = PluginManager(kvStore: FakeKeyValueStoreService());
-  final setupResult = manager.js.evaluate('''
+  final manager = PluginManager(
+    kvStore: FakeKeyValueStoreService(),
+    debugPrepareRealm: (_, js) {
+      final setupResult = js.evaluate('''
     globalThis.__testTimers = [];
     globalThis.__nextTimerId = 1;
     globalThis.__timerSet = (pluginId, generation, callback, delay = 0) => {
@@ -75,7 +78,9 @@ Future<PluginManager> _loadPlugin(
     $fetchSource
     globalThis.__fetchFor = (pluginId, generation, url, init = {}) => globalThis.fetch(url, init);
   ''');
-  expect(setupResult.isError, isFalse, reason: setupResult.stringResult);
+      expect(setupResult.isError, isFalse, reason: setupResult.stringResult);
+    },
+  );
   await manager.loadPlugin(
     id: _manifest.id,
     manifest: _manifest,
@@ -91,10 +96,13 @@ Future<PluginManager> _loadPlugin(
   return manager;
 }
 
+JavascriptRuntime _js(PluginManager manager) => manager.jsRealmOf(_manifest.id);
+
 Future<Object?> _waitForJs(PluginManager manager, String expression) async {
   for (var i = 0; i < 500; i++) {
-    manager.js.executePendingJob();
-    final result = manager.js.evaluate('JSON.stringify(($expression) ?? null)');
+    _js(manager).executePendingJob();
+    final result = _js(manager)
+        .evaluate('JSON.stringify(($expression) ?? null)');
     expect(result.isError, isFalse, reason: result.stringResult);
     final value = jsonDecode(result.stringResult);
     if (value != null) return value;
@@ -174,6 +182,109 @@ String _uploadFetchSource(
         throw new Error('Unexpected URL: ' + url + ' ' + (init.method || 'GET'));
       };
     ''';
+
+String _batchesHandler(Map<String, Map<String, dynamic>> batches) =>
+    '''
+      const batches = ${jsonEncode(batches)};
+      const batchId = decodeURIComponent(url.slice(url.lastIndexOf('/') + 1));
+      if (Object.prototype.hasOwnProperty.call(batches, batchId)) {
+        return { ok: true, status: 200, json: async () => batches[batchId] };
+      }
+      return { ok: false, status: 404, statusText: 'Not Found', text: async () => '' };
+    ''';
+
+// A mock that serves [batches] by id (404 otherwise), or runs [batchHandler]
+// for every batch request, and records each batch request and upload.
+String _roastUploadFetchSource(
+  Map<String, dynamic> shot, {
+  Map<String, Map<String, dynamic>> batches = const {},
+  String? batchHandler,
+}) =>
+    '''
+      globalThis.__batchRequests = [];
+      globalThis.__uploadCount = 0;
+      globalThis.fetch = async (url, init = {}) => {
+        if (url.endsWith('/shots/latest')) {
+          return { ok: true, json: async () => ({ id: 'shot-1' }) };
+        }
+        if (url.endsWith('/shots/shot-1') && (!init.method || init.method === 'GET')) {
+          return {
+            ok: true,
+            json: async () => (${jsonEncode(shot)}),
+            text: async () => ${jsonEncode(jsonEncode(shot))},
+          };
+        }
+        if (url.includes('/bean-batches/')) {
+          globalThis.__batchRequests.push(url);
+          ${batchHandler ?? _batchesHandler(batches)}
+        }
+        if (url.endsWith('/shots/upload')) {
+          const start = init.body.indexOf('\\r\\n\\r\\n') + 4;
+          const end = init.body.lastIndexOf('\\r\\n--');
+          globalThis.__upload = JSON.parse(init.body.slice(start, end));
+          globalThis.__uploadCount += 1;
+          return { ok: true, json: async () => ({ id: 'visualizer-1' }) };
+        }
+        if (url.endsWith('/shots/shot-1') && init.method === 'PUT') {
+          return { ok: true, json: async () => ({}) };
+        }
+        if (url.endsWith('/shots/visualizer-1?essentials=1')) {
+          return { ok: true, json: async () => ({ id: 'visualizer-1', tags: [] }) };
+        }
+        if (url.endsWith('/shots/visualizer-1') && init.method === 'PATCH') {
+          return { ok: true, json: async () => ({ id: 'visualizer-1', updated_at: 1 }) };
+        }
+        throw new Error('Unexpected URL: ' + url + ' ' + (init.method || 'GET'));
+      };
+    ''';
+
+Future<Map<String, dynamic>> _autoUploadedSettings(
+  PluginManager manager, {
+  bool expireLookup = false,
+}) async {
+  _startAutoUpload(manager);
+  if (expireLookup) await _expireBatchLookup(manager);
+  return _uploadedSettings(manager);
+}
+
+Future<Map<String, dynamic>> _manuallyUploadedSettings(
+  PluginManager manager, {
+  bool expireLookup = false,
+}) async {
+  final responseFuture = _callApi(manager, 'upload', {'shotId': 'shot-1'});
+  if (expireLookup) await _expireBatchLookup(manager);
+  final response = await responseFuture;
+  expect(response['status'], 202, reason: response['body'] as String?);
+  return _uploadedSettings(manager);
+}
+
+// Fires the batch lookup's 3 s deadline once the plugin has requested the batch.
+Future<void> _expireBatchLookup(PluginManager manager) async {
+  await _waitForJs(manager, 'globalThis.__batchRequests.length || null');
+  _js(manager).evaluate('globalThis.__runTimers(3000)');
+  while (_js(manager).executePendingJob() > 0) {}
+}
+
+Future<Map<String, dynamic>> _uploadedSettings(PluginManager manager) async {
+  final upload =
+      await _waitForJs(manager, 'globalThis.__upload') as Map<String, dynamic>;
+  return ((upload['app'] as Map)['data'] as Map)['settings']
+      as Map<String, dynamic>;
+}
+
+int _jsInt(PluginManager manager, String expression) {
+  while (_js(manager).executePendingJob() > 0) {}
+  final result = _js(manager).evaluate('JSON.stringify($expression)');
+  expect(result.isError, isFalse, reason: result.stringResult);
+  return jsonDecode(result.stringResult) as int;
+}
+
+List<String> _batchRequests(PluginManager manager) {
+  final result = _js(manager)
+      .evaluate('JSON.stringify(globalThis.__batchRequests)');
+  expect(result.isError, isFalse, reason: result.stringResult);
+  return (jsonDecode(result.stringResult) as List).cast<String>();
+}
 
 // Upload a shot and then let back-sync see Visualizer report
 // [remoteGrinderModel] for it, so one test covers upload, edit and back-sync.
@@ -290,7 +401,7 @@ Future<Object?> _uploadedGrinderModel(PluginManager manager) async {
 }
 
 bool _jsBool(PluginManager manager, String expression) {
-  final result = manager.js.evaluate('JSON.stringify(($expression) ?? null)');
+  final result = _js(manager).evaluate('JSON.stringify(($expression) ?? null)');
   expect(result.isError, isFalse, reason: result.stringResult);
   return jsonDecode(result.stringResult) == true;
 }
@@ -376,7 +487,8 @@ String? _uploadedModelAt(Map<String, dynamic> upload) {
 }
 
 Map<String, dynamic> _lastContextPut(PluginManager manager) {
-  final result = manager.js.evaluate('JSON.stringify(globalThis.__puts ?? [])');
+  final result = _js(manager)
+      .evaluate('JSON.stringify(globalThis.__puts ?? [])');
   expect(result.isError, isFalse, reason: result.stringResult);
   final puts = (jsonDecode(result.stringResult) as List)
       .cast<Map<String, dynamic>>()
@@ -391,9 +503,8 @@ Map<String, dynamic> _lastContextPut(PluginManager manager) {
 }
 
 void _setRemoteGrinderModel(PluginManager manager, String value) {
-  final result = manager.js.evaluate(
-    'globalThis.__remoteGrinderModel = ${jsonEncode(value)}',
-  );
+  final result = _js(manager)
+      .evaluate('globalThis.__remoteGrinderModel = ${jsonEncode(value)}');
   expect(result.isError, isFalse, reason: result.stringResult);
 }
 
@@ -664,7 +775,7 @@ void main() {
           },
         },
       });
-      final finishUpload = manager.js.evaluate('''
+      final finishUpload = _js(manager).evaluate('''
       globalThis.__currentShot = ${jsonEncode(duringUpload)};
       globalThis.__finishUpload();
     ''');
@@ -769,11 +880,11 @@ void main() {
       'globalThis.__patches.length === 1 ? true : null',
     );
 
-    final finishRefresh = manager.js.evaluate('globalThis.__finishRefresh()');
+    final finishRefresh = _js(manager).evaluate('globalThis.__finishRefresh()');
     expect(finishRefresh.isError, isFalse, reason: finishRefresh.stringResult);
     await _waitForJs(manager, 'globalThis.__refreshRead');
     for (var i = 0; i < 20; i++) {
-      manager.js.executePendingJob();
+      _js(manager).executePendingJob();
       await Future<void>.delayed(const Duration(milliseconds: 1));
     }
     final patches =
@@ -963,6 +1074,12 @@ void main() {
       },
     );
     await firstSync.timeout(const Duration(seconds: 5));
+    // The mock Visualizer server state lives in the plugin's realm, which the
+    // restart replaces; carry it over so only the plugin itself restarts.
+    final remoteState = await _waitForJs(
+      manager,
+      '({remoteTags: globalThis.__remoteTags, patches: globalThis.__patches})',
+    );
     await manager.unloadPlugin(_manifest.id);
     final storedOwnership = await manager.kvStore.get(
       namespace: _manifest.id,
@@ -982,6 +1099,14 @@ void main() {
       },
       jsCode: _pluginSource,
     );
+    final restored = _js(manager).evaluate('''
+      (() => {
+        const state = ${jsonEncode(remoteState)};
+        globalThis.__remoteTags = state.remoteTags;
+        globalThis.__patches = state.patches;
+      })();
+    ''');
+    expect(restored.isError, isFalse, reason: restored.stringResult);
     _dispatchShotUpdate(
       manager,
       _shot(
@@ -1137,7 +1262,7 @@ void main() {
       },
     );
     await _waitForJs(manager, 'globalThis.__forwardPatch');
-    manager.js.evaluate('globalThis.__runTimers(30000)');
+    _js(manager).evaluate('globalThis.__runTimers(30000)');
     final localUpdate = await _waitForJs(
       manager,
       'globalThis.__localUpdate',
@@ -1209,7 +1334,7 @@ void main() {
         },
       },
     );
-    final resolve = manager.js.evaluate('''
+    final resolve = _js(manager).evaluate('''
       globalThis.__remoteTags = ['old', 'remote'];
       globalThis.__firstResolver({ ok: true, json: async () => ({ id: 'visualizer-9', updated_at: 1 }) });
     ''');
@@ -1288,9 +1413,9 @@ void main() {
         (tagPatch['shot'] as Map<String, dynamic>).containsKey('tags'),
         isFalse,
       );
-      final failTagSync = manager.js.evaluate('globalThis.__failTagSync()');
+      final failTagSync = _js(manager).evaluate('globalThis.__failTagSync()');
       expect(failTagSync.isError, isFalse, reason: failTagSync.stringResult);
-      while (manager.js.executePendingJob() > 0) {}
+      while (_js(manager).executePendingJob() > 0) {}
       final event = await errorEvent.timeout(const Duration(seconds: 5));
       expect(event['payload']['error'], contains('Visualizer Premium'));
       expect(event['payload']['error'], contains('HTTP 400'));
@@ -1498,7 +1623,7 @@ void main() {
       'key': 'backSyncCursor',
       'value': '100',
     });
-    manager.js.evaluate('globalThis.__runTimers(30000)');
+    _js(manager).evaluate('globalThis.__runTimers(30000)');
 
     final localUpdate = await _waitForJs(
       manager,
@@ -1537,7 +1662,7 @@ void main() {
       'key': 'backSyncCursor',
       'value': '100',
     });
-    manager.js.evaluate('globalThis.__runTimers(30000)');
+    _js(manager).evaluate('globalThis.__runTimers(30000)');
 
     final localUpdate = await _waitForJs(
       manager,
@@ -1581,7 +1706,7 @@ void main() {
       'key': 'backSyncCursor',
       'value': '100',
     });
-    manager.js.evaluate('globalThis.__runTimers(30000)');
+    _js(manager).evaluate('globalThis.__runTimers(30000)');
 
     final localUpdate = await _waitForJs(
       manager,
@@ -1627,7 +1752,7 @@ void main() {
         'key': 'backSyncCursor',
         'value': '100',
       });
-      manager.js.evaluate('globalThis.__runTimers(30000)');
+      _js(manager).evaluate('globalThis.__runTimers(30000)');
 
       final localUpdate = await _waitForJs(
         manager,
@@ -1659,7 +1784,7 @@ void main() {
 
       _startAutoUpload(manager);
       await _waitForJs(manager, 'globalThis.__uploadStamp');
-      manager.js.evaluate('globalThis.__runTimers(30000)');
+      _js(manager).evaluate('globalThis.__runTimers(30000)');
 
       final update = await _waitForJs(
         manager,
@@ -1695,7 +1820,7 @@ void main() {
 
       _startAutoUpload(manager);
       await _waitForJs(manager, 'globalThis.__uploadStamp');
-      manager.js.evaluate('globalThis.__runTimers(30000)');
+      _js(manager).evaluate('globalThis.__runTimers(30000)');
 
       final update = await _waitForJs(
         manager,
@@ -1715,7 +1840,7 @@ void main() {
         settings: const {'BackSync': true},
       );
       _primeBackSyncMapping(manager);
-      manager.js.evaluate('globalThis.__runTimers(30000)');
+      _js(manager).evaluate('globalThis.__runTimers(30000)');
 
       final update = await _waitForJs(
         manager,
@@ -1738,7 +1863,7 @@ void main() {
       settings: const {'BackSync': true},
     );
     _primeBackSyncMapping(manager);
-    manager.js.evaluate('globalThis.__runTimers(30000)');
+    _js(manager).evaluate('globalThis.__runTimers(30000)');
 
     final update = await _waitForJs(
       manager,
@@ -1823,9 +1948,8 @@ void main() {
       _startAutoUpload(manager);
       await _waitForJs(manager, 'globalThis.__uploads[0]');
 
-      final clearBurrs = manager.js.evaluate(
-        'globalThis.__shot.workflow.context.grinderBurrs = null',
-      );
+      final clearBurrs = _js(manager)
+          .evaluate('globalThis.__shot.workflow.context.grinderBurrs = null');
       expect(clearBurrs.isError, isFalse, reason: clearBurrs.stringResult);
       manager.dispatchEvent(_manifest.id, 'storageRead', {
         'key': 'uploadedGrinderModels',
@@ -1843,6 +1967,234 @@ void main() {
       );
     },
   );
+
+  test(
+    'automatic upload sends roast date and level from the shot bean batch',
+    () async {
+      final shot = _shot(
+        context: {
+          'beanBatchId': 'batch-1',
+          'coffeeRoaster': 'Onyx',
+          'coffeeName': 'Aponte Village',
+        },
+      );
+      final manager = await _loadPlugin(
+        _roastUploadFetchSource(
+          shot,
+          batches: {
+            'batch-1': {
+              'id': 'batch-1',
+              'roastDate': '2026-11-27T00:00:00.000',
+              'roastLevel': 'Medium',
+            },
+          },
+        ),
+      );
+
+      final settings = await _autoUploadedSettings(manager);
+
+      expect(settings['roast_date'], '2026-11-27');
+      expect(settings['roast_level'], 'Medium');
+      expect(settings['bean_brand'], 'Onyx');
+      expect(settings['bean_type'], 'Aponte Village');
+      expect(_batchRequests(manager), [
+        'http://localhost:8080/api/v1/bean-batches/batch-1',
+      ]);
+      expect(_jsInt(manager, 'globalThis.__uploadCount'), 1);
+      expect(
+        _jsInt(
+          manager,
+          'globalThis.__testTimers.filter((timer) => timer.delay === 3000).length',
+        ),
+        0,
+      );
+    },
+  );
+
+  test('manual upload of an older shot uses that shot bean batch, not the current one', () async {
+    final shot = _shot(context: {'beanBatchId': 'batch-old'});
+    final manager = await _loadPlugin(
+      _roastUploadFetchSource(
+        shot,
+        batches: {
+          'batch-old': {
+            'id': 'batch-old',
+            'roastDate': '2026-10-02T00:00:00.000Z',
+            'roastLevel': 'Light',
+          },
+          'batch-current': {
+            'id': 'batch-current',
+            'roastDate': '2026-12-10T00:00:00.000Z',
+            'roastLevel': 'Dark',
+          },
+        },
+      ),
+    );
+
+    final settings = await _manuallyUploadedSettings(manager);
+
+    expect(settings['roast_date'], '2026-10-02');
+    expect(settings['roast_level'], 'Light');
+    expect(_batchRequests(manager), [
+      'http://localhost:8080/api/v1/bean-batches/batch-old',
+    ]);
+    expect(_jsInt(manager, 'globalThis.__uploadCount'), 1);
+  });
+
+  for (final (roastDate, expected) in [
+    ('2026-11-27T00:00:00+01:00', '2026-11-27'),
+    ('2026-11-27T00:30:00.000+14:00', '2026-11-27'),
+    ('2026-11-27T23:30:00-08:00', '2026-11-27'),
+    ('2026-03-04T23:59:59.999999-12:00', '2026-03-04'),
+  ]) {
+    test('upload keeps the calendar date of roast date $roastDate', () async {
+      final shot = _shot(context: {'beanBatchId': 'batch-1'});
+      final manager = await _loadPlugin(
+        _roastUploadFetchSource(
+          shot,
+          batches: {
+            'batch-1': {'id': 'batch-1', 'roastDate': roastDate},
+          },
+        ),
+      );
+
+      final settings = await _manuallyUploadedSettings(manager);
+
+      expect(settings['roast_date'], expected);
+    });
+  }
+
+  for (final (description, batch, expected) in [
+    (
+      'only a roast date',
+      {'roastDate': '2026-11-27T00:00:00.000'},
+      {'roast_date': '2026-11-27'},
+    ),
+    ('only a roast level', {'roastLevel': 'Medium'}, {'roast_level': 'Medium'}),
+    (
+      'an invalid roast date and a roast level',
+      {'roastDate': '2026-02-30T00:00:00.000', 'roastLevel': 'Medium'},
+      {'roast_level': 'Medium'},
+    ),
+    (
+      'a roast date and a blank roast level',
+      {'roastDate': '2026-11-27T00:00:00.000', 'roastLevel': '   '},
+      {'roast_date': '2026-11-27'},
+    ),
+  ]) {
+    test(
+      'upload of a batch with $description sends only the valid field',
+      () async {
+        final shot = _shot(context: {'beanBatchId': 'batch-1'});
+        final manager = await _loadPlugin(
+          _roastUploadFetchSource(
+            shot,
+            batches: {
+              'batch-1': {'id': 'batch-1', ...batch},
+            },
+          ),
+        );
+
+        final settings = await _autoUploadedSettings(manager);
+
+        expect({
+          for (final key in ['roast_date', 'roast_level'])
+            if (settings.containsKey(key)) key: settings[key],
+        }, expected);
+      },
+    );
+  }
+
+  test('upload of a shot without a bean batch skips the lookup', () async {
+    final shot = _shot(context: {'coffeeRoaster': 'Onyx'});
+    final manager = await _loadPlugin(_roastUploadFetchSource(shot));
+
+    final settings = await _autoUploadedSettings(manager);
+
+    expect(settings.containsKey('roast_date'), isFalse);
+    expect(settings.containsKey('roast_level'), isFalse);
+    expect(settings['bean_brand'], 'Onyx');
+    expect(_batchRequests(manager), isEmpty);
+    expect(_jsInt(manager, 'globalThis.__uploadCount'), 1);
+  });
+
+  for (final (description, batchHandler) in [
+    ('is missing', null),
+    (
+      'fails with a server error',
+      "return { ok: false, status: 500, statusText: 'Internal Server Error' };",
+    ),
+    ('throws', "throw new Error('connection refused');"),
+  ]) {
+    for (final manual in [false, true]) {
+      final path = manual ? 'manual' : 'automatic';
+      test(
+        '$path upload proceeds without roast fields when the batch lookup $description',
+        () async {
+          final shot = _shot(
+            context: {'beanBatchId': 'batch-gone', 'coffeeRoaster': 'Onyx'},
+          );
+          final manager = await _loadPlugin(
+            _roastUploadFetchSource(shot, batchHandler: batchHandler),
+          );
+
+          final settings = manual
+              ? await _manuallyUploadedSettings(manager)
+              : await _autoUploadedSettings(manager);
+
+          expect(settings.containsKey('roast_date'), isFalse);
+          expect(settings.containsKey('roast_level'), isFalse);
+          expect(settings['bean_brand'], 'Onyx');
+          expect(_batchRequests(manager), [
+            'http://localhost:8080/api/v1/bean-batches/batch-gone',
+          ]);
+          expect(_jsInt(manager, 'globalThis.__uploadCount'), 1);
+        },
+      );
+    }
+  }
+
+  for (final manual in [false, true]) {
+    final path = manual ? 'manual' : 'automatic';
+    test(
+      '$path upload proceeds without roast fields when the batch lookup stalls',
+      () async {
+        final shot = _shot(
+          context: {'beanBatchId': 'batch-slow', 'coffeeRoaster': 'Onyx'},
+        );
+        final manager = await _loadPlugin(
+          _roastUploadFetchSource(
+            shot,
+            batchHandler: 'return new Promise((resolve) => { globalThis.__answerBatchLate = resolve; });',
+          ),
+        );
+
+        final settings = manual
+            ? await _manuallyUploadedSettings(manager, expireLookup: true)
+            : await _autoUploadedSettings(manager, expireLookup: true);
+
+        expect(settings.containsKey('roast_date'), isFalse);
+        expect(settings.containsKey('roast_level'), isFalse);
+        expect(settings['bean_brand'], 'Onyx');
+        expect(_jsInt(manager, 'globalThis.__uploadCount'), 1);
+
+        // The lookup answering after its deadline changes nothing.
+        final lateAnswer = _js(manager).evaluate('''
+          globalThis.__answerBatchLate({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              id: 'batch-slow',
+              roastDate: '2026-11-27T00:00:00.000',
+              roastLevel: 'Medium',
+            }),
+          });
+        ''');
+        expect(lateAnswer.isError, isFalse, reason: lateAnswer.stringResult);
+        expect(_jsInt(manager, 'globalThis.__uploadCount'), 1);
+      },
+    );
+  }
 
   test('plugin source and manifest versions match', () {
     final sourceVersion = RegExp(r'version:\s*"([^"]+)"')

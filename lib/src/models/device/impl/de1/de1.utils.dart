@@ -60,8 +60,78 @@ MachineState mapDe1ToMachineState(De1StateEnum de1State) {
 
     case De1StateEnum.fwUpgrade:
       return MachineState.fwUpgrade;
+    case De1StateEnum.pistonPurge:
+      return MachineState.pistonPurge;
     case De1StateEnum.unknown:
       return MachineState.error;
+  }
+}
+
+const int _pumpPurgeNeededSubstateByte = 26;
+
+MachineStateSnapshot mapDe1StateInfoToMachineStateSnapshot({
+  required int stateByte,
+  required int substateByte,
+  required bool bengle,
+}) {
+  final rawState = De1StateEnum.fromHexValue(stateByte);
+  if (bengle && rawState == De1StateEnum.pistonPurge) {
+    return MachineStateSnapshot(
+      state: MachineState.pistonPurge,
+      substate: mapDe1PistonPurgeStage(substateByte),
+    );
+  }
+  if (bengle &&
+      rawState == De1StateEnum.idle &&
+      substateByte == _pumpPurgeNeededSubstateByte) {
+    return const MachineStateSnapshot(
+      state: MachineState.idle,
+      substate: MachineSubstate.pumpPurgeNeeded,
+    );
+  }
+  final state = !bengle && rawState == De1StateEnum.pistonPurge
+      ? De1StateEnum.unknown
+      : rawState;
+  final subState =
+      De1SubState.fromHexValue(substateByte) ?? De1SubState.noState;
+  return MachineStateSnapshot(
+    state: mapDe1ToMachineState(state),
+    substate: mapDe1SubToMachineSubstate(subState),
+  );
+}
+
+MachineSubstate mapDe1PistonPurgeStage(int rawStage) {
+  switch (De1PistonPurgeStage.fromHexValue(rawStage)) {
+    case De1PistonPurgeStage.check:
+      return MachineSubstate.purgeCheck;
+    case De1PistonPurgeStage.open:
+      return MachineSubstate.purgeOpen;
+    case De1PistonPurgeStage.fill:
+      return MachineSubstate.purgeFill;
+    case De1PistonPurgeStage.fast:
+      return MachineSubstate.purgeFast;
+    case De1PistonPurgeStage.bottom:
+      return MachineSubstate.purgeBottom;
+    case De1PistonPurgeStage.retractM1:
+      return MachineSubstate.purgeRetractM1;
+    case De1PistonPurgeStage.walkM1:
+      return MachineSubstate.purgeWalkM1;
+    case De1PistonPurgeStage.seatM1:
+      return MachineSubstate.purgeSeatM1;
+    case De1PistonPurgeStage.retractM2:
+      return MachineSubstate.purgeRetractM2;
+    case De1PistonPurgeStage.walkM2:
+      return MachineSubstate.purgeWalkM2;
+    case De1PistonPurgeStage.seatM2:
+      return MachineSubstate.purgeSeatM2;
+    case De1PistonPurgeStage.retractSlow:
+      return MachineSubstate.purgeRetractSlow;
+    case De1PistonPurgeStage.flush:
+      return MachineSubstate.purgeFlush;
+    case De1PistonPurgeStage.done:
+      return MachineSubstate.purgeDone;
+    case null:
+      return MachineSubstate.purgeUnknown;
   }
 }
 

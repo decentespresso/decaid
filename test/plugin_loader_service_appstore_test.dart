@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:reaprime/src/plugins/plugin_loader_service.dart';
+import 'package:reaprime/src/plugins/plugin_replacement.dart';
 import 'package:reaprime/src/services/account/decent_account_service.dart'
     show CredentialStore;
 import 'package:reaprime/src/services/storage/kv_store_service.dart';
@@ -66,6 +67,9 @@ void _copyDirectorySync(Directory source, Directory destination) {
 }
 
 class FakeKvStore implements KeyValueStoreService {
+  @override
+  String namespaceIdentity(String namespace) => namespace;
+
   final Map<String, Map<String, Object>> _store = {};
   final _setEvents =
       StreamController<({String namespace, String key})>.broadcast(sync: true);
@@ -664,9 +668,7 @@ function createPlugin(host) {
   return {
     id: "$id",
     onLoad(settings) {
-      globalThis.__modeLoads = (globalThis.__modeLoads || 0) + 1;
-      host.storage({type: "write", key: "mode",
-        data: globalThis.__modeLoads + ":" + settings.Mode});
+      host.storage({type: "write", key: "mode", data: settings.Mode});
     }
   };
 }
@@ -676,15 +678,17 @@ function createPlugin(host) {
 
         await service.savePluginSettings(id, {'Mode': 'off'});
         await service.loadPlugin(id);
-        expect(await waitForStorage(id, 'mode', '1:off'), '1:off');
+        expect(await waitForStorage(id, 'mode', 'off'), 'off');
+        final loadedGeneration = service.pluginManager.pluginGeneration(id)!;
 
         await service.savePluginSettings(id, {'Mode': 'auto'});
 
         expect(service.isPluginLoaded(id), isTrue);
+        expect(await waitForStorage(id, 'mode', 'auto'), 'auto');
         expect(
-          await waitForStorage(id, 'mode', '2:auto'),
-          '2:auto',
-          reason: 'save must reload the loaded plugin exactly once ',
+          service.pluginManager.pluginGeneration(id),
+          loadedGeneration + 2,
+          reason: 'save must reload the loaded plugin exactly once',
         );
       },
     );
@@ -1104,13 +1108,15 @@ function createPlugin(host) {
         );
         await service.savePluginSettings(id, {'Token': 'secret'});
 
-        await service.addPlugin(
+        await service.installPluginPackage(
           makePluginSource(
             id,
             settings: {
               'Token': {'type': 'string'},
             },
-          ).path,
+          ),
+          approveReplacement: (_) =>
+              const PluginReplacementDecision(keepSecureSettings: true),
         );
 
         expect(await service.pluginSettings(id), isEmpty);
@@ -1397,7 +1403,7 @@ function createPlugin() {
         );
         await service.savePluginSettings(id, {'Roast': 'Medium'});
 
-        await service.addPlugin(
+        await service.installPluginPackage(
           makePluginSource(
             id,
             settings: {
@@ -1408,7 +1414,9 @@ function createPlugin() {
                 'default': 'Dark',
               },
             },
-          ).path,
+          ),
+          approveReplacement: (_) =>
+              const PluginReplacementDecision(keepSecureSettings: true),
         );
 
         expect(await service.pluginSettings(id), {

@@ -4,8 +4,10 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:reaprime/build_info.dart';
+import 'package:reaprime/src/plugins/plugin_manager.dart';
 import 'package:reaprime/src/settings/common.dart';
 import 'package:reaprime/src/settings/feature_flags.dart';
+import 'package:reaprime/src/settings/firmware_release_check_section.dart';
 import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:reaprime/src/settings/settings_service.dart';
 import 'package:reaprime/src/debug_feature/debug_item_list_view.dart';
@@ -21,12 +23,20 @@ import 'package:reaprime/src/settings/gateway_mode_info_dialog.dart';
 import 'package:reaprime/src/skin_feature/simulated_webview_device.dart';
 
 class AdvancedPage extends StatelessWidget {
-  const AdvancedPage({super.key, required this.controller, this.credentials});
+  const AdvancedPage({
+    super.key,
+    required this.controller,
+    this.pluginManager,
+    this.credentials,
+    this.firmwareReleaseCheck,
+  });
 
   static const routeName = '/advanced';
 
   final SettingsController controller;
+  final PluginManager? pluginManager;
   final GithubCredentialProvider? credentials;
+  final FirmwareReleaseCheckRequest? firmwareReleaseCheck;
 
   @override
   Widget build(BuildContext context) {
@@ -64,6 +74,25 @@ class AdvancedPage extends StatelessWidget {
                   ],
                 ),
               ),
+              if (pluginManager case final manager?)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 8,
+                  ),
+                  child: StatefulBuilder(
+                    builder: (context, setState) => ShadSwitch(
+                      value: manager.dispatchMetricsEnabled,
+                      onChanged: (enabled) => setState(() {
+                        manager.dispatchMetricsEnabled = enabled;
+                      }),
+                      label: const Text('Plugin dispatch timing'),
+                      sublabel: const Text(
+                        'Shares timing statistics via the local API until disabled or restarted.',
+                      ),
+                    ),
+                  ),
+                ),
               const SettingsDivider(),
               SettingsTile(
                 icon: Icons.settings_remote_outlined,
@@ -194,6 +223,20 @@ class AdvancedPage extends StatelessWidget {
                 const SettingsDivider(),
               },
 
+              if (firmwareReleaseCheck case final check?) ...[
+                const SettingsDivider(),
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 8,
+                  ),
+                  child: Text(
+                    'Firmware',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                ),
+                FirmwareReleaseCheckSection(check: check),
+              ],
               Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 16,
@@ -228,6 +271,17 @@ class AdvancedPage extends StatelessWidget {
                     ),
                   ),
                 ),
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 8,
+                ),
+                child: ShadSwitch(
+                  value: controller.mockDe1GhcPresent,
+                  onChanged: controller.setMockDe1GhcPresent,
+                  label: const Text('Mock DE1: GHC on'),
+                ),
+              ),
               if (Platform.isMacOS ||
                   Platform.isWindows ||
                   Platform.isLinux) ...[
@@ -300,6 +354,17 @@ class AdvancedPage extends StatelessWidget {
                     exit(0);
                   },
                 ),
+              const SettingsDivider(),
+              ListTile(
+                key: const Key('advanced-reset-onboarding'),
+                leading: const Icon(Icons.restart_alt),
+                title: const Text('Reset onboarding'),
+                subtitle: const Text(
+                  'Run the setup screens again on the next cold launch. Your '
+                  'account, consent, plugins, devices, skins and data are kept.',
+                ),
+                onTap: () => _confirmOnboardingReset(context),
+              ),
               if (credentials != null) ...[
                 const SettingsDivider(),
                 GithubTokenSection(credentials: credentials!),
@@ -307,6 +372,50 @@ class AdvancedPage extends StatelessWidget {
             ],
           );
         },
+      ),
+    );
+  }
+
+  Future<void> _confirmOnboardingReset(BuildContext context) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Reset onboarding?'),
+        content: const Text(
+          'Setup screens will run on the next cold launch of Decaid. Your '
+          'account, consent choices, plugins, devices, skins, profiles and data '
+          'are kept, and this session keeps running until you close the app.',
+        ),
+        actions: [
+          TextButton(
+            key: const Key('advanced-reset-onboarding-cancel'),
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            key: const Key('advanced-reset-onboarding-confirm'),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Reset onboarding'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    try {
+      await controller.requestOnboardingReplay();
+    } catch (_) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not save the onboarding reset. Try again.'),
+        ),
+      );
+      return;
+    }
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Setup screens will run on the next cold launch.'),
       ),
     );
   }

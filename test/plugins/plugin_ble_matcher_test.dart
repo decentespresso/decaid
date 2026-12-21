@@ -137,6 +137,147 @@ void main() {
     expect(matcher.evaluate(), PluginBleMatch.indeterminate);
   });
 
+  group('name predicate list', () {
+    Map<String, String> predicate(String mode, String value) => {mode: value};
+
+    test('matches when any entry matches, across operators', () {
+      final matcher = PluginBleMatcher.fromJson({
+        'name': [
+          predicate('prefix', 'lunar'),
+          predicate('exact', 'PEARL'),
+          predicate('contains', 'pyxis'),
+        ],
+      });
+      expect(matcher.evaluate(name: 'LUNAR-123'), PluginBleMatch.match);
+      expect(matcher.evaluate(name: 'pearl'), PluginBleMatch.match);
+      expect(matcher.evaluate(name: 'Acaia PYXIS 2'), PluginBleMatch.match);
+      expect(matcher.evaluate(name: 'PEARL S'), PluginBleMatch.noMatch);
+      expect(matcher.evaluate(name: ' lunar'), PluginBleMatch.noMatch);
+      expect(matcher.evaluate(name: 'Bookoo'), PluginBleMatch.noMatch);
+      expect(matcher.evaluate(name: ''), PluginBleMatch.noMatch);
+    });
+
+    test('keeps unavailable and complete-absent name evidence', () {
+      final matcher = PluginBleMatcher.fromJson({
+        'name': [predicate('prefix', 'lunar'), predicate('prefix', 'pearl')],
+      });
+      expect(matcher.evaluate(), PluginBleMatch.indeterminate);
+      expect(matcher.evaluate(nameComplete: true), PluginBleMatch.noMatch);
+    });
+
+    test('combines with service UUIDs using AND', () {
+      final matcher = PluginBleMatcher.fromJson({
+        'name': [predicate('prefix', 'lunar'), predicate('prefix', 'pearl')],
+        'serviceUuids': ['1820'],
+      });
+      expect(
+        matcher.evaluate(name: 'PEARL', serviceUuids: ['1820']),
+        PluginBleMatch.match,
+      );
+      expect(
+        matcher.evaluate(name: 'Bookoo', serviceUuids: ['1820']),
+        PluginBleMatch.noMatch,
+      );
+      expect(
+        matcher.evaluate(name: 'PEARL', serviceUuids: ['180f']),
+        PluginBleMatch.noMatch,
+      );
+      expect(
+        matcher.evaluate(
+          name: 'PEARL',
+          serviceUuids: ['180f'],
+          servicesComplete: false,
+        ),
+        PluginBleMatch.indeterminate,
+      );
+      expect(matcher.evaluate(name: 'LUNAR'), PluginBleMatch.indeterminate);
+      expect(
+        matcher.evaluate(serviceUuids: ['1820']),
+        PluginBleMatch.indeterminate,
+      );
+    });
+
+    test('accepts 64 entries of up to 248 characters', () {
+      final value = 'a' * 248;
+      final matcher = PluginBleMatcher.fromJson({
+        'name': [
+          for (var i = 0; i < 63; i++) predicate('exact', 'model $i'),
+          predicate('exact', value),
+        ],
+      });
+      expect(matcher.evaluate(name: 'MODEL 62'), PluginBleMatch.match);
+      expect(matcher.evaluate(name: value), PluginBleMatch.match);
+    });
+
+    test('rejects the whole matcher when the list or any entry is invalid', () {
+      final valid = predicate('prefix', 'lunar');
+      for (final name in <Object?>[
+        [],
+        [for (var i = 0; i < 65; i++) predicate('exact', 'model $i')],
+        [<String, String>{}],
+        [predicate('regex', '.*')],
+        [predicate('exact', '')],
+        [predicate('exact', 'a' * 249)],
+        [
+          {'exact': 'lunar', 'prefix': 'l'},
+        ],
+        [
+          {'exact': 7},
+        ],
+        ['lunar'],
+        [null],
+        [
+          [valid],
+        ],
+        [valid, predicate('regex', 'pearl')],
+        [valid, ''],
+      ]) {
+        expect(
+          () => PluginBleMatcher.fromJson({'name': name}),
+          throwsFormatException,
+          reason: '$name',
+        );
+      }
+    });
+
+    test('serializes each declared form unchanged', () {
+      for (final name in <Object>[
+        predicate('prefix', 'lunar'),
+        [predicate('prefix', 'lunar')],
+        [predicate('prefix', 'lunar'), predicate('exact', 'PEARL')],
+      ]) {
+        final json = {
+          'name': name,
+          'serviceUuids': ['00001820-0000-1000-8000-00805f9b34fb'],
+        };
+        final matcher = PluginBleMatcher.fromJson(json);
+        expect(matcher.toJson(), json);
+        expect(PluginBleMatcher.fromJson(matcher.toJson()).toJson(), json);
+      }
+    });
+
+    test('a driver declaration round-trips a name list', () {
+      final driver = PluginDriverDeclaration.fromJson({
+        'id': 'acaia',
+        'type': 'scale',
+        'capabilities': ['tare'],
+        'ble': {
+          'match': {
+            'name': [
+              predicate('prefix', 'lunar'),
+              predicate('prefix', 'pearl'),
+            ],
+          },
+        },
+      });
+      expect(driver.ble!.evaluate(name: 'PEARLS-1'), PluginBleMatch.match);
+      expect(
+        PluginDriverDeclaration.fromJson(driver.toJson()).toJson(),
+        driver.toJson(),
+      );
+    });
+  });
+
   test('BLE permission remains separate from a driver declaration', () {
     expect(PluginPermissions.fromString('transport.ble'), isNotNull);
     final driver = PluginDriverDeclaration.fromJson({
