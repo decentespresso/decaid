@@ -191,6 +191,7 @@ flutter:
 
   assets:
     - assets/images/
+    - assets/weather_art/
     - assets/onboarding/
     - assets/web/
     - assets/ble-reconnect-diagnostics/

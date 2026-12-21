@@ -97,6 +97,7 @@ class SettingsController with ChangeNotifier {
   String _photoFrameTransition = defaultPhotoFrameTransition;
   bool _photoFrameShuffle = defaultPhotoFrameShuffle;
   String _photoFrameFillMode = defaultPhotoFrameFillMode;
+  bool _photoFrameWeatherEnabled = defaultPhotoFrameWeatherEnabled;
 
   final Map<FeatureFlag, bool> _featureFlags = {};
   Future<void> _featureFlagSave = Future.value();
@@ -155,6 +156,7 @@ class SettingsController with ChangeNotifier {
   String get photoFrameTransition => _photoFrameTransition;
   bool get photoFrameShuffle => _photoFrameShuffle;
   String get photoFrameFillMode => _photoFrameFillMode;
+  bool get photoFrameWeatherEnabled => _photoFrameWeatherEnabled;
 
   bool isFeatureFlagEnabled(FeatureFlag flag) =>
       _featureFlags[flag] ?? defaultFeatureFlagValues[flag]!;
@@ -236,6 +238,8 @@ class SettingsController with ChangeNotifier {
     _photoFrameFillMode = _validPhotoFrameFillMode(
       await _settingsService.photoFrameFillMode(),
     );
+    _photoFrameWeatherEnabled = await _settingsService
+        .photoFrameWeatherEnabled();
 
     for (final flag in FeatureFlag.values) {
       final stored = await _settingsService.featureFlag(flag);
@@ -764,6 +768,13 @@ class SettingsController with ChangeNotifier {
     if (mode == _photoFrameFillMode) return;
     _photoFrameFillMode = mode;
     await _settingsService.setPhotoFrameFillMode(mode);
+    notifyListeners();
+  }
+
+  Future<void> setPhotoFrameWeatherEnabled(bool enabled) async {
+    if (enabled == _photoFrameWeatherEnabled) return;
+    _photoFrameWeatherEnabled = enabled;
+    await _settingsService.setPhotoFrameWeatherEnabled(enabled);
     notifyListeners();
   }
 

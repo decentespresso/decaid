@@ -633,6 +633,7 @@ class TabletShellViewState extends State<TabletShellView> {
           widget.settingsController.photoFrameTransition,
         ),
         fit: photoFrameBoxFit(widget.settingsController.photoFrameFillMode),
+        weatherEnabled: widget.settingsController.photoFrameWeatherEnabled,
       ),
       TabletDisplayMode.summary when _summary != null => ShotSummaryView(
         summary: _summary!,
