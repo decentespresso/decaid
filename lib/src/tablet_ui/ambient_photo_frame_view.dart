@@ -147,6 +147,7 @@ class _AmbientPhotoFrameViewState extends State<AmbientPhotoFrameView>
   bool _lastShowingWeather = false;
   late final AnimationController _hudOpacity;
   WeatherAtmosphereResources? _atmosphere;
+  final Set<WeatherArtMood> _decodedArt = {};
   String? _lastPhotoId;
   String? _scheduledFor;
   final Map<String, double> _aspectRatios = {};
@@ -439,18 +440,22 @@ class _AmbientPhotoFrameViewState extends State<AmbientPhotoFrameView>
     if (snapshot == null) return;
     _bakeAtmosphere();
     final mood = WeatherArtMood.fromSnapshot(snapshot);
-    for (final provider in [
-      weatherArtImageProvider(mood),
-      weatherArtTintImageProvider(mood),
-    ]) {
-      unawaited(
+    unawaited(_decodeWeatherArt(mood));
+  }
+
+  Future<void> _decodeWeatherArt(WeatherArtMood mood) async {
+    await Future.wait([
+      for (final provider in [
+        weatherArtImageProvider(mood),
+        weatherArtTintImageProvider(mood),
+      ])
         precacheImage(
           provider,
           context,
           onError: (_, _) {},
         ).catchError((Object _) {}),
-      );
-    }
+    ]);
+    _decodedArt.add(mood);
   }
 
   void _schedulePrecache() {
@@ -517,7 +522,7 @@ class _AmbientPhotoFrameViewState extends State<AmbientPhotoFrameView>
             transition: widget.transition,
             fit: widget.fit,
             allowDrift: !showingWeather,
-            holdWhileEntering: showingWeather,
+            holdWhileEntering: slide.readyToFlatten,
             displayDuration: _interval,
             slideKey: slide.key,
             child: slide.child,
@@ -572,12 +577,15 @@ class _AmbientPhotoFrameViewState extends State<AmbientPhotoFrameView>
     );
   }
 
-  ({String key, Widget child}) _currentSlide({required bool showingWeather}) {
+  ({String key, Widget child, bool readyToFlatten}) _currentSlide({
+    required bool showingWeather,
+  }) {
     final snapshot = widget.weatherService?.snapshot;
     if (showingWeather && snapshot != null) {
       final mood = WeatherArtMood.fromSnapshot(snapshot);
       return (
         key: 'weather-${mood.name}',
+        readyToFlatten: _decodedArt.contains(mood),
         child: WeatherCinemaRibbonView(
           snapshot: snapshot,
           readiness: widget.readiness,
@@ -589,7 +597,11 @@ class _AmbientPhotoFrameViewState extends State<AmbientPhotoFrameView>
     final photo = widget.photosService?.currentPhoto;
     final scene = LandscapeScene.values[_sceneIndex];
     if (photo == null) {
-      return (key: 'scene-${scene.name}', child: LandscapeSceneView(scene));
+      return (
+        key: 'scene-${scene.name}',
+        readyToFlatten: false,
+        child: LandscapeSceneView(scene),
+      );
     }
     final sharp = Image(
       key: const Key('ambient-photo-image'),
@@ -601,10 +613,11 @@ class _AmbientPhotoFrameViewState extends State<AmbientPhotoFrameView>
       errorBuilder: (context, error, stackTrace) => LandscapeSceneView(scene),
     );
     if (widget.fit != BoxFit.contain) {
-      return (key: 'photo-${photo.id}', child: sharp);
+      return (key: 'photo-${photo.id}', readyToFlatten: false, child: sharp);
     }
     return (
       key: 'photo-${photo.id}',
+      readyToFlatten: false,
       child: _AmbientFittedPhoto(
         path: photo.localPath,
         aspectRatio: _aspectRatios[photo.localPath],

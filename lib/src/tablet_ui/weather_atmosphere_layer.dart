@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -12,6 +13,7 @@ const double weatherAtmosphereHeight = 385;
 const int weatherAtmosphereSpriteBudget = 150;
 
 const double _maxFrameSeconds = 0.1;
+const Duration _slowMoodRest = Duration(milliseconds: 25);
 const double _invertibleHiddenScale = 1 / 64;
 const Rect _atmosphereBounds = Rect.fromLTWH(
   0,
@@ -41,6 +43,11 @@ enum WeatherAtmosphereMood {
   heavyRain,
   storm,
   clearNight;
+
+  bool get movesSlowly => switch (this) {
+    sunny || partlyCloudy || clearNight => true,
+    rain || heavyRain || storm => false,
+  };
 
   static WeatherAtmosphereMood fromSnapshot(WeatherSnapshot snapshot) {
     return switch (snapshot.condition.icon) {
@@ -84,7 +91,8 @@ class _WeatherAtmosphereLayerState extends State<WeatherAtmosphereLayer>
   late WeatherAtmosphereResources _resources;
   late WeatherAtmosphereScene _scene;
   late final Ticker _ticker;
-  Duration _lastTick = Duration.zero;
+  Timer? _restTimer;
+  Duration? _lastFrame;
 
   @override
   void initState() {
@@ -102,10 +110,9 @@ class _WeatherAtmosphereLayerState extends State<WeatherAtmosphereLayer>
     super.didChangeDependencies();
     final still = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     if (still) {
-      _ticker.stop();
+      _stopTicking();
       _scene.seek(0);
-    } else if (!_ticker.isActive) {
-      _lastTick = Duration.zero;
+    } else if (!_ticker.isActive && _restTimer == null) {
       _ticker.start();
     }
   }
@@ -131,6 +138,7 @@ class _WeatherAtmosphereLayerState extends State<WeatherAtmosphereLayer>
 
   @override
   void dispose() {
+    _restTimer?.cancel();
     _ticker.dispose();
     _resources.clockSeconds = _scene.seconds;
     _scene.dispose();
@@ -141,10 +149,28 @@ class _WeatherAtmosphereLayerState extends State<WeatherAtmosphereLayer>
   WeatherAtmosphereResources _resolveResources() =>
       widget.resources ?? (_ownedResources = WeatherAtmosphereResources());
 
-  void _onTick(Duration elapsed) {
-    final delta = (elapsed - _lastTick).inMicroseconds * 1e-6;
-    _lastTick = elapsed;
+  void _stopTicking() {
+    _restTimer?.cancel();
+    _restTimer = null;
+    _ticker.stop();
+    _lastFrame = null;
+  }
+
+  void _onTick(Duration sinceTickerStart) {
+    final frame = SchedulerBinding.instance.currentFrameTimeStamp;
+    final previous = _lastFrame ?? frame - sinceTickerStart;
+    final delta = (frame - previous).inMicroseconds * 1e-6;
+    _lastFrame = frame;
     _scene.advance(math.min(_maxFrameSeconds, delta));
+    if (widget.mood.movesSlowly) _restBeforeNextFrame();
+  }
+
+  void _restBeforeNextFrame() {
+    _ticker.stop();
+    _restTimer = Timer(_slowMoodRest, () {
+      _restTimer = null;
+      _ticker.start();
+    });
   }
 
   @override
