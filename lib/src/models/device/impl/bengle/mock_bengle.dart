@@ -414,7 +414,7 @@ class MockBengle extends MockDe1
 
   /// Simulation hook: publish a decoded estimator frame as if the firmware had
   /// sent one. Nothing emits on its own -- a mock must never advertise observer
-  /// data the real serial-only stream would not produce.
+  /// data the real stream would not produce.
   void emitPuckEstimator(BengleEstSample sample) {
     if (!_puckEstimatorSubject.isClosed) _puckEstimatorSubject.add(sample);
   }

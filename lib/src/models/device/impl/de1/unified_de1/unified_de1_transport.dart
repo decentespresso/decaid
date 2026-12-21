@@ -120,7 +120,7 @@ class UnifiedDe1Transport {
     ByteData(0),
   );
 
-  // 0xA014 fused puck-estimator frames (serial `[T]` only).
+  // 0xA014 fused puck-estimator frames (serial `[T]` or BLE).
   Stream<ByteData> get estimator => _estimatorSubject.asBroadcastStream();
 
   final BehaviorSubject<bool> _estimatorAvailableSubject = BehaviorSubject();
@@ -323,13 +323,10 @@ class UnifiedDe1Transport {
       return false;
     }
 
-    await t.subscribe(
-      de1ServiceUUID,
-      Endpoint.estimator.uuid,
-      (data) => _estimatorNotification(
-        ByteData.sublistView(Uint8List.fromList(data)),
-      ),
-    );
+    await t.subscribe(de1ServiceUUID, Endpoint.estimator.uuid, (data) {
+      if (generation != _notificationGeneration) return;
+      _estimatorNotification(ByteData.sublistView(Uint8List.fromList(data)));
+    });
     if (generation == _notificationGeneration) {
       _estimatorFoundOnLink = true;
       _setEstimatorAvailable(true);

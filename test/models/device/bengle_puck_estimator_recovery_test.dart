@@ -268,6 +268,30 @@ void _recoveryGroup(_Path path) {
       expect(identical(estimator(), sensor), isTrue);
     });
 
+    test('a late frame from the link before the recovery is dropped', () async {
+      await emitFrame(450);
+      final sensor = estimator()!;
+      final staleLink = transport.subscribers[Endpoint.estimator.uuid]!;
+
+      transport.timeoutNextWrite = true;
+      await bengle.requestState(MachineState.idle);
+      await settle();
+
+      final lateFrames = <Map<String, dynamic>>[];
+      final lateSub = sensor.data.listen(lateFrames.add);
+      addTearDown(lateSub.cancel);
+      staleLink(Uint8List.fromList(_frame(990)));
+      await settle();
+
+      expect(lateFrames, isEmpty);
+      expect((await takeSample()).sensors?[sensor.deviceId], isNull);
+
+      await emitFrame(320);
+
+      expect(lateFrames, hasLength(1));
+      expect(lateFrames.single['r1'], closeTo(3.2, 1e-9));
+    });
+
     test('a frame before any recovery still reaches a late listener', () async {
       await emitFrame(450);
       final sensor = estimator()!;
