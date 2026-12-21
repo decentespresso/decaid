@@ -355,4 +355,63 @@ class MockSettingsService extends SettingsService {
   @override
   Future<void> setFeatureFlag(FeatureFlag flag, bool value) async =>
       _featureFlags[flag.name] = value;
+
+  bool _tabletNativeUiEnabled = false;
+  @override
+  Future<bool> tabletNativeUiEnabled() async => _tabletNativeUiEnabled;
+  @override
+  Future<void> setTabletNativeUiEnabled(bool value) async =>
+      _tabletNativeUiEnabled = value;
+  bool _leanModeEnabled = false;
+  @override
+  Future<bool> leanModeEnabled() async => _leanModeEnabled;
+  @override
+  Future<void> setLeanModeEnabled(bool value) async => _leanModeEnabled = value;
+  bool _mcpServerEnabled = false;
+  @override
+  Future<bool> mcpServerEnabled() async => _mcpServerEnabled;
+  @override
+  Future<void> setMcpServerEnabled(bool value) async =>
+      _mcpServerEnabled = value;
+  int _mcpServerPort = defaultMcpServerPort;
+  @override
+  Future<int> mcpServerPort() async => _mcpServerPort;
+  @override
+  Future<void> setMcpServerPort(int port) async => _mcpServerPort = port;
+  String _dialThemeFinish = defaultDialThemeFinish;
+  @override
+  Future<String> dialThemeFinish() async => _dialThemeFinish;
+  @override
+  Future<void> setDialThemeFinish(String finish) async =>
+      _dialThemeFinish = finish;
+  bool _dialAutoDayNight = false;
+  @override
+  Future<bool> dialAutoDayNight() async => _dialAutoDayNight;
+  @override
+  Future<void> setDialAutoDayNight(bool value) async =>
+      _dialAutoDayNight = value;
+  int _photoFrameIntervalSeconds = defaultPhotoFrameIntervalSeconds;
+  @override
+  Future<int> photoFrameIntervalSeconds() async => _photoFrameIntervalSeconds;
+  @override
+  Future<void> setPhotoFrameIntervalSeconds(int seconds) async =>
+      _photoFrameIntervalSeconds = seconds;
+  String _photoFrameTransition = defaultPhotoFrameTransition;
+  @override
+  Future<String> photoFrameTransition() async => _photoFrameTransition;
+  @override
+  Future<void> setPhotoFrameTransition(String transition) async =>
+      _photoFrameTransition = transition;
+  bool _photoFrameShuffle = defaultPhotoFrameShuffle;
+  @override
+  Future<bool> photoFrameShuffle() async => _photoFrameShuffle;
+  @override
+  Future<void> setPhotoFrameShuffle(bool value) async =>
+      _photoFrameShuffle = value;
+  String _photoFrameFillMode = defaultPhotoFrameFillMode;
+  @override
+  Future<String> photoFrameFillMode() async => _photoFrameFillMode;
+  @override
+  Future<void> setPhotoFrameFillMode(String mode) async =>
+      _photoFrameFillMode = mode;
 }

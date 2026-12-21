@@ -12,6 +12,7 @@ import 'package:reaprime/src/controllers/display_controller.dart';
 import 'package:reaprime/src/controllers/persistence_controller.dart';
 import 'package:reaprime/src/controllers/presence_controller.dart';
 import 'package:reaprime/src/controllers/presence_navigator_observer.dart';
+import 'package:reaprime/src/controllers/profile_controller.dart';
 import 'package:reaprime/src/controllers/shot_sequencer.dart';
 import 'package:reaprime/src/controllers/workflow_controller.dart';
 import 'package:reaprime/src/history_feature/history_feature.dart';
@@ -70,6 +71,11 @@ import 'package:reaprime/src/settings/advanced_page.dart';
 import 'package:reaprime/src/settings/firmware_release_check_section.dart';
 import 'package:reaprime/src/settings/plugins_settings_view.dart';
 import 'package:reaprime/src/skin_selector/skin_selector_page.dart';
+import 'package:reaprime/src/services/mcp/mcp_server_service.dart';
+import 'package:reaprime/src/services/photos/google_photos_picker_service.dart';
+import 'package:reaprime/src/services/weather/weather_service.dart';
+import 'package:reaprime/src/tablet_ui/tablet_display_controller.dart';
+import 'package:reaprime/src/tablet_ui/tablet_shell_view.dart';
 
 import 'debug_feature/debug_item_details_view.dart';
 import 'debug_feature/firmware_managed_install.dart';
@@ -291,6 +297,11 @@ class MyApp extends StatefulWidget {
     required this.credentials,
     this.listenerRecoveryCoordinator,
     required this.startupCoordinator,
+    this.profileController,
+    this.weatherService,
+    this.googlePhotosService,
+    this.mcpServerService,
+    this.tabletDisplayController,
   });
 
   final bool directConnect;
@@ -324,6 +335,11 @@ class MyApp extends StatefulWidget {
   final GithubCredentialProvider credentials;
   final ListenerRecoveryCoordinator? listenerRecoveryCoordinator;
   final AppStartupCoordinator startupCoordinator;
+  final ProfileController? profileController;
+  final WeatherService? weatherService;
+  final GooglePhotosPickerService? googlePhotosService;
+  final McpServerService? mcpServerService;
+  final TabletDisplayController? tabletDisplayController;
 
   @override
   State<MyApp> createState() => _MyAppState();
@@ -460,6 +476,15 @@ class _MyAppState extends State<MyApp> {
   Future<void> _navigateAfterOnboarding() async {
     final navigator = NavigationService.navigatorKey.currentState;
     if (navigator == null) return;
+
+    if (widget.settingsController.tabletNativeUiEnabled) {
+      _log.info('Native tablet UI enabled — opening Dial.');
+      navigator.pushNamedAndRemoveUntil(
+        TabletShellView.routeName,
+        (_) => false,
+      );
+      return;
+    }
 
     navigator.pushNamedAndRemoveUntil(LauncherView.routeName, (_) => false);
 
@@ -678,6 +703,21 @@ class _MyAppState extends State<MyApp> {
                           settingsController: widget.settingsController,
                           scanStateGuardian: widget.scanStateGuardian,
                         ),
+                      );
+                    case TabletShellView.routeName:
+                      return TabletShellView(
+                        settingsController: widget.settingsController,
+                        de1Controller: widget.de1Controller,
+                        scaleController: widget.scaleController,
+                        workflowController: widget.workflowController,
+                        shotStorage:
+                            widget.persistenceController.storageService,
+                        profileController: widget.profileController,
+                        weatherService: widget.weatherService,
+                        photosService: widget.googlePhotosService,
+                        mcpServerService: widget.mcpServerService,
+                        displayController: widget.tabletDisplayController,
+                        connectionManager: widget.connectionManager,
                       );
                     case HistoryFeature.routeName:
                       final possibleShot = routeSettings.arguments as String;

@@ -2,10 +2,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/main.dart';
 import 'package:reaprime/src/plugins/plugin_loader_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:reaprime/src/services/android_updater.dart';
 import 'package:reaprime/src/settings/feature_flags.dart';
 import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:reaprime/src/settings/settings_service.dart';
+import 'package:reaprime/src/tablet_ui/photo_frame_transition.dart';
 
 import '../../helpers/mock_settings_service.dart';
 
@@ -135,6 +138,185 @@ void main() {
     expect(controller.preferredScaleId, 'usb-2e8a-a-KNOWN');
     expect(await store.preferredScaleId(), 'usb-2e8a-a-KNOWN');
     controller.dispose();
+  });
+
+  group('photo frame settings', () {
+    test('default to 20 seconds and All transitions', () async {
+      final controller = SettingsController(MockSettingsService());
+      await controller.loadSettings();
+      expect(controller.photoFrameIntervalSeconds, 20);
+      expect(controller.photoFrameTransition, 'all');
+      controller.dispose();
+    });
+
+    test('persist interval and transition changes', () async {
+      final service = MockSettingsService();
+      final controller = SettingsController(service);
+      await controller.loadSettings();
+      var notifications = 0;
+      controller.addListener(() => notifications++);
+
+      await controller.setPhotoFrameIntervalSeconds(120);
+      await controller.setPhotoFrameTransition('cardCover');
+
+      expect(controller.photoFrameIntervalSeconds, 120);
+      expect(controller.photoFrameTransition, 'cardCover');
+      expect(await service.photoFrameIntervalSeconds(), 120);
+      expect(await service.photoFrameTransition(), 'cardCover');
+      expect(notifications, 2);
+
+      final reloaded = SettingsController(service);
+      await reloaded.loadSettings();
+      expect(reloaded.photoFrameIntervalSeconds, 120);
+      expect(reloaded.photoFrameTransition, 'cardCover');
+      controller.dispose();
+      reloaded.dispose();
+    });
+
+    test('clamp out-of-range intervals to 5..600 seconds', () async {
+      final service = MockSettingsService();
+      await service.setPhotoFrameIntervalSeconds(1);
+      final controller = SettingsController(service);
+      await controller.loadSettings();
+      expect(controller.photoFrameIntervalSeconds, 5);
+
+      await service.setPhotoFrameIntervalSeconds(99999);
+      await controller.loadSettings();
+      expect(controller.photoFrameIntervalSeconds, 600);
+
+      await controller.setPhotoFrameIntervalSeconds(-3);
+      expect(controller.photoFrameIntervalSeconds, 5);
+      expect(await service.photoFrameIntervalSeconds(), 5);
+      controller.dispose();
+    });
+
+    test('unknown transitions fall back to All', () async {
+      final service = MockSettingsService();
+      await service.setPhotoFrameTransition('starWipe');
+      final controller = SettingsController(service);
+      await controller.loadSettings();
+      expect(controller.photoFrameTransition, 'all');
+
+      await controller.setPhotoFrameTransition('crossfade');
+      await controller.setPhotoFrameTransition('starWipe');
+      expect(controller.photoFrameTransition, 'crossfade');
+      expect(await service.photoFrameTransition(), 'crossfade');
+      controller.dispose();
+    });
+
+    test('shuffle defaults on and fill mode defaults to fill', () async {
+      final controller = SettingsController(MockSettingsService());
+      await controller.loadSettings();
+      expect(controller.photoFrameShuffle, isTrue);
+      expect(controller.photoFrameFillMode, 'fill');
+      controller.dispose();
+    });
+
+    test('persist shuffle and fill mode changes', () async {
+      final service = MockSettingsService();
+      final controller = SettingsController(service);
+      await controller.loadSettings();
+      var notifications = 0;
+      controller.addListener(() => notifications++);
+
+      await controller.setPhotoFrameShuffle(false);
+      await controller.setPhotoFrameFillMode('fit');
+      await controller.setPhotoFrameShuffle(false);
+      await controller.setPhotoFrameFillMode('fit');
+
+      expect(controller.photoFrameShuffle, isFalse);
+      expect(controller.photoFrameFillMode, 'fit');
+      expect(await service.photoFrameShuffle(), isFalse);
+      expect(await service.photoFrameFillMode(), 'fit');
+      expect(notifications, 2);
+
+      final reloaded = SettingsController(service);
+      await reloaded.loadSettings();
+      expect(reloaded.photoFrameShuffle, isFalse);
+      expect(reloaded.photoFrameFillMode, 'fit');
+      controller.dispose();
+      reloaded.dispose();
+    });
+
+    test('unknown fill modes fall back to fill', () async {
+      final service = MockSettingsService();
+      await service.setPhotoFrameFillMode('stretch');
+      final controller = SettingsController(service);
+      await controller.loadSettings();
+      expect(controller.photoFrameFillMode, 'fill');
+
+      await controller.setPhotoFrameFillMode('fit');
+      await controller.setPhotoFrameFillMode('stretch');
+      expect(controller.photoFrameFillMode, 'fit');
+      expect(await service.photoFrameFillMode(), 'fit');
+      controller.dispose();
+    });
+
+    test('PhotoFrameTransition keys match the persisted set', () {
+      expect(
+        PhotoFrameTransition.values.map((t) => t.storageKey).toSet(),
+        photoFrameTransitions,
+      );
+      expect(
+        PhotoFrameTransition.fromStorageKey('zoomDissolve'),
+        PhotoFrameTransition.zoomDissolve,
+      );
+      expect(
+        PhotoFrameTransition.fromStorageKey('bogus'),
+        PhotoFrameTransition.all,
+      );
+      expect(
+        PhotoFrameTransition.fromStorageKey('all'),
+        PhotoFrameTransition.all,
+      );
+      expect(PhotoFrameTransition.values.first, PhotoFrameTransition.all);
+      expect(PhotoFrameTransition.all.label, 'All');
+      expect(
+        PhotoFrameTransition.all.shortDescription,
+        'Cycles through every transition',
+      );
+    });
+
+    test('All cycles through every concrete transition in order', () {
+      expect(PhotoFrameTransition.cycle, [
+        PhotoFrameTransition.crossfade,
+        PhotoFrameTransition.kenBurns,
+        PhotoFrameTransition.dipToBlack,
+        PhotoFrameTransition.smoothSlide,
+        PhotoFrameTransition.zoomDissolve,
+        PhotoFrameTransition.cardCover,
+      ]);
+      expect(
+        [for (var i = 0; i < 8; i++) PhotoFrameTransition.all.styleForSwap(i)],
+        [
+          ...PhotoFrameTransition.cycle,
+          PhotoFrameTransition.crossfade,
+          PhotoFrameTransition.kenBurns,
+        ],
+      );
+      for (final style in PhotoFrameTransition.cycle) {
+        expect(style.styleForSwap(3), style);
+      }
+    });
+
+    test('SharedPreferences round-trips photo frame settings', () async {
+      SharedPreferencesAsyncPlatform.instance =
+          InMemorySharedPreferencesAsync.empty();
+      addTearDown(() => SharedPreferencesAsyncPlatform.instance = null);
+      final service = SharedPreferencesSettingsService();
+      expect(await service.photoFrameIntervalSeconds(), 20);
+      expect(await service.photoFrameTransition(), 'all');
+      await service.setPhotoFrameIntervalSeconds(300);
+      await service.setPhotoFrameTransition('dipToBlack');
+      expect(await service.photoFrameIntervalSeconds(), 300);
+      expect(await service.photoFrameTransition(), 'dipToBlack');
+      expect(await service.photoFrameShuffle(), isTrue);
+      expect(await service.photoFrameFillMode(), 'fill');
+      await service.setPhotoFrameShuffle(false);
+      await service.setPhotoFrameFillMode('fit');
+      expect(await service.photoFrameShuffle(), isFalse);
+      expect(await service.photoFrameFillMode(), 'fit');
+    });
   });
 
   test('loads and persists preferred grinder device ID', () async {

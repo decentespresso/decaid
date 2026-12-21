@@ -53,3 +53,20 @@ abstract class StorageService {
   Future<SteamRecord?> getLatestSteam();
   Future<SteamRecord?> getLatestSteamMeta();
 }
+
+abstract interface class PaginatedShotMetaStorage {
+  Future<List<ShotRecord>> getShotsPaginatedMeta({
+    int limit = 20,
+    int offset = 0,
+    String? grinderId,
+    String? grinderModel,
+    String? beanBatchId,
+    List<String>? beanBatchIds,
+    String? coffeeName,
+    String? coffeeRoaster,
+    String? profileTitle,
+    String? search,
+    double? minEnjoyment,
+    bool ascending = false,
+  });
+}

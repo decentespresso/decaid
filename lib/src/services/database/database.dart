@@ -114,6 +114,14 @@ class AppDatabase extends _$AppDatabase {
       },
       beforeOpen: (details) async {
         await customStatement('PRAGMA foreign_keys = ON');
+        try {
+          await customStatement('PRAGMA journal_mode = WAL');
+        } catch (_) {}
+        try {
+          await customStatement('PRAGMA synchronous = NORMAL');
+          await customStatement('PRAGMA temp_store = MEMORY');
+          await customStatement('PRAGMA cache_size = -8000');
+        } catch (_) {}
       },
     );
   }

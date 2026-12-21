@@ -21,6 +21,7 @@ OnboardingStep createAndroidWarningStep({
     id: 'androidWarning',
     shouldShow: () async {
       if (settingsController.androidWarningDismissed) return false;
+      if (settingsController.tabletNativeUiEnabled) return false;
       final sdk = await provider();
       return sdk != null && sdk < _fullExperienceSdk;
     },

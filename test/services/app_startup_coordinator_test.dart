@@ -2,7 +2,10 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/controllers/device_controller.dart';
+import 'package:reaprime/src/plugins/plugin_loader_service.dart';
 import 'package:reaprime/src/services/app_startup_coordinator.dart';
+
+import '../plugins/plugin_test_helpers.dart';
 
 void main() {
   test(
@@ -868,5 +871,63 @@ void main() {
     expect(deviceCalls, 2);
     expect(coordinator.state.foregroundRecoveryRequired, isFalse);
     expect(coordinator.status, AppStartupStatus.failed);
+  });
+
+  group('lean mode plugin BLE registry', () {
+    test(
+      'releases the registry before device discovery without loading plugins',
+      () async {
+        final loader = PluginLoaderService(kvStore: FakeKeyValueStoreService());
+        final registry = loader.pluginManager.bleService.registry;
+        var registryReadyWhenDevicesStarted = false;
+        var registryReady = false;
+        unawaited(registry.ready.then((_) => registryReady = true));
+        var pluginLoads = 0;
+        final coordinator = AppStartupCoordinator(
+          pluginLoaderService: loader,
+          initializeDevices: () async {
+            await Future<void>.delayed(Duration.zero);
+            registryReadyWhenDevicesStarted = registryReady;
+          },
+          initializeWebUI: () async {},
+          initializePlugins: () async => pluginLoads++,
+          isAndroid: false,
+          leanModeEnabled: () => true,
+        );
+
+        await coordinator.ensureInitialized();
+        await registry.ready.timeout(const Duration(milliseconds: 100));
+
+        expect(registryReadyWhenDevicesStarted, isTrue);
+        expect(pluginLoads, 0);
+        coordinator.dispose();
+      },
+    );
+
+    test(
+      'leaves the registry pending for plugin startup outside lean mode',
+      () async {
+        final loader = PluginLoaderService(kvStore: FakeKeyValueStoreService());
+        final registry = loader.pluginManager.bleService.registry;
+        var registryReady = false;
+        unawaited(registry.ready.then((_) => registryReady = true));
+        final pluginLoad = Completer<void>();
+        final coordinator = AppStartupCoordinator(
+          pluginLoaderService: loader,
+          initializeDevices: () async {},
+          initializeWebUI: () async {},
+          initializePlugins: () => pluginLoad.future,
+          isAndroid: false,
+          leanModeEnabled: () => false,
+        );
+
+        await coordinator.ensureInitialized();
+        await Future<void>.delayed(Duration.zero);
+
+        expect(registryReady, isFalse);
+        pluginLoad.complete();
+        coordinator.dispose();
+      },
+    );
   });
 }

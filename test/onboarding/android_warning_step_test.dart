@@ -37,6 +37,18 @@ void main() {
       expect(await step.shouldShow(), isFalse);
     });
 
+    test('false on Android < 12 when the Native Dial UI is enabled', () async {
+      await settings.setTabletNativeUiEnabled(true);
+      final step = buildStep(sdk: () async => 30);
+      expect(await step.shouldShow(), isFalse);
+    });
+
+    test('true on Android < 12 when the Native Dial UI is disabled', () async {
+      await settings.setTabletNativeUiEnabled(false);
+      final step = buildStep(sdk: () async => 30);
+      expect(await step.shouldShow(), isTrue);
+    });
+
     test('false when already dismissed', () async {
       await settings.setAndroidWarningDismissed(true);
       final step = buildStep(sdk: () async => 28);

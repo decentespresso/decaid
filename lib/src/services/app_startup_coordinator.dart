@@ -51,8 +51,10 @@ class AppStartupCoordinator {
   final FutureOr<Object?> Function()? _watchForeground;
   final FutureOr<void> Function(Object token)? _unwatchForeground;
   final Future<void> Function()? _initializePlugins;
+  final void Function()? _releasePluginBleRegistry;
   final Future<void> Function()? _refreshRemoteSkins;
   final bool _isAndroid;
+  final bool Function() _leanModeEnabled;
   final ListenerRecoveryCoordinator? _listenerRecoveryCoordinator;
 
   final _stateController = BehaviorSubject<AppStartupState>.seeded(
@@ -92,8 +94,10 @@ class AppStartupCoordinator {
     FutureOr<Object?> Function()? watchForeground,
     FutureOr<void> Function(Object token)? unwatchForeground,
     Future<void> Function()? initializePlugins,
+    void Function()? releasePluginBleRegistry,
     Future<void> Function()? refreshRemoteSkins,
     bool? isAndroid,
+    bool Function()? leanModeEnabled,
     this._listenerRecoveryCoordinator,
   }) : assert(
          initializeDevices != null || deviceController != null,
@@ -124,13 +128,23 @@ class AppStartupCoordinator {
            unwatchForeground ?? ForegroundTaskService.unwatchMachineConnection,
        _initializePlugins =
            initializePlugins ?? pluginLoaderService?.initialize,
+       _releasePluginBleRegistry =
+           releasePluginBleRegistry ??
+           pluginLoaderService
+               ?.pluginManager
+               .bleService
+               .registry
+               .finishInitialLoading,
        _refreshRemoteSkins =
            refreshRemoteSkins ?? webUIStorage?.downloadRemoteSkinsAndRescan,
-       _isAndroid = isAndroid ?? Platform.isAndroid {
+       _isAndroid = isAndroid ?? Platform.isAndroid,
+       _leanModeEnabled = leanModeEnabled ?? _leanModeDisabled {
     _initializeWebUI =
         initializeWebUI ??
         (() => _initializeWebUIServices(webUIStorage!, webUIService!));
   }
+
+  static bool _leanModeDisabled() => false;
 
   AppStartupState get state => _state;
   AppStartupStatus get status => _state.status;
@@ -233,6 +247,7 @@ class AppStartupCoordinator {
     );
     BootTiming.mark('init_start');
     _coreRetryNeeded = false;
+    if (_leanModeEnabled()) _releasePluginBleRegistry?.call();
     Object? deviceError;
     StackTrace? deviceStack;
     var discoveryBlocked = false;
@@ -262,6 +277,12 @@ class AppStartupCoordinator {
     }();
     final webUI = () async {
       if (_webUIReady) return;
+      if (_leanModeEnabled()) {
+        _webUIReady = true;
+        _coreReasons.remove('webUI');
+        _log.info('WebUI startup skipped in lean mode');
+        return;
+      }
       try {
         await _initializeWebUI();
         if (_disposed) return;
@@ -354,6 +375,11 @@ class AppStartupCoordinator {
   }
 
   void _startOptionalWork() {
+    if (_leanModeEnabled()) {
+      _releasePluginBleRegistry?.call();
+      _log.info('Plugin startup and remote skin refresh skipped in lean mode');
+      return;
+    }
     final initializePlugins = _initializePlugins;
     if (initializePlugins != null) {
       _setOptionalStatus('plugins', AppStartupTaskStatus.pending);

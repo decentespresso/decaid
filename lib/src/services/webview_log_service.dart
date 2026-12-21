@@ -13,6 +13,7 @@ class WebViewLogService {
   late final File _logFile;
 
   IOSink? _sink;
+  int _trackedBytes = 0;
 
   final StreamController<String> _streamController =
       StreamController<String>.broadcast();
@@ -31,6 +32,7 @@ class WebViewLogService {
       }
 
       await _logFile.writeAsString('');
+      _trackedBytes = 0;
 
       _sink = _logFile.openWrite(mode: FileMode.append);
 
@@ -47,12 +49,15 @@ class WebViewLogService {
     final formatted = '[$timestamp] [$skinId] [$level] $message';
 
     _sink!.writeln(formatted);
+    _trackedBytes += formatted.length + 1;
 
     if (!_streamController.isClosed) {
       _streamController.add(formatted);
     }
 
-    _checkAndTruncate();
+    if (_trackedBytes > maxFileSizeBytes) {
+      _checkAndTruncate();
+    }
   }
 
   String getContents() {
@@ -84,12 +89,11 @@ class WebViewLogService {
         final keepFrom = newlineIndex != -1 ? newlineIndex + 1 : halfPoint;
 
         _logFile.writeAsStringSync(contents.substring(keepFrom));
+        _trackedBytes = _logFile.lengthSync();
 
         _sink = _logFile.openWrite(mode: FileMode.append);
 
-        _log.info(
-          'WebView log file truncated to ${_logFile.lengthSync()} bytes',
-        );
+        _log.info('WebView log file truncated to $_trackedBytes bytes');
       }
     } catch (e) {
       _log.warning('Failed to check/truncate webview log file', e);

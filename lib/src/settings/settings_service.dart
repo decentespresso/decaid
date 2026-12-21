@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_js/quickjs/ffi.dart';
@@ -105,7 +106,57 @@ abstract class SettingsService {
 
   Future<bool?> featureFlag(FeatureFlag flag);
   Future<void> setFeatureFlag(FeatureFlag flag, bool value);
+
+  Future<bool> tabletNativeUiEnabled() async => false;
+  Future<void> setTabletNativeUiEnabled(bool value) async {}
+  Future<bool> leanModeEnabled() async => false;
+  Future<void> setLeanModeEnabled(bool value) async {}
+  Future<bool> mcpServerEnabled() async => false;
+  Future<void> setMcpServerEnabled(bool value) async {}
+  Future<int> mcpServerPort() async => defaultMcpServerPort;
+  Future<void> setMcpServerPort(int port) async {}
+  Future<String> dialThemeFinish() async => defaultDialThemeFinish;
+  Future<void> setDialThemeFinish(String finish) async {}
+  Future<bool> dialAutoDayNight() async => false;
+  Future<void> setDialAutoDayNight(bool value) async {}
+  Future<int> photoFrameIntervalSeconds() async =>
+      defaultPhotoFrameIntervalSeconds;
+  Future<void> setPhotoFrameIntervalSeconds(int seconds) async {}
+  Future<String> photoFrameTransition() async => defaultPhotoFrameTransition;
+  Future<void> setPhotoFrameTransition(String transition) async {}
+  Future<bool> photoFrameShuffle() async => defaultPhotoFrameShuffle;
+  Future<void> setPhotoFrameShuffle(bool value) async {}
+  Future<String> photoFrameFillMode() async => defaultPhotoFrameFillMode;
+  Future<void> setPhotoFrameFillMode(String mode) async {}
 }
+
+const int defaultMcpServerPort = 8765;
+const int minMcpServerPort = 1024;
+const int maxMcpServerPort = 65535;
+const String defaultDialThemeFinish = 'dark_glass';
+const Set<String> dialThemeFinishes = {
+  'current',
+  'white_glass',
+  'dark_glass',
+  'frosted',
+};
+const int defaultPhotoFrameIntervalSeconds = 20;
+const int minPhotoFrameIntervalSeconds = 5;
+const int maxPhotoFrameIntervalSeconds = 600;
+const List<int> photoFrameIntervalPresets = [10, 20, 30, 60, 120, 300];
+const String defaultPhotoFrameTransition = 'all';
+const Set<String> photoFrameTransitions = {
+  'all',
+  'crossfade',
+  'kenBurns',
+  'dipToBlack',
+  'smoothSlide',
+  'zoomDissolve',
+  'cardCover',
+};
+const bool defaultPhotoFrameShuffle = true;
+const String defaultPhotoFrameFillMode = 'fill';
+const Set<String> photoFrameFillModes = {'fill', 'fit'};
 
 abstract class LegacySelectedSkinLookup {
   Future<String?> selectedSkinId();
@@ -708,6 +759,114 @@ class SharedPreferencesSettingsService extends SettingsService {
   Future<void> setFeatureFlag(FeatureFlag flag, bool value) async {
     await prefs.setBool('$_featureFlagPrefix.${flag.name}', value);
   }
+
+  @override
+  Future<bool> tabletNativeUiEnabled() async {
+    return await prefs.getBool(SettingsKeys.tabletNativeUiEnabled.name) ??
+        Platform.isAndroid;
+  }
+
+  @override
+  Future<void> setTabletNativeUiEnabled(bool value) async {
+    await prefs.setBool(SettingsKeys.tabletNativeUiEnabled.name, value);
+  }
+
+  @override
+  Future<bool> leanModeEnabled() async {
+    return await prefs.getBool(SettingsKeys.leanModeEnabled.name) ??
+        Platform.isAndroid;
+  }
+
+  @override
+  Future<void> setLeanModeEnabled(bool value) async {
+    await prefs.setBool(SettingsKeys.leanModeEnabled.name, value);
+  }
+
+  @override
+  Future<bool> mcpServerEnabled() async {
+    return await prefs.getBool(SettingsKeys.mcpServerEnabled.name) ?? true;
+  }
+
+  @override
+  Future<void> setMcpServerEnabled(bool value) async {
+    await prefs.setBool(SettingsKeys.mcpServerEnabled.name, value);
+  }
+
+  @override
+  Future<int> mcpServerPort() async {
+    return await prefs.getInt(SettingsKeys.mcpServerPort.name) ??
+        defaultMcpServerPort;
+  }
+
+  @override
+  Future<void> setMcpServerPort(int port) async {
+    await prefs.setInt(SettingsKeys.mcpServerPort.name, port);
+  }
+
+  @override
+  Future<String> dialThemeFinish() async {
+    return await prefs.getString(SettingsKeys.dialThemeFinish.name) ??
+        defaultDialThemeFinish;
+  }
+
+  @override
+  Future<void> setDialThemeFinish(String finish) async {
+    await prefs.setString(SettingsKeys.dialThemeFinish.name, finish);
+  }
+
+  @override
+  Future<bool> dialAutoDayNight() async {
+    return await prefs.getBool(SettingsKeys.dialAutoDayNight.name) ?? false;
+  }
+
+  @override
+  Future<void> setDialAutoDayNight(bool value) async {
+    await prefs.setBool(SettingsKeys.dialAutoDayNight.name, value);
+  }
+
+  @override
+  Future<int> photoFrameIntervalSeconds() async {
+    return await prefs.getInt(SettingsKeys.photoFrameIntervalSeconds.name) ??
+        defaultPhotoFrameIntervalSeconds;
+  }
+
+  @override
+  Future<void> setPhotoFrameIntervalSeconds(int seconds) async {
+    await prefs.setInt(SettingsKeys.photoFrameIntervalSeconds.name, seconds);
+  }
+
+  @override
+  Future<String> photoFrameTransition() async {
+    return await prefs.getString(SettingsKeys.photoFrameTransition.name) ??
+        defaultPhotoFrameTransition;
+  }
+
+  @override
+  Future<void> setPhotoFrameTransition(String transition) async {
+    await prefs.setString(SettingsKeys.photoFrameTransition.name, transition);
+  }
+
+  @override
+  Future<bool> photoFrameShuffle() async {
+    return await prefs.getBool(SettingsKeys.photoFrameShuffle.name) ??
+        defaultPhotoFrameShuffle;
+  }
+
+  @override
+  Future<void> setPhotoFrameShuffle(bool value) async {
+    await prefs.setBool(SettingsKeys.photoFrameShuffle.name, value);
+  }
+
+  @override
+  Future<String> photoFrameFillMode() async {
+    return await prefs.getString(SettingsKeys.photoFrameFillMode.name) ??
+        defaultPhotoFrameFillMode;
+  }
+
+  @override
+  Future<void> setPhotoFrameFillMode(String mode) async {
+    await prefs.setString(SettingsKeys.photoFrameFillMode.name, mode);
+  }
 }
 
 enum SettingsKeys {
@@ -755,6 +914,16 @@ enum SettingsKeys {
   mockDe1GhcPresent,
   requireExtensionManagementAuthorization,
   allowedHostNames,
+  tabletNativeUiEnabled,
+  leanModeEnabled,
+  mcpServerEnabled,
+  mcpServerPort,
+  dialThemeFinish,
+  dialAutoDayNight,
+  photoFrameIntervalSeconds,
+  photoFrameTransition,
+  photoFrameShuffle,
+  photoFrameFillMode,
 }
 
 enum SimulatedDevicesTypes { machine, scale, sensor, bengle, replay }
