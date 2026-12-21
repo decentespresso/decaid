@@ -7,12 +7,14 @@ import 'package:reaprime/src/controllers/device_controller.dart';
 import 'package:reaprime/src/controllers/workflow_controller.dart';
 import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:reaprime/src/models/device/de1_interface.dart';
-import 'package:reaprime/src/models/errors.dart';
 import 'package:reaprime/src/models/device/impl/de1/de1.models.dart';
+import 'package:reaprime/src/services/device_operation_admission.dart';
 import 'package:reaprime/src/services/webserver_service.dart';
 import 'package:shelf_plus/shelf_plus.dart';
 
+import 'package:reaprime/src/models/data/profile.dart';
 import 'package:reaprime/src/models/device/impl/bengle/bengle.dart';
+import 'package:reaprime/src/models/device/impl/mock_de1/mock_de1.dart';
 
 import '../../helpers/fake_ble_transport.dart';
 import '../../helpers/mock_device_discovery_service.dart';
@@ -25,35 +27,37 @@ import '../../helpers/test_scale_controller.dart';
 /// CLEAN 400 (with the refusal message) when the machine has not advertised the
 /// matching caps bit — not the opaque 500 the withDe1 catch-all would otherwise
 /// produce — and go through (200) when it has.
-class _FixedDe1Controller extends De1Controller {
-  _FixedDe1Controller({required super.controller, this.device});
+class _BengleBackedDe1 extends MockDe1 {
+  _BengleBackedDe1(this.bengle);
 
-  De1Interface? device;
+  final Bengle bengle;
+  int setProfileCalls = 0;
 
   @override
-  De1Interface connectedDe1() {
-    final d = device;
-    if (d == null) throw const DeviceNotConnectedException.machine();
-    return d;
+  Future<void> setProfile(Profile profile) async {
+    setProfileCalls++;
+    await bengle.setProfile(profile);
   }
-
-  // runDeviceWrite also identity-checks the machine against this before and
-  // after the write; without the override it stays null, the write is skipped
-  // as "machine changed", and every response becomes a 500.
-  @override
-  De1Interface? get connectedDe1OrNull => device;
 }
 
 void main() {
   late Handler handler;
+  late FakeBleTransport lastTransport;
 
-  Future<void> wireWith(De1Interface? device) async {
+  Future<void> wireWith(
+    De1Interface device, {
+    DeviceOperationAdmission? admission,
+  }) async {
     final deviceController = DeviceController([MockDeviceDiscoveryService()]);
     await deviceController.initialize();
-    final controller = _FixedDe1Controller(
+    addTearDown(deviceController.dispose);
+    final controller = De1Controller(
       controller: deviceController,
-      device: device,
+      admission: admission,
     );
+    addTearDown(controller.dispose);
+    await controller.connectToDe1(device);
+    await controller.initSettled.firstWhere((generation) => generation != null);
 
     final mockSettings = MockSettingsService();
     final settingsController = SettingsController(mockSettings);
@@ -75,6 +79,7 @@ void main() {
   /// Connect a real Bengle over the fake transport, advertising [caps].
   Future<Bengle> connectedBengle(int caps) async {
     final transport = FakeBleTransport();
+    lastTransport = transport;
     final bengle = Bengle(transport: transport);
     transport.queueMmrResponseInt(MMRItem.calFlowEst, 100);
     transport.queueOnConnectResponses(v13Model: 128, profileModeCaps: caps);
@@ -86,6 +91,9 @@ void main() {
     addTearDown(transport.dispose);
     return bengle;
   }
+
+  Future<_BengleBackedDe1> bengleMachine(int caps) async =>
+      _BengleBackedDe1(await connectedBengle(caps));
 
   Future<Response> postProfile(Map<String, dynamic> profile) async => handler(
     Request(
@@ -143,7 +151,7 @@ void main() {
     test(
       '400 (not 500) with the refusal message when caps are absent',
       () async {
-        await wireWith(await connectedBengle(0));
+        await wireWith(await bengleMachine(0));
 
         final res = await postProfile(leverProfile());
 
@@ -159,7 +167,7 @@ void main() {
     test(
       '200 when the machine advertises the Lever capability (0x3)',
       () async {
-        await wireWith(await connectedBengle(0x3));
+        await wireWith(await bengleMachine(0x3));
 
         final res = await postProfile(leverProfile());
 
@@ -170,7 +178,7 @@ void main() {
     test(
       '400 for a power step missing its mandatory limiter (FormatException)',
       () async {
-        await wireWith(await connectedBengle(0x3));
+        await wireWith(await bengleMachine(0x3));
 
         final res = await postProfile(powerProfileNoLimiter());
 
@@ -180,5 +188,47 @@ void main() {
         expect(body['error'], 'Invalid profile');
       },
     );
+  });
+
+  group('POST /api/v1/machine/profile — machine-write admission', () {
+    test(
+      'writes no frame and does not answer 200 during a restoration',
+      () async {
+        final admission = DeviceOperationAdmission();
+        final machine = await bengleMachine(0x3);
+        await wireWith(machine, admission: admission);
+        final restoration = admission.tryAcquireRestoration().value!;
+        addTearDown(() => admission.release(restoration));
+        final writesBefore = lastTransport.writes.length;
+
+        final res = await postProfile(leverProfile());
+
+        expect(res.statusCode, isNot(200));
+        expect(machine.setProfileCalls, 0);
+        expect(lastTransport.writes.length, writesBefore);
+      },
+    );
+
+    test('400 for an unsupported mode when admission is open', () async {
+      final admission = DeviceOperationAdmission();
+      await wireWith(await bengleMachine(0), admission: admission);
+
+      final res = await postProfile(leverProfile());
+
+      expect(res.statusCode, 400);
+      final body = jsonDecode(await res.readAsString()) as Map<String, dynamic>;
+      expect(body['error'], 'Unsupported profile');
+    });
+
+    test('200 and frames written when admission is open', () async {
+      final admission = DeviceOperationAdmission();
+      await wireWith(await bengleMachine(0x3), admission: admission);
+      final writesBefore = lastTransport.writes.length;
+
+      final res = await postProfile(leverProfile());
+
+      expect(res.statusCode, 200);
+      expect(lastTransport.writes.length, greaterThan(writesBefore));
+    });
   });
 }

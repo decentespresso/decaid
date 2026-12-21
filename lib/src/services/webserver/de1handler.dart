@@ -1092,12 +1092,6 @@ class De1Handler {
   }
 
   Future<Response> _profileHandler(Request request) async {
-    // UPSTREAM'S BOUND, THE CANARY'S PLACE. Two changes met here: upstream capped
-    // and timed the body read, and this fork moved the PARSE outside withDe1 so a
-    // malformed profile is a clean 400 rather than the opaque 500 the catch-all
-    // gives. Both are kept — the read is bounded AND it happens before withDe1.
-    // RequestBodyReadException propagates as it did before, which is what the
-    // `rethrow` inside withDe1 was already arranging.
     final payload = await readBoundedRequestBodyString(
       request,
       maxBytes: largeRequestBodyBytes,
@@ -1115,13 +1109,11 @@ class De1Handler {
       return jsonBadRequest({'error': 'Invalid profile', 'message': '$e'});
     }
 
-    return withDe1((de1) async {
+    return withDe1((_) async {
       try {
-        // Called directly rather than through runDeviceWrite: a capability
-        // refusal is deterministic, so replacement-retry buys nothing, and
-        // runDeviceWrite's catch-and-retry would turn the refusal into a 500
-        // instead of the 400 contract below.
-        await de1.setProfile(profile);
+        await _controller.runDeviceWrite(
+          (device) => device.setProfile(profile),
+        );
         return jsonOk(null);
       } on ProfileModeUnsupportedException catch (e) {
         // The machine cannot run a Power/Lever step or a HOLD transition in this
@@ -1134,10 +1126,6 @@ class De1Handler {
           'message': e.message,
         });
       }
-      // UPSTREAM DROPPED `retryOnReplacement: true` HERE; this fork had already
-      // dropped runDeviceWrite entirely, for the reason stated above — the retry
-      // turns a deterministic capability refusal into a 500. Same direction, taken
-      // further, so upstream's edit is subsumed rather than lost.
     });
   }
 
