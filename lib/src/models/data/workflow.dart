@@ -1,4 +1,5 @@
 import 'package:reaprime/src/models/data/profile.dart';
+import 'package:reaprime/src/models/data/profile_hash.dart';
 import 'package:reaprime/src/models/data/utils.dart';
 import 'package:reaprime/src/models/data/workflow_context.dart';
 import 'package:uuid/uuid.dart';
@@ -97,6 +98,7 @@ class Workflow {
       'id': id,
       'name': name,
       'description': description,
+      'profileHash': ProfileHash.calculateProfileHash(profile),
       'profile': profile.toJson(),
       if (context != null) 'context': context!.toJson(),
       'steamSettings': steamSettings.toJson(),

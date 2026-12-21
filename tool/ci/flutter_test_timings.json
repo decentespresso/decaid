@@ -1,0 +1,3333 @@
+{
+  "version": 1,
+  "source_run": 48239527576,
+  "source_head_sha": "fa00a76703a5edc3f0e12bcb7094628e39b92f76",
+  "source_checkout_sha": "6692075c807e768860522697eab550cb65958fe3",
+  "files": [
+    {
+      "path": "test/account/account_consent_prompter_test.dart",
+      "loading_ms": 1760,
+      "active_ms": 1023
+    },
+    {
+      "path": "test/account/account_page_test.dart",
+      "loading_ms": 1949,
+      "active_ms": 3501
+    },
+    {
+      "path": "test/account/account_tokens_section_test.dart",
+      "loading_ms": 1763,
+      "active_ms": 2693
+    },
+    {
+      "path": "test/android_updater_download_test.dart",
+      "loading_ms": 2687,
+      "active_ms": 539
+    },
+    {
+      "path": "test/api/api_discovery_contract_test.dart",
+      "loading_ms": 1891,
+      "active_ms": 22
+    },
+    {
+      "path": "test/api/app_events_schema_test.dart",
+      "loading_ms": 1559,
+      "active_ms": 51
+    },
+    {
+      "path": "test/api/browser_spec_yaml_test.dart",
+      "loading_ms": 1208,
+      "active_ms": 213
+    },
+    {
+      "path": "test/api/extension_management_spec_test.dart",
+      "loading_ms": 2090,
+      "active_ms": 79
+    },
+    {
+      "path": "test/api/workflow_numeric_schema_test.dart",
+      "loading_ms": 1230,
+      "active_ms": 157
+    },
+    {
+      "path": "test/app_lifecycle_observer_test.dart",
+      "loading_ms": 3949,
+      "active_ms": 380
+    },
+    {
+      "path": "test/app_update_state_test.dart",
+      "loading_ms": 2045,
+      "active_ms": 15
+    },
+    {
+      "path": "test/atomheart_scale_test.dart",
+      "loading_ms": 2607,
+      "active_ms": 21
+    },
+    {
+      "path": "test/ble_diagnostics_handler_test.dart",
+      "loading_ms": 1292,
+      "active_ms": 73
+    },
+    {
+      "path": "test/ble_exception_mapper_test.dart",
+      "loading_ms": 1424,
+      "active_ms": 24
+    },
+    {
+      "path": "test/ble_service_identifier_test.dart",
+      "loading_ms": 1306,
+      "active_ms": 39
+    },
+    {
+      "path": "test/build_info_test.dart",
+      "loading_ms": 1291,
+      "active_ms": 12
+    },
+    {
+      "path": "test/cli_options_test.dart",
+      "loading_ms": 1367,
+      "active_ms": 58
+    },
+    {
+      "path": "test/connect_result_schema_test.dart",
+      "loading_ms": 638,
+      "active_ms": 259
+    },
+    {
+      "path": "test/controllers/bengle_probe_bridge_test.dart",
+      "loading_ms": 1881,
+      "active_ms": 45
+    },
+    {
+      "path": "test/controllers/bengle_saw_bridge_test.dart",
+      "loading_ms": 2441,
+      "active_ms": 879
+    },
+    {
+      "path": "test/controllers/bengle_steam_stop_bridge_test.dart",
+      "loading_ms": 1844,
+      "active_ms": 887
+    },
+    {
+      "path": "test/controllers/calibration_parity_test.dart",
+      "loading_ms": 1143,
+      "active_ms": 2562
+    },
+    {
+      "path": "test/controllers/charging_logic_test.dart",
+      "loading_ms": 2036,
+      "active_ms": 78
+    },
+    {
+      "path": "test/controllers/connection/attach_reconnect_coordinator_test.dart",
+      "loading_ms": 2255,
+      "active_ms": 31
+    },
+    {
+      "path": "test/controllers/connection/disconnect_expectations_test.dart",
+      "loading_ms": 2140,
+      "active_ms": 22
+    },
+    {
+      "path": "test/controllers/connection/disconnect_supervisor_test.dart",
+      "loading_ms": 2380,
+      "active_ms": 31
+    },
+    {
+      "path": "test/controllers/connection/policy_resolver_test.dart",
+      "loading_ms": 1751,
+      "active_ms": 40
+    },
+    {
+      "path": "test/controllers/connection/scale_watch_test.dart",
+      "loading_ms": 2206,
+      "active_ms": 81
+    },
+    {
+      "path": "test/controllers/connection/scan_report_builder_test.dart",
+      "loading_ms": 1956,
+      "active_ms": 18
+    },
+    {
+      "path": "test/controllers/connection/status_publisher_test.dart",
+      "loading_ms": 2398,
+      "active_ms": 54
+    },
+    {
+      "path": "test/controllers/connection_error_test.dart",
+      "loading_ms": 2382,
+      "active_ms": 17
+    },
+    {
+      "path": "test/controllers/connection_manager_admission_test.dart",
+      "loading_ms": 2506,
+      "active_ms": 48
+    },
+    {
+      "path": "test/controllers/connection_manager_grinder_test.dart",
+      "loading_ms": 2448,
+      "active_ms": 1158
+    },
+    {
+      "path": "test/controllers/connection_manager_scale_power_shutdown_test.dart",
+      "loading_ms": 2350,
+      "active_ms": 64
+    },
+    {
+      "path": "test/controllers/connection_manager_test.dart",
+      "loading_ms": 2617,
+      "active_ms": 2749
+    },
+    {
+      "path": "test/controllers/connection_manager_usb_attach_test.dart",
+      "loading_ms": 2386,
+      "active_ms": 563
+    },
+    {
+      "path": "test/controllers/connection_manager_usb_hds_preference_test.dart",
+      "loading_ms": 2048,
+      "active_ms": 137
+    },
+    {
+      "path": "test/controllers/connection_manager_usb_scale_recovery_test.dart",
+      "loading_ms": 2450,
+      "active_ms": 1993
+    },
+    {
+      "path": "test/controllers/connection_manager_wake_recovery_test.dart",
+      "loading_ms": 2494,
+      "active_ms": 188
+    },
+    {
+      "path": "test/controllers/de1_controller_admission_test.dart",
+      "loading_ms": 1419,
+      "active_ms": 57
+    },
+    {
+      "path": "test/controllers/de1_controller_dispose_test.dart",
+      "loading_ms": 2514,
+      "active_ms": 699
+    },
+    {
+      "path": "test/controllers/de1_controller_governor_pressure_test.dart",
+      "loading_ms": 1974,
+      "active_ms": 215
+    },
+    {
+      "path": "test/controllers/de1_controller_governor_test.dart",
+      "loading_ms": 1571,
+      "active_ms": 132
+    },
+    {
+      "path": "test/controllers/de1_controller_mmr_timeout_test.dart",
+      "loading_ms": 1813,
+      "active_ms": 231
+    },
+    {
+      "path": "test/controllers/de1_controller_refill_restore_test.dart",
+      "loading_ms": 2976,
+      "active_ms": 477
+    },
+    {
+      "path": "test/controllers/de1_controller_shot_settings_timeout_test.dart",
+      "loading_ms": 2675,
+      "active_ms": 74
+    },
+    {
+      "path": "test/controllers/de1_controller_shot_state_test.dart",
+      "loading_ms": 2173,
+      "active_ms": 33
+    },
+    {
+      "path": "test/controllers/de1_controller_shotsettings_emits_test.dart",
+      "loading_ms": 2340,
+      "active_ms": 825
+    },
+    {
+      "path": "test/controllers/de1_controller_shotsettings_stall_test.dart",
+      "loading_ms": 1968,
+      "active_ms": 1175
+    },
+    {
+      "path": "test/controllers/de1_controller_test.dart",
+      "loading_ms": 2072,
+      "active_ms": 2273
+    },
+    {
+      "path": "test/controllers/de1_state_manager_legacy_identity_test.dart",
+      "loading_ms": 2708,
+      "active_ms": 2196
+    },
+    {
+      "path": "test/controllers/de1_state_manager_shot_state_test.dart",
+      "loading_ms": 3169,
+      "active_ms": 236
+    },
+    {
+      "path": "test/controllers/de1_state_manager_wake_scan_test.dart",
+      "loading_ms": 3166,
+      "active_ms": 292
+    },
+    {
+      "path": "test/controllers/device_command_admission_test.dart",
+      "loading_ms": 1929,
+      "active_ms": 42
+    },
+    {
+      "path": "test/controllers/device_controller_test.dart",
+      "loading_ms": 1965,
+      "active_ms": 953
+    },
+    {
+      "path": "test/controllers/display_controller_test.dart",
+      "loading_ms": 1502,
+      "active_ms": 134
+    },
+    {
+      "path": "test/controllers/hot_water_sequencer_test.dart",
+      "loading_ms": 1843,
+      "active_ms": 91
+    },
+    {
+      "path": "test/controllers/persistence_controller_grinder_burrs_test.dart",
+      "loading_ms": 1078,
+      "active_ms": 82
+    },
+    {
+      "path": "test/controllers/persistence_controller_shot_events_test.dart",
+      "loading_ms": 2757,
+      "active_ms": 52
+    },
+    {
+      "path": "test/controllers/persistence_controller_steam_test.dart",
+      "loading_ms": 2232,
+      "active_ms": 27
+    },
+    {
+      "path": "test/controllers/presence_controller_bengle_sync_test.dart",
+      "loading_ms": 1784,
+      "active_ms": 83
+    },
+    {
+      "path": "test/controllers/presence_controller_test.dart",
+      "loading_ms": 1960,
+      "active_ms": 143
+    },
+    {
+      "path": "test/controllers/profile_controller_update_test.dart",
+      "loading_ms": 2401,
+      "active_ms": 33
+    },
+    {
+      "path": "test/controllers/scale_controller_tare_flow_test.dart",
+      "loading_ms": 2705,
+      "active_ms": 63
+    },
+    {
+      "path": "test/controllers/scan_state_guardian_test.dart",
+      "loading_ms": 1960,
+      "active_ms": 35
+    },
+    {
+      "path": "test/controllers/sensor_controller_test.dart",
+      "loading_ms": 2496,
+      "active_ms": 46
+    },
+    {
+      "path": "test/controllers/shot_sequencer_bengle_bypass_test.dart",
+      "loading_ms": 1034,
+      "active_ms": 36
+    },
+    {
+      "path": "test/controllers/shot_sequencer_test.dart",
+      "loading_ms": 2952,
+      "active_ms": 720
+    },
+    {
+      "path": "test/controllers/steam_sequencer_test.dart",
+      "loading_ms": 2694,
+      "active_ms": 106
+    },
+    {
+      "path": "test/controllers/step_exit_arbiter_test.dart",
+      "loading_ms": 2469,
+      "active_ms": 41
+    },
+    {
+      "path": "test/controllers/workflow_controller_events_test.dart",
+      "loading_ms": 2233,
+      "active_ms": 49
+    },
+    {
+      "path": "test/controllers/workflow_device_sync_test.dart",
+      "loading_ms": 2717,
+      "active_ms": 4100
+    },
+    {
+      "path": "test/data_export/backup_transfer_service_test.dart",
+      "loading_ms": 2073,
+      "active_ms": 141
+    },
+    {
+      "path": "test/data_export/bean_export_section_test.dart",
+      "loading_ms": 2822,
+      "active_ms": 92
+    },
+    {
+      "path": "test/data_export/data_export_handler_test.dart",
+      "loading_ms": 4683,
+      "active_ms": 4543
+    },
+    {
+      "path": "test/data_export/data_sync_handler_test.dart",
+      "loading_ms": 1717,
+      "active_ms": 2997
+    },
+    {
+      "path": "test/data_export/data_transfer_result_test.dart",
+      "loading_ms": 1175,
+      "active_ms": 33
+    },
+    {
+      "path": "test/data_export/fix4_ownership_security_test.dart",
+      "loading_ms": 3025,
+      "active_ms": 996
+    },
+    {
+      "path": "test/data_export/grinder_export_section_test.dart",
+      "loading_ms": 2383,
+      "active_ms": 45
+    },
+    {
+      "path": "test/data_export/incremental_json_parser_test.dart",
+      "loading_ms": 4073,
+      "active_ms": 63
+    },
+    {
+      "path": "test/data_export/kv_store_export_section_test.dart",
+      "loading_ms": 4866,
+      "active_ms": 1114
+    },
+    {
+      "path": "test/data_export/plugin_storage_runtime_test.dart",
+      "loading_ms": 2296,
+      "active_ms": 692
+    },
+    {
+      "path": "test/data_export/plugin_storage_session_deferral_test.dart",
+      "loading_ms": 1250,
+      "active_ms": 2274
+    },
+    {
+      "path": "test/data_export/plugin_storage_sync_authorization_test.dart",
+      "loading_ms": 1891,
+      "active_ms": 2551
+    },
+    {
+      "path": "test/data_export/profile_export_section_test.dart",
+      "loading_ms": 1194,
+      "active_ms": 102
+    },
+    {
+      "path": "test/data_export/settings_export_section_test.dart",
+      "loading_ms": 1630,
+      "active_ms": 61
+    },
+    {
+      "path": "test/data_export/settings_import_sleep_timeout_test.dart",
+      "loading_ms": 2558,
+      "active_ms": 84
+    },
+    {
+      "path": "test/data_export/settings_plugin_sections_test.dart",
+      "loading_ms": 1981,
+      "active_ms": 35
+    },
+    {
+      "path": "test/data_export/shot_export_section_test.dart",
+      "loading_ms": 2401,
+      "active_ms": 377
+    },
+    {
+      "path": "test/data_export/steam_export_section_test.dart",
+      "loading_ms": 1599,
+      "active_ms": 336
+    },
+    {
+      "path": "test/data_export/streaming_zip_test.dart",
+      "loading_ms": 1402,
+      "active_ms": 334
+    },
+    {
+      "path": "test/data_export/workflow_export_section_test.dart",
+      "loading_ms": 1464,
+      "active_ms": 48
+    },
+    {
+      "path": "test/database/bean_dao_test.dart",
+      "loading_ms": 2045,
+      "active_ms": 269
+    },
+    {
+      "path": "test/database/database_startup_test.dart",
+      "loading_ms": 2112,
+      "active_ms": 519
+    },
+    {
+      "path": "test/database/enjoyment_scale_migration_test.dart",
+      "loading_ms": 2140,
+      "active_ms": 987
+    },
+    {
+      "path": "test/database/grinder_dao_test.dart",
+      "loading_ms": 2340,
+      "active_ms": 124
+    },
+    {
+      "path": "test/database/profile_dao_test.dart",
+      "loading_ms": 2163,
+      "active_ms": 145
+    },
+    {
+      "path": "test/database/schema_migration_parity_test.dart",
+      "loading_ms": 2595,
+      "active_ms": 203
+    },
+    {
+      "path": "test/database/shot_dao_test.dart",
+      "loading_ms": 2157,
+      "active_ms": 174
+    },
+    {
+      "path": "test/database/shot_history_imported_profile_test.dart",
+      "loading_ms": 2247,
+      "active_ms": 174
+    },
+    {
+      "path": "test/database/shot_schema_migration_test.dart",
+      "loading_ms": 1949,
+      "active_ms": 933
+    },
+    {
+      "path": "test/database/shot_stop_reason_persistence_test.dart",
+      "loading_ms": 1461,
+      "active_ms": 120
+    },
+    {
+      "path": "test/database/steam_dao_test.dart",
+      "loading_ms": 2020,
+      "active_ms": 125
+    },
+    {
+      "path": "test/database/workflow_dao_test.dart",
+      "loading_ms": 2563,
+      "active_ms": 96
+    },
+    {
+      "path": "test/database_failure_view_test.dart",
+      "loading_ms": 1521,
+      "active_ms": 2461
+    },
+    {
+      "path": "test/debug_feature/debug_item_details_view_test.dart",
+      "loading_ms": 2418,
+      "active_ms": 4391
+    },
+    {
+      "path": "test/debug_feature/scale_debug_admission_test.dart",
+      "loading_ms": 1439,
+      "active_ms": 1689
+    },
+    {
+      "path": "test/debug_feature/scale_debug_view_test.dart",
+      "loading_ms": 1306,
+      "active_ms": 1351
+    },
+    {
+      "path": "test/device_controller_test.dart",
+      "loading_ms": 4723,
+      "active_ms": 34
+    },
+    {
+      "path": "test/device_discovery_feature/scan_flow_presentation_test.dart",
+      "loading_ms": 1319,
+      "active_ms": 28
+    },
+    {
+      "path": "test/device_selection_widget_test.dart",
+      "loading_ms": 2435,
+      "active_ms": 1037
+    },
+    {
+      "path": "test/devices_handler_test.dart",
+      "loading_ms": 1958,
+      "active_ms": 4500
+    },
+    {
+      "path": "test/devices_ws_test.dart",
+      "loading_ms": 3182,
+      "active_ms": 3666
+    },
+    {
+      "path": "test/diagnostics_skin_test.dart",
+      "loading_ms": 1246,
+      "active_ms": 49
+    },
+    {
+      "path": "test/difluid_r2_protocol_test.dart",
+      "loading_ms": 2151,
+      "active_ms": 23
+    },
+    {
+      "path": "test/difluid_r2_sensor_test.dart",
+      "loading_ms": 2415,
+      "active_ms": 38
+    },
+    {
+      "path": "test/feedback_button_test.dart",
+      "loading_ms": 2347,
+      "active_ms": 838
+    },
+    {
+      "path": "test/feedback_controller_remote_test.dart",
+      "loading_ms": 1382,
+      "active_ms": 19
+    },
+    {
+      "path": "test/feedback_view_test.dart",
+      "loading_ms": 1515,
+      "active_ms": 2233
+    },
+    {
+      "path": "test/foreground_service_test.dart",
+      "loading_ms": 1649,
+      "active_ms": 42
+    },
+    {
+      "path": "test/helpers/fake_time_test.dart",
+      "loading_ms": 485,
+      "active_ms": 91
+    },
+    {
+      "path": "test/helpers/memory_machine_settings_store_test.dart",
+      "loading_ms": 982,
+      "active_ms": 24
+    },
+    {
+      "path": "test/helpers/mock_ble_discovery_service_test.dart",
+      "loading_ms": 1021,
+      "active_ms": 22
+    },
+    {
+      "path": "test/history_feature_shot_events_test.dart",
+      "loading_ms": 2726,
+      "active_ms": 1533
+    },
+    {
+      "path": "test/hive_store_service_test.dart",
+      "loading_ms": 1496,
+      "active_ms": 289
+    },
+    {
+      "path": "test/import/de1app_importer_test.dart",
+      "loading_ms": 2896,
+      "active_ms": 448
+    },
+    {
+      "path": "test/import/de1app_parse_benchmark_test.dart",
+      "loading_ms": 1217,
+      "active_ms": 369
+    },
+    {
+      "path": "test/import/de1app_scanner_test.dart",
+      "loading_ms": 1850,
+      "active_ms": 31
+    },
+    {
+      "path": "test/import/entity_extractor_test.dart",
+      "loading_ms": 2078,
+      "active_ms": 92
+    },
+    {
+      "path": "test/import/grinder_tdb_parser_test.dart",
+      "loading_ms": 1874,
+      "active_ms": 16
+    },
+    {
+      "path": "test/import/import_result_test.dart",
+      "loading_ms": 2148,
+      "active_ms": 16
+    },
+    {
+      "path": "test/import/import_source_picker_test.dart",
+      "loading_ms": 1673,
+      "active_ms": 1067
+    },
+    {
+      "path": "test/import/profile_v2_parser_test.dart",
+      "loading_ms": 1678,
+      "active_ms": 22
+    },
+    {
+      "path": "test/import/settings_tdb_parser_test.dart",
+      "loading_ms": 3047,
+      "active_ms": 59
+    },
+    {
+      "path": "test/import/shot_v2_json_parser_test.dart",
+      "loading_ms": 1666,
+      "active_ms": 171
+    },
+    {
+      "path": "test/import/state_change_frames_test.dart",
+      "loading_ms": 1920,
+      "active_ms": 19
+    },
+    {
+      "path": "test/import/tcl_parser_test.dart",
+      "loading_ms": 2492,
+      "active_ms": 94
+    },
+    {
+      "path": "test/import/tcl_profile_parser_test.dart",
+      "loading_ms": 2194,
+      "active_ms": 90
+    },
+    {
+      "path": "test/import/tcl_shot_parser_test.dart",
+      "loading_ms": 3007,
+      "active_ms": 124
+    },
+    {
+      "path": "test/info_handler_test.dart",
+      "loading_ms": 1313,
+      "active_ms": 40
+    },
+    {
+      "path": "test/integration/connection_manager_bengle_scale_test.dart",
+      "loading_ms": 1149,
+      "active_ms": 100
+    },
+    {
+      "path": "test/integration/hot_water_sequencer_integration_test.dart",
+      "loading_ms": 1456,
+      "active_ms": 5354
+    },
+    {
+      "path": "test/integration/mock_scale_auxiliary_reconnect_test.dart",
+      "loading_ms": 2707,
+      "active_ms": 631
+    },
+    {
+      "path": "test/integration/profile_upload_flow_default_test.dart",
+      "loading_ms": 1182,
+      "active_ms": 13469
+    },
+    {
+      "path": "test/integration/replay_saw_bridge_test.dart",
+      "loading_ms": 1811,
+      "active_ms": 5480
+    },
+    {
+      "path": "test/integration/simulated_shot_target_weight_test.dart",
+      "loading_ms": 1149,
+      "active_ms": 2535
+    },
+    {
+      "path": "test/integration/steam_sequencer_integration_test.dart",
+      "loading_ms": 3026,
+      "active_ms": 4269
+    },
+    {
+      "path": "test/integration/strict_tare_rest_shot_test.dart",
+      "loading_ms": 2817,
+      "active_ms": 2845
+    },
+    {
+      "path": "test/launcher/connect_hero_tap_test.dart",
+      "loading_ms": 2010,
+      "active_ms": 1022
+    },
+    {
+      "path": "test/launcher/connect_hero_visibility_test.dart",
+      "loading_ms": 1212,
+      "active_ms": 1111
+    },
+    {
+      "path": "test/launcher/launcher_scan_page_test.dart",
+      "loading_ms": 1525,
+      "active_ms": 1007
+    },
+    {
+      "path": "test/launcher/launcher_slot_test.dart",
+      "loading_ms": 2207,
+      "active_ms": 18
+    },
+    {
+      "path": "test/launcher/launcher_view_test.dart",
+      "loading_ms": 1295,
+      "active_ms": 1963
+    },
+    {
+      "path": "test/launcher_scan_page_test.dart",
+      "loading_ms": 1642,
+      "active_ms": 1264
+    },
+    {
+      "path": "test/macos_updater_test.dart",
+      "loading_ms": 1756,
+      "active_ms": 39
+    },
+    {
+      "path": "test/mock_scale_timer_test.dart",
+      "loading_ms": 4329,
+      "active_ms": 1842
+    },
+    {
+      "path": "test/models/bean_test.dart",
+      "loading_ms": 2354,
+      "active_ms": 35
+    },
+    {
+      "path": "test/models/device/bengle_cup_warmer_test.dart",
+      "loading_ms": 2291,
+      "active_ms": 122
+    },
+    {
+      "path": "test/models/device/bengle_saw_test.dart",
+      "loading_ms": 1066,
+      "active_ms": 61
+    },
+    {
+      "path": "test/models/device/bengle_scale_calibration_test.dart",
+      "loading_ms": 1090,
+      "active_ms": 109
+    },
+    {
+      "path": "test/models/device/bengle_steam_stop_test.dart",
+      "loading_ms": 1877,
+      "active_ms": 74
+    },
+    {
+      "path": "test/models/device/bengle_wake_schedule_test.dart",
+      "loading_ms": 969,
+      "active_ms": 91
+    },
+    {
+      "path": "test/models/device/de1_heater_voltage_test.dart",
+      "loading_ms": 2217,
+      "active_ms": 15
+    },
+    {
+      "path": "test/models/device/firmware_upload_tuning_test.dart",
+      "loading_ms": 2350,
+      "active_ms": 19
+    },
+    {
+      "path": "test/models/device/impl/bengle/bengle_led_preview_mmr_test.dart",
+      "loading_ms": 2518,
+      "active_ms": 15
+    },
+    {
+      "path": "test/models/device/impl/bengle/bengle_milk_probe_test.dart",
+      "loading_ms": 1882,
+      "active_ms": 237
+    },
+    {
+      "path": "test/models/device/impl/bengle/bengle_virtual_scale_test.dart",
+      "loading_ms": 2102,
+      "active_ms": 1040
+    },
+    {
+      "path": "test/models/device/impl/bengle/mock_bengle_led_test.dart",
+      "loading_ms": 2706,
+      "active_ms": 30
+    },
+    {
+      "path": "test/models/device/impl/bengle/mock_bengle_saw_integration_test.dart",
+      "loading_ms": 2469,
+      "active_ms": 6632
+    },
+    {
+      "path": "test/models/device/impl/bengle/mock_bengle_scale_test.dart",
+      "loading_ms": 1850,
+      "active_ms": 124
+    },
+    {
+      "path": "test/models/device/impl/bengle/mock_bengle_steam_probe_test.dart",
+      "loading_ms": 2799,
+      "active_ms": 109
+    },
+    {
+      "path": "test/models/device/impl/bengle/mock_bengle_weight_test.dart",
+      "loading_ms": 1951,
+      "active_ms": 5545
+    },
+    {
+      "path": "test/models/device/impl/mock_de1/mock_de1_flow_pressure_test.dart",
+      "loading_ms": 948,
+      "active_ms": 1549
+    },
+    {
+      "path": "test/models/device/impl/mock_de1/mock_de1_ghc_test.dart",
+      "loading_ms": 1564,
+      "active_ms": 1547
+    },
+    {
+      "path": "test/models/device/impl/mock_de1/mock_de1_realism_test.dart",
+      "loading_ms": 952,
+      "active_ms": 2634
+    },
+    {
+      "path": "test/models/device/impl/mock_de1/mock_de1_shot_substates_test.dart",
+      "loading_ms": 1017,
+      "active_ms": 5049
+    },
+    {
+      "path": "test/models/device/impl/mock_de1/mock_de1_skip_step_test.dart",
+      "loading_ms": 1024,
+      "active_ms": 5129
+    },
+    {
+      "path": "test/models/device/impl/mock_de1/mock_de1_steam_test.dart",
+      "loading_ms": 1593,
+      "active_ms": 728
+    },
+    {
+      "path": "test/models/device/impl/mock_de1/mock_de1_transition_test.dart",
+      "loading_ms": 1047,
+      "active_ms": 803
+    },
+    {
+      "path": "test/models/device/impl/replay/mock_replay_de1_test.dart",
+      "loading_ms": 1213,
+      "active_ms": 6450
+    },
+    {
+      "path": "test/models/device/impl/replay/shot_replayer_test.dart",
+      "loading_ms": 1676,
+      "active_ms": 22
+    },
+    {
+      "path": "test/models/device/mock_bengle_test.dart",
+      "loading_ms": 2605,
+      "active_ms": 42
+    },
+    {
+      "path": "test/models/device/mock_de1_raw_test.dart",
+      "loading_ms": 2278,
+      "active_ms": 54
+    },
+    {
+      "path": "test/models/device/unified_de1_bengle_profile_v2_test.dart",
+      "loading_ms": 1756,
+      "active_ms": 2556
+    },
+    {
+      "path": "test/models/device/unified_de1_calibration_recovery_test.dart",
+      "loading_ms": 1806,
+      "active_ms": 351
+    },
+    {
+      "path": "test/models/device/unified_de1_crashlytics_triage_test.dart",
+      "loading_ms": 1459,
+      "active_ms": 55
+    },
+    {
+      "path": "test/models/device/unified_de1_mmr_test.dart",
+      "loading_ms": 945,
+      "active_ms": 28
+    },
+    {
+      "path": "test/models/device/unified_de1_on_connect_failure_test.dart",
+      "loading_ms": 1454,
+      "active_ms": 74
+    },
+    {
+      "path": "test/models/device/unified_de1_pressure_flow_default_test.dart",
+      "loading_ms": 1837,
+      "active_ms": 6817
+    },
+    {
+      "path": "test/models/device/unified_de1_raw_notifications_test.dart",
+      "loading_ms": 1637,
+      "active_ms": 78
+    },
+    {
+      "path": "test/models/device/unified_de1_raw_write_test.dart",
+      "loading_ms": 1262,
+      "active_ms": 36
+    },
+    {
+      "path": "test/models/device/unified_de1_reconnect_test.dart",
+      "loading_ms": 1445,
+      "active_ms": 18
+    },
+    {
+      "path": "test/models/device/unified_de1_set_profile_test.dart",
+      "loading_ms": 1044,
+      "active_ms": 5082
+    },
+    {
+      "path": "test/models/device/unified_de1_settings_snapshot_test.dart",
+      "loading_ms": 2331,
+      "active_ms": 205
+    },
+    {
+      "path": "test/models/device/unified_de1_snapshot_session_test.dart",
+      "loading_ms": 2007,
+      "active_ms": 120
+    },
+    {
+      "path": "test/models/errors_test.dart",
+      "loading_ms": 2686,
+      "active_ms": 41
+    },
+    {
+      "path": "test/models/firmware_wake_window_test.dart",
+      "loading_ms": 1741,
+      "active_ms": 32
+    },
+    {
+      "path": "test/models/grinder_test.dart",
+      "loading_ms": 2232,
+      "active_ms": 31
+    },
+    {
+      "path": "test/models/keep_awake_occurrence_test.dart",
+      "loading_ms": 1620,
+      "active_ms": 40
+    },
+    {
+      "path": "test/models/scan_report_test.dart",
+      "loading_ms": 1570,
+      "active_ms": 14
+    },
+    {
+      "path": "test/models/shot_annotations_test.dart",
+      "loading_ms": 1771,
+      "active_ms": 25
+    },
+    {
+      "path": "test/models/shot_record_stop_reason_test.dart",
+      "loading_ms": 2804,
+      "active_ms": 33
+    },
+    {
+      "path": "test/models/shot_record_test.dart",
+      "loading_ms": 1712,
+      "active_ms": 54
+    },
+    {
+      "path": "test/models/shot_state_event_test.dart",
+      "loading_ms": 2158,
+      "active_ms": 21
+    },
+    {
+      "path": "test/models/steam_record_test.dart",
+      "loading_ms": 2207,
+      "active_ms": 38
+    },
+    {
+      "path": "test/models/steam_snapshot_test.dart",
+      "loading_ms": 2670,
+      "active_ms": 18
+    },
+    {
+      "path": "test/models/wake_schedule_test.dart",
+      "loading_ms": 2269,
+      "active_ms": 56
+    },
+    {
+      "path": "test/models/workflow_context_test.dart",
+      "loading_ms": 2352,
+      "active_ms": 54
+    },
+    {
+      "path": "test/models/workflow_equality_test.dart",
+      "loading_ms": 1650,
+      "active_ms": 92
+    },
+    {
+      "path": "test/models/workflow_profile_hash_test.dart",
+      "loading_ms": 2741,
+      "active_ms": 57
+    },
+    {
+      "path": "test/notifications/notification_actions_test.dart",
+      "loading_ms": 1357,
+      "active_ms": 212
+    },
+    {
+      "path": "test/notifications/notification_center_test.dart",
+      "loading_ms": 1674,
+      "active_ms": 79
+    },
+    {
+      "path": "test/notifications/notification_conditions_test.dart",
+      "loading_ms": 2679,
+      "active_ms": 2373
+    },
+    {
+      "path": "test/notifications/notification_overlay_test.dart",
+      "loading_ms": 2139,
+      "active_ms": 4281
+    },
+    {
+      "path": "test/notifications/notification_update_check_test.dart",
+      "loading_ms": 1358,
+      "active_ms": 3122
+    },
+    {
+      "path": "test/notifications/plugin_notification_lifecycle_test.dart",
+      "loading_ms": 2121,
+      "active_ms": 3313
+    },
+    {
+      "path": "test/notifications/update_notifications_test.dart",
+      "loading_ms": 2447,
+      "active_ms": 132
+    },
+    {
+      "path": "test/onboarding/account_same_run_revisit_test.dart",
+      "loading_ms": 2839,
+      "active_ms": 1789
+    },
+    {
+      "path": "test/onboarding/android_warning_step_test.dart",
+      "loading_ms": 2093,
+      "active_ms": 976
+    },
+    {
+      "path": "test/onboarding/guided_onboarding_back_clearance_test.dart",
+      "loading_ms": 2322,
+      "active_ms": 1940
+    },
+    {
+      "path": "test/onboarding/guided_onboarding_golden_test.dart",
+      "loading_ms": 2469,
+      "active_ms": null
+    },
+    {
+      "path": "test/onboarding/guided_onboarding_shell_test.dart",
+      "loading_ms": 2194,
+      "active_ms": 4766
+    },
+    {
+      "path": "test/onboarding/import_completion_test.dart",
+      "loading_ms": 2660,
+      "active_ms": 1169
+    },
+    {
+      "path": "test/onboarding/initialization_step_test.dart",
+      "loading_ms": 2807,
+      "active_ms": 1074
+    },
+    {
+      "path": "test/onboarding/login_step_test.dart",
+      "loading_ms": 2310,
+      "active_ms": 1571
+    },
+    {
+      "path": "test/onboarding/onboarding_controller_test.dart",
+      "loading_ms": 2165,
+      "active_ms": 89
+    },
+    {
+      "path": "test/onboarding/onboarding_decision_lease_test.dart",
+      "loading_ms": 2761,
+      "active_ms": 1285
+    },
+    {
+      "path": "test/onboarding/onboarding_flow_validation_test.dart",
+      "loading_ms": 2121,
+      "active_ms": 64
+    },
+    {
+      "path": "test/onboarding/onboarding_hero_test.dart",
+      "loading_ms": 1428,
+      "active_ms": 1134
+    },
+    {
+      "path": "test/onboarding/onboarding_login_lease_test.dart",
+      "loading_ms": 1776,
+      "active_ms": 1663
+    },
+    {
+      "path": "test/onboarding/onboarding_navigation_test.dart",
+      "loading_ms": 1814,
+      "active_ms": 199
+    },
+    {
+      "path": "test/onboarding/onboarding_offline_back_test.dart",
+      "loading_ms": 1384,
+      "active_ms": 1140
+    },
+    {
+      "path": "test/onboarding/onboarding_progress_header_test.dart",
+      "loading_ms": 2225,
+      "active_ms": 1971
+    },
+    {
+      "path": "test/onboarding/onboarding_progress_model_test.dart",
+      "loading_ms": 2453,
+      "active_ms": 44
+    },
+    {
+      "path": "test/onboarding/onboarding_replay_persistence_test.dart",
+      "loading_ms": 2016,
+      "active_ms": 97
+    },
+    {
+      "path": "test/onboarding/onboarding_replay_startup_test.dart",
+      "loading_ms": 2140,
+      "active_ms": 41
+    },
+    {
+      "path": "test/onboarding/onboarding_scan_back_test.dart",
+      "loading_ms": 2599,
+      "active_ms": 1780
+    },
+    {
+      "path": "test/onboarding/onboarding_side_effect_lease_test.dart",
+      "loading_ms": 2427,
+      "active_ms": 958
+    },
+    {
+      "path": "test/onboarding/onboarding_system_ui_test.dart",
+      "loading_ms": 2742,
+      "active_ms": 2475
+    },
+    {
+      "path": "test/onboarding/onboarding_view_back_test.dart",
+      "loading_ms": 2134,
+      "active_ms": 1408
+    },
+    {
+      "path": "test/onboarding/onboarding_view_recovery_test.dart",
+      "loading_ms": 1411,
+      "active_ms": 1097
+    },
+    {
+      "path": "test/onboarding/onboarding_view_test.dart",
+      "loading_ms": 2042,
+      "active_ms": 739
+    },
+    {
+      "path": "test/onboarding/returning_user_startup_test.dart",
+      "loading_ms": 1708,
+      "active_ms": 98
+    },
+    {
+      "path": "test/onboarding/scan_results_summary_test.dart",
+      "loading_ms": 1543,
+      "active_ms": 1746
+    },
+    {
+      "path": "test/onboarding/scan_step_test.dart",
+      "loading_ms": 2374,
+      "active_ms": 3958
+    },
+    {
+      "path": "test/onboarding/shot_upload_persisted_reader_test.dart",
+      "loading_ms": 1299,
+      "active_ms": 64
+    },
+    {
+      "path": "test/onboarding/shot_upload_persistence_test.dart",
+      "loading_ms": 2256,
+      "active_ms": 41
+    },
+    {
+      "path": "test/onboarding/shot_upload_replay_test.dart",
+      "loading_ms": 2175,
+      "active_ms": 2379
+    },
+    {
+      "path": "test/onboarding/shot_upload_step_test.dart",
+      "loading_ms": 2324,
+      "active_ms": 1875
+    },
+    {
+      "path": "test/onboarding/startup_boundary_test.dart",
+      "loading_ms": 3415,
+      "active_ms": 2112
+    },
+    {
+      "path": "test/onboarding/startup_navigation_test.dart",
+      "loading_ms": 2440,
+      "active_ms": 730
+    },
+    {
+      "path": "test/onboarding/troubleshooting_wizard_test.dart",
+      "loading_ms": 1806,
+      "active_ms": 1067
+    },
+    {
+      "path": "test/onboarding/welcome_step_test.dart",
+      "loading_ms": 2283,
+      "active_ms": 1922
+    },
+    {
+      "path": "test/plugin_loader_service_appstore_test.dart",
+      "loading_ms": 1406,
+      "active_ms": 1642
+    },
+    {
+      "path": "test/plugin_loader_service_lifecycle_test.dart",
+      "loading_ms": 1895,
+      "active_ms": 67
+    },
+    {
+      "path": "test/plugin_loader_service_watchdog_test.dart",
+      "loading_ms": 2081,
+      "active_ms": 2554
+    },
+    {
+      "path": "test/plugin_saf_copy_test.dart",
+      "loading_ms": 1345,
+      "active_ms": 133
+    },
+    {
+      "path": "test/plugins/bookoo_discovery_test.dart",
+      "loading_ms": 1631,
+      "active_ms": 2016
+    },
+    {
+      "path": "test/plugins/bookoo_plugin_test.dart",
+      "loading_ms": 1732,
+      "active_ms": 8800
+    },
+    {
+      "path": "test/plugins/bundled_plugin_permissions_test.dart",
+      "loading_ms": 2661,
+      "active_ms": 83
+    },
+    {
+      "path": "test/plugins/bundled_plugin_upgrade_test.dart",
+      "loading_ms": 1961,
+      "active_ms": 32
+    },
+    {
+      "path": "test/plugins/felicita_plugin_test.dart",
+      "loading_ms": 1578,
+      "active_ms": 6756
+    },
+    {
+      "path": "test/plugins/plugin_account_changes_test.dart",
+      "loading_ms": 2040,
+      "active_ms": 90
+    },
+    {
+      "path": "test/plugins/plugin_ble_bluez_recovery_test.dart",
+      "loading_ms": 1261,
+      "active_ms": 159
+    },
+    {
+      "path": "test/plugins/plugin_ble_candidate_recovery_test.dart",
+      "loading_ms": 2208,
+      "active_ms": 244
+    },
+    {
+      "path": "test/plugins/plugin_ble_cleanup_authority_test.dart",
+      "loading_ms": 2151,
+      "active_ms": 242
+    },
+    {
+      "path": "test/plugins/plugin_ble_connect_phases_test.dart",
+      "loading_ms": 1573,
+      "active_ms": 827
+    },
+    {
+      "path": "test/plugins/plugin_ble_cross_layer_test.dart",
+      "loading_ms": 2102,
+      "active_ms": 299
+    },
+    {
+      "path": "test/plugins/plugin_ble_discovery_policy_test.dart",
+      "loading_ms": 1728,
+      "active_ms": 690
+    },
+    {
+      "path": "test/plugins/plugin_ble_discovery_test.dart",
+      "loading_ms": 1384,
+      "active_ms": 437
+    },
+    {
+      "path": "test/plugins/plugin_ble_matcher_test.dart",
+      "loading_ms": 1055,
+      "active_ms": 37
+    },
+    {
+      "path": "test/plugins/plugin_ble_native_bridge_test.dart",
+      "loading_ms": 1579,
+      "active_ms": 432
+    },
+    {
+      "path": "test/plugins/plugin_ble_registry_test.dart",
+      "loading_ms": 1016,
+      "active_ms": 41
+    },
+    {
+      "path": "test/plugins/plugin_ble_sensor_api_test.dart",
+      "loading_ms": 1458,
+      "active_ms": 343
+    },
+    {
+      "path": "test/plugins/plugin_ble_session_test.dart",
+      "loading_ms": 1086,
+      "active_ms": 72
+    },
+    {
+      "path": "test/plugins/plugin_decent_proxy_bridge_test.dart",
+      "loading_ms": 1137,
+      "active_ms": 56
+    },
+    {
+      "path": "test/plugins/plugin_device_service_test.dart",
+      "loading_ms": 1802,
+      "active_ms": 259
+    },
+    {
+      "path": "test/plugins/plugin_device_settings_http_integration_test.dart",
+      "loading_ms": 1581,
+      "active_ms": 217
+    },
+    {
+      "path": "test/plugins/plugin_device_surface_authority_test.dart",
+      "loading_ms": 1882,
+      "active_ms": 196
+    },
+    {
+      "path": "test/plugins/plugin_device_surface_http_test.dart",
+      "loading_ms": 1971,
+      "active_ms": 441
+    },
+    {
+      "path": "test/plugins/plugin_extension_management_bypass_test.dart",
+      "loading_ms": 1663,
+      "active_ms": 13170
+    },
+    {
+      "path": "test/plugins/plugin_grinder_contract_test.dart",
+      "loading_ms": 1755,
+      "active_ms": 1888
+    },
+    {
+      "path": "test/plugins/plugin_grinder_metadata_test.dart",
+      "loading_ms": 1253,
+      "active_ms": 54
+    },
+    {
+      "path": "test/plugins/plugin_grinder_observations_test.dart",
+      "loading_ms": 1413,
+      "active_ms": 66
+    },
+    {
+      "path": "test/plugins/plugin_grinder_publication_test.dart",
+      "loading_ms": 2515,
+      "active_ms": 61
+    },
+    {
+      "path": "test/plugins/plugin_grinder_restoration_safety_test.dart",
+      "loading_ms": 2230,
+      "active_ms": 1256
+    },
+    {
+      "path": "test/plugins/plugin_grinder_spec_test.dart",
+      "loading_ms": 1572,
+      "active_ms": 331
+    },
+    {
+      "path": "test/plugins/plugin_grinder_startup_test.dart",
+      "loading_ms": 1607,
+      "active_ms": 47
+    },
+    {
+      "path": "test/plugins/plugin_grinder_test.dart",
+      "loading_ms": 1652,
+      "active_ms": 52
+    },
+    {
+      "path": "test/plugins/plugin_humidity_sensor_integration_test.dart",
+      "loading_ms": 1569,
+      "active_ms": 351
+    },
+    {
+      "path": "test/plugins/plugin_loader_bundled_test.dart",
+      "loading_ms": 2774,
+      "active_ms": 454
+    },
+    {
+      "path": "test/plugins/plugin_loader_pending_settings_test.dart",
+      "loading_ms": 1754,
+      "active_ms": 160
+    },
+    {
+      "path": "test/plugins/plugin_loader_service_lifecycle_test.dart",
+      "loading_ms": 1908,
+      "active_ms": 274
+    },
+    {
+      "path": "test/plugins/plugin_loader_update_test.dart",
+      "loading_ms": 1240,
+      "active_ms": 3264
+    },
+    {
+      "path": "test/plugins/plugin_local_api_bridge_test.dart",
+      "loading_ms": 1579,
+      "active_ms": 116
+    },
+    {
+      "path": "test/plugins/plugin_manager_ble_test.dart",
+      "loading_ms": 1892,
+      "active_ms": 782
+    },
+    {
+      "path": "test/plugins/plugin_manager_decent_proxy_bridge_test.dart",
+      "loading_ms": 1771,
+      "active_ms": 106
+    },
+    {
+      "path": "test/plugins/plugin_manager_decent_proxy_gzip_test.dart",
+      "loading_ms": 1586,
+      "active_ms": 172
+    },
+    {
+      "path": "test/plugins/plugin_manager_decent_proxy_ownership_test.dart",
+      "loading_ms": 2656,
+      "active_ms": 1741
+    },
+    {
+      "path": "test/plugins/plugin_manager_devices_test.dart",
+      "loading_ms": 1823,
+      "active_ms": 1825
+    },
+    {
+      "path": "test/plugins/plugin_manager_fetch_test.dart",
+      "loading_ms": 1679,
+      "active_ms": 2824
+    },
+    {
+      "path": "test/plugins/plugin_manager_lifecycle_test.dart",
+      "loading_ms": 1823,
+      "active_ms": 336
+    },
+    {
+      "path": "test/plugins/plugin_manager_local_api_test.dart",
+      "loading_ms": 1776,
+      "active_ms": 8453
+    },
+    {
+      "path": "test/plugins/plugin_manager_notifications_test.dart",
+      "loading_ms": 1369,
+      "active_ms": 938
+    },
+    {
+      "path": "test/plugins/plugin_manager_permissions_test.dart",
+      "loading_ms": 3741,
+      "active_ms": 907
+    },
+    {
+      "path": "test/plugins/plugin_manager_scale_test.dart",
+      "loading_ms": 2410,
+      "active_ms": 3124
+    },
+    {
+      "path": "test/plugins/plugin_manager_storage_test.dart",
+      "loading_ms": 1447,
+      "active_ms": 594
+    },
+    {
+      "path": "test/plugins/plugin_manager_timers_test.dart",
+      "loading_ms": 1256,
+      "active_ms": 3989
+    },
+    {
+      "path": "test/plugins/plugin_manager_transport_test.dart",
+      "loading_ms": 2711,
+      "active_ms": 4064
+    },
+    {
+      "path": "test/plugins/plugin_manager_transport_tls_test.dart",
+      "loading_ms": 2209,
+      "active_ms": 266
+    },
+    {
+      "path": "test/plugins/plugin_manager_workflow_events_test.dart",
+      "loading_ms": 2456,
+      "active_ms": 244
+    },
+    {
+      "path": "test/plugins/plugin_manager_workload_test.dart",
+      "loading_ms": 2207,
+      "active_ms": 701
+    },
+    {
+      "path": "test/plugins/plugin_manifest_permissions_test.dart",
+      "loading_ms": 1203,
+      "active_ms": 52
+    },
+    {
+      "path": "test/plugins/plugin_notifications_test.dart",
+      "loading_ms": 1599,
+      "active_ms": 17
+    },
+    {
+      "path": "test/plugins/plugin_package_test.dart",
+      "loading_ms": 1075,
+      "active_ms": 107
+    },
+    {
+      "path": "test/plugins/plugin_restore_restricted_reload_test.dart",
+      "loading_ms": 1640,
+      "active_ms": 166
+    },
+    {
+      "path": "test/plugins/plugin_sample_provenance_test.dart",
+      "loading_ms": 3057,
+      "active_ms": 28
+    },
+    {
+      "path": "test/plugins/plugin_scale_api_test.dart",
+      "loading_ms": 2688,
+      "active_ms": 1535
+    },
+    {
+      "path": "test/plugins/plugin_scale_test.dart",
+      "loading_ms": 1194,
+      "active_ms": 210
+    },
+    {
+      "path": "test/plugins/plugin_scale_timing_test.dart",
+      "loading_ms": 1919,
+      "active_ms": 2120
+    },
+    {
+      "path": "test/plugins/plugin_settings_schema_spec_test.dart",
+      "loading_ms": 2166,
+      "active_ms": 349
+    },
+    {
+      "path": "test/plugins/plugin_source_rate_limit_test.dart",
+      "loading_ms": 1501,
+      "active_ms": 614
+    },
+    {
+      "path": "test/plugins/plugin_source_service_bundled_test.dart",
+      "loading_ms": 2167,
+      "active_ms": 5325
+    },
+    {
+      "path": "test/plugins/plugin_source_service_extension_approval_test.dart",
+      "loading_ms": 1996,
+      "active_ms": 2344
+    },
+    {
+      "path": "test/plugins/plugin_source_service_test.dart",
+      "loading_ms": 3066,
+      "active_ms": 8853
+    },
+    {
+      "path": "test/plugins/plugin_storage_ble_session_deferral_test.dart",
+      "loading_ms": 1656,
+      "active_ms": 217
+    },
+    {
+      "path": "test/plugins/plugin_storage_ownership_startup_test.dart",
+      "loading_ms": 1666,
+      "active_ms": 174
+    },
+    {
+      "path": "test/plugins/plugin_storage_restoration_admission_test.dart",
+      "loading_ms": 1149,
+      "active_ms": 374
+    },
+    {
+      "path": "test/plugins/plugin_version_test.dart",
+      "loading_ms": 2043,
+      "active_ms": 45
+    },
+    {
+      "path": "test/plugins/plugins_settings_view_extension_management_test.dart",
+      "loading_ms": 4348,
+      "active_ms": 3445
+    },
+    {
+      "path": "test/plugins/plugins_settings_view_sources_test.dart",
+      "loading_ms": 2623,
+      "active_ms": 4226
+    },
+    {
+      "path": "test/plugins/shot_upload_plugin_test.dart",
+      "loading_ms": 2300,
+      "active_ms": 371
+    },
+    {
+      "path": "test/plugins/shot_upload_proxy_errors_test.dart",
+      "loading_ms": 1441,
+      "active_ms": 90
+    },
+    {
+      "path": "test/plugins/shot_upload_reconciliation_test.dart",
+      "loading_ms": 1232,
+      "active_ms": 1282
+    },
+    {
+      "path": "test/plugins/visualizer_plugin_test.dart",
+      "loading_ms": 2341,
+      "active_ms": 1247
+    },
+    {
+      "path": "test/plugins_settings_view_appstore_test.dart",
+      "loading_ms": 2499,
+      "active_ms": 5948
+    },
+    {
+      "path": "test/profile_test.dart",
+      "loading_ms": 1346,
+      "active_ms": 66
+    },
+    {
+      "path": "test/profiles/default_profiles_bundled_test.dart",
+      "loading_ms": 2044,
+      "active_ms": 70
+    },
+    {
+      "path": "test/profiles/default_profiles_migration_test.dart",
+      "loading_ms": 1920,
+      "active_ms": 263
+    },
+    {
+      "path": "test/remembered_devices_api_test.dart",
+      "loading_ms": 2007,
+      "active_ms": 142
+    },
+    {
+      "path": "test/rest_simulated_bengle_schema_test.dart",
+      "loading_ms": 2073,
+      "active_ms": 27
+    },
+    {
+      "path": "test/scale_timer_api_test.dart",
+      "loading_ms": 1031,
+      "active_ms": 12
+    },
+    {
+      "path": "test/scan_flow_view_test.dart",
+      "loading_ms": 2304,
+      "active_ms": 5705
+    },
+    {
+      "path": "test/serial_message_parsing_test.dart",
+      "loading_ms": 1905,
+      "active_ms": 25
+    },
+    {
+      "path": "test/services/account/account_consent_delivery_test.dart",
+      "loading_ms": 2273,
+      "active_ms": 29
+    },
+    {
+      "path": "test/services/account/account_consent_gate_test.dart",
+      "loading_ms": 2582,
+      "active_ms": 124
+    },
+    {
+      "path": "test/services/account/account_consent_reset_test.dart",
+      "loading_ms": 2390,
+      "active_ms": 23
+    },
+    {
+      "path": "test/services/account/account_consent_store_test.dart",
+      "loading_ms": 2018,
+      "active_ms": 49
+    },
+    {
+      "path": "test/services/account/account_tokens_controller_test.dart",
+      "loading_ms": 2225,
+      "active_ms": 54
+    },
+    {
+      "path": "test/services/account/decent_account_service_test.dart",
+      "loading_ms": 2266,
+      "active_ms": 437
+    },
+    {
+      "path": "test/services/account/decent_proxy_auth_generation_test.dart",
+      "loading_ms": 2049,
+      "active_ms": 74
+    },
+    {
+      "path": "test/services/account/decent_proxy_service_gzip_test.dart",
+      "loading_ms": 2335,
+      "active_ms": 111
+    },
+    {
+      "path": "test/services/account/decent_proxy_service_test.dart",
+      "loading_ms": 2539,
+      "active_ms": 83
+    },
+    {
+      "path": "test/services/account/development_identity_test.dart",
+      "loading_ms": 2335,
+      "active_ms": 28
+    },
+    {
+      "path": "test/services/account/encrypted_credential_store_test.dart",
+      "loading_ms": 1908,
+      "active_ms": 46
+    },
+    {
+      "path": "test/services/account/extension_manager_tokens_test.dart",
+      "loading_ms": 2382,
+      "active_ms": 35
+    },
+    {
+      "path": "test/services/account/proxy_token_service_test.dart",
+      "loading_ms": 2440,
+      "active_ms": 31
+    },
+    {
+      "path": "test/services/account/proxy_token_store_test.dart",
+      "loading_ms": 2663,
+      "active_ms": 68
+    },
+    {
+      "path": "test/services/account/registered_machine_identity_test.dart",
+      "loading_ms": 2616,
+      "active_ms": 54
+    },
+    {
+      "path": "test/services/android_updater_install_test.dart",
+      "loading_ms": 2646,
+      "active_ms": 49
+    },
+    {
+      "path": "test/services/api_listener_test.dart",
+      "loading_ms": 2552,
+      "active_ms": 197
+    },
+    {
+      "path": "test/services/apk_install_coordinator_test.dart",
+      "loading_ms": 2220,
+      "active_ms": 43
+    },
+    {
+      "path": "test/services/apk_installer_test.dart",
+      "loading_ms": 2212,
+      "active_ms": 83
+    },
+    {
+      "path": "test/services/apk_validation_bridge_contract_test.dart",
+      "loading_ms": 2123,
+      "active_ms": 75
+    },
+    {
+      "path": "test/services/app_events_service_test.dart",
+      "loading_ms": 2262,
+      "active_ms": 34
+    },
+    {
+      "path": "test/services/app_log_upload_service_test.dart",
+      "loading_ms": 2618,
+      "active_ms": 1036
+    },
+    {
+      "path": "test/services/app_startup_coordinator_test.dart",
+      "loading_ms": 2481,
+      "active_ms": 129
+    },
+    {
+      "path": "test/services/app_startup_lifecycle_test.dart",
+      "loading_ms": 2294,
+      "active_ms": 93
+    },
+    {
+      "path": "test/services/ble/ble_admission_transport_test.dart",
+      "loading_ms": 1433,
+      "active_ms": 25
+    },
+    {
+      "path": "test/services/ble/ble_lifecycle_gate_test.dart",
+      "loading_ms": 1467,
+      "active_ms": 15
+    },
+    {
+      "path": "test/services/ble/universal_ble_transport_mtu_test.dart",
+      "loading_ms": 1838,
+      "active_ms": 3875
+    },
+    {
+      "path": "test/services/device_operation_admission_test.dart",
+      "loading_ms": 1921,
+      "active_ms": 36
+    },
+    {
+      "path": "test/services/feedback_service_test.dart",
+      "loading_ms": 2228,
+      "active_ms": 268
+    },
+    {
+      "path": "test/services/github_credentials_test.dart",
+      "loading_ms": 1794,
+      "active_ms": 38
+    },
+    {
+      "path": "test/services/github_pat_integration_test.dart",
+      "loading_ms": 2049,
+      "active_ms": 492
+    },
+    {
+      "path": "test/services/github_pat_macos_store_test.dart",
+      "loading_ms": 2501,
+      "active_ms": 1407
+    },
+    {
+      "path": "test/services/github_pat_platform_test.dart",
+      "loading_ms": 1859,
+      "active_ms": 71
+    },
+    {
+      "path": "test/services/github_pat_security_test.dart",
+      "loading_ms": 2517,
+      "active_ms": 278
+    },
+    {
+      "path": "test/services/github_request_test.dart",
+      "loading_ms": 2111,
+      "active_ms": 89
+    },
+    {
+      "path": "test/services/github_token_verifier_test.dart",
+      "loading_ms": 1753,
+      "active_ms": 168
+    },
+    {
+      "path": "test/services/installed_components_test.dart",
+      "loading_ms": 2681,
+      "active_ms": 29
+    },
+    {
+      "path": "test/services/listener_health_test.dart",
+      "loading_ms": 2454,
+      "active_ms": 310
+    },
+    {
+      "path": "test/services/mirror_release_resolver_test.dart",
+      "loading_ms": 2447,
+      "active_ms": 287
+    },
+    {
+      "path": "test/services/release_request_test.dart",
+      "loading_ms": 1975,
+      "active_ms": 194
+    },
+    {
+      "path": "test/services/restoration_wiring_test.dart",
+      "loading_ms": 2395,
+      "active_ms": 110
+    },
+    {
+      "path": "test/services/serial/bengle_debug_port_android_test.dart",
+      "loading_ms": 2497,
+      "active_ms": 126
+    },
+    {
+      "path": "test/services/serial/bengle_interface_discovery_test.dart",
+      "loading_ms": 1985,
+      "active_ms": 269
+    },
+    {
+      "path": "test/services/serial/drain_with_timeout_test.dart",
+      "loading_ms": 1948,
+      "active_ms": 40
+    },
+    {
+      "path": "test/services/serial/mmr_codec_test.dart",
+      "loading_ms": 2272,
+      "active_ms": 22
+    },
+    {
+      "path": "test/services/serial/serial_close_failure_test.dart",
+      "loading_ms": 2165,
+      "active_ms": 30
+    },
+    {
+      "path": "test/services/serial/serial_discovery_disposal_test.dart",
+      "loading_ms": 2522,
+      "active_ms": 98
+    },
+    {
+      "path": "test/services/serial/serial_port_reader_test.dart",
+      "loading_ms": 1817,
+      "active_ms": null
+    },
+    {
+      "path": "test/services/serial/serial_read_session_test.dart",
+      "loading_ms": 2320,
+      "active_ms": 65
+    },
+    {
+      "path": "test/services/serial/serial_utf8_android_test.dart",
+      "loading_ms": 2501,
+      "active_ms": 103
+    },
+    {
+      "path": "test/services/serial/serial_worker_test.dart",
+      "loading_ms": 2216,
+      "active_ms": null
+    },
+    {
+      "path": "test/services/serial/usb_attach_event_test.dart",
+      "loading_ms": 2058,
+      "active_ms": 46
+    },
+    {
+      "path": "test/services/serial/usb_attach_probe_test.dart",
+      "loading_ms": 2174,
+      "active_ms": 124
+    },
+    {
+      "path": "test/services/serial/usb_identity_http_test.dart",
+      "loading_ms": 2449,
+      "active_ms": 135
+    },
+    {
+      "path": "test/services/serial/usb_identity_test.dart",
+      "loading_ms": 2842,
+      "active_ms": 130
+    },
+    {
+      "path": "test/services/serial/usb_ids_test.dart",
+      "loading_ms": 2577,
+      "active_ms": 25
+    },
+    {
+      "path": "test/services/serial_service_test.dart",
+      "loading_ms": 2511,
+      "active_ms": 25
+    },
+    {
+      "path": "test/services/simulated_device_service_test.dart",
+      "loading_ms": 2420,
+      "active_ms": 5451
+    },
+    {
+      "path": "test/services/simulated_shot_library_test.dart",
+      "loading_ms": 2328,
+      "active_ms": 532
+    },
+    {
+      "path": "test/services/storage/app_directories_test.dart",
+      "loading_ms": 1888,
+      "active_ms": 20
+    },
+    {
+      "path": "test/services/storage/drift_profile_storage_test.dart",
+      "loading_ms": 1938,
+      "active_ms": 134
+    },
+    {
+      "path": "test/services/storage/new_owner_retention_preflight_test.dart",
+      "loading_ms": 1759,
+      "active_ms": 769
+    },
+    {
+      "path": "test/services/storage/plugin_storage_ownership_test.dart",
+      "loading_ms": 1878,
+      "active_ms": 31
+    },
+    {
+      "path": "test/services/storage/storage_operation_coordinator_test.dart",
+      "loading_ms": 2041,
+      "active_ms": 833
+    },
+    {
+      "path": "test/services/telemetry/anonymization_test.dart",
+      "loading_ms": 2276,
+      "active_ms": 24
+    },
+    {
+      "path": "test/services/telemetry/crashlytics_error_filter_test.dart",
+      "loading_ms": 2011,
+      "active_ms": 33
+    },
+    {
+      "path": "test/services/telemetry/telemetry_forwarder_filter_test.dart",
+      "loading_ms": 2823,
+      "active_ms": 78
+    },
+    {
+      "path": "test/services/telemetry/telemetry_forwarding_boundary_test.dart",
+      "loading_ms": 2523,
+      "active_ms": 83
+    },
+    {
+      "path": "test/services/telemetry/telemetry_report_queue_test.dart",
+      "loading_ms": 2313,
+      "active_ms": 22
+    },
+    {
+      "path": "test/services/universal_ble_discovery_service_test.dart",
+      "loading_ms": 2499,
+      "active_ms": 484
+    },
+    {
+      "path": "test/services/warmup_logger_test.dart",
+      "loading_ms": 2303,
+      "active_ms": 66
+    },
+    {
+      "path": "test/services/webserver/admission_control_pressure_test.dart",
+      "loading_ms": 2311,
+      "active_ms": 368
+    },
+    {
+      "path": "test/services/webserver/admission_control_test.dart",
+      "loading_ms": 2320,
+      "active_ms": 311
+    },
+    {
+      "path": "test/services/webserver/auxiliary_devices_handler_test.dart",
+      "loading_ms": 2383,
+      "active_ms": 1101
+    },
+    {
+      "path": "test/services/webserver/auxiliary_scale_handler_test.dart",
+      "loading_ms": 1464,
+      "active_ms": 998
+    },
+    {
+      "path": "test/services/webserver/bounded_request_body_test.dart",
+      "loading_ms": 2359,
+      "active_ms": 72
+    },
+    {
+      "path": "test/services/webserver/de1handler_calibration_persistence_test.dart",
+      "loading_ms": 2132,
+      "active_ms": 140
+    },
+    {
+      "path": "test/services/webserver/de1handler_calibration_test.dart",
+      "loading_ms": 1809,
+      "active_ms": 156
+    },
+    {
+      "path": "test/services/webserver/de1handler_cup_warmer_test.dart",
+      "loading_ms": 2512,
+      "active_ms": 237
+    },
+    {
+      "path": "test/services/webserver/de1handler_led_strip_test.dart",
+      "loading_ms": 2041,
+      "active_ms": 496
+    },
+    {
+      "path": "test/services/webserver/de1handler_legacy_settings_identity_test.dart",
+      "loading_ms": 2396,
+      "active_ms": 161
+    },
+    {
+      "path": "test/services/webserver/de1handler_no_scale_test.dart",
+      "loading_ms": 1244,
+      "active_ms": 69
+    },
+    {
+      "path": "test/services/webserver/de1handler_refill_level_persistence_test.dart",
+      "loading_ms": 2538,
+      "active_ms": 155
+    },
+    {
+      "path": "test/services/webserver/de1handler_refill_substate_test.dart",
+      "loading_ms": 1906,
+      "active_ms": 133
+    },
+    {
+      "path": "test/services/webserver/de1handler_scale_calibration_test.dart",
+      "loading_ms": 3175,
+      "active_ms": 124
+    },
+    {
+      "path": "test/services/webserver/de1handler_settings_coalesced_test.dart",
+      "loading_ms": 2162,
+      "active_ms": 508
+    },
+    {
+      "path": "test/services/webserver/de1handler_settings_reset_test.dart",
+      "loading_ms": 3162,
+      "active_ms": 176
+    },
+    {
+      "path": "test/services/webserver/debug_handler_test.dart",
+      "loading_ms": 2461,
+      "active_ms": 73
+    },
+    {
+      "path": "test/services/webserver/devices_scan_test.dart",
+      "loading_ms": 2657,
+      "active_ms": 1679
+    },
+    {
+      "path": "test/services/webserver/feedback_auth_test.dart",
+      "loading_ms": 2137,
+      "active_ms": 111
+    },
+    {
+      "path": "test/services/webserver/feedback_handler_test.dart",
+      "loading_ms": 2614,
+      "active_ms": 44
+    },
+    {
+      "path": "test/services/webserver/feedback_verification_timeout_test.dart",
+      "loading_ms": 2168,
+      "active_ms": 309
+    },
+    {
+      "path": "test/services/webserver/json_response_test.dart",
+      "loading_ms": 2409,
+      "active_ms": 39
+    },
+    {
+      "path": "test/services/webserver/plugins_handler_test.dart",
+      "loading_ms": 1383,
+      "active_ms": 1336
+    },
+    {
+      "path": "test/services/webserver/plugins_handler_watchdog_test.dart",
+      "loading_ms": 2211,
+      "active_ms": 37
+    },
+    {
+      "path": "test/services/webserver/presence_handler_test.dart",
+      "loading_ms": 1229,
+      "active_ms": 189
+    },
+    {
+      "path": "test/services/webserver/pressure_integration_test.dart",
+      "loading_ms": 2262,
+      "active_ms": 114
+    },
+    {
+      "path": "test/services/webserver/profile_handler_create_test.dart",
+      "loading_ms": 1550,
+      "active_ms": 100
+    },
+    {
+      "path": "test/services/webserver/profile_handler_defaults_test.dart",
+      "loading_ms": 2344,
+      "active_ms": 36
+    },
+    {
+      "path": "test/services/webserver/profile_handler_export_test.dart",
+      "loading_ms": 2293,
+      "active_ms": 35
+    },
+    {
+      "path": "test/services/webserver/request_log_middleware_test.dart",
+      "loading_ms": 2270,
+      "active_ms": 37
+    },
+    {
+      "path": "test/services/webserver/scale_handler_tare_lockout_test.dart",
+      "loading_ms": 1029,
+      "active_ms": 67
+    },
+    {
+      "path": "test/services/webserver/scale_info_handler_test.dart",
+      "loading_ms": 1196,
+      "active_ms": 58
+    },
+    {
+      "path": "test/services/webserver/settings_scale_preference_test.dart",
+      "loading_ms": 2782,
+      "active_ms": 155
+    },
+    {
+      "path": "test/services/windows_preferences_test.dart",
+      "loading_ms": 2938,
+      "active_ms": 204
+    },
+    {
+      "path": "test/settings/advanced_page_github_token_test.dart",
+      "loading_ms": 1865,
+      "active_ms": 1439
+    },
+    {
+      "path": "test/settings/advanced_page_mock_de1_ghc_test.dart",
+      "loading_ms": 2116,
+      "active_ms": 1847
+    },
+    {
+      "path": "test/settings/advanced_page_onboarding_reset_test.dart",
+      "loading_ms": 2052,
+      "active_ms": 2607
+    },
+    {
+      "path": "test/settings/android_quick_update_dialog_test.dart",
+      "loading_ms": 2535,
+      "active_ms": 1328
+    },
+    {
+      "path": "test/settings/android_update_lifetime_test.dart",
+      "loading_ms": 1850,
+      "active_ms": 1573
+    },
+    {
+      "path": "test/settings/app_update_navigation_test.dart",
+      "loading_ms": 2492,
+      "active_ms": 5626
+    },
+    {
+      "path": "test/settings/backup_import_callsite_test.dart",
+      "loading_ms": 3012,
+      "active_ms": 1922
+    },
+    {
+      "path": "test/settings/backup_import_presentation_test.dart",
+      "loading_ms": 2144,
+      "active_ms": 733
+    },
+    {
+      "path": "test/settings/backup_import_response_test.dart",
+      "loading_ms": 1390,
+      "active_ms": 53
+    },
+    {
+      "path": "test/settings/combined_update_flow_test.dart",
+      "loading_ms": 2044,
+      "active_ms": 7955
+    },
+    {
+      "path": "test/settings/device_management_page_test.dart",
+      "loading_ms": 1837,
+      "active_ms": 2258
+    },
+    {
+      "path": "test/settings/extension_security_setting_test.dart",
+      "loading_ms": 1360,
+      "active_ms": 114
+    },
+    {
+      "path": "test/settings/github_token_section_test.dart",
+      "loading_ms": 3078,
+      "active_ms": 3912
+    },
+    {
+      "path": "test/settings/onboarding_backup_streaming_test.dart",
+      "loading_ms": 1630,
+      "active_ms": 1594
+    },
+    {
+      "path": "test/settings/presence_settings_page_test.dart",
+      "loading_ms": 2008,
+      "active_ms": 3083
+    },
+    {
+      "path": "test/settings/security_page_test.dart",
+      "loading_ms": 1538,
+      "active_ms": 2633
+    },
+    {
+      "path": "test/settings/settings_controller_sleep_timeout_test.dart",
+      "loading_ms": 2328,
+      "active_ms": 46
+    },
+    {
+      "path": "test/settings/settings_view_updates_test.dart",
+      "loading_ms": 1729,
+      "active_ms": 3851
+    },
+    {
+      "path": "test/settings/share_origin_callsite_test.dart",
+      "loading_ms": 1605,
+      "active_ms": 4248
+    },
+    {
+      "path": "test/settings/sleep_timeout_preference_test.dart",
+      "loading_ms": 1511,
+      "active_ms": 16
+    },
+    {
+      "path": "test/settings/update_dialog_test.dart",
+      "loading_ms": 2834,
+      "active_ms": 3552
+    },
+    {
+      "path": "test/shot_annotations_derivation_test.dart",
+      "loading_ms": 1744,
+      "active_ms": 37
+    },
+    {
+      "path": "test/shot_importer_test.dart",
+      "loading_ms": 2773,
+      "active_ms": 201
+    },
+    {
+      "path": "test/shot_state_ws_test.dart",
+      "loading_ms": 3942,
+      "active_ms": 149
+    },
+    {
+      "path": "test/skin_port_assignments_test.dart",
+      "loading_ms": 2249,
+      "active_ms": 18
+    },
+    {
+      "path": "test/skin_selector_go_to_skin_test.dart",
+      "loading_ms": 2211,
+      "active_ms": 1785
+    },
+    {
+      "path": "test/skin_selector_install_test.dart",
+      "loading_ms": 7410,
+      "active_ms": 3966
+    },
+    {
+      "path": "test/skin_selector_update_refresh_test.dart",
+      "loading_ms": 2754,
+      "active_ms": 2178
+    },
+    {
+      "path": "test/tools/generate_simulation_assets_test.dart",
+      "loading_ms": 1855,
+      "active_ms": 205
+    },
+    {
+      "path": "test/unit/controllers/auxiliary_scale_registry_test.dart",
+      "loading_ms": 2622,
+      "active_ms": 42
+    },
+    {
+      "path": "test/unit/controllers/grinder_controller_test.dart",
+      "loading_ms": 2382,
+      "active_ms": 443
+    },
+    {
+      "path": "test/unit/controllers/hot_water_stop_test.dart",
+      "loading_ms": 2509,
+      "active_ms": 34
+    },
+    {
+      "path": "test/unit/controllers/remembered_device_sources_test.dart",
+      "loading_ms": 2785,
+      "active_ms": 21
+    },
+    {
+      "path": "test/unit/controllers/remembered_devices_controller_test.dart",
+      "loading_ms": 2438,
+      "active_ms": 71
+    },
+    {
+      "path": "test/unit/controllers/scale_controller_test.dart",
+      "loading_ms": 2878,
+      "active_ms": 69
+    },
+    {
+      "path": "test/unit/controllers/settings_controller_test.dart",
+      "loading_ms": 2855,
+      "active_ms": 134
+    },
+    {
+      "path": "test/unit/devices/debug_port_framing_test.dart",
+      "loading_ms": 1915,
+      "active_ms": 3939
+    },
+    {
+      "path": "test/unit/devices/hds_serial_disconnect_test.dart",
+      "loading_ms": 2171,
+      "active_ms": 51
+    },
+    {
+      "path": "test/unit/devices/hds_serial_identity_test.dart",
+      "loading_ms": 2843,
+      "active_ms": 23
+    },
+    {
+      "path": "test/unit/devices/hds_serial_watchdog_test.dart",
+      "loading_ms": 1722,
+      "active_ms": 60
+    },
+    {
+      "path": "test/unit/devices/mock_de1_test.dart",
+      "loading_ms": 1367,
+      "active_ms": 90
+    },
+    {
+      "path": "test/unit/devices/mock_scale_controllable_test.dart",
+      "loading_ms": 1950,
+      "active_ms": 3706
+    },
+    {
+      "path": "test/unit/devices/mock_scale_flow_driven_test.dart",
+      "loading_ms": 2763,
+      "active_ms": 1366
+    },
+    {
+      "path": "test/unit/devices/sensor_basket_telemetry_test.dart",
+      "loading_ms": 2047,
+      "active_ms": 4767
+    },
+    {
+      "path": "test/unit/models/acaia_scale_test.dart",
+      "loading_ms": 1772,
+      "active_ms": 362
+    },
+    {
+      "path": "test/unit/models/atomheart_scale_connect_failure_test.dart",
+      "loading_ms": 1027,
+      "active_ms": 25
+    },
+    {
+      "path": "test/unit/models/atomheart_scale_reliability_test.dart",
+      "loading_ms": 1056,
+      "active_ms": 265
+    },
+    {
+      "path": "test/unit/models/bookoo_scale_test.dart",
+      "loading_ms": 1889,
+      "active_ms": 42
+    },
+    {
+      "path": "test/unit/models/decent_scale_disconnect_test.dart",
+      "loading_ms": 1498,
+      "active_ms": 2146
+    },
+    {
+      "path": "test/unit/models/decent_scale_integrity_test.dart",
+      "loading_ms": 1208,
+      "active_ms": 50
+    },
+    {
+      "path": "test/unit/models/decent_scale_lifecycle_test.dart",
+      "loading_ms": 1066,
+      "active_ms": 2443
+    },
+    {
+      "path": "test/unit/models/decent_scale_openscale_followup_test.dart",
+      "loading_ms": 2071,
+      "active_ms": 1864
+    },
+    {
+      "path": "test/unit/models/decent_scale_profile_test.dart",
+      "loading_ms": 2243,
+      "active_ms": 32
+    },
+    {
+      "path": "test/unit/models/decent_scale_reliability_test.dart",
+      "loading_ms": 1256,
+      "active_ms": 999
+    },
+    {
+      "path": "test/unit/models/device/impl/bengle/bengle_firmware_prelude_test.dart",
+      "loading_ms": 2320,
+      "active_ms": 1588
+    },
+    {
+      "path": "test/unit/models/device/impl/de1/bengle_model_validation_test.dart",
+      "loading_ms": 1258,
+      "active_ms": 110
+    },
+    {
+      "path": "test/unit/models/device/impl/de1/de1_state_enum_test.dart",
+      "loading_ms": 2056,
+      "active_ms": 15
+    },
+    {
+      "path": "test/unit/models/device/impl/de1/effective_identity_override_test.dart",
+      "loading_ms": 1317,
+      "active_ms": 12651
+    },
+    {
+      "path": "test/unit/models/device/impl/de1/mmr_address_test.dart",
+      "loading_ms": 1570,
+      "active_ms": 23
+    },
+    {
+      "path": "test/unit/models/device/impl/de1/refill_substate_mapping_test.dart",
+      "loading_ms": 1802,
+      "active_ms": 286
+    },
+    {
+      "path": "test/unit/models/device/impl/de1/steam_substate_mapping_test.dart",
+      "loading_ms": 1394,
+      "active_ms": 269
+    },
+    {
+      "path": "test/unit/models/device/impl/de1/unified_de1/bengle_telemetry_test.dart",
+      "loading_ms": 1601,
+      "active_ms": 12728
+    },
+    {
+      "path": "test/unit/models/device/impl/de1/unified_de1/calibration_api_test.dart",
+      "loading_ms": 972,
+      "active_ms": 17407
+    },
+    {
+      "path": "test/unit/models/device/impl/de1/unified_de1/calibration_codec_test.dart",
+      "loading_ms": 1039,
+      "active_ms": 38
+    },
+    {
+      "path": "test/unit/models/device/impl/de1/unified_de1/calibration_transport_test.dart",
+      "loading_ms": 1202,
+      "active_ms": 81
+    },
+    {
+      "path": "test/unit/models/device/impl/de1/unified_de1/firmware_concurrency_test.dart",
+      "loading_ms": 1642,
+      "active_ms": 153
+    },
+    {
+      "path": "test/unit/models/device/impl/de1/unified_de1/firmware_mmr_exclusion_test.dart",
+      "loading_ms": 917,
+      "active_ms": 4417
+    },
+    {
+      "path": "test/unit/models/device/impl/de1/unified_de1/firmware_prelude_hook_test.dart",
+      "loading_ms": 1220,
+      "active_ms": 1049
+    },
+    {
+      "path": "test/unit/models/device/impl/de1/unified_de1/firmware_protocol_test.dart",
+      "loading_ms": 951,
+      "active_ms": 2407
+    },
+    {
+      "path": "test/unit/models/device/impl/de1/unified_de1/firmware_verify_poll_serial_test.dart",
+      "loading_ms": 1169,
+      "active_ms": 29
+    },
+    {
+      "path": "test/unit/models/device/impl/de1/unified_de1/firmware_verify_poll_test.dart",
+      "loading_ms": 951,
+      "active_ms": 182
+    },
+    {
+      "path": "test/unit/models/device/impl/de1/unified_de1/led_strip_capability_test.dart",
+      "loading_ms": 1842,
+      "active_ms": 400
+    },
+    {
+      "path": "test/unit/models/device/impl/de1/unified_de1/protected_surface_test.dart",
+      "loading_ms": 1648,
+      "active_ms": 113
+    },
+    {
+      "path": "test/unit/models/device/impl/de1/unified_de1/refill_kit_semantics_test.dart",
+      "loading_ms": 1522,
+      "active_ms": 12701
+    },
+    {
+      "path": "test/unit/models/device/impl/de1/unified_de1/refill_level_await_test.dart",
+      "loading_ms": 911,
+      "active_ms": 52
+    },
+    {
+      "path": "test/unit/models/device/impl/de1/unified_de1/serial_parity_test.dart",
+      "loading_ms": 1617,
+      "active_ms": 413
+    },
+    {
+      "path": "test/unit/models/device/impl/de1/unified_de1/serial_response_correlator_test.dart",
+      "loading_ms": 1760,
+      "active_ms": 29
+    },
+    {
+      "path": "test/unit/models/device/impl/de1/unified_de1/serial_shot_settings_mirror_test.dart",
+      "loading_ms": 2291,
+      "active_ms": 39
+    },
+    {
+      "path": "test/unit/models/device/impl/sensor/bengle_debug_port_test.dart",
+      "loading_ms": 2140,
+      "active_ms": 71
+    },
+    {
+      "path": "test/unit/models/device/refill_kit_settings_test.dart",
+      "loading_ms": 2198,
+      "active_ms": 328
+    },
+    {
+      "path": "test/unit/models/device/transport/logical_endpoint_test.dart",
+      "loading_ms": 1814,
+      "active_ms": 32
+    },
+    {
+      "path": "test/unit/models/eureka_scale_test.dart",
+      "loading_ms": 1091,
+      "active_ms": 155
+    },
+    {
+      "path": "test/unit/models/hds_wifi_protocol_test.dart",
+      "loading_ms": 1010,
+      "active_ms": 35
+    },
+    {
+      "path": "test/unit/models/remembered_device_test.dart",
+      "loading_ms": 2148,
+      "active_ms": 92
+    },
+    {
+      "path": "test/unit/models/scale_wifi_test.dart",
+      "loading_ms": 1250,
+      "active_ms": 393
+    },
+    {
+      "path": "test/unit/models/simulated_device_marker_test.dart",
+      "loading_ms": 1877,
+      "active_ms": 32
+    },
+    {
+      "path": "test/unit/models/simulated_shot_weight_model_test.dart",
+      "loading_ms": 2328,
+      "active_ms": 39
+    },
+    {
+      "path": "test/unit/models/skale2_scale_test.dart",
+      "loading_ms": 2123,
+      "active_ms": 515
+    },
+    {
+      "path": "test/unit/models/unified_de1_serial_fragmentation_test.dart",
+      "loading_ms": 2193,
+      "active_ms": 314
+    },
+    {
+      "path": "test/unit/models/unified_de1_transport_dispose_test.dart",
+      "loading_ms": 1233,
+      "active_ms": 26
+    },
+    {
+      "path": "test/unit/models/unified_de1_transport_listeners_test.dart",
+      "loading_ms": 1473,
+      "active_ms": 29
+    },
+    {
+      "path": "test/unit/models/unified_de1_transport_recovery_test.dart",
+      "loading_ms": 1971,
+      "active_ms": 57
+    },
+    {
+      "path": "test/unit/models/unified_de1_transport_resubscribe_test.dart",
+      "loading_ms": 2239,
+      "active_ms": 41
+    },
+    {
+      "path": "test/unit/models/unified_de1_transport_session_test.dart",
+      "loading_ms": 2022,
+      "active_ms": 60
+    },
+    {
+      "path": "test/unit/models/unified_de1_transport_water_levels_test.dart",
+      "loading_ms": 943,
+      "active_ms": 20
+    },
+    {
+      "path": "test/unit/models/web_socket_transport_test.dart",
+      "loading_ms": 2068,
+      "active_ms": 40
+    },
+    {
+      "path": "test/unit/models/weighmaster_scale_test.dart",
+      "loading_ms": 2257,
+      "active_ms": 412
+    },
+    {
+      "path": "test/unit/models/wifi_scale_id_test.dart",
+      "loading_ms": 1061,
+      "active_ms": 14
+    },
+    {
+      "path": "test/unit/services/availability_device_list_test.dart",
+      "loading_ms": 2247,
+      "active_ms": 45
+    },
+    {
+      "path": "test/unit/services/ble/char_subscriptions_test.dart",
+      "loading_ms": 1858,
+      "active_ms": 18
+    },
+    {
+      "path": "test/unit/services/ble_quick_connect_test.dart",
+      "loading_ms": 2451,
+      "active_ms": 26
+    },
+    {
+      "path": "test/unit/services/device_factory_test.dart",
+      "loading_ms": 1967,
+      "active_ms": 94
+    },
+    {
+      "path": "test/unit/services/device_matcher_test.dart",
+      "loading_ms": 2401,
+      "active_ms": 62
+    },
+    {
+      "path": "test/unit/services/export/archive_export_delivery_test.dart",
+      "loading_ms": 2683,
+      "active_ms": 94
+    },
+    {
+      "path": "test/unit/services/export/archive_export_test.dart",
+      "loading_ms": 2375,
+      "active_ms": 27
+    },
+    {
+      "path": "test/unit/services/export/archive_mobile_share_test.dart",
+      "loading_ms": 2613,
+      "active_ms": 51
+    },
+    {
+      "path": "test/unit/services/export/archive_saf_save_test.dart",
+      "loading_ms": 2472,
+      "active_ms": 35
+    },
+    {
+      "path": "test/unit/services/export/streaming_zip_writer_test.dart",
+      "loading_ms": 2412,
+      "active_ms": 2947
+    },
+    {
+      "path": "test/unit/services/export/support_package_test.dart",
+      "loading_ms": 2344,
+      "active_ms": 89
+    },
+    {
+      "path": "test/unit/services/firmware/bundled_firmware_catalog_test.dart",
+      "loading_ms": 1555,
+      "active_ms": 88
+    },
+    {
+      "path": "test/unit/services/firmware/de1_firmware_header_test.dart",
+      "loading_ms": 1608,
+      "active_ms": 119
+    },
+    {
+      "path": "test/unit/services/firmware/firmware_manifest_test.dart",
+      "loading_ms": 1808,
+      "active_ms": 28
+    },
+    {
+      "path": "test/unit/services/firmware/firmware_validator_test.dart",
+      "loading_ms": 1185,
+      "active_ms": 65
+    },
+    {
+      "path": "test/unit/services/hds_stable_id_test.dart",
+      "loading_ms": 1952,
+      "active_ms": 18
+    },
+    {
+      "path": "test/unit/services/serial/bengle_ebus_tap_identity_test.dart",
+      "loading_ms": 1142,
+      "active_ms": 28
+    },
+    {
+      "path": "test/unit/services/serial/sensor_basket_discovery_test.dart",
+      "loading_ms": 2037,
+      "active_ms": 86
+    },
+    {
+      "path": "test/unit/services/serial/serial_probe_name_gate_test.dart",
+      "loading_ms": 2014,
+      "active_ms": 15
+    },
+    {
+      "path": "test/unit/services/serial_reconcile_test.dart",
+      "loading_ms": 2137,
+      "active_ms": 67
+    },
+    {
+      "path": "test/unit/services/storage/database_new_owner_reset_test.dart",
+      "loading_ms": 2316,
+      "active_ms": 7287
+    },
+    {
+      "path": "test/unit/services/storage/database_recovery_test.dart",
+      "loading_ms": 1850,
+      "active_ms": 113
+    },
+    {
+      "path": "test/unit/services/storage/native_plugin_admission_test.dart",
+      "loading_ms": 2495,
+      "active_ms": 70
+    },
+    {
+      "path": "test/unit/services/storage/new_owner_recovery_admission_test.dart",
+      "loading_ms": 1419,
+      "active_ms": 1126
+    },
+    {
+      "path": "test/unit/services/storage/new_owner_recovery_root_contract_test.dart",
+      "loading_ms": 2005,
+      "active_ms": 43
+    },
+    {
+      "path": "test/unit/services/storage/new_owner_recovery_view_test.dart",
+      "loading_ms": 2558,
+      "active_ms": 1053
+    },
+    {
+      "path": "test/unit/services/storage/new_owner_reset_journal_test.dart",
+      "loading_ms": 2763,
+      "active_ms": 1956
+    },
+    {
+      "path": "test/unit/services/storage/new_owner_retained_package_test.dart",
+      "loading_ms": 2417,
+      "active_ms": 1957
+    },
+    {
+      "path": "test/unit/services/storage/new_owner_retained_recovery_test.dart",
+      "loading_ms": 2766,
+      "active_ms": 1617
+    },
+    {
+      "path": "test/unit/services/storage/process_session_identity_test.dart",
+      "loading_ms": 1856,
+      "active_ms": 703
+    },
+    {
+      "path": "test/unit/services/webserver/api_docs_server_port_test.dart",
+      "loading_ms": 1953,
+      "active_ms": 762
+    },
+    {
+      "path": "test/unit/services/webserver/port_binding_test.dart",
+      "loading_ms": 1923,
+      "active_ms": 50
+    },
+    {
+      "path": "test/unit/services/wifi_ip_cache_test.dart",
+      "loading_ms": 2539,
+      "active_ms": 17
+    },
+    {
+      "path": "test/unit/services/wifi_scale_discovery_service_test.dart",
+      "loading_ms": 1355,
+      "active_ms": 93
+    },
+    {
+      "path": "test/unit/settings/machine_settings_store_test.dart",
+      "loading_ms": 2344,
+      "active_ms": 92
+    },
+    {
+      "path": "test/unit/skin_feature/simulated_webview_device_test.dart",
+      "loading_ms": 2090,
+      "active_ms": 16
+    },
+    {
+      "path": "test/unit/skin_feature/skin_camera_controls_test.dart",
+      "loading_ms": 2554,
+      "active_ms": 2164
+    },
+    {
+      "path": "test/unit/skin_feature/skin_camera_permission_test.dart",
+      "loading_ms": 1487,
+      "active_ms": 153
+    },
+    {
+      "path": "test/unit/skin_feature/skin_camera_platform_test.dart",
+      "loading_ms": 1960,
+      "active_ms": 43
+    },
+    {
+      "path": "test/unit/skin_feature/skin_composition_persistence_test.dart",
+      "loading_ms": 1537,
+      "active_ms": 1716
+    },
+    {
+      "path": "test/unit/skin_feature/skin_exit_app_navigation_test.dart",
+      "loading_ms": 3098,
+      "active_ms": 53
+    },
+    {
+      "path": "test/unit/skin_feature/skin_navigation_test.dart",
+      "loading_ms": 1597,
+      "active_ms": 795
+    },
+    {
+      "path": "test/unit/skin_feature/skin_switch_navigation_test.dart",
+      "loading_ms": 1851,
+      "active_ms": 40
+    },
+    {
+      "path": "test/unit/skin_feature/skin_view_brightness_test.dart",
+      "loading_ms": 1652,
+      "active_ms": 724
+    },
+    {
+      "path": "test/unit/skin_feature/skin_view_composition_camera_test.dart",
+      "loading_ms": 2231,
+      "active_ms": 725
+    },
+    {
+      "path": "test/unit/skin_feature/skin_view_host_test.dart",
+      "loading_ms": 1584,
+      "active_ms": 857
+    },
+    {
+      "path": "test/unit/skin_feature/skin_view_settings_test.dart",
+      "loading_ms": 2417,
+      "active_ms": 32
+    },
+    {
+      "path": "test/unit/skin_feature/skin_view_startup_test.dart",
+      "loading_ms": 2754,
+      "active_ms": 6519
+    },
+    {
+      "path": "test/unit/skin_feature/skin_webview_composition_test.dart",
+      "loading_ms": 1430,
+      "active_ms": 2543
+    },
+    {
+      "path": "test/unit/skin_feature/skin_webview_startup_diagnostics_test.dart",
+      "loading_ms": 1615,
+      "active_ms": 1036
+    },
+    {
+      "path": "test/unit/ui/share_origin_test.dart",
+      "loading_ms": 2489,
+      "active_ms": 505
+    },
+    {
+      "path": "test/unit/ui/startup_failure_shell_test.dart",
+      "loading_ms": 2701,
+      "active_ms": 1126
+    },
+    {
+      "path": "test/unit/ui/webserver_port_conflict_app_test.dart",
+      "loading_ms": 3026,
+      "active_ms": 1071
+    },
+    {
+      "path": "test/unit/util/kalman_flow_estimator_test.dart",
+      "loading_ms": 2400,
+      "active_ms": 69
+    },
+    {
+      "path": "test/universal_ble_transport_recovery_test.dart",
+      "loading_ms": 1773,
+      "active_ms": 7367
+    },
+    {
+      "path": "test/update_check_service_test.dart",
+      "loading_ms": 1558,
+      "active_ms": 265
+    },
+    {
+      "path": "test/update_handler_test.dart",
+      "loading_ms": 1601,
+      "active_ms": 118
+    },
+    {
+      "path": "test/update_operation_ownership_test.dart",
+      "loading_ms": 1862,
+      "active_ms": 169
+    },
+    {
+      "path": "test/util/github_archive_test.dart",
+      "loading_ms": 8430,
+      "active_ms": 180
+    },
+    {
+      "path": "test/util/iso_time_test.dart",
+      "loading_ms": 6287,
+      "active_ms": 29
+    },
+    {
+      "path": "test/util/remote_error_test.dart",
+      "loading_ms": 14102,
+      "active_ms": 44
+    },
+    {
+      "path": "test/util/remote_update_report_test.dart",
+      "loading_ms": 14381,
+      "active_ms": 19
+    },
+    {
+      "path": "test/util/rot13_test.dart",
+      "loading_ms": 14619,
+      "active_ms": 29
+    },
+    {
+      "path": "test/webserver/account_handler_test.dart",
+      "loading_ms": 1614,
+      "active_ms": 106
+    },
+    {
+      "path": "test/webserver/account_proxy_cors_middleware_test.dart",
+      "loading_ms": 3353,
+      "active_ms": 73
+    },
+    {
+      "path": "test/webserver/account_proxy_handler_test.dart",
+      "loading_ms": 1225,
+      "active_ms": 195
+    },
+    {
+      "path": "test/webserver/api_discovery_test.dart",
+      "loading_ms": 1262,
+      "active_ms": 315
+    },
+    {
+      "path": "test/webserver/app_events_handler_test.dart",
+      "loading_ms": 1996,
+      "active_ms": 3708
+    },
+    {
+      "path": "test/webserver/beans_handler_test.dart",
+      "loading_ms": 1500,
+      "active_ms": 446
+    },
+    {
+      "path": "test/webserver/builtin_browser_compatibility_test.dart",
+      "loading_ms": 2004,
+      "active_ms": 2289
+    },
+    {
+      "path": "test/webserver/de1handler_machine_swap_ws_test.dart",
+      "loading_ms": 2258,
+      "active_ms": 8155
+    },
+    {
+      "path": "test/webserver/derek_handler_test.dart",
+      "loading_ms": 1829,
+      "active_ms": 50
+    },
+    {
+      "path": "test/webserver/extension_management_auth_test.dart",
+      "loading_ms": 1536,
+      "active_ms": 792
+    },
+    {
+      "path": "test/webserver/extension_management_compatibility_test.dart",
+      "loading_ms": 2299,
+      "active_ms": 158
+    },
+    {
+      "path": "test/webserver/extension_management_native_only_test.dart",
+      "loading_ms": 1814,
+      "active_ms": 759
+    },
+    {
+      "path": "test/webserver/extension_management_pipeline_test.dart",
+      "loading_ms": 2034,
+      "active_ms": 9020
+    },
+    {
+      "path": "test/webserver/extension_management_route_coverage_test.dart",
+      "loading_ms": 1853,
+      "active_ms": 80
+    },
+    {
+      "path": "test/webserver/extension_management_settings_import_test.dart",
+      "loading_ms": 3025,
+      "active_ms": 4204
+    },
+    {
+      "path": "test/webserver/firmware_handler_test.dart",
+      "loading_ms": 1435,
+      "active_ms": 3573
+    },
+    {
+      "path": "test/webserver/grinder_handler_test.dart",
+      "loading_ms": 1365,
+      "active_ms": 388
+    },
+    {
+      "path": "test/webserver/grinders_handler_test.dart",
+      "loading_ms": 1916,
+      "active_ms": 105
+    },
+    {
+      "path": "test/webserver/kv_store_handler_test.dart",
+      "loading_ms": 1543,
+      "active_ms": 430
+    },
+    {
+      "path": "test/webserver/logs_handler_test.dart",
+      "loading_ms": 1418,
+      "active_ms": 190
+    },
+    {
+      "path": "test/webserver/plugins_handler_install_test.dart",
+      "loading_ms": 1220,
+      "active_ms": 4627
+    },
+    {
+      "path": "test/webserver/plugins_handler_update_test.dart",
+      "loading_ms": 1352,
+      "active_ms": 4709
+    },
+    {
+      "path": "test/webserver/proxy_auth_middleware_test.dart",
+      "loading_ms": 3439,
+      "active_ms": 55
+    },
+    {
+      "path": "test/webserver/sensors_handler_rebind_ws_test.dart",
+      "loading_ms": 1206,
+      "active_ms": 3062
+    },
+    {
+      "path": "test/webserver/settings_handler_test.dart",
+      "loading_ms": 1798,
+      "active_ms": 61
+    },
+    {
+      "path": "test/webserver/shots_handler_test.dart",
+      "loading_ms": 2088,
+      "active_ms": 539
+    },
+    {
+      "path": "test/webserver/steams_handler_test.dart",
+      "loading_ms": 1786,
+      "active_ms": 178
+    },
+    {
+      "path": "test/webserver/water_levels_handler_test.dart",
+      "loading_ms": 2658,
+      "active_ms": 257
+    },
+    {
+      "path": "test/webserver/wifi_scale_handler_test.dart",
+      "loading_ms": 1968,
+      "active_ms": 70
+    },
+    {
+      "path": "test/webserver/workflow_handler_test.dart",
+      "loading_ms": 2532,
+      "active_ms": 2793
+    },
+    {
+      "path": "test/webserver/workflow_patch_schema_test.dart",
+      "loading_ms": 746,
+      "active_ms": 578
+    },
+    {
+      "path": "test/webui_archive_update_contract_test.dart",
+      "loading_ms": 4606,
+      "active_ms": 4829
+    },
+    {
+      "path": "test/webui_cross_source_rest_test.dart",
+      "loading_ms": 2472,
+      "active_ms": 973
+    },
+    {
+      "path": "test/webui_handler_appstore_test.dart",
+      "loading_ms": 2236,
+      "active_ms": 76
+    },
+    {
+      "path": "test/webui_installed_version_contract_test.dart",
+      "loading_ms": 1602,
+      "active_ms": 2155
+    },
+    {
+      "path": "test/webui_mirror_release_test.dart",
+      "loading_ms": 2460,
+      "active_ms": 1652
+    },
+    {
+      "path": "test/webui_remote_errors_test.dart",
+      "loading_ms": 1469,
+      "active_ms": 220
+    },
+    {
+      "path": "test/webui_service_serving_selection_test.dart",
+      "loading_ms": 1451,
+      "active_ms": 283
+    },
+    {
+      "path": "test/webui_source_identity_test.dart",
+      "loading_ms": 1723,
+      "active_ms": 2283
+    },
+    {
+      "path": "test/webui_storage_archive_safety_test.dart",
+      "loading_ms": 1438,
+      "active_ms": 416
+    },
+    {
+      "path": "test/webui_storage_bundled_test.dart",
+      "loading_ms": 1361,
+      "active_ms": 21
+    },
+    {
+      "path": "test/webui_storage_install_test.dart",
+      "loading_ms": 1888,
+      "active_ms": 615
+    },
+    {
+      "path": "test/webui_storage_legacy_selection_test.dart",
+      "loading_ms": 2407,
+      "active_ms": 640
+    },
+    {
+      "path": "test/webui_storage_rate_limit_test.dart",
+      "loading_ms": 2093,
+      "active_ms": 52
+    },
+    {
+      "path": "test/webui_storage_safe_ids_test.dart",
+      "loading_ms": 3239,
+      "active_ms": 176
+    },
+    {
+      "path": "test/webui_support/webui_app_events_test.dart",
+      "loading_ms": 1845,
+      "active_ms": 18283
+    },
+    {
+      "path": "test/webui_support/webui_listener_recovery_test.dart",
+      "loading_ms": 3478,
+      "active_ms": 2320
+    },
+    {
+      "path": "test/webui_support/webui_listener_responsiveness_test.dart",
+      "loading_ms": 1014,
+      "active_ms": 100
+    },
+    {
+      "path": "test/webui_support/webui_retained_source_acquisition_test.dart",
+      "loading_ms": 3062,
+      "active_ms": 662
+    },
+    {
+      "path": "test/webui_support/webui_retention_source_test.dart",
+      "loading_ms": 2516,
+      "active_ms": 5511
+    },
+    {
+      "path": "test/webui_support/webui_skin_archive_metadata_test.dart",
+      "loading_ms": 3303,
+      "active_ms": 39
+    },
+    {
+      "path": "test/webui_support/webui_skin_switch_test.dart",
+      "loading_ms": 1764,
+      "active_ms": 209
+    },
+    {
+      "path": "test/webui_support/webui_stable_origin_test.dart",
+      "loading_ms": 2090,
+      "active_ms": 1280
+    },
+    {
+      "path": "test/webui_support/webui_token_injection_test.dart",
+      "loading_ms": 2168,
+      "active_ms": 458
+    },
+    {
+      "path": "test/webui_zip_support_test.dart",
+      "loading_ms": 4233,
+      "active_ms": 82
+    }
+  ]
+}

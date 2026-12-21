@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:reaprime/src/settings/charging_mode.dart';
@@ -5,11 +6,24 @@ import 'package:reaprime/src/settings/gateway_mode.dart';
 import 'package:reaprime/src/settings/scale_power_mode.dart';
 import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:reaprime/src/services/webserver/data_export/data_export_section.dart';
+import 'package:reaprime/src/services/webserver/data_export/kv_store_export_section.dart';
 
 class SettingsExportSection implements DataExportSection {
   final SettingsController _controller;
 
   SettingsExportSection({required this._controller});
+
+  Future<bool> _protectedAuthorization(bool extensionsAuthorized) async {
+    if (!extensionsAuthorized) return false;
+    final revalidator =
+        Zone.current[kvStoreCurrentAuthorizationZoneKey]
+            as Future<bool> Function()?;
+    return revalidator == null || await revalidator();
+  }
+
+  bool get _hasLiveAuthorization =>
+      Zone.current[kvStoreCurrentAuthorizationZoneKey]
+          is Future<bool> Function();
 
   @override
   String get filename => 'settings.json';
@@ -148,11 +162,17 @@ class SettingsExportSection implements DataExportSection {
 
         if (settings.containsKey('defaultSkinId')) {
           final defaultSkinId = settings['defaultSkinId'] as String;
-          if (extensionsAuthorized) {
+          if (await _protectedAuthorization(extensionsAuthorized)) {
             await _controller.setDefaultSkinId(defaultSkinId);
             imported++;
           } else if (defaultSkinId != _controller.defaultSkinId) {
             skipped++;
+            if (extensionsAuthorized && _hasLiveAuthorization) {
+              errors.add(
+                'defaultSkinId was not imported: extensions:manage '
+                'authorization was revoked during import.',
+              );
+            }
             warnings.add(
               'defaultSkinId was not imported: changing the default skin '
               'requires extensions:manage authorization.',
@@ -162,13 +182,20 @@ class SettingsExportSection implements DataExportSection {
 
         if (settings.containsKey('automaticUpdateCheck')) {
           final automaticUpdateCheck = settings['automaticUpdateCheck'] as bool;
-          if (extensionsAuthorized ||
-              !automaticUpdateCheck ||
-              _controller.automaticUpdateCheck) {
+          final canChangeAutomaticUpdates =
+              !automaticUpdateCheck || _controller.automaticUpdateCheck;
+          if (canChangeAutomaticUpdates ||
+              await _protectedAuthorization(extensionsAuthorized)) {
             await _controller.setAutomaticUpdateCheck(automaticUpdateCheck);
             imported++;
           } else {
             skipped++;
+            if (extensionsAuthorized && _hasLiveAuthorization) {
+              errors.add(
+                'automaticUpdateCheck was not turned on: '
+                'extensions:manage authorization was revoked during import.',
+              );
+            }
             warnings.add(
               'automaticUpdateCheck was not turned on: automatic plugin and '
               'skin updates require extensions:manage authorization.',

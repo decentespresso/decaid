@@ -289,33 +289,62 @@ class _DataManagementPageState extends State<DataManagementPage> {
         .split('.')
         .first;
     final fileName = 'decent_export_$timestamp.zip';
+    const exportUrl = 'http://localhost:8080/api/v1/data/export';
 
     try {
-      final outcome = await deliverArchive(
-        fileName: fileName,
-        sharePositionOrigin: sharePositionOrigin,
-        dialogTitle: 'Choose where to save backup',
-        writeArchive: (dest) async {
-          _showProgressDialog(context, 'Preparing full backup...');
-          final transfer = BackupTransferService();
-          try {
-            await transfer.downloadExportZipTo(
-              'http://localhost:8080/api/v1/data/export',
-              File(dest.outputPath),
+      final transfer = BackupTransferService();
+      try {
+        final DeliveryOutcome outcome;
+        var shared = false;
+        if (defaultTargetPlatform == TargetPlatform.android) {
+          final delivery = await _chooseAndroidBackupDelivery();
+          if (delivery == null) return;
+          if (delivery == 'save') {
+            var progressShown = false;
+            try {
+              outcome = await saveArchiveToSaf(
+                fileName: fileName,
+                onWriteStarted: () {
+                  if (!mounted) return;
+                  progressShown = true;
+                  _showProgressDialog(context, 'Preparing full backup...');
+                },
+                writeArchiveStream: (writeChunk) =>
+                    transfer.downloadExportZipToSink(exportUrl, writeChunk),
+              );
+            } finally {
+              if (progressShown) _dismissProgressDialog();
+            }
+          } else {
+            shared = true;
+            outcome = await _deliverFullBackupByShare(
+              transfer,
+              exportUrl,
+              fileName,
+              sharePositionOrigin,
             );
-          } finally {
-            transfer.close();
-            _dismissProgressDialog();
           }
-        },
-      );
-      if (outcome == DeliveryOutcome.saved && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Full backup exported successfully'),
-            backgroundColor: Colors.green,
-          ),
-        );
+        } else {
+          shared = defaultTargetPlatform == TargetPlatform.iOS;
+          outcome = await _deliverFullBackupByShare(
+            transfer,
+            exportUrl,
+            fileName,
+            sharePositionOrigin,
+          );
+        }
+        if (outcome == DeliveryOutcome.saved && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                shared ? 'Backup shared' : 'Full backup exported successfully',
+              ),
+              backgroundColor: Colors.green,
+            ),
+          );
+        }
+      } finally {
+        transfer.close();
       }
     } catch (e) {
       _log.severe("Failed to export full backup", e);
@@ -326,6 +355,59 @@ class _DataManagementPageState extends State<DataManagementPage> {
         );
       }
     }
+  }
+
+  Future<String?> _chooseAndroidBackupDelivery() {
+    return showShadDialog<String>(
+      context: context,
+      builder: (context) => ShadDialog(
+        title: const Text('Export Full Backup'),
+        description: const Text(
+          'Save the backup to this device or share it with another app',
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 16),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                ShadButton.secondary(
+                  onPressed: () => Navigator.of(context).pop('share'),
+                  child: const Text('Share…'),
+                ),
+                const SizedBox(width: 8),
+                ShadButton(
+                  onPressed: () => Navigator.of(context).pop('save'),
+                  child: const Text('Save to device'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<DeliveryOutcome> _deliverFullBackupByShare(
+    BackupTransferService transfer,
+    String exportUrl,
+    String fileName,
+    Rect Function() sharePositionOrigin,
+  ) {
+    return deliverArchive(
+      fileName: fileName,
+      sharePositionOrigin: sharePositionOrigin,
+      dialogTitle: 'Choose where to save backup',
+      writeArchive: (dest) async {
+        _showProgressDialog(context, 'Preparing full backup...');
+        try {
+          await transfer.downloadExportZipTo(exportUrl, File(dest.outputPath));
+        } finally {
+          _dismissProgressDialog();
+        }
+      },
+    );
   }
 
   Future<void> _exportLogs() async {

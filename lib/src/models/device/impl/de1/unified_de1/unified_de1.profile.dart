@@ -1,12 +1,101 @@
 part of 'unified_de1.dart';
 
+const double _kDefaultPressureFlowLimit = 8.0;
+const double _kDefaultPressureFlowRange = 1.0;
+const int _kCurveShaperLatchedAddress = 0x00803974;
+const int _kCurveShaperLatchedV2Mask = 0x02;
+const Duration _kCurveShaperProbeTimeout = Duration(seconds: 1);
+
 extension UnifiedDe1Profile on UnifiedDe1 {
-  Future<void> _sendProfile(Profile profile) async {
+  Future<void> _sendProfile(
+    Profile profile,
+    _ProfileUploadPolicy policy,
+  ) async {
+    final shaper = profile.pumpShaping;
+    PumpShaping? verifiedShaper;
+    if (shaper != null &&
+        implementation == DeviceImplementation.bengle &&
+        policy == _ProfileUploadPolicy.standard) {
+      if (await _probeCurveShaperV2()) {
+        final stepCount = profile.steps.length;
+        if (stepCount < 1 || stepCount > 20) {
+          throw StateError(
+            'CurveShaper v2 upload requires 1..20 profile steps on Bengle '
+            '(got $stepCount)',
+          );
+        }
+        verifiedShaper = shaper;
+      } else {
+        _log.info(
+          'Bengle does not advertise CurveShaper v2; uploading profile '
+          'without curve shaper slots',
+        );
+      }
+    }
     await _writeHeader(profile);
-    await _writeSteps(profile);
+    await _writeSteps(profile, policy);
+    if (verifiedShaper != null) {
+      await _writeCurveShaper(verifiedShaper);
+    }
     await _writeTail(profile);
     await _writeMMRInt(MMRItem.tankTemp, profile.tankTemperature.round());
   }
+
+  Future<bool> _probeCurveShaperV2() async {
+    final response = await _mmrReadRaw(
+      _kCurveShaperLatchedAddress,
+      length: 0,
+      label: 'CurveShaperLatched',
+      timeout: _kCurveShaperProbeTimeout,
+      retries: 0,
+    );
+    if (response.length < 8 || response[0] != 4) {
+      final declared = response.isEmpty ? 'no' : '${response[0]}';
+      throw StateError(
+        'Malformed CurveShaperLatched response: declared $declared payload '
+        'bytes, expected 4 (${response.length} received): '
+        '${response.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}',
+      );
+    }
+    return (response[7] & _kCurveShaperLatchedV2Mask) != 0;
+  }
+
+  Future<void> _writeCurveShaper(PumpShaping shaper) async {
+    final encoded = _encodeCurveShaper(shaper);
+    for (var slot = 0; slot < 4; slot++) {
+      final data = Uint8List(8);
+      data[0] = 21 + slot;
+      data.setRange(1, 8, encoded, slot * 7);
+      await _transport.writeWithResponse(Endpoint.frameWrite, data);
+    }
+  }
+
+  Uint8List _encodeCurveShaper(PumpShaping shaper) {
+    final smoothing = shaper.smoothing;
+    final points = shaper.pumpCurve.points;
+    final data = Uint8List(28);
+    data[0] = 2;
+    data[1] =
+        (_directionBits(smoothing.flowDirection) << 6) |
+        (_directionBits(smoothing.pressureDirection) << 4) |
+        points.length;
+    data[2] = (smoothing.fastFlowTimeConstant * 50).round();
+    data[3] = (smoothing.fastPressureTimeConstant * 50).round();
+    data[4] = (smoothing.smoothPressureRamp * 50).round();
+    for (var i = 0; i < points.length; i++) {
+      data[5 + i * 2] = (points[i].pressure * 10).round();
+      data[5 + i * 2 + 1] = (points[i].flow * 10).round();
+    }
+    data[21] = (smoothing.extraFastPressureFilter * 50).round();
+    data[22] = (smoothing.smoothFlowRamp * 50).round();
+    return data;
+  }
+
+  int _directionBits(SmoothingDirection direction) => switch (direction) {
+    SmoothingDirection.both => 0,
+    SmoothingDirection.rise => 1,
+    SmoothingDirection.fall => 2,
+  };
 
   Future<void> _writeHeader(Profile profile) async {
     final isBengle = implementation == DeviceImplementation.bengle;
@@ -28,7 +117,7 @@ extension UnifiedDe1Profile on UnifiedDe1 {
     await _transport.writeWithResponse(Endpoint.headerWrite, data);
   }
 
-  Future<void> _writeSteps(Profile profile) async {
+  Future<void> _writeSteps(Profile profile, _ProfileUploadPolicy policy) async {
     final isBengle = implementation == DeviceImplementation.bengle;
     final scale = isBengle ? 10.0 : 16.0;
 
@@ -59,19 +148,16 @@ extension UnifiedDe1Profile on UnifiedDe1 {
 
     for (var i = 0; i < profile.steps.length; i++) {
       var step = profile.steps[i];
+      final limiter = _uploadStepLimiter(step, policy, scale);
+      if (limiter == null || limiter.value == 0) {
+        continue;
+      }
       int stepIndex = 32 + i;
       Uint8List data = Uint8List(8);
 
       data[0] = stepIndex;
-
-      if (step.limiter == null || step.limiter?.value == 0) {
-        continue;
-      }
-      double limiterValue = step.limiter!.value;
-      double limiterRange = step.limiter!.range;
-
-      data[1] = (0.5 + limiterValue * scale).toInt();
-      data[2] = (0.5 + limiterRange * scale).toInt();
+      data[1] = (0.5 + limiter.value * scale).toInt();
+      data[2] = (0.5 + limiter.range * scale).toInt();
 
       data[3] = 0;
       data[4] = 0;
@@ -81,6 +167,39 @@ extension UnifiedDe1Profile on UnifiedDe1 {
 
       await _transport.writeWithResponse(Endpoint.frameWrite, data);
     }
+  }
+
+  StepLimiter? _uploadStepLimiter(
+    ProfileStep step,
+    _ProfileUploadPolicy policy,
+    double scale,
+  ) {
+    final limiter = step.limiter;
+    final unlimited = limiter == null || limiter.value == 0;
+    if (!unlimited ||
+        policy == _ProfileUploadPolicy.maintenance ||
+        step is! ProfileStepPressure) {
+      return limiter;
+    }
+    return StepLimiter(
+      value: _kDefaultPressureFlowLimit,
+      range: _representableLimiterRange(limiter?.range, scale),
+    );
+  }
+
+  double _representableLimiterRange(double? range, double scale) {
+    if (range == null || !range.isFinite || range <= 0) {
+      return _kDefaultPressureFlowRange;
+    }
+    final scaled = range * scale;
+    if (!scaled.isFinite) {
+      return _kDefaultPressureFlowRange;
+    }
+    final encoded = (0.5 + scaled).toInt();
+    if (encoded < 1 || encoded > 255) {
+      return _kDefaultPressureFlowRange;
+    }
+    return range;
   }
 
   Future<void> _writeTail(Profile profile) async {

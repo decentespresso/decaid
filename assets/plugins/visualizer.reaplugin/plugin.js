@@ -18,6 +18,8 @@ function createPlugin(host) {
   const VISUALIZER_PROFILE_API = "https://visualizer.coffee/api/shots/%1/profile?format=json";
   const CANONICAL_ENJOYMENT_MAX = 10;
   const VISUALIZER_ENJOYMENT_SCALE = 10;
+  const BEAN_BATCH_LOOKUP_TIMEOUT_MS = 3000;
+  const ISO_DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}(?::?\d{2})?)?)?$/;
 
   let shotFetchTimeoutId = null;
   let backSyncTimeoutId = null;
@@ -240,6 +242,74 @@ function createPlugin(host) {
     return typeof value === "string" && value.trim() !== "" ? value : null;
   }
 
+  // The date as written in the ISO value, never converted through UTC. See
+  // doc/AI_PLUGINS_NOTES.md.
+  function calendarDateOf(isoValue) {
+    if (typeof isoValue !== "string") return null;
+    const match = ISO_DATE_TIME.exec(isoValue.trim());
+    if (!match) return null;
+    const [, year, month, day] = match;
+    const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
+    const isRealDate =
+      date.getUTCFullYear() === Number(year) &&
+      date.getUTCMonth() === Number(month) - 1 &&
+      date.getUTCDate() === Number(day);
+    return isRealDate ? `${year}-${month}-${day}` : null;
+  }
+
+  async function requestBeanBatch(batchId) {
+    try {
+      const res = await fetch(`${LOCAL_API_URL}/bean-batches/${encodeURIComponent(batchId)}`);
+      if (!res.ok) {
+        log(`Failed to fetch bean batch ${batchId}: ${res.status} ${res.statusText}`);
+        return null;
+      }
+      return await res.json();
+    } catch (e) {
+      log(`Error fetching bean batch ${batchId}: ${e.message}`);
+      return null;
+    }
+  }
+
+  // The batch the shot itself recorded, never the current selection. The lookup
+  // is optional, so it gets a short deadline of its own and a late answer is
+  // ignored. See doc/AI_PLUGINS_NOTES.md.
+  async function fetchShotBeanBatch(shot) {
+    const batchId = shot?.workflow?.context?.beanBatchId;
+    if (typeof batchId !== "string" || batchId.trim() === "") return null;
+    let timeoutId = null;
+    const timedOut = new Promise((resolve) => {
+      timeoutId = setTimeout(() => {
+        log(`Bean batch ${batchId} lookup timed out after ${BEAN_BATCH_LOOKUP_TIMEOUT_MS} ms`);
+        resolve(null);
+      }, BEAN_BATCH_LOOKUP_TIMEOUT_MS);
+    });
+    try {
+      return await Promise.race([requestBeanBatch(batchId), timedOut]);
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  }
+
+  function roastSettingsOf(batch) {
+    const settings = {};
+    const roastDate = calendarDateOf(batch?.roastDate);
+    if (roastDate) settings.roast_date = roastDate;
+    const roastLevel = typeof batch?.roastLevel === "string" ? batch.roastLevel.trim() : "";
+    if (roastLevel) settings.roast_level = roastLevel;
+    return settings;
+  }
+
+  async function convertShotForUpload(shot) {
+    const visualizerShot = convertReaToVisualizerFormat(shot);
+    const batch = await fetchShotBeanBatch(shot);
+    visualizerShot.app.data.settings = {
+      ...visualizerShot.app.data.settings,
+      ...roastSettingsOf(batch),
+    };
+    return visualizerShot;
+  }
+
   function convertReaToVisualizerFormat(reaShot) {
     if (!reaShot || !reaShot.measurements || reaShot.measurements.length === 0) {
       throw new Error("Invalid or empty Decent shot data for conversion.");
@@ -357,7 +427,7 @@ function createPlugin(host) {
         return;
       }
 
-      const visualizerShot = convertReaToVisualizerFormat(fullShot);
+      const visualizerShot = await convertShotForUpload(fullShot);
       const result = await uploadShot(visualizerShot, null);
       rememberSuccessfulUpload(fullShot.id, result.id, uploadedGrinderModelOf(visualizerShot));
       syncSuccessfulUpload(fullShot.id, result.id, fullShot);
@@ -1381,9 +1451,9 @@ function createPlugin(host) {
 
             return JSON.parse(body);
           })
-          .then((shot) => {
+          .then(async (shot) => {
             requestedShot = shot;
-            const visualizerShot = convertReaToVisualizerFormat(shot);
+            const visualizerShot = await convertShotForUpload(shot);
             uploadedModel = uploadedGrinderModelOf(visualizerShot);
             return uploadShot(visualizerShot, null);
           })

@@ -4,6 +4,8 @@ import 'package:logging/logging.dart';
 import 'package:reaprime/src/models/device/device.dart';
 import 'package:reaprime/src/models/device/scale.dart';
 import 'package:reaprime/src/models/scan_report.dart';
+import 'package:reaprime/src/models/errors.dart';
+import 'package:reaprime/src/services/device_operation_admission.dart';
 import 'package:rxdart/rxdart.dart';
 
 enum ScaleConnectionRole { primary, auxiliary }
@@ -24,10 +26,15 @@ class AuxiliaryScaleConnection {
 
 class AuxiliaryScaleRegistry {
   final Logger _log = Logger('AuxiliaryScaleRegistry');
+  final DeviceOperationAdmission? _admission;
   final Map<String, _Session> _sessions = {};
   final Map<String, _Pending> _pending = {};
   final BehaviorSubject<int> _changes = BehaviorSubject.seeded(0);
   bool _disposed = false;
+
+  AuxiliaryScaleRegistry({this._admission});
+
+  DeviceOperationAdmission? get admission => _admission;
 
   Stream<int> get changes => _changes.stream;
   Iterable<String> get connectedDeviceIds => _sessions.entries
@@ -44,6 +51,29 @@ class AuxiliaryScaleRegistry {
       _sessions.containsKey(deviceId) || _pending.containsKey(deviceId);
 
   bool isReserved(String deviceId) => isConnectedOrPending(deviceId);
+
+  Future<void> tare(String deviceId) async {
+    final session = _sessions[deviceId];
+    if (session == null || session.closing) {
+      throw const DeviceNotConnectedException.scale();
+    }
+    final admission = _admission;
+    if (admission == null) return session.scale.tare();
+    final result = admission.tryAcquireHostOperation(
+      HostOperationKind.auxiliaryScaleCommand,
+    );
+    final lease = result.value;
+    if (lease == null) {
+      throw ScaleOperationException(
+        'Scale operation refused',
+        code: 'maintenance',
+      );
+    }
+    await admission.trackBackend(
+      lease,
+      Future.sync(() => session.scale.tare()),
+    );
+  }
 
   Future<ConnectionResult> connect(
     Scale scale, {

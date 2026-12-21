@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:reaprime/src/skin_selector/skin_selector_page.dart';
+import 'package:reaprime/src/util/user_facing_exception.dart';
 import 'package:reaprime/src/webui_support/webui_service.dart';
 import 'package:reaprime/src/webui_support/webui_storage.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
@@ -325,6 +326,29 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
 
     expect(find.textContaining("Couldn't install the skin"), findsOneWidget);
+  });
+
+  testWidgets('a source identity conflict shows the distribution model', (
+    tester,
+  ) async {
+    const message =
+        'GitHub release repository "acme/release-skin" provides the installed '
+        'skin "alpha", but the downloaded package declares a different skin '
+        'id ("beta"). A GitHub release repository can provide one skin, and a '
+        'GitHub branch one skin per branch. Remove the extra skin and install '
+        'it again from its own repository or branch.';
+    final storage = _FakeWebUIStorage()
+      ..installError = const UserFacingFormatException(message);
+    await _pumpPage(tester, storage);
+
+    await _openInstallMenu(tester, 'GitHub Release');
+
+    await tester.enterText(find.byType(TextField).at(0), 'acme/release-skin');
+    await tester.tap(find.text('Install'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text("Couldn't install the skin. $message"), findsOneWidget);
   });
 
   testWidgets('offline install retries the same repository and asset', (

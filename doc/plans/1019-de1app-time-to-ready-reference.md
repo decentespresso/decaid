@@ -66,3 +66,7 @@ Measured against a captured Bengle ramp (49.9 to 93 C in 65 s): first estimate 6
 The plugin keeps an active ceiling for each heating session. The first published countdown after a heat-start reference is the ceiling; later estimates can only decrease or stay equal. The ceiling resets with the session reference on `ready`, sleep, target change, or the cooling reset.
 
 This is stricter than de1app's live behavior and directly prevents the observed countdown jump from 30 seconds to 60 seconds. The cost is that a real slowdown cannot increase the displayed countdown, so the number can under-report remaining time until the next reset.
+
+## Update: DE1 finish line (#1396)
+
+Recordings that include the machine state show a DE1 leaving `preparingForShot` with the group head at `target - 10`. The offset is restored for DE1-family machines only, as the point the recent-rate estimate counts to, and the active ceiling no longer applies to them. Bengle and unclassified machines are unchanged. There is no `ready` machine state; readiness is the transition out of `preparingForShot`.

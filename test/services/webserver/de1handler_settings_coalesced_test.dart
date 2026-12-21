@@ -7,6 +7,7 @@ import 'package:reaprime/src/controllers/device_controller.dart';
 import 'package:reaprime/src/controllers/workflow_controller.dart';
 import 'package:reaprime/src/models/device/impl/de1/de1.models.dart';
 import 'package:reaprime/src/models/device/impl/bengle/bengle.dart';
+import 'package:reaprime/src/models/device/impl/bengle/bengle_mmr.dart';
 import 'package:reaprime/src/models/device/impl/bengle/mock_bengle.dart';
 import 'package:reaprime/src/models/device/impl/de1/unified_de1/unified_de1.dart';
 import 'package:reaprime/src/models/device/impl/mock_de1/mock_de1.dart';
@@ -98,17 +99,21 @@ void main() {
     );
 
     Future<void> respondToMmr(int address, int value) async {
-      final expectedWrites = serialTransport.writes.length + 1;
+      bool matchesReadRequest(String command) =>
+          command.startsWith('<${Endpoint.readFromMMR.representation}>') &&
+          command.length >= 11 &&
+          int.parse(command.substring(5, 11), radix: 16) == address;
       for (
         var i = 0;
-        i < 100 && serialTransport.writes.length < expectedWrites;
+        i < 100 && !serialTransport.writes.any(matchesReadRequest);
         i++
       ) {
         await pumpEventQueue();
       }
       expect(
-        serialTransport.writes.length,
-        greaterThanOrEqualTo(expectedWrites),
+        serialTransport.writes.any(matchesReadRequest),
+        isTrue,
+        reason: 'expected MMR read request for 0x${address.toRadixString(16)}',
       );
       serialTransport.injectSerial(
         '[E]${_hex(_serialMmrResponse(address, [value]))}\n',
@@ -126,6 +131,8 @@ void main() {
     }.entries) {
       await respondToMmr(entry.key.address, entry.value);
     }
+    const unsupportedFeatureCaps = 0;
+    await respondToMmr(BengleMmr.featureCaps.address, unsupportedFeatureCaps);
     for (final address in [0x00803898, 0x008038A0, 0x0080389C, 0x008038A4]) {
       await respondToMmr(address, 0);
     }

@@ -40,6 +40,10 @@ abstract interface class DeviceInformationCapable {
   Stream<DeviceInformation?> get deviceInformation;
 }
 
+abstract interface class DeviceNameChangeCapable {
+  Stream<String> get nameChanges;
+}
+
 enum ConnectionState {
   discovered,
   connecting,

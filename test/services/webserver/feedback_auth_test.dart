@@ -39,7 +39,9 @@ class _CredentialStore extends Fake implements CredentialStore {
 
   @override
   Future<String?> read({required String key}) async =>
-      hasCredentials ? 'test-value' : null;
+      hasCredentials && (key == 'email' || key == 'password')
+      ? 'test-value'
+      : null;
 
   @override
   Future<void> write({required String key, required String value}) async {}

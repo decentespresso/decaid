@@ -1,13 +1,19 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:clock/clock.dart';
 import 'package:fake_async/fake_async.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState;
+import 'package:logging/logging.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:reaprime/src/controllers/connection_manager.dart';
+import 'package:reaprime/src/controllers/device_controller.dart';
 import 'package:reaprime/src/models/device/de1_interface.dart';
 import 'package:reaprime/src/models/device/device.dart' as domain;
 import 'package:reaprime/src/models/device/ble_scan_state.dart';
 import 'package:reaprime/src/models/device/watch_filter.dart';
 import 'package:reaprime/src/models/device/watch_state.dart';
+import 'package:reaprime/src/services/telemetry/anonymization.dart';
 import 'package:reaprime/src/services/universal_ble_discovery_service.dart';
 import 'package:universal_ble/universal_ble.dart';
 
@@ -23,6 +29,9 @@ import 'package:reaprime/src/plugins/plugin_manifest.dart';
 import 'package:reaprime/src/plugins/plugin_ble_matcher.dart';
 
 import '../helpers/fake_ble_transport.dart';
+import '../helpers/mock_connection_manager.dart' show FakeDe1;
+import '../helpers/mock_de1_controller.dart';
+import '../helpers/mock_scale_controller.dart';
 import '../helpers/mock_settings_service.dart';
 import '../plugins/plugin_test_helpers.dart';
 
@@ -70,6 +79,7 @@ class _FakeBlePlatform extends UniversalBlePlatform {
     }
     startScanCalls.add((filter: scanFilter, config: platformConfig));
     nativeScanning = true;
+    _scanStartedAt = clock.now();
   }
 
   @override
@@ -83,6 +93,20 @@ class _FakeBlePlatform extends UniversalBlePlatform {
   }
 
   bool nativeScanning = false;
+  Duration? demoteScanAfter;
+  DateTime? _scanStartedAt;
+
+  bool get _scanDemoted {
+    final limit = demoteScanAfter;
+    final startedAt = _scanStartedAt;
+    if (limit == null || startedAt == null) return false;
+    return clock.now().difference(startedAt) >= limit;
+  }
+
+  void advertise(BleDevice device) {
+    if (!nativeScanning || _scanDemoted) return;
+    updateScanResult(device);
+  }
 
   @override
   Future<bool> isScanning() async => nativeScanning;
@@ -909,15 +933,317 @@ void main() {
         zoned.startDeviceWatch(_watchFilter);
         async.flushMicrotasks();
 
-        async.elapse(const Duration(minutes: 10));
+        async.elapse(const Duration(minutes: 3, seconds: 30));
         async.flushMicrotasks();
 
         expect(
           platform.startScanCalls,
           hasLength(1),
-          reason: 'probes on a healthy scan must not churn the session',
+          reason:
+              'probes on a healthy scan must not churn the session, and a '
+              'neighbourhood that was never heard is not evidence of a '
+              'dead scan',
         );
 
+        zoned.stopDeviceWatch();
+        async.flushMicrotasks();
+      });
+    });
+
+    test('a scale that starts advertising after Android demoted an aging '
+        'scan is still discovered', () {
+      fakeAsync((async) {
+        platform.demoteScanAfter = const Duration(minutes: 5);
+        final zoned = UniversalBleDiscoveryService(
+          watchSupportGate: () => true,
+        );
+        zoned.initialize();
+        async.flushMicrotasks();
+        final discovered = <String>{};
+        zoned.devices.listen(
+          (devices) => discovered.addAll(devices.map((d) => d.deviceId)),
+        );
+        zoned.startDeviceWatch(const DeviceWatchFilter());
+        async.flushMicrotasks();
+
+        async.elapse(const Duration(minutes: 14));
+        platform.advertise(
+          BleDevice(deviceId: 'AA:BB:CC:DD:EE:FF', name: 'Decent Scale'),
+        );
+        async.elapse(const Duration(seconds: 1));
+
+        expect(
+          discovered,
+          contains('AA:BB:CC:DD:EE:FF'),
+          reason:
+              'Android moves an unfiltered scan to opportunistic once it '
+              'outlives the OS scan timeout (5 minutes on a field tablet) '
+              'and reports nothing; the watch must be scanning afresh when '
+              'the scale wakes minutes after the machine',
+        );
+
+        zoned.stopDeviceWatch();
+        async.flushMicrotasks();
+      });
+    });
+
+    test('a watch that stops hearing advertisements is restarted without '
+        'waiting for the periodic refresh', () {
+      fakeAsync((async) {
+        platform.demoteScanAfter = const Duration(minutes: 2);
+        final zoned = UniversalBleDiscoveryService(
+          watchSupportGate: () => true,
+        );
+        zoned.initialize();
+        async.flushMicrotasks();
+        zoned.startDeviceWatch(const DeviceWatchFilter());
+        async.flushMicrotasks();
+        final neighbour = Timer.periodic(const Duration(seconds: 5), (_) {
+          platform.advertise(
+            BleDevice(deviceId: '11:22:33:44:55:66', name: null),
+          );
+        });
+
+        async.elapse(const Duration(minutes: 3, seconds: 30));
+
+        expect(
+          platform.startScanCalls,
+          hasLength(2),
+          reason:
+              'advertisements that were flowing and then stop mean the OS '
+              'silenced the scan; an OS timeout shorter than the refresh '
+              'interval must not leave the watch deaf until the refresh',
+        );
+        expect(platform.stopScanCalls, greaterThanOrEqualTo(1));
+
+        neighbour.cancel();
+        zoned.stopDeviceWatch();
+        async.flushMicrotasks();
+      });
+    });
+
+    test('steady advertisement traffic keeps the watch scan untouched '
+        'between refreshes', () {
+      fakeAsync((async) {
+        final zoned = UniversalBleDiscoveryService(
+          watchSupportGate: () => true,
+        );
+        zoned.initialize();
+        async.flushMicrotasks();
+        zoned.startDeviceWatch(const DeviceWatchFilter());
+        async.flushMicrotasks();
+        final neighbour = Timer.periodic(const Duration(seconds: 5), (_) {
+          platform.advertise(
+            BleDevice(deviceId: '11:22:33:44:55:66', name: null),
+          );
+        });
+
+        async.elapse(const Duration(minutes: 3, seconds: 30));
+
+        expect(platform.startScanCalls, hasLength(1));
+        expect(platform.stopScanCalls, 0);
+
+        neighbour.cancel();
+        zoned.stopDeviceWatch();
+        async.flushMicrotasks();
+      });
+    });
+
+    test('a watch restarted for silence is left alone until it hears an '
+        'advertisement again', () {
+      fakeAsync((async) {
+        final zoned = UniversalBleDiscoveryService(
+          watchSupportGate: () => true,
+        );
+        zoned.initialize();
+        async.flushMicrotasks();
+        zoned.startDeviceWatch(const DeviceWatchFilter());
+        async.flushMicrotasks();
+        final neighbour = Timer.periodic(const Duration(seconds: 5), (_) {
+          platform.advertise(
+            BleDevice(deviceId: '11:22:33:44:55:66', name: null),
+          );
+        });
+
+        async.elapse(const Duration(minutes: 1));
+        neighbour.cancel();
+        async.elapse(const Duration(minutes: 2, seconds: 30));
+
+        expect(
+          platform.startScanCalls,
+          hasLength(2),
+          reason:
+              'a neighbourhood that went quiet earns one restart; repeated '
+              'restarts of a scan that hears nothing would only churn the '
+              'scanner',
+        );
+
+        zoned.stopDeviceWatch();
+        async.flushMicrotasks();
+      });
+    });
+
+    test('a silenced watch that cannot restart emits a watch failure', () {
+      fakeAsync((async) {
+        platform.demoteScanAfter = const Duration(minutes: 2);
+        final zoned = UniversalBleDiscoveryService(
+          watchSupportGate: () => true,
+        );
+        zoned.initialize();
+        async.flushMicrotasks();
+        final failures = <void>[];
+        zoned.deviceWatchFailures.listen(failures.add);
+        zoned.startDeviceWatch(const DeviceWatchFilter());
+        async.flushMicrotasks();
+        final neighbour = Timer.periodic(const Duration(seconds: 5), (_) {
+          platform.advertise(
+            BleDevice(deviceId: '11:22:33:44:55:66', name: null),
+          );
+        });
+
+        async.elapse(const Duration(minutes: 2));
+        platform.failNextStartScanWith = Exception('restart denied');
+        async.elapse(const Duration(minutes: 1, seconds: 30));
+
+        expect(
+          failures,
+          hasLength(1),
+          reason:
+              'a silenced watch whose restart fails is dead; it must be '
+              'reported so ScaleWatch falls back to the legacy loop instead '
+              'of staying silently armed',
+        );
+
+        neighbour.cancel();
+        zoned.stopDeviceWatch();
+        async.flushMicrotasks();
+      });
+    });
+
+    test('a refresh whose native stop fails reports the watch once and '
+        'starts nothing until ownership recovers', () {
+      fakeAsync((async) {
+        final zoned = UniversalBleDiscoveryService(
+          watchSupportGate: () => true,
+        );
+        zoned.initialize();
+        async.flushMicrotasks();
+        final failures = <void>[];
+        zoned.deviceWatchFailures.listen(failures.add);
+        zoned.startDeviceWatch(_watchFilter);
+        async.flushMicrotasks();
+        expect(platform.startScanCalls, hasLength(1));
+
+        platform.failNextStopScanWith = Exception('stop denied');
+        async.elapse(const Duration(minutes: 4, seconds: 30));
+
+        expect(
+          failures,
+          hasLength(1),
+          reason:
+              'an armed ScaleWatch only hears about a dead watch through '
+              'this event; without it the refresh strands the watch',
+        );
+        expect(
+          platform.startScanCalls,
+          hasLength(1),
+          reason:
+              'the previous scan may still be registered, so no '
+              'replacement may start',
+        );
+        expect(zoned.scanPhase, BleScanPhase.faulted);
+        expect(zoned.currentDeviceWatchState, DeviceWatchState.faulted);
+
+        Object? burstError;
+        zoned.scanForDevices().catchError((Object error) {
+          burstError = error;
+        });
+        async.flushMicrotasks();
+        expect(
+          burstError,
+          isStateError,
+          reason: 'faulted ownership must keep blocking other scans',
+        );
+
+        platform.updateAvailability(AvailabilityState.poweredOff);
+        async.flushMicrotasks();
+        platform.updateAvailability(AvailabilityState.poweredOn);
+        async.elapse(const Duration(minutes: 10));
+
+        expect(
+          platform.startScanCalls,
+          hasLength(1),
+          reason:
+              'a watch that was reported dead must not come back on its '
+              'own when the adapter recovers',
+        );
+        expect(platform.stopScanCalls, 1);
+        expect(failures, hasLength(1));
+        expect(zoned.scanPhase, BleScanPhase.idle);
+        expect(zoned.currentDeviceWatchState, DeviceWatchState.inactive);
+
+        zoned.stopDeviceWatch();
+        async.flushMicrotasks();
+      });
+    });
+
+    test('a silence restart whose native stop fails reports the watch once '
+        'and starts nothing until ownership recovers', () {
+      fakeAsync((async) {
+        platform.demoteScanAfter = const Duration(minutes: 2);
+        final zoned = UniversalBleDiscoveryService(
+          watchSupportGate: () => true,
+        );
+        zoned.initialize();
+        async.flushMicrotasks();
+        final failures = <void>[];
+        zoned.deviceWatchFailures.listen(failures.add);
+        zoned.startDeviceWatch(const DeviceWatchFilter());
+        async.flushMicrotasks();
+        final neighbour = Timer.periodic(const Duration(seconds: 5), (_) {
+          platform.advertise(
+            BleDevice(deviceId: '11:22:33:44:55:66', name: null),
+          );
+        });
+
+        async.elapse(const Duration(minutes: 2));
+        platform.failNextStopScanWith = Exception('stop denied');
+        async.elapse(const Duration(minutes: 1));
+
+        expect(failures, hasLength(1));
+        expect(platform.stopScanCalls, 1);
+        expect(
+          platform.startScanCalls,
+          hasLength(1),
+          reason:
+              'the previous scan may still be registered, so no '
+              'replacement may start',
+        );
+        expect(zoned.scanPhase, BleScanPhase.faulted);
+        expect(zoned.currentDeviceWatchState, DeviceWatchState.faulted);
+
+        platform.updateAvailability(AvailabilityState.poweredOff);
+        async.flushMicrotasks();
+        platform.updateAvailability(AvailabilityState.poweredOn);
+        async.elapse(const Duration(minutes: 10));
+
+        expect(
+          platform.startScanCalls,
+          hasLength(1),
+          reason:
+              'a watch that was reported dead must not come back on its '
+              'own when the adapter recovers',
+        );
+        expect(
+          platform.stopScanCalls,
+          1,
+          reason: 'the abandoned watch must leave no timer behind',
+        );
+        expect(failures, hasLength(1));
+        expect(zoned.scanPhase, BleScanPhase.idle);
+        expect(zoned.currentDeviceWatchState, DeviceWatchState.inactive);
+
+        neighbour.cancel();
         zoned.stopDeviceWatch();
         async.flushMicrotasks();
       });
@@ -942,8 +1268,8 @@ void main() {
       expect(lastStart().filter?.withNamePrefix, ['Decent Scale']);
     });
 
-    test('the periodic refresh restarts the scan before the Android '
-        '30-minute opportunistic downgrade', () {
+    test('the periodic refresh restarts the scan before the shortest '
+        'Android scan timeout seen in the field', () {
       fakeAsync((async) {
         final zoned = UniversalBleDiscoveryService(
           watchSupportGate: () => true,
@@ -954,7 +1280,7 @@ void main() {
         async.flushMicrotasks();
         expect(platform.startScanCalls, hasLength(1));
 
-        async.elapse(const Duration(minutes: 26));
+        async.elapse(const Duration(minutes: 4, seconds: 30));
         async.flushMicrotasks();
 
         expect(
@@ -2043,5 +2369,777 @@ void main() {
         await sut.stopDeviceWatch();
       },
     );
+  });
+
+  group('watch diagnostics', () {
+    const preferredId = 'AA:BB:CC:DD:EE:01';
+    final normalizedPreferredId = preferredId.toLowerCase();
+    const preferredFilter = DeviceWatchFilter(preferredDeviceId: preferredId);
+    late List<LogRecord> records;
+    late StreamSubscription<LogRecord> logSub;
+
+    setUp(() {
+      records = [];
+      logSub = Logger('UniversalBleDeviceService').onRecord.listen(records.add);
+    });
+
+    tearDown(() => logSub.cancel());
+
+    List<String> infoMessages(String prefix) => records
+        .where((r) => r.level == Level.INFO && r.message.startsWith(prefix))
+        .map((r) => r.message)
+        .toList();
+
+    late List<_TrackingFakeBleTransport> transports;
+
+    Future<UniversalBleDiscoveryService> serviceWithConnectingCache() async {
+      transports = <_TrackingFakeBleTransport>[];
+      final sut = UniversalBleDiscoveryService(
+        watchSupportGate: () => true,
+        transportFactory:
+            ({
+              required device,
+              required stopScan,
+              required requestLargeMtuNonAndroid,
+              required lifecycleGate,
+            }) {
+              final transport = transportForModel(
+                129,
+                deviceId: device.deviceId,
+              );
+              transports.add(transport);
+              return transport;
+            },
+      );
+      addTearDown(sut.dispose);
+      platform.systemDevices.add(BleDevice(deviceId: preferredId, name: 'DE1'));
+      await sut.initialize();
+      await sut.tryQuickConnect(
+        const RememberedDevice(
+          id: preferredId,
+          name: 'DE1',
+          type: domain.DeviceType.machine,
+          implementation: DeviceImplementation.unifiedDe1,
+          transportType: TransportType.ble,
+        ),
+      );
+      transports.single.emitConnectionState(domain.ConnectionState.connecting);
+      platform.connectionStates[normalizedPreferredId] =
+          BleConnectionState.disconnected;
+      return sut;
+    }
+
+    test(
+      'watch start reports app state and an uncached preferred scale',
+      () async {
+        final sut = UniversalBleDiscoveryService(
+          watchSupportGate: () => true,
+          appLifecycleState: () => AppLifecycleState.paused,
+        );
+        addTearDown(sut.dispose);
+        await sut.initialize();
+
+        await sut.startDeviceWatch(preferredFilter);
+        await pump();
+
+        expect(infoMessages('Scale watch started'), [
+          'Scale watch started: app=paused, '
+              'preferred=$normalizedPreferredId, cached=none',
+        ]);
+        await sut.stopDeviceWatch();
+      },
+    );
+
+    test('watch start reports the cached preferred scale state', () async {
+      final sut = await serviceWithConnectingCache();
+
+      await sut.startDeviceWatch(preferredFilter);
+      await pump();
+
+      expect(infoMessages('Scale watch started'), [
+        'Scale watch started: app=unknown, '
+            'preferred=$normalizedPreferredId, cached=connecting',
+      ]);
+      await sut.stopDeviceWatch();
+    });
+
+    test('an ignored preferred observation records its reason once', () async {
+      final sut = await serviceWithConnectingCache();
+      await sut.startDeviceWatch(preferredFilter);
+
+      for (var i = 0; i < 2; i++) {
+        platform.updateScanResult(
+          BleDevice(deviceId: preferredId, name: 'DE1'),
+        );
+        await pump();
+      }
+
+      expect(infoMessages('Ignoring preferred device'), [
+        'Ignoring preferred device $normalizedPreferredId: '
+            'cached state connecting',
+      ]);
+      await sut.stopDeviceWatch();
+    });
+
+    test('ignored observations of other devices are not logged', () async {
+      final sut = await serviceWithConnectingCache();
+      await sut.startDeviceWatch(
+        const DeviceWatchFilter(preferredDeviceId: 'AA:BB:CC:DD:EE:99'),
+      );
+
+      platform.updateScanResult(BleDevice(deviceId: preferredId, name: 'DE1'));
+      await pump();
+
+      expect(infoMessages('Ignoring preferred device'), isEmpty);
+      await sut.stopDeviceWatch();
+    });
+
+    test('each liveness interval reports what the watch heard', () {
+      fakeAsync((async) {
+        final zoned = UniversalBleDiscoveryService(
+          watchSupportGate: () => true,
+        );
+        zoned.initialize();
+        async.flushMicrotasks();
+        zoned.startDeviceWatch(preferredFilter);
+        async.flushMicrotasks();
+
+        final other = BleDevice(deviceId: 'AA:BB:CC:DD:EE:02', name: 'Thing');
+        platform.advertise(BleDevice(deviceId: preferredId, name: 'Thing'));
+        platform.advertise(other);
+        async.elapse(const Duration(seconds: 30));
+        async.flushMicrotasks();
+        platform.advertise(other);
+        async.elapse(const Duration(seconds: 30));
+        async.flushMicrotasks();
+
+        expect(infoMessages('Watch interval'), [
+          'Watch interval: advertisements=2, preferredHeard=true',
+          'Watch interval: advertisements=1, preferredHeard=false',
+        ]);
+
+        zoned.stopDeviceWatch();
+        async.flushMicrotasks();
+      });
+    });
+
+    test('an interval that heard the same as the last is not logged', () {
+      fakeAsync((async) {
+        final zoned = UniversalBleDiscoveryService(
+          watchSupportGate: () => true,
+        );
+        zoned.initialize();
+        async.flushMicrotasks();
+        zoned.startDeviceWatch(preferredFilter);
+        async.flushMicrotasks();
+
+        final preferred = BleDevice(deviceId: preferredId, name: 'Thing');
+        final other = BleDevice(deviceId: 'AA:BB:CC:DD:EE:02', name: 'Thing');
+        for (final heard in [
+          [preferred, other],
+          [preferred],
+          [other],
+          [other, other],
+        ]) {
+          heard.forEach(platform.advertise);
+          async.elapse(const Duration(seconds: 30));
+          async.flushMicrotasks();
+        }
+
+        expect(infoMessages('Watch interval'), [
+          'Watch interval: advertisements=2, preferredHeard=true',
+          'Watch interval: advertisements=1, preferredHeard=false',
+        ]);
+
+        zoned.stopDeviceWatch();
+        async.flushMicrotasks();
+      });
+    });
+
+    test('the first interval after each watch scan start is logged', () {
+      fakeAsync((async) {
+        final zoned = UniversalBleDiscoveryService(
+          watchSupportGate: () => true,
+        );
+        zoned.initialize();
+        async.flushMicrotasks();
+        zoned.startDeviceWatch(preferredFilter);
+        async.flushMicrotasks();
+
+        async.elapse(const Duration(minutes: 5));
+        async.flushMicrotasks();
+
+        expect(infoMessages('Watch interval'), [
+          'Watch interval: advertisements=0, preferredHeard=false',
+          'Watch interval: advertisements=0, preferredHeard=false',
+        ], reason: 'one after the start and one after the 4-minute refresh');
+
+        zoned.stopDeviceWatch();
+        async.flushMicrotasks();
+      });
+    });
+
+    test('OS scan starts and stops are logged with their owner', () async {
+      await service.startDeviceWatch(_watchFilter);
+      await service.stopDeviceWatch();
+      final burst = service.scanForDevices();
+      await pump();
+      service.stopScan();
+      await burst;
+      await pump();
+
+      expect(infoMessages('OS scan'), [
+        'OS scan start #1 (owner: watch)',
+        'OS scan stop (owner: watch)',
+        'OS scan start #2 (owner: burst)',
+        'OS scan stop (owner: burst)',
+      ]);
+    });
+
+    group('plugin-qualified preference', () {
+      const pluginPreferredId = 'plugin:acaia.scale:acaia:$preferredId';
+      final normalizedPluginPreferredId = pluginPreferredId.toLowerCase();
+      const pluginFilter = DeviceWatchFilter(
+        preferredDeviceId: pluginPreferredId,
+      );
+
+      test('watch start reports the cached physical device state', () async {
+        final sut = await serviceWithConnectingCache();
+
+        await sut.startDeviceWatch(pluginFilter);
+        await pump();
+
+        expect(infoMessages('Scale watch started'), [
+          'Scale watch started: app=unknown, '
+              'preferred=$normalizedPluginPreferredId, cached=connecting',
+        ]);
+        await sut.stopDeviceWatch();
+      });
+
+      test('an ignored physical observation records its reason', () async {
+        final sut = await serviceWithConnectingCache();
+        await sut.startDeviceWatch(pluginFilter);
+
+        platform.updateScanResult(
+          BleDevice(deviceId: preferredId, name: 'DE1'),
+        );
+        await pump();
+
+        expect(infoMessages('Ignoring preferred device'), [
+          'Ignoring preferred device $normalizedPreferredId: '
+              'cached state connecting',
+        ]);
+        await sut.stopDeviceWatch();
+      });
+
+      test('the liveness interval reports the physical advertisement', () {
+        fakeAsync((async) {
+          final zoned = UniversalBleDiscoveryService(
+            watchSupportGate: () => true,
+          );
+          zoned.initialize();
+          async.flushMicrotasks();
+          zoned.startDeviceWatch(pluginFilter);
+          async.flushMicrotasks();
+
+          platform.advertise(BleDevice(deviceId: preferredId, name: 'Thing'));
+          async.elapse(const Duration(seconds: 30));
+          async.flushMicrotasks();
+
+          expect(infoMessages('Watch interval'), [
+            'Watch interval: advertisements=1, preferredHeard=true',
+          ]);
+
+          zoned.stopDeviceWatch();
+          async.flushMicrotasks();
+        });
+      });
+
+      test('feedback scrubbing removes the address from these lines', () async {
+        final sut = await serviceWithConnectingCache();
+        await sut.startDeviceWatch(pluginFilter);
+        platform.updateScanResult(
+          BleDevice(deviceId: preferredId, name: 'DE1'),
+        );
+        await pump();
+
+        final lines = [
+          ...infoMessages('Scale watch started'),
+          ...infoMessages('Ignoring preferred device'),
+        ];
+        expect(lines, hasLength(2));
+        for (final line in lines) {
+          expect(
+            Anonymization.scrubString(line).toLowerCase(),
+            isNot(contains(normalizedPreferredId)),
+          );
+        }
+        await sut.stopDeviceWatch();
+      });
+
+      for (final unrelated in [
+        'plugin:acaia.scale:acaia:AA:BB:CC:DD:EE:99',
+        'plugin:acaia.scale:acaia:BB:CC:DD:EE:01',
+        'AA:BB:CC:DD:EE:99',
+      ]) {
+        test('preference $unrelated does not match $preferredId', () async {
+          final sut = await serviceWithConnectingCache();
+          await sut.startDeviceWatch(
+            DeviceWatchFilter(preferredDeviceId: unrelated),
+          );
+
+          platform.updateScanResult(
+            BleDevice(deviceId: preferredId, name: 'DE1'),
+          );
+          await pump();
+
+          expect(infoMessages('Ignoring preferred device'), isEmpty);
+          expect(infoMessages('Scale watch started'), [
+            'Scale watch started: app=unknown, '
+                'preferred=${unrelated.toLowerCase()}, cached=none',
+          ]);
+          await sut.stopDeviceWatch();
+        });
+      }
+
+      test('the interval ignores advertisements of other devices', () {
+        fakeAsync((async) {
+          final zoned = UniversalBleDiscoveryService(
+            watchSupportGate: () => true,
+          );
+          zoned.initialize();
+          async.flushMicrotasks();
+          zoned.startDeviceWatch(
+            const DeviceWatchFilter(
+              preferredDeviceId: 'plugin:acaia.scale:acaia:AA:BB:CC:DD:EE:99',
+            ),
+          );
+          async.flushMicrotasks();
+
+          platform.advertise(BleDevice(deviceId: preferredId, name: 'Thing'));
+          async.elapse(const Duration(seconds: 30));
+          async.flushMicrotasks();
+
+          expect(infoMessages('Watch interval'), [
+            'Watch interval: advertisements=1, preferredHeard=false',
+          ]);
+
+          zoned.stopDeviceWatch();
+          async.flushMicrotasks();
+        });
+      });
+    });
+
+    test('alternating ignore reasons are each logged once per scan', () async {
+      final sut = await serviceWithConnectingCache();
+      await sut.startDeviceWatch(preferredFilter);
+
+      for (final state in [
+        domain.ConnectionState.connecting,
+        domain.ConnectionState.disconnecting,
+        domain.ConnectionState.connecting,
+        domain.ConnectionState.disconnecting,
+      ]) {
+        transports.single.emitConnectionState(state);
+        platform.updateScanResult(
+          BleDevice(deviceId: preferredId, name: 'DE1'),
+        );
+        await pump();
+      }
+
+      expect(infoMessages('Ignoring preferred device'), [
+        'Ignoring preferred device $normalizedPreferredId: '
+            'cached state connecting',
+        'Ignoring preferred device $normalizedPreferredId: '
+            'cached state disconnecting',
+      ]);
+      await sut.stopDeviceWatch();
+    });
+
+    test('ignore reasons are logged again after a watch restart', () async {
+      final sut = await serviceWithConnectingCache();
+
+      for (var scan = 0; scan < 2; scan++) {
+        await sut.startDeviceWatch(preferredFilter);
+        for (var i = 0; i < 2; i++) {
+          platform.updateScanResult(
+            BleDevice(deviceId: preferredId, name: 'DE1'),
+          );
+          await pump();
+        }
+        await sut.stopDeviceWatch();
+      }
+
+      expect(infoMessages('Ignoring preferred device'), [
+        'Ignoring preferred device $normalizedPreferredId: '
+            'cached state connecting',
+        'Ignoring preferred device $normalizedPreferredId: '
+            'cached state connecting',
+      ]);
+    });
+
+    test('intervals that go silent and recover are each logged', () {
+      fakeAsync((async) {
+        final zoned = UniversalBleDiscoveryService(
+          watchSupportGate: () => true,
+        );
+        zoned.initialize();
+        async.flushMicrotasks();
+        zoned.startDeviceWatch(preferredFilter);
+        async.flushMicrotasks();
+
+        final preferred = BleDevice(deviceId: preferredId, name: 'Thing');
+        for (final heard in [
+          [preferred],
+          <BleDevice>[],
+          <BleDevice>[],
+          [preferred],
+        ]) {
+          heard.forEach(platform.advertise);
+          async.elapse(const Duration(seconds: 30));
+          async.flushMicrotasks();
+        }
+
+        expect(infoMessages('Watch scan stopped hearing'), hasLength(1));
+        expect(infoMessages('Watch interval'), [
+          'Watch interval: advertisements=1, preferredHeard=true',
+          'Watch interval: advertisements=0, preferredHeard=false',
+          'Watch interval: advertisements=0, preferredHeard=false',
+          'Watch interval: advertisements=1, preferredHeard=true',
+        ], reason: 'the silence restart starts a new scan, which logs again');
+
+        zoned.stopDeviceWatch();
+        async.flushMicrotasks();
+      });
+    });
+
+    test('a watch start retired before its cached state resolves '
+        'logs nothing', () async {
+      final sut = await serviceWithConnectingCache();
+      final cachedState = StreamController<domain.ConnectionState>.broadcast();
+      addTearDown(cachedState.close);
+      transports.single.connectionStateOverride = cachedState.stream;
+
+      await sut.startDeviceWatch(preferredFilter);
+      await sut.stopDeviceWatch();
+      cachedState.add(domain.ConnectionState.connecting);
+      await pump();
+
+      expect(infoMessages('Scale watch started'), isEmpty);
+    });
+
+    test('an observation from a retired watch scan logs no reason', () async {
+      final sut = await serviceWithConnectingCache();
+      final cachedState = StreamController<domain.ConnectionState>.broadcast();
+      addTearDown(cachedState.close);
+      await sut.startDeviceWatch(preferredFilter);
+      transports.single.connectionStateOverride = cachedState.stream;
+
+      platform.updateScanResult(BleDevice(deviceId: preferredId, name: 'DE1'));
+      await pump();
+      await sut.stopDeviceWatch();
+      await sut.startDeviceWatch(preferredFilter);
+      cachedState.add(domain.ConnectionState.connecting);
+      await pump();
+
+      expect(infoMessages('Ignoring preferred device'), isEmpty);
+      await sut.stopDeviceWatch();
+    });
+
+    test('only the current watch start logs after a restart', () async {
+      final sut = await serviceWithConnectingCache();
+      final cachedState = StreamController<domain.ConnectionState>.broadcast();
+      addTearDown(cachedState.close);
+      transports.single.connectionStateOverride = cachedState.stream;
+
+      await sut.startDeviceWatch(preferredFilter);
+      await sut.stopDeviceWatch();
+      await sut.startDeviceWatch(preferredFilter);
+      cachedState.add(domain.ConnectionState.connecting);
+      await pump();
+
+      expect(infoMessages('Scale watch started'), [
+        'Scale watch started: app=unknown, '
+            'preferred=$normalizedPreferredId, cached=connecting',
+      ]);
+      await sut.stopDeviceWatch();
+    });
+  });
+
+  group('preferred address filter (#1335)', () {
+    late List<LogRecord> records;
+    late StreamSubscription<LogRecord> logSub;
+
+    setUp(() {
+      records = [];
+      logSub = Logger('UniversalBleDeviceService').onRecord.listen(records.add);
+    });
+
+    tearDown(() => logSub.cancel());
+
+    List<String> filterLogs() => records
+        .where(
+          (r) => r.level == Level.INFO && r.message.startsWith('Watch scan '),
+        )
+        .map((r) => r.message)
+        .toList();
+
+    group('settings preference changes', () {
+      late SettingsController settings;
+      late DeviceController scanner;
+      late MockDe1Controller machineController;
+      late ConnectionManager manager;
+
+      setUp(() async {
+        settings = SettingsController(MockSettingsService());
+        await settings.loadSettings();
+        await settings.setPreferredScaleId('AA:BB:CC:DD:EE:01');
+        scanner = DeviceController([service]);
+        await scanner.initialize();
+        machineController = MockDe1Controller(controller: scanner);
+        manager = ConnectionManager(
+          deviceScanner: scanner,
+          de1Controller: machineController,
+          scaleController: MockScaleController(),
+          settingsController: settings,
+        );
+      });
+
+      tearDown(() async {
+        await manager.dispose();
+        scanner.dispose();
+        settings.dispose();
+      });
+
+      Future<void> connectMachine() async {
+        machineController.de1Subject.add(FakeDe1());
+        await pump();
+      }
+
+      test(
+        'updates the OS address filter through SettingsController',
+        () async {
+          await connectMachine();
+          expect(lastStart().filter?.withDeviceIds, ['AA:BB:CC:DD:EE:01']);
+          final stops = platform.stopScanCalls;
+
+          await settings.setPreferredScaleId(
+            'plugin:acaia-scale.reaplugin:acaia:AA:BB:CC:DD:EE:02',
+          );
+          await pump();
+
+          expect(platform.stopScanCalls, stops + 1);
+          expect(platform.startScanCalls, hasLength(2));
+          expect(lastStart().filter?.withDeviceIds, ['AA:BB:CC:DD:EE:02']);
+          expect(manager.scaleWatchDiagnostics['armed'], isTrue);
+        },
+      );
+
+      test('coalesces changes while the old OS scan is stopping', () async {
+        await connectMachine();
+        final stop = Completer<void>();
+        platform.holdNextStopScan = stop;
+        await settings.setPreferredScaleId('AA:BB:CC:DD:EE:02');
+        await pump();
+        await settings.setPreferredScaleId('AA:BB:CC:DD:EE:03');
+        await pump();
+        expect(platform.startScanCalls, hasLength(1));
+
+        stop.complete();
+        await pump();
+
+        expect(platform.startScanCalls, hasLength(2));
+        expect(lastStart().filter?.withDeviceIds, ['AA:BB:CC:DD:EE:03']);
+        expect(manager.scaleWatchDiagnostics['armed'], isTrue);
+      });
+
+      test('replaces a preference while its OS scan is starting', () async {
+        final start = Completer<void>();
+        platform.holdNextStartScan = start;
+        await connectMachine();
+        await settings.setPreferredScaleId('AA:BB:CC:DD:EE:02');
+        await pump();
+
+        start.complete();
+        await pump();
+
+        expect(lastStart().filter?.withDeviceIds, ['AA:BB:CC:DD:EE:02']);
+        expect(manager.scaleWatchDiagnostics['armed'], isTrue);
+      });
+
+      test(
+        'clearing the preference stops the watch without restarting',
+        () async {
+          await connectMachine();
+          await settings.setPreferredScaleId(null);
+          await pump();
+
+          expect(platform.nativeScanning, isFalse);
+          expect(platform.startScanCalls, hasLength(1));
+          expect(manager.scaleWatchDiagnostics['requested'], isFalse);
+        },
+      );
+
+      test('unrelated settings do not restart the watch', () async {
+        await connectMachine();
+        await settings.setPreferredScaleId('AA:BB:CC:DD:EE:01');
+        await settings.setPreferredMachineId('other-machine');
+        await pump();
+
+        expect(platform.startScanCalls, hasLength(1));
+        expect(platform.stopScanCalls, 0);
+      });
+
+      test('shutdown cancels a pending preference restart', () async {
+        await connectMachine();
+        final stop = Completer<void>();
+        platform.holdNextStopScan = stop;
+        await settings.setPreferredScaleId('AA:BB:CC:DD:EE:02');
+        await pump();
+        final shutdown = manager.shutdown();
+        stop.complete();
+        await shutdown;
+        await settings.setPreferredScaleId('AA:BB:CC:DD:EE:03');
+        await pump();
+
+        expect(platform.nativeScanning, isFalse);
+        expect(platform.startScanCalls, hasLength(1));
+      });
+    });
+
+    test('a native preferred scale filters the watch to its address', () async {
+      await service.startDeviceWatch(
+        const DeviceWatchFilter(preferredDeviceId: 'aa:bb:cc:dd:ee:01'),
+      );
+
+      expect(lastStart().filter?.withDeviceIds, ['AA:BB:CC:DD:EE:01']);
+      expect(lastStart().filter?.withNamePrefix, isEmpty);
+      expect(lastStart().filter?.withServices, isEmpty);
+      expect(filterLogs(), [
+        'Watch scan filtered to preferred address AA:BB:CC:DD:EE:01',
+      ]);
+    });
+
+    test('a plugin preferred scale filters to its physical address', () async {
+      await service.startDeviceWatch(
+        const DeviceWatchFilter(
+          preferredDeviceId:
+              'plugin:acaia-scale.reaplugin:acaia:aa:bb:cc:dd:ee:02',
+        ),
+      );
+
+      expect(lastStart().filter?.withDeviceIds, ['AA:BB:CC:DD:EE:02']);
+    });
+
+    test('the address filter replaces the name prefix', () async {
+      await service.startDeviceWatch(
+        const DeviceWatchFilter(
+          namePrefix: 'Decent Scale',
+          preferredDeviceId: 'AA:BB:CC:DD:EE:01',
+        ),
+      );
+
+      expect(lastStart().filter?.withDeviceIds, ['AA:BB:CC:DD:EE:01']);
+      expect(lastStart().filter?.withNamePrefix, isEmpty);
+    });
+
+    test('no preferred scale keeps the existing filter and says why', () async {
+      await service.startDeviceWatch(_watchFilter);
+
+      expect(lastStart().filter?.withDeviceIds, isEmpty);
+      expect(lastStart().filter?.withNamePrefix, ['Decent Scale']);
+      expect(filterLogs(), [
+        'Watch scan not address-filtered: no preferred scale',
+      ]);
+    });
+
+    for (final id in [
+      'MockScale',
+      '7f3c2a10-0000-4000-8000-00805f9b34fb',
+      'plugin:some.plugin:driver:not-an-address',
+      'plugin:some.plugin:driver',
+      'xAA:BB:CC:DD:EE:01',
+    ]) {
+      test('an unusable preferred id "$id" is never guessed at', () async {
+        await service.startDeviceWatch(
+          DeviceWatchFilter(namePrefix: 'Decent Scale', preferredDeviceId: id),
+        );
+
+        expect(lastStart().filter?.withDeviceIds, isEmpty);
+        expect(lastStart().filter?.withNamePrefix, ['Decent Scale']);
+        expect(filterLogs(), [
+          'Watch scan not address-filtered: preferred id $id has no '
+              'Bluetooth address',
+        ]);
+      });
+    }
+
+    test(
+      'a new preferred scale restarts an active watch on its address',
+      () async {
+        await service.startDeviceWatch(
+          const DeviceWatchFilter(preferredDeviceId: 'AA:BB:CC:DD:EE:01'),
+        );
+        final stopsBefore = platform.stopScanCalls;
+
+        await service.startDeviceWatch(
+          const DeviceWatchFilter(preferredDeviceId: 'AA:BB:CC:DD:EE:02'),
+        );
+
+        expect(platform.stopScanCalls, stopsBefore + 1);
+        expect(platform.startScanCalls, hasLength(2));
+        expect(lastStart().filter?.withDeviceIds, ['AA:BB:CC:DD:EE:02']);
+      },
+    );
+
+    test('the same preferred scale does not restart an active watch', () async {
+      await service.startDeviceWatch(
+        const DeviceWatchFilter(preferredDeviceId: 'AA:BB:CC:DD:EE:01'),
+      );
+      await service.startDeviceWatch(
+        const DeviceWatchFilter(preferredDeviceId: 'aa:bb:cc:dd:ee:01'),
+      );
+
+      expect(platform.startScanCalls, hasLength(1));
+      expect(platform.stopScanCalls, 0);
+    });
+
+    test('the periodic refresh keeps the address filter', () {
+      fakeAsync((async) {
+        final zoned = UniversalBleDiscoveryService(
+          watchSupportGate: () => true,
+        );
+        zoned.initialize();
+        async.flushMicrotasks();
+        zoned.startDeviceWatch(
+          const DeviceWatchFilter(preferredDeviceId: 'AA:BB:CC:DD:EE:01'),
+        );
+        async.flushMicrotasks();
+
+        async.elapse(const Duration(minutes: 4, seconds: 30));
+        async.flushMicrotasks();
+
+        expect(platform.startScanCalls.length, greaterThanOrEqualTo(2));
+        expect(
+          platform.startScanCalls.map((call) => call.filter?.withDeviceIds),
+          everyElement(['AA:BB:CC:DD:EE:01']),
+        );
+
+        zoned.stopDeviceWatch();
+        async.flushMicrotasks();
+      });
+    });
+
+    test('burst scans stay unfiltered by address', () async {
+      await service.startDeviceWatch(
+        const DeviceWatchFilter(preferredDeviceId: 'AA:BB:CC:DD:EE:01'),
+      );
+      unawaited(service.scanForDevices());
+      await pump();
+
+      expect(platform.startScanCalls.last.filter?.withDeviceIds ?? [], isEmpty);
+      service.stopScan();
+      await pump();
+    });
   });
 }

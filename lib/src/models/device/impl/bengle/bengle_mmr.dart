@@ -1,6 +1,8 @@
 import 'package:reaprime/src/models/device/impl/de1/mmr_address.dart';
 
 enum BengleMmr implements MmrAddress {
+  firmwareSource(0x00800014, 4, MmrValueKind.int32, 'FirmwareSource'),
+
   matSetPoint(
     0x00803874,
     4,
@@ -153,7 +155,10 @@ enum BengleMmr implements MmrAddress {
     'MatPreheatActive',
     min: 0,
     max: 1,
-  );
+  ),
+
+  featureCaps(0x00803970, 4, MmrValueKind.int32, 'FeatureCaps'),
+  pumpPurgeStatus(0x00803994, 4, MmrValueKind.int32, 'PumpPurgeStatus');
 
   const BengleMmr(
     this.address,

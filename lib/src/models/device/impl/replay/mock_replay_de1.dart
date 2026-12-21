@@ -15,6 +15,7 @@ import 'package:clock/clock.dart';
 import 'package:reaprime/src/models/device/impl/simulated_shot_weight_model.dart';
 import 'package:reaprime/src/models/device/led_strip.dart';
 import 'package:reaprime/src/models/device/machine.dart';
+import 'package:reaprime/src/models/device/piston_purge.dart';
 import 'package:reaprime/src/models/device/scale.dart';
 import 'package:reaprime/src/models/device/cup_warmer.dart';
 import 'package:reaprime/src/models/firmware_wake_window.dart';
@@ -120,6 +121,11 @@ class MockReplayDe1 implements BengleInterface, SimulatedDevice {
 
   @override
   Future<void> requestState(MachineState newState) async {
+    if (newState == MachineState.pistonPurge) {
+      throw const PistonPurgeUnsupportedException(
+        'pistonPurge is not supported by the replay simulator',
+      );
+    }
     if (newState == MachineState.skipStep && _replayer != null) {
       _seekToNextFrame();
       return;

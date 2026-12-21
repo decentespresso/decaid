@@ -96,7 +96,10 @@ class GrinderHandler {
     } on DeviceNotConnectedException {
       return _unavailable();
     } on GrinderOperationException catch (error) {
-      return jsonError({'error': error.toString(), 'code': error.code});
+      final body = {'error': error.toString(), 'code': error.code};
+      return error.code == 'maintenance'
+          ? jsonServiceUnavailable(body)
+          : jsonError(body);
     } catch (error) {
       return jsonError({'error': error.toString()});
     }

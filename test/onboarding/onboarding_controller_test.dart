@@ -83,6 +83,7 @@ void main() {
     expect(controller.currentStep.id, 'step-1');
 
     controller.advance();
+    await controller.whenIdle;
     expect(controller.currentStep.id, 'step-2');
   });
 

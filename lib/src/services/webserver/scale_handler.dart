@@ -46,12 +46,15 @@ class ScaleHandler {
               'details': 'Tare blocked: a shot is in progress',
               'type': 'block_tare_during_shot',
             });
+          } on ScaleOperationException catch (e) {
+            _log.warning('tare command failed', e);
+            final body = {'error': e.toString(), 'code': e.code};
+            return e.code == 'maintenance'
+                ? jsonServiceUnavailable(body)
+                : jsonError(body);
           } catch (e) {
             _log.warning('tare command failed', e);
-            return jsonError({
-              'error': e.toString(),
-              if (e is ScaleOperationException) 'code': e.code,
-            });
+            return jsonError({'error': e.toString()});
           }
           return jsonOk(null);
         default:
@@ -60,29 +63,32 @@ class ScaleHandler {
     });
     app.put('/api/v1/scale/timer/<command>', (request, command) async {
       try {
-        final scale = _controller.connectedScale();
+        _controller.connectedScale();
         switch (command) {
           case 'start':
             _log.fine("handling api timer start command");
-            await scale.startTimer();
+            await _controller.startTimer();
             return jsonOk(null);
           case 'stop':
             _log.fine("handling api timer stop command");
-            await scale.stopTimer();
+            await _controller.stopTimer();
             return jsonOk(null);
           case 'reset':
             _log.fine("handling api timer reset command");
-            await scale.resetTimer();
+            await _controller.resetTimer();
             return jsonOk(null);
           default:
             return jsonNotFound({'error': 'Unknown command: $command'});
         }
+      } on ScaleOperationException catch (e) {
+        _log.warning('timer $command command failed', e);
+        final body = {'error': e.toString(), 'code': e.code};
+        return e.code == 'maintenance'
+            ? jsonServiceUnavailable(body)
+            : jsonError(body);
       } catch (e) {
         _log.warning('timer $command command failed', e);
-        return jsonError({
-          'error': e.toString(),
-          if (e is ScaleOperationException) 'code': e.code,
-        });
+        return jsonError({'error': e.toString()});
       }
     });
     app.get('/ws/v1/scale/snapshot', admittedWebSocketHandler(_handleSnapshot));
@@ -100,7 +106,7 @@ class ScaleHandler {
     final auxiliary = _auxiliaryScaleRegistry.connectionFor(id);
     try {
       if (auxiliary != null) {
-        await auxiliary.scale.tare();
+        await _auxiliaryScaleRegistry.tare(id);
         return jsonOk(null);
       }
       final primary = _controller.connectedScale();
@@ -116,11 +122,13 @@ class ScaleHandler {
         'details': 'Tare blocked: a shot is in progress',
         'type': 'block_tare_during_shot',
       });
+    } on ScaleOperationException catch (e) {
+      final body = {'error': e.toString(), 'code': e.code};
+      return e.code == 'maintenance'
+          ? jsonServiceUnavailable(body)
+          : jsonError(body);
     } catch (e) {
-      return jsonError({
-        'error': e.toString(),
-        if (e is ScaleOperationException) 'code': e.code,
-      });
+      return jsonError({'error': e.toString()});
     }
   }
 

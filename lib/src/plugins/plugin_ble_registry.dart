@@ -1,7 +1,9 @@
 import 'dart:async';
 
 import 'package:clock/clock.dart';
+import 'package:reaprime/src/models/device/device_implementation.dart';
 import 'package:reaprime/src/services/ble/ble_lifecycle_gate.dart';
+import 'package:reaprime/src/services/device_matcher.dart';
 
 import 'plugin_ble_matcher.dart';
 import 'plugin_manifest.dart';
@@ -191,11 +193,52 @@ class PluginBleRegistry {
   bool isCurrent(PluginBleDriver driver) =>
       !_closed && identical(_drivers[driver.pluginId], driver);
 
+  /// Whether [evidence] is a machine the native matcher drives. No plugin
+  /// driver may own one, so a plugin never reaches the machine's GATT.
+  static bool isMachineAdvertisement(BleAdvertisementEvidence evidence) {
+    final implementation = DeviceMatcher.implementationForName(
+      evidence.name ?? '',
+    );
+    if (implementation == DeviceImplementation.unifiedDe1 ||
+        implementation == DeviceImplementation.bengle) {
+      return true;
+    }
+    return evidence.serviceUuids?.any((uuid) {
+          try {
+            return normalizePluginBleUuid(uuid) ==
+                protectedMachineBleServiceUuid;
+          } on FormatException {
+            return false;
+          }
+        }) ??
+        false;
+  }
+
+  static bool _advertisesSharedService(BleAdvertisementEvidence evidence) =>
+      evidence.serviceUuids?.any((uuid) {
+        try {
+          return normalizePluginBleUuid(uuid) == sharedPluginBleServiceUuid;
+        } on FormatException {
+          return false;
+        }
+      }) ??
+      false;
+
   PluginBleDecision decide(BleAdvertisementEvidence evidence) {
+    if (isMachineAdvertisement(evidence)) {
+      return PluginBleDecision._(
+        PluginBleOwnership.native,
+        const [],
+        _revision,
+      );
+    }
+    final sharedService = _advertisesSharedService(evidence);
     final matches = <PluginBleDriver>[];
     final unresolved = <PluginBleDriver>[];
     for (final driver in _drivers.values) {
-      final result = driver.declaration.ble!.evaluate(
+      final matcher = driver.declaration.ble!;
+      if (sharedService && matcher.namePredicates == null) continue;
+      final result = matcher.evaluate(
         name: evidence.name,
         nameComplete: evidence.nameComplete,
         serviceUuids: evidence.serviceUuids,

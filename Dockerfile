@@ -5,7 +5,7 @@ ENV FLUTTER_HOME=/opt/flutter
 ENV PATH="$FLUTTER_HOME/bin:$PATH"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl git unzip xz-utils zip ca-certificates \
+    curl git unzip xz-utils zip ca-certificates python3 \
     libglu1-mesa clang llvm lld cmake ninja-build pkg-config \
     libgtk-3-dev liblzma-dev libserialport-dev \
     libsecret-1-dev libjsoncpp-dev \

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:reaprime/src/controllers/device_controller.dart';
 import 'package:reaprime/src/home_feature/widgets/device_connecting_indicator.dart';
 import 'package:reaprime/src/models/device/device.dart' as dev;
+import 'package:reaprime/src/models/device/scale_preference.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
 class DeviceSelectionWidget extends StatefulWidget {
@@ -91,7 +92,9 @@ class _DeviceSelectionWidgetState extends State<DeviceSelectionWidget> {
       itemCount: _discoveredDevices.length,
       itemBuilder: (context, index) {
         final device = _discoveredDevices[index];
-        final isPreferred = widget.preferredDeviceId == device.deviceId;
+        final isPreferred = widget.deviceType == dev.DeviceType.scale
+            ? matchesScalePreference(device, widget.preferredDeviceId)
+            : widget.preferredDeviceId == device.deviceId;
         final isConnecting = widget.connectingDeviceId == device.deviceId;
         final isSelected = widget.selectedDeviceId == device.deviceId;
 
@@ -119,7 +122,7 @@ class _DeviceSelectionWidgetState extends State<DeviceSelectionWidget> {
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                     subtitle: Text(
-                      "ID: ${device.deviceId.length > 8 ? device.deviceId.substring(device.deviceId.length - 8) : device.deviceId}",
+                      "ID: ${device.deviceId}",
                       style: Theme.of(context).textTheme.labelSmall,
                     ),
                     leading: isPreferred
@@ -145,82 +148,102 @@ class _DeviceSelectionWidgetState extends State<DeviceSelectionWidget> {
       },
     );
 
-    if (widget.showHeader) {
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        spacing: 4,
-        children: [
-          Text(
-            widget.headerText ?? "Select a machine from the list",
-            style: Theme.of(context).textTheme.bodySmall
-                ?.copyWith(fontWeight: FontWeight.w600),
-          ),
-          if (widget.errorMessage != null)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4.0),
-              child: ShadCard(
-                padding: EdgeInsets.all(8),
-                backgroundColor: Theme.of(context).colorScheme.errorContainer,
-                child: Row(
-                  children: [
-                    ExcludeSemantics(
-                      child: Icon(
-                        LucideIcons.info,
-                        size: 14,
-                        color: Theme.of(context).colorScheme.error,
-                      ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final bounded = constraints.hasBoundedHeight;
+        if (widget.showHeader) {
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 4,
+            children: [
+              Text(
+                widget.headerText ?? "Select a machine from the list",
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(fontWeight: FontWeight.w600),
+              ),
+              if (widget.errorMessage != null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4.0),
+                  child: ShadCard(
+                    padding: EdgeInsets.all(8),
+                    backgroundColor: Theme.of(context)
+                        .colorScheme
+                        .errorContainer,
+                    child: Row(
+                      children: [
+                        ExcludeSemantics(
+                          child: Icon(
+                            LucideIcons.info,
+                            size: 14,
+                            color: Theme.of(context).colorScheme.error,
+                          ),
+                        ),
+                        SizedBox(width: 4),
+                        Expanded(
+                          child: Text(
+                            widget.errorMessage!,
+                            style: Theme.of(context).textTheme.labelSmall
+                                ?.copyWith(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onErrorContainer,
+                                ),
+                          ),
+                        ),
+                      ],
                     ),
-                    SizedBox(width: 4),
-                    Expanded(
-                      child: Text(
-                        widget.errorMessage!,
-                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          color: Theme.of(context).colorScheme.onErrorContainer,
+                  ),
+                ),
+              if (bounded)
+                Flexible(fit: FlexFit.loose, child: listView)
+              else
+                listView,
+            ],
+          );
+        }
+
+        final listBox = SizedBox(width: 400, height: 260, child: listView);
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (widget.errorMessage != null)
+              Padding(
+                padding: const EdgeInsets.all(4.0),
+                child: ShadCard(
+                  padding: EdgeInsets.all(8),
+                  backgroundColor: Theme.of(context).colorScheme.errorContainer,
+                  child: Row(
+                    children: [
+                      ExcludeSemantics(
+                        child: Icon(
+                          LucideIcons.info,
+                          size: 14,
+                          color: Theme.of(context).colorScheme.error,
                         ),
                       ),
-                    ),
-                  ],
+                      SizedBox(width: 4),
+                      Expanded(
+                        child: Text(
+                          widget.errorMessage!,
+                          style: Theme.of(context).textTheme.labelSmall
+                              ?.copyWith(
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onErrorContainer,
+                              ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-          listView,
-        ],
-      );
-    }
-
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (widget.errorMessage != null)
-          Padding(
-            padding: const EdgeInsets.all(4.0),
-            child: ShadCard(
-              padding: EdgeInsets.all(8),
-              backgroundColor: Theme.of(context).colorScheme.errorContainer,
-              child: Row(
-                children: [
-                  ExcludeSemantics(
-                    child: Icon(
-                      LucideIcons.info,
-                      size: 14,
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-                  SizedBox(width: 4),
-                  Expanded(
-                    child: Text(
-                      widget.errorMessage!,
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: Theme.of(context).colorScheme.onErrorContainer,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        SizedBox(height: 260, width: 400, child: listView),
-      ],
+            if (bounded)
+              Flexible(fit: FlexFit.loose, child: listBox)
+            else
+              listBox,
+          ],
+        );
+      },
     );
   }
 }

@@ -33,11 +33,13 @@ import 'package:reaprime/src/models/device/device_scanner.dart';
 import 'package:reaprime/src/models/device/grinder_device.dart';
 import 'package:reaprime/src/models/device/transport/data_transport.dart';
 import 'package:reaprime/src/models/device/scale.dart';
+import 'package:reaprime/src/models/device/scale_preference.dart';
 import 'package:reaprime/src/models/device/scan_filter.dart';
 import 'package:reaprime/src/models/device/simulated_device.dart';
 import 'package:reaprime/src/models/device/usb_attach_probe.dart';
 import 'package:reaprime/src/models/scan_report.dart';
 import 'package:reaprime/src/models/errors.dart';
+import 'package:reaprime/src/services/device_operation_admission.dart';
 import 'package:reaprime/src/settings/scale_power_mode.dart';
 import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:rxdart/rxdart.dart';
@@ -443,6 +445,7 @@ class ConnectionManager {
   Future<void>? _shutdownFuture;
   int _activeConnectionWork = 0;
   Completer<void>? _connectionWorkDone;
+  final DeviceOperationAdmission? _admission;
   ConnectionSelectionSession? _selectionSession;
   List<GrinderDevice> _pendingPreferredGrinders = const [];
 
@@ -468,6 +471,8 @@ class ConnectionManager {
   late final DisconnectSupervisor _disconnectSupervisor;
   late final ScanOrchestrator _scanOrchestrator;
   late final ScaleWatch _scaleWatch;
+  String? _observedPreferredScaleId;
+  Future<void>? _scalePreferenceRefresh;
 
   StreamSubscription<AdapterState>? _adapterSub;
   AttachReconnectCoordinator? _attachReconnectCoordinator;
@@ -553,6 +558,7 @@ class ConnectionManager {
   bool get supportsBackgroundScaleWatch {
     if (!deviceScanner.supportsBackgroundWatch) return false;
     final preferredScaleId = settingsController.preferredScaleId;
+    if (preferredScaleId == usbHdsScalePreference) return false;
     if (preferredScaleId == null) return true;
     final discoveredScale = deviceScanner.devices
         .whereType<Scale>()
@@ -575,6 +581,7 @@ class ConnectionManager {
   Map<String, Object?> get scaleWatchDiagnostics => _scaleWatch.diagnostics;
   bool get stateWatchdogActive => _stateWatchdog != null;
   int get diagnosticSnapshotStalenessReconnects => snapshotStalenessReconnects;
+  DeviceOperationAdmission? get admission => _admission;
 
   ConnectionManager({
     required this.deviceScanner,
@@ -584,6 +591,7 @@ class ConnectionManager {
     AuxiliaryScaleRegistry? auxiliaryScaleRegistry,
     required this.settingsController,
     this.rememberedDevices,
+    this._admission,
     Duration deviceAttachSettleDelay = const Duration(milliseconds: 500),
     Duration? connectTimeout,
   }) : grinderController = grinderController ?? GrinderController(),
@@ -613,6 +621,7 @@ class ConnectionManager {
       scanner: deviceScanner,
       shouldWatch: () =>
           supportsBackgroundScaleWatch &&
+          _scalePreferenceRefresh == null &&
           !_isConnecting &&
           _shouldRetryPreferredScale() &&
           _disconnectSupervisor.latestMachine is! BengleInterface,
@@ -620,6 +629,8 @@ class ConnectionManager {
       connectScale: _connectScaleFromWatch,
       onWatchUnavailable: _maybeSchedulePreferredScaleReconnect,
     );
+    _observedPreferredScaleId = settingsController.preferredScaleId;
+    settingsController.addListener(_onSettingsChanged);
     _scanOrchestrator = ScanOrchestrator(
       scanner: deviceScanner,
       statusPublisher: _statusPublisher,
@@ -1273,6 +1284,12 @@ class ConnectionManager {
     DeviceAttachedEvent? attachEvent,
   }) {
     if (_shuttingDown) return Future.value(false);
+    final admission = _admission;
+    final result = admission?.tryAcquireHostOperation(
+      HostOperationKind.connection,
+    );
+    final lease = result?.value;
+    if (result != null && lease == null) return Future.value(false);
     return _trackConnectionWork(
       () => _runConnectImpl(
         scaleOnly: scaleOnly,
@@ -1281,21 +1298,28 @@ class ConnectionManager {
         adapterRecovery: adapterRecovery,
         attachEvent: attachEvent,
       ),
+      admissionLease: lease,
     );
   }
 
-  Future<T> _trackConnectionWork<T>(Future<T> Function() work) async {
+  Future<T> _trackConnectionWork<T>(
+    Future<T> Function() work, {
+    HostOperationLease? admissionLease,
+  }) {
     _activeConnectionWork++;
-    final workDone = _connectionWorkDone ??= Completer<void>();
-    try {
-      return await work();
-    } finally {
+    _connectionWorkDone ??= Completer<void>();
+    final backend = Future.sync(work);
+    final tracked = admissionLease == null
+        ? backend
+        : _admission!.trackBackend(admissionLease, backend);
+    return tracked.whenComplete(() {
       _activeConnectionWork--;
       if (_activeConnectionWork == 0) {
+        final workDone = _connectionWorkDone;
         _connectionWorkDone = null;
-        workDone.complete();
+        if (workDone != null && !workDone.isCompleted) workDone.complete();
       }
-    }
+    });
   }
 
   Future<bool> _runConnectImpl({
@@ -1569,6 +1593,7 @@ class ConnectionManager {
       !_scaleReconnectBlockedByPowerMode &&
       preferredScaleId != null &&
       preferredScaleId.isNotEmpty &&
+      preferredScaleId != usbHdsScalePreference &&
       settingsController.preferredScaleId == preferredScaleId &&
       !auxiliaryScaleRegistry.isReserved(preferredScaleId);
 
@@ -1650,7 +1675,9 @@ class ConnectionManager {
 
     final scaleFilter = scaleOnly && Platform.isAndroid
         ? ScanFilter(
-            preferredDeviceId: preferredScaleId,
+            preferredDeviceId: preferredScaleId == usbHdsScalePreference
+                ? null
+                : preferredScaleId,
             deviceTypes: {DeviceType.scale},
           )
         : null;
@@ -1662,7 +1689,9 @@ class ConnectionManager {
           ? preferredMachineId
           : null,
       preferredScaleId:
-          policy.connectPreferredDuringScan && !_scaleScanTeardownUnconfirmed
+          policy.connectPreferredDuringScan &&
+              !_scaleScanTeardownUnconfirmed &&
+              preferredScaleId != usbHdsScalePreference
           ? preferredScaleId
           : null,
       earlyStopEnabled: earlyStopEnabled,
@@ -1719,6 +1748,7 @@ class ConnectionManager {
       preferredMachineId: preferredMachineId,
       preferredScaleId: preferredScaleId,
       scanReport: scanReport,
+      serialDiscoveryComplete: scanRun.serialDiscoveryComplete,
     );
     _selectionSession = selectionSession;
     _pendingPreferredGrinders = scaleOnly
@@ -1727,14 +1757,16 @@ class ConnectionManager {
 
     if (scaleOnly) {
       _publishStatus(currentStatus.copyWith(foundScales: scales));
+      final preferredScales = scales.where(
+        (scale) => matchesScalePreference(scale, preferredScaleId),
+      );
       await _runScalePhase(
         _disconnectSupervisor.latestMachine,
         preferredScaleId == null
             ? scales
-            : scales
-                  .where((scale) => scale.deviceId == preferredScaleId)
-                  .take(1)
-                  .toList(),
+            : preferredScaleId == usbHdsScalePreference
+            ? preferredScales.toList()
+            : preferredScales.take(1).toList(),
         preferredScaleId,
         scanReport,
       );
@@ -1903,7 +1935,7 @@ class ConnectionManager {
   }
 
   void _ensureScaleReacquisition() {
-    if (_shuttingDown) return;
+    if (_shuttingDown || _scalePreferenceRefresh != null) return;
     if (supportsBackgroundScaleWatch) {
       unawaited(_scaleWatch.arm());
     } else {
@@ -1915,6 +1947,27 @@ class ConnectionManager {
       );
       _maybeSchedulePreferredScaleReconnect();
     }
+  }
+
+  void _onSettingsChanged() {
+    if (_shuttingDown) return;
+    final preferredScaleId = settingsController.preferredScaleId;
+    if (preferredScaleId == _observedPreferredScaleId) return;
+    _observedPreferredScaleId = preferredScaleId;
+    _scalePreferenceRefresh ??= _refreshScalePreference();
+  }
+
+  Future<void> _refreshScalePreference() async {
+    _cancelPreferredScaleReconnect();
+    try {
+      await _scaleWatch.disarm();
+    } catch (error, stackTrace) {
+      _log.warning('Scale preference watch restart failed', error, stackTrace);
+      return;
+    } finally {
+      _scalePreferenceRefresh = null;
+    }
+    _ensureScaleReacquisition();
   }
 
   void _cancelScaleReacquisition({bool resetFailures = true}) {
@@ -1933,6 +1986,8 @@ class ConnectionManager {
     required bool resetFailures,
   }) async {
     _cancelPreferredScaleReconnect(resetFailures: resetFailures);
+    final preferenceRefresh = _scalePreferenceRefresh;
+    if (preferenceRefresh != null) await preferenceRefresh;
     if (_scaleWatch.hasPendingRequest) await _scaleWatch.disarm();
   }
 
@@ -1948,6 +2003,7 @@ class ConnectionManager {
   }
 
   void _maybeSchedulePreferredScaleReconnect({bool reschedulePending = false}) {
+    if (_scalePreferenceRefresh != null) return;
     if (reschedulePending
         ? _preferredScaleReconnect == null
         : _preferredScaleReconnect != null) {
@@ -2231,6 +2287,11 @@ class ConnectionManager {
       _log.fine('Scale already connected, skipping scale phase');
       return;
     }
+    if (preferredScaleId == usbHdsScalePreference &&
+        _selectionSession?.serialDiscoveryComplete == false) {
+      _log.fine('USB HDS family selection awaits complete serial discovery');
+      return;
+    }
     scales = scales
         .where((scale) => !auxiliaryScaleRegistry.isReserved(scale.deviceId))
         .toList();
@@ -2290,9 +2351,18 @@ class ConnectionManager {
     if (_shuttingDown) {
       return Future.value(const ConnectionResult.conflict());
     }
+    final admission = _admission;
+    final result = admission?.tryAcquireHostOperation(
+      HostOperationKind.connection,
+    );
+    final lease = result?.value;
+    if (result != null && lease == null) {
+      return Future.value(const ConnectionResult.conflict());
+    }
     return _trackConnectionWork(
       () =>
           _connectMachine(machine, automatic: automatic, scanOwned: scanOwned),
+      admissionLease: lease,
     );
   }
 
@@ -2480,15 +2550,32 @@ class ConnectionManager {
     if (_shuttingDown) {
       return Future.value(const ConnectionResult.conflict());
     }
+    final admission = _admission;
+    final result = admission?.tryAcquireHostOperation(
+      HostOperationKind.connection,
+    );
+    final lease = result?.value;
+    if (result != null && lease == null) {
+      return Future.value(const ConnectionResult.conflict());
+    }
     return _trackConnectionWork(
       () => role == ScaleConnectionRole.auxiliary
           ? _connectAuxiliaryScale(scale)
           : _connectScale(scale, scanOwned: scanOwned),
+      admissionLease: lease,
     );
   }
 
   Future<ConnectionResult> connectGrinder(GrinderDevice grinder) {
     if (_shuttingDown) {
+      return Future.value(const ConnectionResult.conflict());
+    }
+    final admission = _admission;
+    final result = admission?.tryAcquireHostOperation(
+      HostOperationKind.connection,
+    );
+    final lease = result?.value;
+    if (result != null && lease == null) {
       return Future.value(const ConnectionResult.conflict());
     }
     return _trackConnectionWork(() async {
@@ -2520,7 +2607,7 @@ class ConnectionManager {
       } catch (error) {
         return ConnectionResult.failed(error.toString());
       }
-    });
+    }, admissionLease: lease);
   }
 
   Future<void> _connectPreferredGrinder(List<GrinderDevice> grinders) async {
@@ -2612,7 +2699,7 @@ class ConnectionManager {
         await scale.disconnect();
         return const ConnectionResult.conflict();
       }
-      await settingsController.setPreferredScaleId(scale.deviceId);
+      await settingsController.setPreferredScaleId(scalePreferenceId(scale));
       if (!identical(_scaleAttempt, attempt)) {
         return const ConnectionResult.conflict();
       }
@@ -2881,6 +2968,7 @@ class ConnectionManager {
     if (existing != null) return existing;
 
     _shuttingDown = true;
+    settingsController.removeListener(_onSettingsChanged);
     _invalidateMachineAttempt();
     _invalidateScaleAttempt();
     final shutdown = _performShutdown();
@@ -2927,6 +3015,7 @@ class ConnectionManager {
       _log.warning('Attach recovery shutdown failed', error, stackTrace);
     }
     try {
+      await _scalePreferenceRefresh;
       await _scaleWatch.dispose();
     } catch (error, stackTrace) {
       _log.warning('Scale watch shutdown failed', error, stackTrace);

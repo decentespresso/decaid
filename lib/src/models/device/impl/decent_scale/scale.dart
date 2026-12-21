@@ -15,7 +15,8 @@ import 'package:reaprime/src/models/device/scale.dart';
 import 'package:reaprime/src/models/errors.dart';
 import 'package:rxdart/subjects.dart';
 
-class DecentScale implements Scale, TransportHandoffScale {
+class DecentScale
+    implements Scale, TransportHandoffScale, DeviceNameChangeCapable {
   static final BleServiceIdentifier serviceIdentifier =
       BleServiceIdentifier.short('fff0');
   static final BleServiceIdentifier dataCharacteristic =
@@ -142,7 +143,19 @@ class DecentScale implements Scale, TransportHandoffScale {
   DeviceType get type => DeviceType.scale;
 
   @override
-  String get name => "Decent Scale";
+  String get name => _profile.isHds ? "Half Decent Scale" : "Decent Scale";
+
+  final StreamController<String> _nameChangesController =
+      StreamController.broadcast();
+
+  @override
+  Stream<String> get nameChanges => _nameChangesController.stream;
+
+  void _setProfile(DecentScaleProfile profile) {
+    final previousName = name;
+    _profile = profile;
+    if (name != previousName) _nameChangesController.add(name);
+  }
 
   final BehaviorSubject<ConnectionState> _connectionStateController =
       BehaviorSubject.seeded(ConnectionState.discovered);
@@ -334,7 +347,7 @@ class DecentScale implements Scale, TransportHandoffScale {
 
   int _armProfileEvidence() {
     final attempt = ++_profileAttempt;
-    _profile = DecentScaleProfile.conservative;
+    _setProfile(DecentScaleProfile.conservative);
     _statusResponseSeen = false;
     _statusFirmwareMarker = null;
     _hdsFirmwareVersion = null;
@@ -350,12 +363,14 @@ class DecentScale implements Scale, TransportHandoffScale {
   }
 
   void _applyProfileEvidence() {
-    _profile = DecentScaleProfile.fromEvidence(
-      statusResponseSeen: _statusResponseSeen,
-      sawTimestampedWeightFrame: _sawTimestampedWeightFrame,
-      voltageProbeAccepted: _voltageProbeAccepted,
-      originalFirmwareMarker: _statusFirmwareMarker,
-      hdsFirmwareVersion: _hdsFirmwareVersion,
+    _setProfile(
+      DecentScaleProfile.fromEvidence(
+        statusResponseSeen: _statusResponseSeen,
+        sawTimestampedWeightFrame: _sawTimestampedWeightFrame,
+        voltageProbeAccepted: _voltageProbeAccepted,
+        originalFirmwareMarker: _statusFirmwareMarker,
+        hdsFirmwareVersion: _hdsFirmwareVersion,
+      ),
     );
   }
 

@@ -45,6 +45,60 @@ temporary real-hardware tuning builds where debug endpoints must be reachable.
 
 **Supported platforms:** Android (primary), macOS, Linux, Windows, iOS.
 
+### Windows CI and native toolchain
+
+Windows development, release and PR jobs run on explicit `windows-2025`, not rolling `windows-latest`; the
+previous `windows-2022` job configuration on `main` is the documented rollback in `doc/RELEASE.md`. The PR
+`windows-bootstrap` job is the cold full build with caches disabled; development `platform=windows` and
+release dry-run dispatches use the cached setup and exercise packaging. Windows builds resolve the actual
+CMake-selected Visual Studio instance, toolset, compiler and CMake version from `build/windows/x64`, map the
+matching x64 CRT through that instance's `vcvarsall.bat` in `scripts/ci/package_windows.py`, and fail closed
+on missing, mismatched or ambiguous toolchain/runtime evidence. Release packages the app-local runtime DLLs;
+development keeps its no-CRT artifact. Packaging tests live in `tool/ci/test_windows.py` and run in the
+Windows PR `windows-bootstrap` job and the Ubuntu `tools` job.
+
+### Windows native plugin coroutine compatibility
+
+`flutter_inappwebview_windows` stays at `0.7.0-beta.3`; only its `flutter_inappwebview_windows_plugin` target
+gets the private `_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS` definition when
+`CMAKE_CXX_COMPILER_ID` is exactly `MSVC` and `MSVC_VERSION` is 1951+. The threshold follows
+microsoft/STL#5804 (the `<experimental/coroutine>` STL1011 error ships in 14.51; 14.50 only warned on
+`/await`) and upstream flutter_inappwebview#2869/#2937; the hosted cold build failed on 14.52.37025, and no
+earlier compiler failure is evidenced. The guard skips absent targets, clang-cl, older or non-MSVC compilers
+and adds no interface definition. Remove it once the plugin builds as C++20 `<coroutine>` or ships a fix.
+
+`permission_handler_windows` moves from `0.2.1` to official hosted `0.2.3` (SHA-256
+`f411872409a099a7f4826f80cb98cb903317be890cbf8a2e6d062024cd88e4fb`), the only lockfile change; it drops
+`/await` but keeps C++20 (baseflow/flutter-permission-handler#1569, verified against the pub.dev archive).
+`flutter pub get --enforce-lockfile` resolves with no drift. Local tests prove only the lock pins and CMake
+target/compiler/toolset/absent-target configuration; hosted Windows 2025 cold/cached builds, plugin
+compilation, WebView/skin and permission smoke, and clean Windows 10/11 release-ZIP runs remain merge gates.
+
+### Apple builds use Swift Package Manager only
+
+macOS and iOS resolve every native plugin and Firebase through the
+Flutter-generated Swift package (`FlutterGeneratedPluginSwiftPackage`) and
+Xcode Swift Package Manager. No CocoaPods installation, `pod install`, Podfile,
+or Ruby/CocoaPods setup is required or invoked by `flutter pub get` or clean
+builds. `pubspec.lock`, `ios/Runner.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`,
+`macos/Runner.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`,
+and `macos/Runner.xcworkspace/xcshareddata/swiftpm/Package.resolved` carry the
+pins; keep them updated only with a justified dependency change. The first
+clean build resolves remote packages into `build/ios/SourcePackages` or
+`build/macos/SourcePackages` and needs network access; later builds reuse them.
+
+Crashlytics symbol delivery stays SPM-only. The Xcode build phases call
+`scripts/upload_crashlytics_symbols.sh` (Debug skips) and the iOS release dSYM
+step reads
+`build/ios/SourcePackages/checkouts/firebase-ios-sdk/Crashlytics/upload-symbols`;
+the helper discovers `SourcePackages/checkouts/firebase-ios-sdk/Crashlytics/run`.
+Do not add CocoaPods paths or fallbacks.
+
+Release checks that need signing credentials, notarization or physical devices
+remain external gates: signed/notarized macOS ZIP/DMG with signature, Sparkle,
+updater and packaged serial enumeration smoke; signed iOS archive/IPA with
+symbol upload, TestFlight and real-device camera/plugin/BLE smoke.
+
 macOS PATs use a separate AES-256-GCM file while the existing account backend is unchanged; standard `flutter build macos --debug --no-pub` is supported without a new capability.
 
 - `flutter_with_commit.sh` injects the git commit hash as a compile-time constant via `--dart-define`.
@@ -55,9 +109,17 @@ macOS PATs use a separate AES-256-GCM file while the existing account backend is
 
 ## Skin Camera Permissions on Apple Platforms
 
-iOS uses the existing permission handler after per-skin consent. Swift Package
-Manager derives camera support from `NSCameraUsageDescription`; the CocoaPods
-build defines `PERMISSION_CAMERA=1`. macOS uses the
+iOS uses the existing permission handler after per-skin consent. The pinned
+`permission_handler_apple` 9.4.10 Swift package derives its per-permission
+defines from `ios/Runner/Info.plist`; the existing `NSCameraUsageDescription`
+produces `PERMISSION_CAMERA=1` without a Podfile or xcconfig define. The same
+manifest also enables the handler strategies for other existing usage keys
+(`NSMicrophoneUsageDescription`, `NSPhotoLibraryUsageDescription`,
+`NSBluetoothAlwaysUsageDescription` and the location keys); notifications is
+enabled by the package default. Those defines do not add usage descriptions or
+entitlements. Leave the plist unchanged unless the permission policy changes,
+and clear DerivedData/package resolution after editing it so the package
+manifest re-evaluates. macOS uses the
 `com.reaprime/skin_camera` method channel in `MainFlutterWindow` because the
 installed permission handler does not provide a macOS backend. Keep
 `NSCameraUsageDescription` and the camera entitlement in both Debug/Profile
@@ -190,9 +252,22 @@ The app supports several command-line flags for headless/calibration-station use
   --trust-consent=<key>       # Trust one account-proxy caller for this process; repeatable
   --trust-all-consent         # Trust every account-proxy caller for this process
   --extensions-token=<value>  # Accept this bearer for plugin and skin management (extensions:manage); 32+ chars
+  --check-native-dependencies # macOS only: admit native plugins, enumerate real serial ports, exit nonzero on failure
 ```
 
-All flags are optional. Combine as needed. `--dummy-account` is safe only with a debug build and `--dart-define=DECAID_ENABLE_DUMMY_ACCOUNT=true`; it uses an in-memory credential store and offline account clients. See [`shot-upload-onboarding.md`](shot-upload-onboarding.md) for isolated persona instructions. `--no-account` is specifically for headless Linux stations where `libsecret` blocks on XDG secrets portal. `--force-onboarding` is the inverse of `--bypass-onboarding`: it clears the persisted onboarding completion flags so the welcome, login, and import screens show again on the next launch, and it wins if both are passed. Consent keys use `skin:<installed-id>`, `plugin:<id>`, or `api:<token-id>`; API token labels are presentation-only. Both trust flags are session-only and are never persisted. `--extensions-token` registers a process-lifetime bearer token with the `extensions:manage` scope, which the plugin and skin management routes require (see `doc/Plugins.md` -> "Authorization"); it is never persisted, and a value shorter than 32 characters or containing spaces or commas is ignored with a severe log line. Generate one with `openssl rand -hex 32`. The `DECAID_EXTENSIONS_TOKEN` environment variable registers the same token without putting it in the process arguments, which other local users can read; the flag wins when both are set. Both are for development, headless testing and automation; a device in service gets a named, revocable token from the native API access tokens section. With `flutter run`, pass each app flag separately as `--dart-entrypoint-args=<flag>`; `--dart-define` does not populate `main()` arguments. With `scripts/sb-dev.sh`, pass each app flag separately as `--app-arg <flag>` and repeat `--app-arg` for multiple flags. Entrypoint arguments reach `main()` on desktop and `flutter-tester`; the Android and iOS launch paths in `flutter_tools` do not forward them, so on a tablet both mechanisms are inert. See `.agents/skills/decent-dev/SKILL.md` for the Android onboarding reset procedure.
+All flags are optional. Combine as needed. `--dummy-account` is safe only with a debug build and `--dart-define=DECAID_ENABLE_DUMMY_ACCOUNT=true`; it uses an in-memory credential store and offline account clients. See [`shot-upload-onboarding.md`](shot-upload-onboarding.md) for isolated persona instructions. `--no-account` is specifically for headless Linux stations where `libsecret` blocks on XDG secrets portal. `--force-onboarding` is the inverse of `--bypass-onboarding`: it clears the persisted onboarding completion flags so the welcome, login, and import screens show again on the next launch, and it wins if both are passed. Consent keys use `skin:<installed-id>`, `plugin:<id>`, or `api:<token-id>`; API token labels are presentation-only. Both trust flags are session-only and are never persisted. `--extensions-token` registers a process-lifetime bearer token with the `extensions:manage` scope. It is what the plugin and skin management routes accept while extension management protection is ON; with the setting OFF (the default) those routes need no credential, and the flag only shows up in the authorization logs (see `doc/Plugins.md` -> "Authorization"). The value is never persisted, and a value shorter than 32 characters or containing spaces or commas is ignored with a severe log line. Generate one with `openssl rand -hex 32`. The `DECAID_EXTENSIONS_TOKEN` environment variable registers the same token without putting it in the process arguments, which other local users can read; the flag wins when both are set. Both are for development, headless testing and automation; a device in service gets a named, revocable token from the native API access tokens section. With `flutter run`, pass each app flag separately as `--dart-entrypoint-args=<flag>`; `--dart-define` does not populate `main()` arguments. With `scripts/sb-dev.sh`, pass each app flag separately as `--app-arg <flag>` and repeat `--app-arg` for multiple flags. Entrypoint arguments reach `main()` on desktop and `flutter-tester`; the Android and iOS launch paths in `flutter_tools` do not forward them, so on a tablet both mechanisms are inert. See `.agents/skills/decent-dev/SKILL.md` for the Android onboarding reset procedure.
+
+### Native dependency check (`--check-native-dependencies`)
+
+macOS only, and it exits before normal diagnostics, services and device discovery. In order it takes new-owner recovery ownership through the same opener normal startup uses, awaits `admitNativePlugins()`, reads the real Dart FFI `SerialPort.availablePorts`, and prints `Native dependency check passed: <n> serial port(s) enumerated` with exit code 0. A refused recovery admission, a refused plugin admission, a throwing enumeration or a nonzero raw status each print one line starting `Native dependency check failed` that names the stage and its error, release the recovery ownership this check took, and exit 1. The check writes no persistent diagnostic: the stable line goes to standard output, and the recovery gate's own stage diagnostic goes to standard error, so a failing artifact run leaves no `recovery-startup.log` behind. It never opens, configures or writes a port, and a genuinely empty inventory passes. `--print-storage-paths` still prints on a passing run and cannot mask a failure, because a failing check exits first. Any other platform exits 1 with the same failed prefix instead of starting the app, so no other platform's startup path changes.
+
+The check fails closed when `LIBSERIALPORT_PATH` is set, as a `--dart-define` or in the effective launch environment, and in a build carrying the `simulate` define. The bundled resolver honours the override, so a check that ran with it would report on whatever library the caller chose instead of the one the artifact ships, and a simulated build is not the artifact a release gate verifies. Both defines are detected with `bool.hasEnvironment`, so an empty define (no value) is rejected too. The environment is read once from `Platform.environment` before admission, so a native `setenv` during admission cannot hide it from the check. Neither the Dart check nor `scripts/verify_macos_app_smoke.py` echoes the override value: both report only that one was supplied, so a CI log never carries a caller path.
+
+**Pinned private API coupling.** In `libserialport` 0.3.0+1 (`0feae27`) `SerialPort.availablePorts` runs `sp_list_ports` through `Util.call`, which throws only when *errno* is nonzero: a negative status with errno 0 collapses to `[]`, so an empty inventory cannot distinguish "no ports" from "enumeration failed". `lib/src/services/serial/native_serial_smoke.dart` therefore imports `package:libserialport/src/{bindings,dylib}.dart` with import-local `implementation_imports`/`depend_on_referenced_packages` ignores on that one file, and calls the raw `sp_list_ports` through the already resolved `dylib` binding only when the public API reported no ports. It does not re-open the library, re-implement the path resolver or copy upstream code; `package:ffi` (already transitive) provides the out-parameter allocation. The raw status is authoritative and any value other than `SP_OK` throws, whether or not errno was recorded. A failed output is never dereferenced or freed, a successful list is freed once through `sp_free_port_list`, and the out slot is freed on every path. Bumping `libserialport` must re-check that file: the private binding signature, the `dylib` resolver getter and `sp_return.SP_OK` are pin-specific, and if upstream stops masking a negative status the extra observation becomes unnecessary.
+
+**Limitation: two observations are not one proof.** The raw status is a second call, made after the public API already returned no ports. If the first call alone had masked a one-off failure and the second returned `SP_OK`, the check would pass, and it cannot attribute a failure to the first call. It deliberately does not retry an observed failure, so a throwing `availablePorts` fails the check immediately.
+
+**Coverage.** `test/native_dependency_smoke_test.dart` covers the command path (ordering, refusal, admission failure, enumeration failure, raw-status failure, override fail-closed without echoing its value, simulated-build rejection, recovery ownership release, and a throwing release) and `test/services/serial/native_serial_smoke_test.dart` drives the real adapter with synthetic native callbacks and pointers, including cleanup on every path. Both run on every platform's `flutter test` job and are not runtime evidence that a packaged, signed and notarized Decaid can load its bundled framework. That evidence requires running `--check-native-dependencies` against the release artifact: `release.yml` builds on `macos-latest` with `flutter build macos --release` and no architecture override, so the shipped artifact is arm64, and Rosetta x86_64 stays covered only by the upstream resolver examples, not by signed Decaid runtime. Signed-release success remains unverified until an RC runs the check.
 
 ## Dev-Loop Skills
 

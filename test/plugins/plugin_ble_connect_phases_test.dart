@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -12,6 +13,7 @@ import 'package:reaprime/src/plugins/plugin_manifest.dart';
 import 'package:reaprime/src/plugins/plugin_manager.dart';
 
 import '../helpers/felicita_plugin_fixture.dart';
+import '../helpers/plugin_ble_fixture.dart';
 import 'plugin_test_helpers.dart';
 
 /// Connection phase ownership for host-bound BLE plugin devices (#809).
@@ -72,6 +74,130 @@ PluginManifest _stallManifest() => PluginManifest.fromJson({
   'settings': {},
   'api': [],
 });
+
+const _handoffPluginId = 'handoff-probe.reaplugin';
+
+const _handoffSource =
+    '''
+function createPlugin(host) {
+  return {
+    id: "$_handoffPluginId",
+    onLoad() {
+      return host.devices.bindDriver('probe', {
+        create() {
+          return {
+            async connect(session) {
+              host.emit('handoffConnect', session.gatt ? true : false);
+            },
+            async disconnect(cleanup) {
+              host.emit('handoffDisconnect', !!(cleanup && cleanup.gatt));
+              if (cleanup && cleanup.gatt) {
+                await cleanup.gatt.read('180f', '2a19');
+              }
+            }
+          };
+        }
+      });
+    }
+  };
+}
+''';
+
+PluginManifest _handoffManifest() => PluginManifest.fromJson({
+  'id': _handoffPluginId,
+  'name': 'Handoff probe',
+  'author': 'test',
+  'description': 'Handoff probe fixture',
+  'version': '0.1.0',
+  'apiVersion': 1,
+  'permissions': ['emit', 'transport.ble'],
+  'drivers': [
+    {
+      'id': 'probe',
+      'type': 'scale',
+      'ble': {
+        'match': {
+          'name': {'contains': 'handoff'},
+        },
+      },
+    },
+  ],
+  'settings': {},
+  'api': [],
+});
+
+class _HandoffProbeTransport extends PluginBleFixtureTransport {
+  _HandoffProbeTransport(super.physicalId, {this.connectBlocker});
+
+  final Completer<void>? connectBlocker;
+  final acquisitionStarted = Completer<void>();
+
+  @override
+  Future<void> connect() async {
+    connectCalls++;
+    operations.add('connect');
+    if (!acquisitionStarted.isCompleted) acquisitionStarted.complete();
+    await connectBlocker?.future;
+    states.add(ConnectionState.connected);
+  }
+
+  @override
+  Future<List<String>> discoverServices() async {
+    operations.add('discoverServices');
+    return super.discoverServices();
+  }
+
+  @override
+  Future<Uint8List> read(
+    String service,
+    String characteristic, {
+    Duration? timeout,
+  }) async {
+    operations.add('read:$service:$characteristic');
+    return Uint8List.fromList([1]);
+  }
+
+  @override
+  Future<void> write(
+    String serviceUUID,
+    String characteristicUUID,
+    Uint8List data, {
+    bool withResponse = true,
+    Duration? timeout,
+  }) async {
+    operations.add('write:$serviceUUID:$characteristicUUID');
+    await super.write(
+      serviceUUID,
+      characteristicUUID,
+      data,
+      withResponse: withResponse,
+      timeout: timeout,
+    );
+  }
+
+  @override
+  Future<void> subscribe(
+    String service,
+    String characteristic,
+    void Function(Uint8List) callback,
+  ) async {
+    operations.add('subscribe:$service:$characteristic');
+    await super.subscribe(service, characteristic, callback);
+  }
+
+  @override
+  Future<void> unsubscribe(String service, String characteristic) async {
+    operations.add('unsubscribe:$service:$characteristic');
+    await super.unsubscribe(service, characteristic);
+  }
+}
+
+Future<void> _waitFor(bool Function() condition) async {
+  for (var attempt = 0; attempt < 400 && !condition(); attempt++) {
+    // real-time-test: connect phases settle on the real event loop; bounded 400x1ms poll for a condition with no future to await
+    await Future<void>.delayed(const Duration(milliseconds: 1));
+  }
+}
 
 class _Attempt {
   Device? device;
@@ -466,7 +592,11 @@ void main() {
 
     expect(await connecting, isNotNull);
     expect(seen, isNot(contains(ConnectionState.connected)));
-    expect(transport.discoverServicesCalls, 0);
+    expect(
+      transport.discoverServicesCalls,
+      0,
+      reason: 'DISPOSE_BEFORE_HOST_VERIFICATION_NO_DISCOVERY',
+    );
     expect(
       transport.disconnectCalls,
       greaterThanOrEqualTo(1),
@@ -499,11 +629,81 @@ void main() {
       (_) => null,
       onError: (Object error) => error,
     );
-    await transport.servicesRequested.future;
+    await transport.subscribed.future.timeout(const Duration(seconds: 2));
     await (scale as PluginDeviceAdapter).dispose();
 
     expect(await connecting, isNotNull);
     expect(seen, isNot(contains(ConnectionState.connected)));
+    expect(transport.discoverServicesCalls, 1);
     expect(manager.bleService.registry.activeBindingCount, 0);
   });
+
+  test(
+    'disposal before plugin connect handoff grants no plugin cleanup authority',
+    () async {
+      final manager = PluginManager(kvStore: FakeKeyValueStoreService());
+      addTearDown(manager.dispose);
+      await manager.loadPlugin(
+        id: _handoffPluginId,
+        manifest: _handoffManifest(),
+        settings: const {},
+        jsCode: _handoffSource,
+      );
+      final events = <Map<String, dynamic>>[];
+      final eventSubscription = manager.emitStream.listen(events.add);
+      addTearDown(eventSubscription.cancel);
+      final acquisition = Completer<void>();
+      final transport = _HandoffProbeTransport(
+        'AA:BB',
+        connectBlocker: acquisition,
+      );
+      final evidence = BleAdvertisementEvidence(name: 'handoff probe');
+      final scale = await manager.bleService.createCandidate(
+        driver: manager.bleService.registry.decide(evidence).drivers.single,
+        physicalId: 'AA:BB',
+        evidence: evidence,
+        admit: () => true,
+        createTransport: () => transport,
+      ) as Scale;
+      final connecting = scale.onConnect().then<Object?>(
+        (_) => null,
+        onError: (Object error) => error,
+      );
+      await transport.acquisitionStarted.future.timeout(
+        const Duration(seconds: 2),
+      );
+      await (scale as PluginDeviceAdapter).dispose();
+      acquisition.complete();
+
+      expect(
+        await connecting.timeout(const Duration(seconds: 2)),
+        isNotNull,
+        reason: 'DISPOSE_BEFORE_HANDOFF_ABANDONS_SESSION',
+      );
+      expect(
+        events.where((event) => event['event'] == 'handoffConnect'),
+        isEmpty,
+        reason: 'DISPOSE_BEFORE_HANDOFF_NO_PLUGIN_AUTHORITY',
+      );
+      expect(
+        events.where((event) => event['event'] == 'handoffDisconnect'),
+        isEmpty,
+        reason: 'DISPOSE_BEFORE_HANDOFF_NO_PLUGIN_AUTHORITY',
+      );
+      expect(transport.operations, [
+        'connect',
+      ], reason: 'DISPOSE_BEFORE_HANDOFF_NO_PLUGIN_AUTHORITY');
+      await _waitFor(() => !manager.bleService.registry.isClaimed('AA:BB'));
+      expect(
+        manager.bleService.registry.isClaimed('AA:BB'),
+        isFalse,
+        reason: 'DISPOSE_BEFORE_HANDOFF_CLAIM_RELEASED',
+      );
+      expect(
+        manager.bleService.registry.activeBindingCount,
+        0,
+        reason: 'DISPOSE_BEFORE_HANDOFF_CLAIM_RELEASED',
+      );
+    },
+  );
 }

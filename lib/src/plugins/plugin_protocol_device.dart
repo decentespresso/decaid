@@ -4,6 +4,7 @@ import 'package:logging/logging.dart';
 import 'package:reaprime/src/models/device/device.dart';
 import 'package:reaprime/src/models/device/device_implementation.dart';
 import 'package:reaprime/src/models/device/transport/data_transport.dart';
+import 'package:reaprime/src/services/device_operation_admission.dart';
 import 'package:rxdart/rxdart.dart';
 import 'package:uuid/uuid.dart';
 
@@ -21,7 +22,9 @@ abstract class PluginProtocolDevice extends PluginDeviceAdapter {
   @override
   final PluginDeviceSurfaceAuthority? surfaceAuthority;
   final PluginDeviceInvoker invoke;
+  final DeviceOperationAdmission? admission;
   final Future<void> Function(String session)? prepareConnection;
+  final void Function(String session)? onSessionDisposed;
   final void Function()? onReady;
   final Duration invocationTimeout;
   final BehaviorSubject<ConnectionState> _state = BehaviorSubject.seeded(
@@ -38,10 +41,12 @@ abstract class PluginProtocolDevice extends PluginDeviceAdapter {
     required this.deviceId,
     required this.name,
     required this.invoke,
+    this.admission,
     String? pluginId,
     List<PluginDeviceSurface> surfaces = const [],
     this.transportType = TransportType.unknown,
     this.prepareConnection,
+    this.onSessionDisposed,
     this.onReady,
     this.invocationTimeout = const Duration(seconds: 5),
   }) : assert(pluginId != null || surfaces.isEmpty),
@@ -103,6 +108,17 @@ abstract class PluginProtocolDevice extends PluginDeviceAdapter {
       }
     }
     if (_disposed) throw const PluginDeviceException('Plugin device disposed');
+    final admissionResult = admission?.tryAcquireHostOperation(
+      HostOperationKind.connection,
+    );
+    if (admissionResult?.isRefused == true) {
+      throw const PluginDeviceException(
+        'Plugin device connect refused during host maintenance',
+        code: 'maintenance',
+      );
+    }
+    final connectionLease = admissionResult?.value;
+    var connectionLeaseTracked = false;
     final session = const Uuid().v4();
     _session = session;
     final cancelled = Completer<void>();
@@ -135,6 +151,10 @@ abstract class PluginProtocolDevice extends PluginDeviceAdapter {
       checkSession(session);
       onReady?.call();
       _state.add(ConnectionState.connected);
+      if (connectionLease != null) {
+        connectionLeaseTracked = true;
+        await admission!.trackBackend(connectionLease, Future<void>.value());
+      }
     } catch (error, stackTrace) {
       if (_session == session) {
         try {
@@ -144,6 +164,9 @@ abstract class PluginProtocolDevice extends PluginDeviceAdapter {
         try {
           await invoke(PluginDeviceOperation.disconnect, {'session': session});
         } catch (_) {}
+      }
+      if (connectionLease != null && !connectionLeaseTracked) {
+        admission!.release(connectionLease);
       }
       Error.throwWithStackTrace(error, stackTrace);
     }
@@ -198,10 +221,12 @@ abstract class PluginProtocolDevice extends PluginDeviceAdapter {
   @override
   Future<void> dispose() async {
     if (_disposed) return;
+    final session = _session;
     _disposed = true;
     _session = null;
     final cancelled = _cancelled;
     if (cancelled != null && !cancelled.isCompleted) cancelled.complete();
+    if (session != null) onSessionDisposed?.call(session);
     await _state.close();
   }
 }

@@ -98,6 +98,16 @@ class SummarizeFlutterTestsTest(unittest.TestCase):
         self.assertIn("Active time | Suite span | File", markdown)
         self.assertIn("Expected: &lt;1&gt;   Actual: &lt;2&gt;", markdown)
 
+    def test_nested_test_directory_path_is_canonical(self):
+        report = summarize_flutter_tests.parse_events([
+            _event("start"),
+            _suite(0, "/repo/test/nested/test/path_test.dart"),
+            _test_start(1, 0, "runs", 1),
+            _test_done(1, 2),
+            _event("done", time=3, success=True),
+        ])
+        self.assertEqual(report["files"][0]["path"], "test/nested/test/path_test.dart")
+
     def test_loading_timings_exclude_hidden_setup_and_visible_tests(self):
         lines = [
             _event("start"),
@@ -333,6 +343,16 @@ class SummarizeFlutterTestsTest(unittest.TestCase):
                     [events, "--max-active-ms", "20000"]
                 )
         self.assertEqual(exit_code, 0)
+
+    def test_reporting_error_fails_slow_gate(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}, clear=False):
+                self.assertEqual(
+                    summarize_flutter_tests.main(
+                        [os.path.join(temporary_directory, "missing.json"), "--max-active-ms", "20000"]
+                    ),
+                    1,
+                )
 
     def test_reporting_error_does_not_replace_the_flutter_exit_status(self):
         with tempfile.TemporaryDirectory() as temporary_directory:

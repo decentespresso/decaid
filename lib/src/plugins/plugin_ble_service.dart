@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:reaprime/src/models/device/device.dart';
 import 'package:reaprime/src/models/device/transport/ble_transport.dart';
 import 'package:reaprime/src/services/ble/ble_lifecycle_gate.dart';
+import 'package:reaprime/src/services/device_operation_admission.dart';
 import 'package:uuid/uuid.dart';
 
 import 'plugin_ble_binding.dart';
@@ -20,18 +21,20 @@ typedef PluginBleInvoker = Future<Map<String, dynamic>> Function(
 );
 
 class PluginBleService {
+  final DeviceOperationAdmission admission;
   final PluginBleRegistry registry;
   final PluginBleInvoker invoke;
   final bool Function(PluginBleDriver) runtimeAlive;
   final bool Function(PluginBleDriver, String, String) hasHandler;
   final Future<void> Function(PluginBleDriver, String, Map<String, dynamic>)
   eventSink;
-  final void Function(String) removeHandlers;
+  final void Function(PluginBleDriver, String) removeHandlers;
   final Duration invocationTimeout;
   final Map<String, PluginBleBinding> _bindings = {};
   bool _disposed = false;
 
   PluginBleService({
+    required this.admission,
     required this.registry,
     required this.invoke,
     required this.runtimeAlive,
@@ -42,6 +45,12 @@ class PluginBleService {
   });
 
   int get bindingCount => _bindings.length;
+
+  Set<(String, int)> get liveBleSessions => {
+    for (final binding in _bindings.values)
+      if (binding.occupied)
+        (binding.driver.pluginId, binding.driver.generation),
+  };
 
   void revokeSessions() {
     for (final binding in _bindings.values) {
@@ -175,6 +184,7 @@ class PluginBleService {
       }
       final binding = PluginBleBinding(
         registry: registry,
+        admission: admission,
         driver: driver,
         physicalId: id,
         handle: handle,
@@ -191,7 +201,7 @@ class PluginBleService {
       _bindings[handle] = binding;
       return binding.device;
     } catch (_) {
-      removeHandlers(handle);
+      removeHandlers(driver, handle);
       rethrow;
     }
   }
@@ -206,6 +216,20 @@ class PluginBleService {
     return binding;
   }
 
+  String? registrationHandleFor(
+    String pluginId,
+    int generation,
+    String handle,
+  ) {
+    final binding = _bindings[handle];
+    if (binding == null ||
+        binding.driver.pluginId != pluginId ||
+        binding.driver.generation != generation) {
+      return null;
+    }
+    return binding.handle;
+  }
+
   Future<Object?> call(
     String pluginId,
     int generation,
@@ -214,6 +238,19 @@ class PluginBleService {
     String operation,
     Map<String, dynamic> args,
   ) => _binding(pluginId, generation, handle).call(authority, operation, args);
+
+  ({Future<Object?> result, Future<void> settlement}) callWithSettlement(
+    String pluginId,
+    int generation,
+    String handle,
+    String authority,
+    String operation,
+    Map<String, dynamic> args,
+  ) => _binding(
+    pluginId,
+    generation,
+    handle,
+  ).callWithSettlement(authority, operation, args);
 
   void publish(
     String pluginId,
@@ -261,7 +298,7 @@ class PluginBleService {
         await entry.value.dispose();
       } finally {
         _bindings.remove(entry.key);
-        removeHandlers(entry.key);
+        removeHandlers(entry.value.driver, entry.key);
       }
     }
   }

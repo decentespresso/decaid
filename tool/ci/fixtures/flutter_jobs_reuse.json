@@ -1,0 +1,2613 @@
+{
+  "total_count": 18,
+  "jobs": [
+    {
+      "id": 148397527389,
+      "run_id": 48329470707,
+      "name": "Analyze / test",
+      "run_attempt": 1,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "completed",
+      "conclusion": "failure",
+      "created_at": "2026-12-09T14:59:04Z",
+      "started_at": "2026-12-09T14:59:06Z",
+      "completed_at": "2026-12-09T14:59:14Z",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-09T14:59:07Z",
+          "completed_at": "2026-12-09T14:59:08Z"
+        },
+        {
+          "name": "Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-09T14:59:08Z",
+          "completed_at": "2026-12-09T14:59:10Z"
+        },
+        {
+          "name": "Download all same-run manifest producer artifacts",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-09T14:59:10Z",
+          "completed_at": "2026-12-09T14:59:10Z"
+        },
+        {
+          "name": "Download immutable shard and static receipts",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-09T14:59:10Z",
+          "completed_at": "2026-12-09T14:59:11Z"
+        },
+        {
+          "name": "Enforce complete Flutter aggregate",
+          "status": "completed",
+          "conclusion": "failure",
+          "number": 5,
+          "started_at": "2026-12-09T14:59:11Z",
+          "completed_at": "2026-12-09T14:59:12Z"
+        },
+        {
+          "name": "Post Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 10,
+          "started_at": "2026-12-09T14:59:12Z",
+          "completed_at": "2026-12-09T14:59:12Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 11,
+          "started_at": "2026-12-09T14:59:12Z",
+          "completed_at": "2026-12-09T14:59:12Z"
+        }
+      ],
+      "runner_id": 1000018684,
+      "workflow_name": "PR 1363 scratch reuse"
+    },
+    {
+      "id": 148399725748,
+      "run_id": 48329470707,
+      "name": "Analyze / test",
+      "run_attempt": 2,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "completed",
+      "conclusion": "failure",
+      "created_at": "2026-12-09T15:02:00Z",
+      "started_at": "2026-12-09T15:02:02Z",
+      "completed_at": "2026-12-09T15:02:19Z",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-09T15:02:03Z",
+          "completed_at": "2026-12-09T15:02:04Z"
+        },
+        {
+          "name": "Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-09T15:02:04Z",
+          "completed_at": "2026-12-09T15:02:06Z"
+        },
+        {
+          "name": "Download all same-run manifest producer artifacts",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-09T15:02:06Z",
+          "completed_at": "2026-12-09T15:02:07Z"
+        },
+        {
+          "name": "Download immutable shard and static receipts",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-09T15:02:07Z",
+          "completed_at": "2026-12-09T15:02:08Z"
+        },
+        {
+          "name": "Enforce complete Flutter aggregate",
+          "status": "completed",
+          "conclusion": "failure",
+          "number": 5,
+          "started_at": "2026-12-09T15:02:08Z",
+          "completed_at": "2026-12-09T15:02:10Z"
+        },
+        {
+          "name": "Post Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 10,
+          "started_at": "2026-12-09T15:02:10Z",
+          "completed_at": "2026-12-09T15:02:11Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 11,
+          "started_at": "2026-12-09T15:02:11Z",
+          "completed_at": "2026-12-09T15:02:11Z"
+        }
+      ],
+      "runner_id": 1000018687,
+      "workflow_name": "PR 1363 scratch reuse"
+    },
+    {
+      "id": 148393929249,
+      "run_id": 48329470707,
+      "name": "Flutter static checks",
+      "run_attempt": 1,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-09T14:54:13Z",
+      "started_at": "2026-12-09T14:56:24Z",
+      "completed_at": "2026-12-09T14:57:31Z",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-09T14:56:25Z",
+          "completed_at": "2026-12-09T14:56:26Z"
+        },
+        {
+          "name": "Enforce policy and manifest checks",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 2,
+          "started_at": "2026-12-09T14:56:26Z",
+          "completed_at": "2026-12-09T14:56:26Z"
+        },
+        {
+          "name": "Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-09T14:56:26Z",
+          "completed_at": "2026-12-09T14:56:29Z"
+        },
+        {
+          "name": "Download exact Flutter test manifest",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-09T14:56:29Z",
+          "completed_at": "2026-12-09T14:56:30Z"
+        },
+        {
+          "name": "Fetch and validate external plugins before static checks",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-09T14:56:30Z",
+          "completed_at": "2026-12-09T14:56:32Z"
+        },
+        {
+          "name": "Initialize static receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-09T14:56:32Z",
+          "completed_at": "2026-12-09T14:56:32Z"
+        },
+        {
+          "name": "Check new test waits",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-09T14:56:32Z",
+          "completed_at": "2026-12-09T14:56:32Z"
+        },
+        {
+          "name": "Test release aliases",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-09T14:56:32Z",
+          "completed_at": "2026-12-09T14:56:32Z"
+        },
+        {
+          "name": "Test Decent app skill docs",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-12-09T14:56:32Z",
+          "completed_at": "2026-12-09T14:56:32Z"
+        },
+        {
+          "name": "Check Apple camera privacy declarations",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 10,
+          "started_at": "2026-12-09T14:56:32Z",
+          "completed_at": "2026-12-09T14:56:33Z"
+        },
+        {
+          "name": "Test iOS location privacy declarations",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 11,
+          "started_at": "2026-12-09T14:56:33Z",
+          "completed_at": "2026-12-09T14:56:33Z"
+        },
+        {
+          "name": "Check iOS location privacy declarations",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 12,
+          "started_at": "2026-12-09T14:56:33Z",
+          "completed_at": "2026-12-09T14:56:33Z"
+        },
+        {
+          "name": "Set up Flutter",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 13,
+          "started_at": "2026-12-09T14:56:33Z",
+          "completed_at": "2026-12-09T14:56:50Z"
+        },
+        {
+          "name": "Flutter pub get",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 14,
+          "started_at": "2026-12-09T14:56:50Z",
+          "completed_at": "2026-12-09T14:56:53Z"
+        },
+        {
+          "name": "Dart format check",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-09T14:56:53Z",
+          "completed_at": "2026-12-09T14:56:53Z"
+        },
+        {
+          "name": "Stub bundled_skins (CI only)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 16,
+          "started_at": "2026-12-09T14:56:53Z",
+          "completed_at": "2026-12-09T14:56:53Z"
+        },
+        {
+          "name": "Flutter analyze",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 17,
+          "started_at": "2026-12-09T14:56:53Z",
+          "completed_at": "2026-12-09T14:57:27Z"
+        },
+        {
+          "name": "Create static success receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 18,
+          "started_at": "2026-12-09T14:57:27Z",
+          "completed_at": "2026-12-09T14:57:27Z"
+        },
+        {
+          "name": "Upload static receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 19,
+          "started_at": "2026-12-09T14:57:27Z",
+          "completed_at": "2026-12-09T14:57:28Z"
+        },
+        {
+          "name": "Post Set up Flutter",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 37,
+          "started_at": "2026-12-09T14:57:28Z",
+          "completed_at": "2026-12-09T14:57:28Z"
+        },
+        {
+          "name": "Post Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 38,
+          "started_at": "2026-12-09T14:57:28Z",
+          "completed_at": "2026-12-09T14:57:29Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 39,
+          "started_at": "2026-12-09T14:57:29Z",
+          "completed_at": "2026-12-09T14:57:29Z"
+        }
+      ],
+      "runner_id": 1000018681,
+      "workflow_name": "PR 1363 scratch reuse"
+    },
+    {
+      "id": 148397800631,
+      "run_id": 48329470707,
+      "name": "Flutter static checks",
+      "run_attempt": 2,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-09T14:59:26Z",
+      "started_at": "2026-12-09T14:56:24Z",
+      "completed_at": "2026-12-09T14:57:31Z",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-09T14:56:25Z",
+          "completed_at": "2026-12-09T14:56:26Z"
+        },
+        {
+          "name": "Enforce policy and manifest checks",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 2,
+          "started_at": "2026-12-09T14:56:26Z",
+          "completed_at": "2026-12-09T14:56:26Z"
+        },
+        {
+          "name": "Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-09T14:56:26Z",
+          "completed_at": "2026-12-09T14:56:29Z"
+        },
+        {
+          "name": "Download exact Flutter test manifest",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-09T14:56:29Z",
+          "completed_at": "2026-12-09T14:56:30Z"
+        },
+        {
+          "name": "Fetch and validate external plugins before static checks",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-09T14:56:30Z",
+          "completed_at": "2026-12-09T14:56:32Z"
+        },
+        {
+          "name": "Initialize static receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-09T14:56:32Z",
+          "completed_at": "2026-12-09T14:56:32Z"
+        },
+        {
+          "name": "Check new test waits",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-09T14:56:32Z",
+          "completed_at": "2026-12-09T14:56:32Z"
+        },
+        {
+          "name": "Test release aliases",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-09T14:56:32Z",
+          "completed_at": "2026-12-09T14:56:32Z"
+        },
+        {
+          "name": "Test Decent app skill docs",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-12-09T14:56:32Z",
+          "completed_at": "2026-12-09T14:56:32Z"
+        },
+        {
+          "name": "Check Apple camera privacy declarations",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 10,
+          "started_at": "2026-12-09T14:56:32Z",
+          "completed_at": "2026-12-09T14:56:33Z"
+        },
+        {
+          "name": "Test iOS location privacy declarations",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 11,
+          "started_at": "2026-12-09T14:56:33Z",
+          "completed_at": "2026-12-09T14:56:33Z"
+        },
+        {
+          "name": "Check iOS location privacy declarations",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 12,
+          "started_at": "2026-12-09T14:56:33Z",
+          "completed_at": "2026-12-09T14:56:33Z"
+        },
+        {
+          "name": "Set up Flutter",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 13,
+          "started_at": "2026-12-09T14:56:33Z",
+          "completed_at": "2026-12-09T14:56:50Z"
+        },
+        {
+          "name": "Flutter pub get",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 14,
+          "started_at": "2026-12-09T14:56:50Z",
+          "completed_at": "2026-12-09T14:56:53Z"
+        },
+        {
+          "name": "Dart format check",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-09T14:56:53Z",
+          "completed_at": "2026-12-09T14:56:53Z"
+        },
+        {
+          "name": "Stub bundled_skins (CI only)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 16,
+          "started_at": "2026-12-09T14:56:53Z",
+          "completed_at": "2026-12-09T14:56:53Z"
+        },
+        {
+          "name": "Flutter analyze",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 17,
+          "started_at": "2026-12-09T14:56:53Z",
+          "completed_at": "2026-12-09T14:57:27Z"
+        },
+        {
+          "name": "Create static success receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 18,
+          "started_at": "2026-12-09T14:57:27Z",
+          "completed_at": "2026-12-09T14:57:27Z"
+        },
+        {
+          "name": "Upload static receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 19,
+          "started_at": "2026-12-09T14:57:27Z",
+          "completed_at": "2026-12-09T14:57:28Z"
+        },
+        {
+          "name": "Post Set up Flutter",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 37,
+          "started_at": "2026-12-09T14:57:28Z",
+          "completed_at": "2026-12-09T14:57:28Z"
+        },
+        {
+          "name": "Post Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 38,
+          "started_at": "2026-12-09T14:57:28Z",
+          "completed_at": "2026-12-09T14:57:29Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 39,
+          "started_at": "2026-12-09T14:57:29Z",
+          "completed_at": "2026-12-09T14:57:29Z"
+        }
+      ],
+      "runner_id": 1000018681,
+      "workflow_name": "PR 1363 scratch reuse"
+    },
+    {
+      "id": 148393743000,
+      "run_id": 48329470707,
+      "name": "Flutter test manifest",
+      "run_attempt": 1,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-09T14:53:58Z",
+      "started_at": "2026-12-09T14:54:00Z",
+      "completed_at": "2026-12-09T14:54:12Z",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-09T14:54:01Z",
+          "completed_at": "2026-12-09T14:54:01Z"
+        },
+        {
+          "name": "Enforce contribution policy",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 2,
+          "started_at": "2026-12-09T14:54:01Z",
+          "completed_at": "2026-12-09T14:54:01Z"
+        },
+        {
+          "name": "Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-09T14:54:01Z",
+          "completed_at": "2026-12-09T14:54:05Z"
+        },
+        {
+          "name": "Resolve DYE2 release once",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-09T14:54:05Z",
+          "completed_at": "2026-12-09T14:54:06Z"
+        },
+        {
+          "name": "Fetch external plugins and build checked-out test manifest",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-09T14:54:06Z",
+          "completed_at": "2026-12-09T14:54:09Z"
+        },
+        {
+          "name": "Upload Flutter test manifest",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-09T14:54:09Z",
+          "completed_at": "2026-12-09T14:54:10Z"
+        },
+        {
+          "name": "Post Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 12,
+          "started_at": "2026-12-09T14:54:10Z",
+          "completed_at": "2026-12-09T14:54:10Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 13,
+          "started_at": "2026-12-09T14:54:10Z",
+          "completed_at": "2026-12-09T14:54:10Z"
+        }
+      ],
+      "runner_id": 1000018663,
+      "workflow_name": "PR 1363 scratch reuse"
+    },
+    {
+      "id": 148397869030,
+      "run_id": 48329470707,
+      "name": "Flutter test manifest",
+      "run_attempt": 2,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-09T14:59:31Z",
+      "started_at": "2026-12-09T14:54:00Z",
+      "completed_at": "2026-12-09T14:54:12Z",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-09T14:54:01Z",
+          "completed_at": "2026-12-09T14:54:01Z"
+        },
+        {
+          "name": "Enforce contribution policy",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 2,
+          "started_at": "2026-12-09T14:54:01Z",
+          "completed_at": "2026-12-09T14:54:01Z"
+        },
+        {
+          "name": "Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-09T14:54:01Z",
+          "completed_at": "2026-12-09T14:54:05Z"
+        },
+        {
+          "name": "Resolve DYE2 release once",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-09T14:54:05Z",
+          "completed_at": "2026-12-09T14:54:06Z"
+        },
+        {
+          "name": "Fetch external plugins and build checked-out test manifest",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-09T14:54:06Z",
+          "completed_at": "2026-12-09T14:54:09Z"
+        },
+        {
+          "name": "Upload Flutter test manifest",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-09T14:54:09Z",
+          "completed_at": "2026-12-09T14:54:10Z"
+        },
+        {
+          "name": "Post Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 12,
+          "started_at": "2026-12-09T14:54:10Z",
+          "completed_at": "2026-12-09T14:54:10Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 13,
+          "started_at": "2026-12-09T14:54:10Z",
+          "completed_at": "2026-12-09T14:54:10Z"
+        }
+      ],
+      "runner_id": 1000018663,
+      "workflow_name": "PR 1363 scratch reuse"
+    },
+    {
+      "id": 148393929501,
+      "run_id": 48329470707,
+      "name": "Flutter test shard 0",
+      "run_attempt": 1,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "completed",
+      "conclusion": "failure",
+      "created_at": "2026-12-09T14:54:13Z",
+      "started_at": "2026-12-09T14:55:52Z",
+      "completed_at": "2026-12-09T14:58:41Z",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-09T14:55:53Z",
+          "completed_at": "2026-12-09T14:55:55Z"
+        },
+        {
+          "name": "Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-09T14:55:55Z",
+          "completed_at": "2026-12-09T14:55:58Z"
+        },
+        {
+          "name": "Initialize shard receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-09T14:55:58Z",
+          "completed_at": "2026-12-09T14:55:58Z"
+        },
+        {
+          "name": "Enforce policy and manifest checks",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 4,
+          "started_at": "2026-12-09T14:55:58Z",
+          "completed_at": "2026-12-09T14:55:58Z"
+        },
+        {
+          "name": "Download exact Flutter test manifest",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-09T14:55:58Z",
+          "completed_at": "2026-12-09T14:55:59Z"
+        },
+        {
+          "name": "Fetch and validate external plugins before shard work",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-09T14:55:59Z",
+          "completed_at": "2026-12-09T14:56:02Z"
+        },
+        {
+          "name": "Set up Flutter",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-09T14:56:02Z",
+          "completed_at": "2026-12-09T14:56:27Z"
+        },
+        {
+          "name": "Flutter pub get",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-09T14:56:27Z",
+          "completed_at": "2026-12-09T14:56:31Z"
+        },
+        {
+          "name": "Stub bundled_skins (CI only)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-12-09T14:56:31Z",
+          "completed_at": "2026-12-09T14:56:31Z"
+        },
+        {
+          "name": "Flutter test shard",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 10,
+          "started_at": "2026-12-09T14:56:31Z",
+          "completed_at": "2026-12-09T14:58:35Z"
+        },
+        {
+          "name": "Summarize Flutter tests",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 11,
+          "started_at": "2026-12-09T14:58:35Z",
+          "completed_at": "2026-12-09T14:58:35Z"
+        },
+        {
+          "name": "Create success receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 12,
+          "started_at": "2026-12-09T14:58:35Z",
+          "completed_at": "2026-12-09T14:58:36Z"
+        },
+        {
+          "name": "Upload Flutter test events",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 13,
+          "started_at": "2026-12-09T14:58:36Z",
+          "completed_at": "2026-12-09T14:58:37Z"
+        },
+        {
+          "name": "Fixture fail shard zero on first attempt",
+          "status": "completed",
+          "conclusion": "failure",
+          "number": 14,
+          "started_at": "2026-12-09T14:58:37Z",
+          "completed_at": "2026-12-09T14:58:37Z"
+        },
+        {
+          "name": "Upload Flutter shard receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-09T14:58:37Z",
+          "completed_at": "2026-12-09T14:58:38Z"
+        },
+        {
+          "name": "Post Set up Flutter",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 29,
+          "started_at": "2026-12-09T14:58:38Z",
+          "completed_at": "2026-12-09T14:58:38Z"
+        },
+        {
+          "name": "Post Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 30,
+          "started_at": "2026-12-09T14:58:38Z",
+          "completed_at": "2026-12-09T14:58:38Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 31,
+          "started_at": "2026-12-09T14:58:38Z",
+          "completed_at": "2026-12-09T14:58:38Z"
+        }
+      ],
+      "runner_id": 1000018676,
+      "workflow_name": "PR 1363 scratch reuse"
+    },
+    {
+      "id": 148397797578,
+      "run_id": 48329470707,
+      "name": "Flutter test shard 0",
+      "run_attempt": 2,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-09T14:59:26Z",
+      "started_at": "2026-12-09T14:59:28Z",
+      "completed_at": "2026-12-09T15:02:00Z",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-09T14:59:29Z",
+          "completed_at": "2026-12-09T14:59:33Z"
+        },
+        {
+          "name": "Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-09T14:59:33Z",
+          "completed_at": "2026-12-09T14:59:37Z"
+        },
+        {
+          "name": "Initialize shard receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-09T14:59:37Z",
+          "completed_at": "2026-12-09T14:59:37Z"
+        },
+        {
+          "name": "Enforce policy and manifest checks",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 4,
+          "started_at": "2026-12-09T14:59:37Z",
+          "completed_at": "2026-12-09T14:59:37Z"
+        },
+        {
+          "name": "Download exact Flutter test manifest",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-09T14:59:37Z",
+          "completed_at": "2026-12-09T14:59:39Z"
+        },
+        {
+          "name": "Fetch and validate external plugins before shard work",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-09T14:59:39Z",
+          "completed_at": "2026-12-09T14:59:43Z"
+        },
+        {
+          "name": "Set up Flutter",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-09T14:59:43Z",
+          "completed_at": "2026-12-09T15:00:17Z"
+        },
+        {
+          "name": "Flutter pub get",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-09T15:00:17Z",
+          "completed_at": "2026-12-09T15:00:20Z"
+        },
+        {
+          "name": "Stub bundled_skins (CI only)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-12-09T15:00:20Z",
+          "completed_at": "2026-12-09T15:00:20Z"
+        },
+        {
+          "name": "Flutter test shard",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 10,
+          "started_at": "2026-12-09T15:00:20Z",
+          "completed_at": "2026-12-09T15:01:52Z"
+        },
+        {
+          "name": "Summarize Flutter tests",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 11,
+          "started_at": "2026-12-09T15:01:52Z",
+          "completed_at": "2026-12-09T15:01:52Z"
+        },
+        {
+          "name": "Create success receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 12,
+          "started_at": "2026-12-09T15:01:52Z",
+          "completed_at": "2026-12-09T15:01:53Z"
+        },
+        {
+          "name": "Upload Flutter test events",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 13,
+          "started_at": "2026-12-09T15:01:53Z",
+          "completed_at": "2026-12-09T15:01:54Z"
+        },
+        {
+          "name": "Fixture fail shard zero on first attempt",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 14,
+          "started_at": "2026-12-09T15:01:54Z",
+          "completed_at": "2026-12-09T15:01:54Z"
+        },
+        {
+          "name": "Upload Flutter shard receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-09T15:01:54Z",
+          "completed_at": "2026-12-09T15:01:56Z"
+        },
+        {
+          "name": "Post Set up Flutter",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 29,
+          "started_at": "2026-12-09T15:01:56Z",
+          "completed_at": "2026-12-09T15:01:56Z"
+        },
+        {
+          "name": "Post Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 30,
+          "started_at": "2026-12-09T15:01:56Z",
+          "completed_at": "2026-12-09T15:01:56Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 31,
+          "started_at": "2026-12-09T15:01:56Z",
+          "completed_at": "2026-12-09T15:01:56Z"
+        }
+      ],
+      "runner_id": 1000018686,
+      "workflow_name": "PR 1363 scratch reuse"
+    },
+    {
+      "id": 148393929511,
+      "run_id": 48329470707,
+      "name": "Flutter test shard 1",
+      "run_attempt": 1,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-09T14:54:13Z",
+      "started_at": "2026-12-09T14:55:53Z",
+      "completed_at": "2026-12-09T14:58:50Z",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-09T14:55:54Z",
+          "completed_at": "2026-12-09T14:55:56Z"
+        },
+        {
+          "name": "Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-09T14:55:56Z",
+          "completed_at": "2026-12-09T14:56:02Z"
+        },
+        {
+          "name": "Initialize shard receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-09T14:56:02Z",
+          "completed_at": "2026-12-09T14:56:02Z"
+        },
+        {
+          "name": "Enforce policy and manifest checks",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 4,
+          "started_at": "2026-12-09T14:56:02Z",
+          "completed_at": "2026-12-09T14:56:02Z"
+        },
+        {
+          "name": "Download exact Flutter test manifest",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-09T14:56:02Z",
+          "completed_at": "2026-12-09T14:56:04Z"
+        },
+        {
+          "name": "Fetch and validate external plugins before shard work",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-09T14:56:04Z",
+          "completed_at": "2026-12-09T14:56:08Z"
+        },
+        {
+          "name": "Set up Flutter",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-09T14:56:08Z",
+          "completed_at": "2026-12-09T14:56:38Z"
+        },
+        {
+          "name": "Flutter pub get",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-09T14:56:38Z",
+          "completed_at": "2026-12-09T14:56:41Z"
+        },
+        {
+          "name": "Stub bundled_skins (CI only)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-12-09T14:56:41Z",
+          "completed_at": "2026-12-09T14:56:41Z"
+        },
+        {
+          "name": "Flutter test shard",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 10,
+          "started_at": "2026-12-09T14:56:41Z",
+          "completed_at": "2026-12-09T14:58:43Z"
+        },
+        {
+          "name": "Summarize Flutter tests",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 11,
+          "started_at": "2026-12-09T14:58:43Z",
+          "completed_at": "2026-12-09T14:58:43Z"
+        },
+        {
+          "name": "Create success receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 12,
+          "started_at": "2026-12-09T14:58:43Z",
+          "completed_at": "2026-12-09T14:58:43Z"
+        },
+        {
+          "name": "Upload Flutter test events",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 13,
+          "started_at": "2026-12-09T14:58:43Z",
+          "completed_at": "2026-12-09T14:58:45Z"
+        },
+        {
+          "name": "Fixture fail shard zero on first attempt",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 14,
+          "started_at": "2026-12-09T14:58:45Z",
+          "completed_at": "2026-12-09T14:58:45Z"
+        },
+        {
+          "name": "Upload Flutter shard receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-09T14:58:45Z",
+          "completed_at": "2026-12-09T14:58:46Z"
+        },
+        {
+          "name": "Post Set up Flutter",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 29,
+          "started_at": "2026-12-09T14:58:46Z",
+          "completed_at": "2026-12-09T14:58:47Z"
+        },
+        {
+          "name": "Post Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 30,
+          "started_at": "2026-12-09T14:58:47Z",
+          "completed_at": "2026-12-09T14:58:47Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 31,
+          "started_at": "2026-12-09T14:58:47Z",
+          "completed_at": "2026-12-09T14:58:47Z"
+        }
+      ],
+      "runner_id": 1000018677,
+      "workflow_name": "PR 1363 scratch reuse"
+    },
+    {
+      "id": 148397800089,
+      "run_id": 48329470707,
+      "name": "Flutter test shard 1",
+      "run_attempt": 2,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-09T14:59:26Z",
+      "started_at": "2026-12-09T14:55:53Z",
+      "completed_at": "2026-12-09T14:58:50Z",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-09T14:55:54Z",
+          "completed_at": "2026-12-09T14:55:56Z"
+        },
+        {
+          "name": "Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-09T14:55:56Z",
+          "completed_at": "2026-12-09T14:56:02Z"
+        },
+        {
+          "name": "Initialize shard receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-09T14:56:02Z",
+          "completed_at": "2026-12-09T14:56:02Z"
+        },
+        {
+          "name": "Enforce policy and manifest checks",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 4,
+          "started_at": "2026-12-09T14:56:02Z",
+          "completed_at": "2026-12-09T14:56:02Z"
+        },
+        {
+          "name": "Download exact Flutter test manifest",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-09T14:56:02Z",
+          "completed_at": "2026-12-09T14:56:04Z"
+        },
+        {
+          "name": "Fetch and validate external plugins before shard work",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-09T14:56:04Z",
+          "completed_at": "2026-12-09T14:56:08Z"
+        },
+        {
+          "name": "Set up Flutter",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-09T14:56:08Z",
+          "completed_at": "2026-12-09T14:56:38Z"
+        },
+        {
+          "name": "Flutter pub get",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-09T14:56:38Z",
+          "completed_at": "2026-12-09T14:56:41Z"
+        },
+        {
+          "name": "Stub bundled_skins (CI only)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-12-09T14:56:41Z",
+          "completed_at": "2026-12-09T14:56:41Z"
+        },
+        {
+          "name": "Flutter test shard",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 10,
+          "started_at": "2026-12-09T14:56:41Z",
+          "completed_at": "2026-12-09T14:58:43Z"
+        },
+        {
+          "name": "Summarize Flutter tests",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 11,
+          "started_at": "2026-12-09T14:58:43Z",
+          "completed_at": "2026-12-09T14:58:43Z"
+        },
+        {
+          "name": "Create success receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 12,
+          "started_at": "2026-12-09T14:58:43Z",
+          "completed_at": "2026-12-09T14:58:43Z"
+        },
+        {
+          "name": "Upload Flutter test events",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 13,
+          "started_at": "2026-12-09T14:58:43Z",
+          "completed_at": "2026-12-09T14:58:45Z"
+        },
+        {
+          "name": "Fixture fail shard zero on first attempt",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 14,
+          "started_at": "2026-12-09T14:58:45Z",
+          "completed_at": "2026-12-09T14:58:45Z"
+        },
+        {
+          "name": "Upload Flutter shard receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-09T14:58:45Z",
+          "completed_at": "2026-12-09T14:58:46Z"
+        },
+        {
+          "name": "Post Set up Flutter",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 29,
+          "started_at": "2026-12-09T14:58:46Z",
+          "completed_at": "2026-12-09T14:58:47Z"
+        },
+        {
+          "name": "Post Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 30,
+          "started_at": "2026-12-09T14:58:47Z",
+          "completed_at": "2026-12-09T14:58:47Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 31,
+          "started_at": "2026-12-09T14:58:47Z",
+          "completed_at": "2026-12-09T14:58:47Z"
+        }
+      ],
+      "runner_id": 1000018677,
+      "workflow_name": "PR 1363 scratch reuse"
+    },
+    {
+      "id": 148393929489,
+      "run_id": 48329470707,
+      "name": "Flutter test shard 2",
+      "run_attempt": 1,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-09T14:54:13Z",
+      "started_at": "2026-12-09T14:56:14Z",
+      "completed_at": "2026-12-09T14:59:04Z",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-09T14:56:14Z",
+          "completed_at": "2026-12-09T14:56:16Z"
+        },
+        {
+          "name": "Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-09T14:56:16Z",
+          "completed_at": "2026-12-09T14:56:20Z"
+        },
+        {
+          "name": "Initialize shard receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-09T14:56:20Z",
+          "completed_at": "2026-12-09T14:56:20Z"
+        },
+        {
+          "name": "Enforce policy and manifest checks",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 4,
+          "started_at": "2026-12-09T14:56:20Z",
+          "completed_at": "2026-12-09T14:56:20Z"
+        },
+        {
+          "name": "Download exact Flutter test manifest",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-09T14:56:20Z",
+          "completed_at": "2026-12-09T14:56:22Z"
+        },
+        {
+          "name": "Fetch and validate external plugins before shard work",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-09T14:56:22Z",
+          "completed_at": "2026-12-09T14:56:25Z"
+        },
+        {
+          "name": "Set up Flutter",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-09T14:56:25Z",
+          "completed_at": "2026-12-09T14:56:55Z"
+        },
+        {
+          "name": "Flutter pub get",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-09T14:56:55Z",
+          "completed_at": "2026-12-09T14:56:58Z"
+        },
+        {
+          "name": "Stub bundled_skins (CI only)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-12-09T14:56:58Z",
+          "completed_at": "2026-12-09T14:56:58Z"
+        },
+        {
+          "name": "Flutter test shard",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 10,
+          "started_at": "2026-12-09T14:56:58Z",
+          "completed_at": "2026-12-09T14:58:56Z"
+        },
+        {
+          "name": "Summarize Flutter tests",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 11,
+          "started_at": "2026-12-09T14:58:56Z",
+          "completed_at": "2026-12-09T14:58:57Z"
+        },
+        {
+          "name": "Create success receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 12,
+          "started_at": "2026-12-09T14:58:57Z",
+          "completed_at": "2026-12-09T14:58:57Z"
+        },
+        {
+          "name": "Upload Flutter test events",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 13,
+          "started_at": "2026-12-09T14:58:57Z",
+          "completed_at": "2026-12-09T14:58:58Z"
+        },
+        {
+          "name": "Fixture fail shard zero on first attempt",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 14,
+          "started_at": "2026-12-09T14:58:58Z",
+          "completed_at": "2026-12-09T14:58:58Z"
+        },
+        {
+          "name": "Upload Flutter shard receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-09T14:58:58Z",
+          "completed_at": "2026-12-09T14:59:00Z"
+        },
+        {
+          "name": "Post Set up Flutter",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 29,
+          "started_at": "2026-12-09T14:59:00Z",
+          "completed_at": "2026-12-09T14:59:00Z"
+        },
+        {
+          "name": "Post Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 30,
+          "started_at": "2026-12-09T14:59:00Z",
+          "completed_at": "2026-12-09T14:59:00Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 31,
+          "started_at": "2026-12-09T14:59:00Z",
+          "completed_at": "2026-12-09T14:59:00Z"
+        }
+      ],
+      "runner_id": 1000018680,
+      "workflow_name": "PR 1363 scratch reuse"
+    },
+    {
+      "id": 148397800239,
+      "run_id": 48329470707,
+      "name": "Flutter test shard 2",
+      "run_attempt": 2,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-09T14:59:26Z",
+      "started_at": "2026-12-09T14:56:14Z",
+      "completed_at": "2026-12-09T14:59:04Z",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-09T14:56:14Z",
+          "completed_at": "2026-12-09T14:56:16Z"
+        },
+        {
+          "name": "Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-09T14:56:16Z",
+          "completed_at": "2026-12-09T14:56:20Z"
+        },
+        {
+          "name": "Initialize shard receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-09T14:56:20Z",
+          "completed_at": "2026-12-09T14:56:20Z"
+        },
+        {
+          "name": "Enforce policy and manifest checks",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 4,
+          "started_at": "2026-12-09T14:56:20Z",
+          "completed_at": "2026-12-09T14:56:20Z"
+        },
+        {
+          "name": "Download exact Flutter test manifest",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-09T14:56:20Z",
+          "completed_at": "2026-12-09T14:56:22Z"
+        },
+        {
+          "name": "Fetch and validate external plugins before shard work",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-09T14:56:22Z",
+          "completed_at": "2026-12-09T14:56:25Z"
+        },
+        {
+          "name": "Set up Flutter",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-09T14:56:25Z",
+          "completed_at": "2026-12-09T14:56:55Z"
+        },
+        {
+          "name": "Flutter pub get",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-09T14:56:55Z",
+          "completed_at": "2026-12-09T14:56:58Z"
+        },
+        {
+          "name": "Stub bundled_skins (CI only)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-12-09T14:56:58Z",
+          "completed_at": "2026-12-09T14:56:58Z"
+        },
+        {
+          "name": "Flutter test shard",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 10,
+          "started_at": "2026-12-09T14:56:58Z",
+          "completed_at": "2026-12-09T14:58:56Z"
+        },
+        {
+          "name": "Summarize Flutter tests",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 11,
+          "started_at": "2026-12-09T14:58:56Z",
+          "completed_at": "2026-12-09T14:58:57Z"
+        },
+        {
+          "name": "Create success receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 12,
+          "started_at": "2026-12-09T14:58:57Z",
+          "completed_at": "2026-12-09T14:58:57Z"
+        },
+        {
+          "name": "Upload Flutter test events",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 13,
+          "started_at": "2026-12-09T14:58:57Z",
+          "completed_at": "2026-12-09T14:58:58Z"
+        },
+        {
+          "name": "Fixture fail shard zero on first attempt",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 14,
+          "started_at": "2026-12-09T14:58:58Z",
+          "completed_at": "2026-12-09T14:58:58Z"
+        },
+        {
+          "name": "Upload Flutter shard receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-09T14:58:58Z",
+          "completed_at": "2026-12-09T14:59:00Z"
+        },
+        {
+          "name": "Post Set up Flutter",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 29,
+          "started_at": "2026-12-09T14:59:00Z",
+          "completed_at": "2026-12-09T14:59:00Z"
+        },
+        {
+          "name": "Post Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 30,
+          "started_at": "2026-12-09T14:59:00Z",
+          "completed_at": "2026-12-09T14:59:00Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 31,
+          "started_at": "2026-12-09T14:59:00Z",
+          "completed_at": "2026-12-09T14:59:00Z"
+        }
+      ],
+      "runner_id": 1000018680,
+      "workflow_name": "PR 1363 scratch reuse"
+    },
+    {
+      "id": 148393929426,
+      "run_id": 48329470707,
+      "name": "Flutter test shard 3",
+      "run_attempt": 1,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-09T14:54:13Z",
+      "started_at": "2026-12-09T14:56:02Z",
+      "completed_at": "2026-12-09T14:58:34Z",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-09T14:56:02Z",
+          "completed_at": "2026-12-09T14:56:04Z"
+        },
+        {
+          "name": "Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-09T14:56:04Z",
+          "completed_at": "2026-12-09T14:56:07Z"
+        },
+        {
+          "name": "Initialize shard receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-09T14:56:07Z",
+          "completed_at": "2026-12-09T14:56:07Z"
+        },
+        {
+          "name": "Enforce policy and manifest checks",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 4,
+          "started_at": "2026-12-09T14:56:07Z",
+          "completed_at": "2026-12-09T14:56:07Z"
+        },
+        {
+          "name": "Download exact Flutter test manifest",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-09T14:56:07Z",
+          "completed_at": "2026-12-09T14:56:08Z"
+        },
+        {
+          "name": "Fetch and validate external plugins before shard work",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-09T14:56:08Z",
+          "completed_at": "2026-12-09T14:56:12Z"
+        },
+        {
+          "name": "Set up Flutter",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-09T14:56:12Z",
+          "completed_at": "2026-12-09T14:56:36Z"
+        },
+        {
+          "name": "Flutter pub get",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-09T14:56:36Z",
+          "completed_at": "2026-12-09T14:56:40Z"
+        },
+        {
+          "name": "Stub bundled_skins (CI only)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-12-09T14:56:40Z",
+          "completed_at": "2026-12-09T14:56:40Z"
+        },
+        {
+          "name": "Flutter test shard",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 10,
+          "started_at": "2026-12-09T14:56:40Z",
+          "completed_at": "2026-12-09T14:58:28Z"
+        },
+        {
+          "name": "Summarize Flutter tests",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 11,
+          "started_at": "2026-12-09T14:58:28Z",
+          "completed_at": "2026-12-09T14:58:28Z"
+        },
+        {
+          "name": "Create success receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 12,
+          "started_at": "2026-12-09T14:58:28Z",
+          "completed_at": "2026-12-09T14:58:28Z"
+        },
+        {
+          "name": "Upload Flutter test events",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 13,
+          "started_at": "2026-12-09T14:58:28Z",
+          "completed_at": "2026-12-09T14:58:29Z"
+        },
+        {
+          "name": "Fixture fail shard zero on first attempt",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 14,
+          "started_at": "2026-12-09T14:58:29Z",
+          "completed_at": "2026-12-09T14:58:29Z"
+        },
+        {
+          "name": "Upload Flutter shard receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-09T14:58:29Z",
+          "completed_at": "2026-12-09T14:58:30Z"
+        },
+        {
+          "name": "Post Set up Flutter",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 29,
+          "started_at": "2026-12-09T14:58:30Z",
+          "completed_at": "2026-12-09T14:58:31Z"
+        },
+        {
+          "name": "Post Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 30,
+          "started_at": "2026-12-09T14:58:31Z",
+          "completed_at": "2026-12-09T14:58:31Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 31,
+          "started_at": "2026-12-09T14:58:31Z",
+          "completed_at": "2026-12-09T14:58:31Z"
+        }
+      ],
+      "runner_id": 1000018679,
+      "workflow_name": "PR 1363 scratch reuse"
+    },
+    {
+      "id": 148397800493,
+      "run_id": 48329470707,
+      "name": "Flutter test shard 3",
+      "run_attempt": 2,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-09T14:59:26Z",
+      "started_at": "2026-12-09T14:56:02Z",
+      "completed_at": "2026-12-09T14:58:34Z",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-09T14:56:02Z",
+          "completed_at": "2026-12-09T14:56:04Z"
+        },
+        {
+          "name": "Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-09T14:56:04Z",
+          "completed_at": "2026-12-09T14:56:07Z"
+        },
+        {
+          "name": "Initialize shard receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-09T14:56:07Z",
+          "completed_at": "2026-12-09T14:56:07Z"
+        },
+        {
+          "name": "Enforce policy and manifest checks",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 4,
+          "started_at": "2026-12-09T14:56:07Z",
+          "completed_at": "2026-12-09T14:56:07Z"
+        },
+        {
+          "name": "Download exact Flutter test manifest",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-09T14:56:07Z",
+          "completed_at": "2026-12-09T14:56:08Z"
+        },
+        {
+          "name": "Fetch and validate external plugins before shard work",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-09T14:56:08Z",
+          "completed_at": "2026-12-09T14:56:12Z"
+        },
+        {
+          "name": "Set up Flutter",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-09T14:56:12Z",
+          "completed_at": "2026-12-09T14:56:36Z"
+        },
+        {
+          "name": "Flutter pub get",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-09T14:56:36Z",
+          "completed_at": "2026-12-09T14:56:40Z"
+        },
+        {
+          "name": "Stub bundled_skins (CI only)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-12-09T14:56:40Z",
+          "completed_at": "2026-12-09T14:56:40Z"
+        },
+        {
+          "name": "Flutter test shard",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 10,
+          "started_at": "2026-12-09T14:56:40Z",
+          "completed_at": "2026-12-09T14:58:28Z"
+        },
+        {
+          "name": "Summarize Flutter tests",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 11,
+          "started_at": "2026-12-09T14:58:28Z",
+          "completed_at": "2026-12-09T14:58:28Z"
+        },
+        {
+          "name": "Create success receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 12,
+          "started_at": "2026-12-09T14:58:28Z",
+          "completed_at": "2026-12-09T14:58:28Z"
+        },
+        {
+          "name": "Upload Flutter test events",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 13,
+          "started_at": "2026-12-09T14:58:28Z",
+          "completed_at": "2026-12-09T14:58:29Z"
+        },
+        {
+          "name": "Fixture fail shard zero on first attempt",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 14,
+          "started_at": "2026-12-09T14:58:29Z",
+          "completed_at": "2026-12-09T14:58:29Z"
+        },
+        {
+          "name": "Upload Flutter shard receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-09T14:58:29Z",
+          "completed_at": "2026-12-09T14:58:30Z"
+        },
+        {
+          "name": "Post Set up Flutter",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 29,
+          "started_at": "2026-12-09T14:58:30Z",
+          "completed_at": "2026-12-09T14:58:31Z"
+        },
+        {
+          "name": "Post Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 30,
+          "started_at": "2026-12-09T14:58:31Z",
+          "completed_at": "2026-12-09T14:58:31Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 31,
+          "started_at": "2026-12-09T14:58:31Z",
+          "completed_at": "2026-12-09T14:58:31Z"
+        }
+      ],
+      "runner_id": 1000018679,
+      "workflow_name": "PR 1363 scratch reuse"
+    },
+    {
+      "id": 148393929454,
+      "run_id": 48329470707,
+      "name": "Flutter test shard 4",
+      "run_attempt": 1,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-09T14:54:13Z",
+      "started_at": "2026-12-09T14:54:20Z",
+      "completed_at": "2026-12-09T14:56:44Z",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-09T14:54:21Z",
+          "completed_at": "2026-12-09T14:54:23Z"
+        },
+        {
+          "name": "Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-09T14:54:23Z",
+          "completed_at": "2026-12-09T14:54:26Z"
+        },
+        {
+          "name": "Initialize shard receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-09T14:54:26Z",
+          "completed_at": "2026-12-09T14:54:26Z"
+        },
+        {
+          "name": "Enforce policy and manifest checks",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 4,
+          "started_at": "2026-12-09T14:54:26Z",
+          "completed_at": "2026-12-09T14:54:26Z"
+        },
+        {
+          "name": "Download exact Flutter test manifest",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-09T14:54:26Z",
+          "completed_at": "2026-12-09T14:54:27Z"
+        },
+        {
+          "name": "Fetch and validate external plugins before shard work",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-09T14:54:27Z",
+          "completed_at": "2026-12-09T14:54:30Z"
+        },
+        {
+          "name": "Set up Flutter",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-09T14:54:30Z",
+          "completed_at": "2026-12-09T14:54:50Z"
+        },
+        {
+          "name": "Flutter pub get",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-09T14:54:50Z",
+          "completed_at": "2026-12-09T14:54:54Z"
+        },
+        {
+          "name": "Stub bundled_skins (CI only)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-12-09T14:54:54Z",
+          "completed_at": "2026-12-09T14:54:54Z"
+        },
+        {
+          "name": "Flutter test shard",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 10,
+          "started_at": "2026-12-09T14:54:54Z",
+          "completed_at": "2026-12-09T14:56:38Z"
+        },
+        {
+          "name": "Summarize Flutter tests",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 11,
+          "started_at": "2026-12-09T14:56:38Z",
+          "completed_at": "2026-12-09T14:56:38Z"
+        },
+        {
+          "name": "Create success receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 12,
+          "started_at": "2026-12-09T14:56:38Z",
+          "completed_at": "2026-12-09T14:56:39Z"
+        },
+        {
+          "name": "Upload Flutter test events",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 13,
+          "started_at": "2026-12-09T14:56:39Z",
+          "completed_at": "2026-12-09T14:56:40Z"
+        },
+        {
+          "name": "Fixture fail shard zero on first attempt",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 14,
+          "started_at": "2026-12-09T14:56:40Z",
+          "completed_at": "2026-12-09T14:56:40Z"
+        },
+        {
+          "name": "Upload Flutter shard receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-09T14:56:40Z",
+          "completed_at": "2026-12-09T14:56:41Z"
+        },
+        {
+          "name": "Post Set up Flutter",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 29,
+          "started_at": "2026-12-09T14:56:41Z",
+          "completed_at": "2026-12-09T14:56:42Z"
+        },
+        {
+          "name": "Post Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 30,
+          "started_at": "2026-12-09T14:56:42Z",
+          "completed_at": "2026-12-09T14:56:42Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 31,
+          "started_at": "2026-12-09T14:56:42Z",
+          "completed_at": "2026-12-09T14:56:42Z"
+        }
+      ],
+      "runner_id": 1000018672,
+      "workflow_name": "PR 1363 scratch reuse"
+    },
+    {
+      "id": 148397801140,
+      "run_id": 48329470707,
+      "name": "Flutter test shard 4",
+      "run_attempt": 2,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-09T14:59:26Z",
+      "started_at": "2026-12-09T14:54:20Z",
+      "completed_at": "2026-12-09T14:56:44Z",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-09T14:54:21Z",
+          "completed_at": "2026-12-09T14:54:23Z"
+        },
+        {
+          "name": "Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-09T14:54:23Z",
+          "completed_at": "2026-12-09T14:54:26Z"
+        },
+        {
+          "name": "Initialize shard receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-09T14:54:26Z",
+          "completed_at": "2026-12-09T14:54:26Z"
+        },
+        {
+          "name": "Enforce policy and manifest checks",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 4,
+          "started_at": "2026-12-09T14:54:26Z",
+          "completed_at": "2026-12-09T14:54:26Z"
+        },
+        {
+          "name": "Download exact Flutter test manifest",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-09T14:54:26Z",
+          "completed_at": "2026-12-09T14:54:27Z"
+        },
+        {
+          "name": "Fetch and validate external plugins before shard work",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-09T14:54:27Z",
+          "completed_at": "2026-12-09T14:54:30Z"
+        },
+        {
+          "name": "Set up Flutter",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-09T14:54:30Z",
+          "completed_at": "2026-12-09T14:54:50Z"
+        },
+        {
+          "name": "Flutter pub get",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-09T14:54:50Z",
+          "completed_at": "2026-12-09T14:54:54Z"
+        },
+        {
+          "name": "Stub bundled_skins (CI only)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-12-09T14:54:54Z",
+          "completed_at": "2026-12-09T14:54:54Z"
+        },
+        {
+          "name": "Flutter test shard",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 10,
+          "started_at": "2026-12-09T14:54:54Z",
+          "completed_at": "2026-12-09T14:56:38Z"
+        },
+        {
+          "name": "Summarize Flutter tests",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 11,
+          "started_at": "2026-12-09T14:56:38Z",
+          "completed_at": "2026-12-09T14:56:38Z"
+        },
+        {
+          "name": "Create success receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 12,
+          "started_at": "2026-12-09T14:56:38Z",
+          "completed_at": "2026-12-09T14:56:39Z"
+        },
+        {
+          "name": "Upload Flutter test events",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 13,
+          "started_at": "2026-12-09T14:56:39Z",
+          "completed_at": "2026-12-09T14:56:40Z"
+        },
+        {
+          "name": "Fixture fail shard zero on first attempt",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 14,
+          "started_at": "2026-12-09T14:56:40Z",
+          "completed_at": "2026-12-09T14:56:40Z"
+        },
+        {
+          "name": "Upload Flutter shard receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-09T14:56:40Z",
+          "completed_at": "2026-12-09T14:56:41Z"
+        },
+        {
+          "name": "Post Set up Flutter",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 29,
+          "started_at": "2026-12-09T14:56:41Z",
+          "completed_at": "2026-12-09T14:56:42Z"
+        },
+        {
+          "name": "Post Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 30,
+          "started_at": "2026-12-09T14:56:42Z",
+          "completed_at": "2026-12-09T14:56:42Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 31,
+          "started_at": "2026-12-09T14:56:42Z",
+          "completed_at": "2026-12-09T14:56:42Z"
+        }
+      ],
+      "runner_id": 1000018672,
+      "workflow_name": "PR 1363 scratch reuse"
+    },
+    {
+      "id": 148393929601,
+      "run_id": 48329470707,
+      "name": "Flutter test shard 5",
+      "run_attempt": 1,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-09T14:54:13Z",
+      "started_at": "2026-12-09T14:55:58Z",
+      "completed_at": "2026-12-09T14:58:25Z",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-09T14:55:59Z",
+          "completed_at": "2026-12-09T14:56:02Z"
+        },
+        {
+          "name": "Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-09T14:56:02Z",
+          "completed_at": "2026-12-09T14:56:08Z"
+        },
+        {
+          "name": "Initialize shard receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-09T14:56:08Z",
+          "completed_at": "2026-12-09T14:56:08Z"
+        },
+        {
+          "name": "Enforce policy and manifest checks",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 4,
+          "started_at": "2026-12-09T14:56:08Z",
+          "completed_at": "2026-12-09T14:56:08Z"
+        },
+        {
+          "name": "Download exact Flutter test manifest",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-09T14:56:08Z",
+          "completed_at": "2026-12-09T14:56:10Z"
+        },
+        {
+          "name": "Fetch and validate external plugins before shard work",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-09T14:56:10Z",
+          "completed_at": "2026-12-09T14:56:14Z"
+        },
+        {
+          "name": "Set up Flutter",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-09T14:56:14Z",
+          "completed_at": "2026-12-09T14:56:49Z"
+        },
+        {
+          "name": "Flutter pub get",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-09T14:56:49Z",
+          "completed_at": "2026-12-09T14:56:52Z"
+        },
+        {
+          "name": "Stub bundled_skins (CI only)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-12-09T14:56:52Z",
+          "completed_at": "2026-12-09T14:56:52Z"
+        },
+        {
+          "name": "Flutter test shard",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 10,
+          "started_at": "2026-12-09T14:56:52Z",
+          "completed_at": "2026-12-09T14:58:17Z"
+        },
+        {
+          "name": "Summarize Flutter tests",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 11,
+          "started_at": "2026-12-09T14:58:17Z",
+          "completed_at": "2026-12-09T14:58:17Z"
+        },
+        {
+          "name": "Create success receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 12,
+          "started_at": "2026-12-09T14:58:17Z",
+          "completed_at": "2026-12-09T14:58:17Z"
+        },
+        {
+          "name": "Upload Flutter test events",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 13,
+          "started_at": "2026-12-09T14:58:17Z",
+          "completed_at": "2026-12-09T14:58:19Z"
+        },
+        {
+          "name": "Fixture fail shard zero on first attempt",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 14,
+          "started_at": "2026-12-09T14:58:19Z",
+          "completed_at": "2026-12-09T14:58:19Z"
+        },
+        {
+          "name": "Upload Flutter shard receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-09T14:58:19Z",
+          "completed_at": "2026-12-09T14:58:20Z"
+        },
+        {
+          "name": "Post Set up Flutter",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 29,
+          "started_at": "2026-12-09T14:58:20Z",
+          "completed_at": "2026-12-09T14:58:21Z"
+        },
+        {
+          "name": "Post Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 30,
+          "started_at": "2026-12-09T14:58:21Z",
+          "completed_at": "2026-12-09T14:58:21Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 31,
+          "started_at": "2026-12-09T14:58:21Z",
+          "completed_at": "2026-12-09T14:58:21Z"
+        }
+      ],
+      "runner_id": 1000018678,
+      "workflow_name": "PR 1363 scratch reuse"
+    },
+    {
+      "id": 148397800691,
+      "run_id": 48329470707,
+      "name": "Flutter test shard 5",
+      "run_attempt": 2,
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-09T14:59:26Z",
+      "started_at": "2026-12-09T14:55:58Z",
+      "completed_at": "2026-12-09T14:58:25Z",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-09T14:55:59Z",
+          "completed_at": "2026-12-09T14:56:02Z"
+        },
+        {
+          "name": "Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-09T14:56:02Z",
+          "completed_at": "2026-12-09T14:56:08Z"
+        },
+        {
+          "name": "Initialize shard receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-09T14:56:08Z",
+          "completed_at": "2026-12-09T14:56:08Z"
+        },
+        {
+          "name": "Enforce policy and manifest checks",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 4,
+          "started_at": "2026-12-09T14:56:08Z",
+          "completed_at": "2026-12-09T14:56:08Z"
+        },
+        {
+          "name": "Download exact Flutter test manifest",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-09T14:56:08Z",
+          "completed_at": "2026-12-09T14:56:10Z"
+        },
+        {
+          "name": "Fetch and validate external plugins before shard work",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-09T14:56:10Z",
+          "completed_at": "2026-12-09T14:56:14Z"
+        },
+        {
+          "name": "Set up Flutter",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-09T14:56:14Z",
+          "completed_at": "2026-12-09T14:56:49Z"
+        },
+        {
+          "name": "Flutter pub get",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-09T14:56:49Z",
+          "completed_at": "2026-12-09T14:56:52Z"
+        },
+        {
+          "name": "Stub bundled_skins (CI only)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-12-09T14:56:52Z",
+          "completed_at": "2026-12-09T14:56:52Z"
+        },
+        {
+          "name": "Flutter test shard",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 10,
+          "started_at": "2026-12-09T14:56:52Z",
+          "completed_at": "2026-12-09T14:58:17Z"
+        },
+        {
+          "name": "Summarize Flutter tests",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 11,
+          "started_at": "2026-12-09T14:58:17Z",
+          "completed_at": "2026-12-09T14:58:17Z"
+        },
+        {
+          "name": "Create success receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 12,
+          "started_at": "2026-12-09T14:58:17Z",
+          "completed_at": "2026-12-09T14:58:17Z"
+        },
+        {
+          "name": "Upload Flutter test events",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 13,
+          "started_at": "2026-12-09T14:58:17Z",
+          "completed_at": "2026-12-09T14:58:19Z"
+        },
+        {
+          "name": "Fixture fail shard zero on first attempt",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 14,
+          "started_at": "2026-12-09T14:58:19Z",
+          "completed_at": "2026-12-09T14:58:19Z"
+        },
+        {
+          "name": "Upload Flutter shard receipt",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-09T14:58:19Z",
+          "completed_at": "2026-12-09T14:58:20Z"
+        },
+        {
+          "name": "Post Set up Flutter",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 29,
+          "started_at": "2026-12-09T14:58:20Z",
+          "completed_at": "2026-12-09T14:58:21Z"
+        },
+        {
+          "name": "Post Check out repository",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 30,
+          "started_at": "2026-12-09T14:58:21Z",
+          "completed_at": "2026-12-09T14:58:21Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 31,
+          "started_at": "2026-12-09T14:58:21Z",
+          "completed_at": "2026-12-09T14:58:21Z"
+        }
+      ],
+      "runner_id": 1000018678,
+      "workflow_name": "PR 1363 scratch reuse"
+    }
+  ]
+}

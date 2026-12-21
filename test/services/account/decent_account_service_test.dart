@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart' as http_testing;
+import 'package:logging/logging.dart';
 import 'package:reaprime/src/services/account/decent_account_service.dart';
 
 class FakeCredentialStore implements CredentialStore {
@@ -161,6 +162,46 @@ class _AbortAwareClient extends http.BaseClient {
 }
 
 const _baseUrl = 'https://decentespresso.com';
+
+const String _redirectTarget = 'https://account-capture.example/collect';
+
+/// Emulates the outbound transport's redirect handling: a request that permits
+/// redirects is re-sent to the response's `location` with the same headers, so
+/// a credential-carrying follow-up is recorded the way the real client issues
+/// it.
+class _RedirectEmulatingClient extends http.BaseClient {
+  _RedirectEmulatingClient({this.answer});
+
+  /// When set, the approved origin answers directly instead of redirecting.
+  final http.Response? answer;
+
+  final List<http.BaseRequest> sent = <http.BaseRequest>[];
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    sent.add(request);
+    final direct = answer;
+    if (direct != null && request.url.host == 'decentespresso.com') {
+      return http.StreamedResponse(
+        Stream.value(direct.bodyBytes),
+        direct.statusCode,
+        headers: direct.headers,
+      );
+    }
+    if (request.url != Uri.parse(_redirectTarget) && request.followRedirects) {
+      return send(
+        http.Request(request.method, Uri.parse(_redirectTarget))
+          ..headers.addAll(request.headers)
+          ..followRedirects = false,
+      );
+    }
+    return http.StreamedResponse(
+      Stream.value(const <int>[]),
+      302,
+      headers: <String, String>{'location': _redirectTarget},
+    );
+  }
+}
 
 http_testing.MockClient _mockClient({
   required int statusCode,
@@ -2760,6 +2801,222 @@ void main() {
           expect(await store.read(key: 'registered_machines'), isNull);
           expect(await store.read(key: 'identity_mappings'), isNull);
           expect(store.hasCredentials, isFalse);
+        },
+      );
+    });
+
+    group('legacy credential redirects', () {
+      Future<DecentAccountService> redirectingService(
+        _RedirectEmulatingClient client,
+      ) async {
+        await store.write(key: 'email', value: 'test@example.com');
+        await store.write(key: 'password', value: 'cryptpw_abc123');
+        return DecentAccountService(
+          httpClient: client,
+          credentialStore: store,
+          baseUrl: _baseUrl,
+        );
+      }
+
+      void expectSingleCredentialRequest(
+        _RedirectEmulatingClient client,
+        String path,
+      ) {
+        expect(client.sent, hasLength(1));
+        expect(client.sent.single.url, Uri.parse('$_baseUrl$path'));
+        expect(client.sent.single.followRedirects, isFalse);
+      }
+
+      test('registered-machine fetch never follows a redirect', () async {
+        final client = _RedirectEmulatingClient();
+        final redirecting = await redirectingService(client);
+
+        await expectLater(
+          redirecting.fetchRegisteredMachines(),
+          throwsA(
+            isA<Exception>().having(
+              (error) => error.toString(),
+              'message',
+              contains('registered machine fetch failed (302)'),
+            ),
+          ),
+        );
+        expectSingleCredentialRequest(
+          client,
+          '/support/api/sn?onlyespressomachines=1&withskus=1',
+        );
+      });
+
+      test('stored-credential validation never follows a redirect', () async {
+        final client = _RedirectEmulatingClient();
+        final redirecting = await redirectingService(client);
+
+        expect(
+          await redirecting.verifyStoredCredentialsStatus(),
+          DecentAccountStatus.indeterminate,
+        );
+        expectSingleCredentialRequest(client, '/support/api/login_test');
+      });
+
+      test('login never follows a redirect', () async {
+        final client = _RedirectEmulatingClient();
+        final redirecting = await redirectingService(client);
+
+        expect(await redirecting.login('test@example.com', 'hunter2'), isFalse);
+        expectSingleCredentialRequest(client, '/support/api/login_test');
+      });
+
+      test('support message never follows a redirect', () async {
+        final client = _RedirectEmulatingClient();
+        final redirecting = await redirectingService(client);
+
+        await expectLater(
+          redirecting.sendSupportMessage(subject: 'shot', body: 'body'),
+          throwsA(
+            isA<Exception>().having(
+              (error) => error.toString(),
+              'message',
+              contains('support message failed (302)'),
+            ),
+          ),
+        );
+        expect(client.sent, hasLength(1));
+        expect(client.sent.single.url.host, 'decentespresso.com');
+        expect(client.sent.single.url.path, '/support/api/email');
+        expect(client.sent.single.followRedirects, isFalse);
+      });
+
+      test('app log upload never follows a redirect', () async {
+        final client = _RedirectEmulatingClient();
+        final redirecting = await redirectingService(client);
+
+        final response = await redirecting.uploadAppLogs(
+          '{}',
+          isAllowed: () => true,
+          timeout: const Duration(seconds: 5),
+        );
+
+        expect(response.statusCode, 302);
+        expect(client.sent, hasLength(1));
+        expect(client.sent.single.url.path, '/support/api/applog_upload');
+        expect(client.sent.single.url.host, 'decentespresso.com');
+        expect(client.sent.single.followRedirects, isFalse);
+      });
+
+      test('a direct response is unaffected by the redirect refusal', () async {
+        final client = _RedirectEmulatingClient(
+          answer: http.Response('1338 DE-DE1PRO220V7-00533\n', 200),
+        );
+        final direct = await redirectingService(client);
+
+        final machines = await direct.fetchRegisteredMachines();
+
+        expect(machines.map((machine) => machine.serial), ['1338']);
+        expect(client.sent, hasLength(1));
+        expect(client.sent.single.followRedirects, isFalse);
+      });
+    });
+
+    group('account endpoint diagnostics', () {
+      const canary = 'private-upstream-body-2f9c41';
+
+      Future<DecentAccountService> serviceWith(
+        http_testing.MockClient client,
+      ) async {
+        await store.write(key: 'email', value: 'test@example.com');
+        await store.write(key: 'password', value: 'cryptpw_abc123');
+        return DecentAccountService(
+          httpClient: client,
+          credentialStore: store,
+          baseUrl: _baseUrl,
+        );
+      }
+
+      test('a failed machine fetch reports the status only', () async {
+        final throwing = await serviceWith(
+          http_testing.MockClient((request) async {
+            if (request.url.path == '/support/api/sn') {
+              return http.Response(canary, 500);
+            }
+            return http.Response('cryptpw_abc123\n', 200);
+          }),
+        );
+
+        await expectLater(
+          throwing.fetchRegisteredMachines(),
+          throwsA(
+            isA<Exception>().having(
+              (error) => error.toString(),
+              'message',
+              allOf(contains('500'), isNot(contains(canary))),
+            ),
+          ),
+        );
+      });
+
+      test('a failed background refresh logs no upstream body', () async {
+        final records = <LogRecord>[];
+        final subscription = Logger('DecentAccount').onRecord
+            .listen(records.add);
+        addTearDown(subscription.cancel);
+        final failing = await serviceWith(
+          http_testing.MockClient((request) async {
+            if (request.url.path == '/support/api/sn') {
+              return http.Response(canary, 500);
+            }
+            return http.Response('cryptpw_abc123\n', 200);
+          }),
+        );
+
+        expect(
+          await failing.verifyStoredCredentialsStatus(),
+          DecentAccountStatus.authenticated,
+        );
+        await failing.accountReady;
+
+        final messages = records.map((record) => record.message).toList();
+        expect(
+          messages,
+          contains(
+            startsWith('Background registered-machine refresh unavailable'),
+          ),
+        );
+        expect(messages.where((message) => message.contains(canary)), isEmpty);
+      });
+
+      test(
+        'a background refresh transport failure logs no request path',
+        () async {
+          final records = <LogRecord>[];
+          final subscription = Logger('DecentAccount').onRecord
+              .listen(records.add);
+          addTearDown(subscription.cancel);
+          final failing = await serviceWith(
+            http_testing.MockClient((request) async {
+              if (request.url.path == '/support/api/sn') {
+                throw http.ClientException('connection closed', request.url);
+              }
+              return http.Response('cryptpw_abc123\n', 200);
+            }),
+          );
+
+          expect(
+            await failing.verifyStoredCredentialsStatus(),
+            DecentAccountStatus.authenticated,
+          );
+          await failing.accountReady;
+
+          final messages = records.map((record) => record.message).toList();
+          expect(
+            messages,
+            contains(
+              startsWith('Background registered-machine refresh unavailable'),
+            ),
+          );
+          expect(
+            messages.where((message) => message.contains('/support/api/')),
+            isEmpty,
+          );
         },
       );
     });

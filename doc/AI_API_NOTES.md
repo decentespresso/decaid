@@ -42,7 +42,8 @@ valid surrogate pairs, encoded control characters, and whitespace round-trip.
 Host-assigned UUID resource IDs,
 plugin management/KV/skin/file/command paths, and account-proxy normalization
 retain their existing path-encoding contracts. Plugin and skin management
-routes additionally require an `extensions:manage` token; see Extension
+routes additionally require an `extensions:manage` token while the native
+extension management protection setting is ON (OFF by default); see Extension
 Management Authorization.
 
 ### Patch Nullability
@@ -112,6 +113,15 @@ The raw firmware upload buffers at most 16 MiB and cancels body reading after 60
 seconds. It returns `413` for either a declared or streamed overrun and `408` for a
 stalled body. Workflow PUT retains its smaller semantic bounds.
 
+### Firmware upload progress
+
+`POST /api/v1/machine/firmware` sets `shelf.io.buffer_output` to `false` on the
+progress response. A whole update can emit less than the default 8 KiB `dart:io`
+output buffer. With buffering enabled, clients can see no progress until the
+response closes. The regression test reads the `erasing` event over a socket
+before allowing the upload to finish; calling the handler directly bypasses the
+`shelf_io` adapter where buffering takes effect.
+
 ### Backup Import and Sync Invariants
 
 - A successful backup import requires at least one recognized selected payload; metadata alone is not payload.
@@ -169,14 +179,21 @@ never reports would hang the request. The timeout sits on the stream, before
 `.first`, so a timed-out request cancels its subscription; `Future.timeout` after
 `.first` would leave it listening until the next frame.
 
-`UnifiedDe1Transport.waterLevels` returns the subject's `.stream`, not
-`asBroadcastStream()`. Each `asBroadcastStream()` call builds a wrapper that keeps
+`UnifiedDe1Transport` exposes cancellation-preserving subject streams, not
+`asBroadcastStream()` wrappers. Each wrapper keeps
 its source subscription after its last listener cancels, so every `.first` read
 left a listener on the subject until disconnect, and a polled GET grew that set
-without bound. The remaining getters, except `bengleShotSample`, still use
-`asBroadcastStream()`. `shotSettings` (`De1Controller._readShotSettings`) and
-`calibration` (the calibration GET) also have per-request `.first` readers and
-leak the same way; they are left for a follow-up.
+without bound. Cached streams filter internal recovery-reset values before they
+reach consumers. Controller shot-settings reads put their timeout before `.first`
+so failed reads release their subscription too. Calibration response waits own and cancel their
+subscription on completion, timeout, failed dispatch and disconnect.
+
+Raw notification mirroring happens once at BLE/serial ingress, independently of
+typed consumers and replay. It covers state info, DE1/Bengle shot samples, shot
+settings, water levels and MMR responses. Initial characteristic reads, serial
+settings seeds and local settings writes are not notifications. Firmware-map and
+calibration notifications retain their existing typed-only delivery. Raw command
+read/write receipts keep their existing operation types and payload shape.
 
 ## WebSocket Conventions
 
@@ -220,26 +237,59 @@ A hostname that resolves to a device address does pass the port-3000 entry redir
 ### Problem
 
 Plugin and skin management routes were open to any LAN client and to any
-plugin that can reach the local API (issue #1031).
+plugin that can reach the local API (issue #1031). PR #1142 closed that by
+gating every route on an `extensions:manage` token for everybody, which broke
+Home Assistant, MCP clients, Streamline, DYE2 (#1187) and the bundled settings
+plugin. Issue #1191 restores the open default and makes the gate opt-in.
 
 ### Solution
 
 `lib/src/services/webserver/extension_management_auth.dart` holds the whole
 policy: `extensionManagementRoutes` (18 method + `shelf_router` patterns) and
 `extensionManagementAuthMiddleware`, installed in `buildWebServerHandler` right
-after `proxyAuthMiddleware`. A matching request needs a bearer scoped
-`extensions:manage`: 401 for a missing, malformed, unknown or revoked bearer,
-403 for a known token without the scope. Tokens come from the native API
-tokens section, or for development and automation from `--extensions-token` or
-the `DECAID_EXTENSIONS_TOKEN` environment variable at launch.
+after `proxyAuthMiddleware`. One persisted, native-only setting decides the
+mode, read fresh for every request that is classified as relevant through the
+`requireExtensionManagementAuthorization` callback wired to
+`SettingsController.currentRequireExtensionManagementAuthorization()`, which
+returns a new storage-backed future per call, and is resolved lazily at most
+once per request by the middleware's snapshot:
+
+- **OFF (compatibility, the shipped default)**: every route in the table and
+every body-dependent gate is authorized without consulting a credential, with
+no loopback, update or `automaticUpdateCheck` condition. A stale, revoked or
+wrong-scope `Authorization` header changes nothing.
+- **ON (protected)**: the #1031 decision applies unchanged, 401 for a missing,
+  malformed, unknown or revoked bearer, 403 for a known token without the
+  scope, plus the in-process `manage.extensions` grant.
+
+An omitted callback resolves to **protected** (fail closed), as does a throwing
+read; the persisted key itself resolves to OFF when absent, so new installs and
+upgrades run in compatibility mode. Tokens come from the native API tokens
+section, or for development and automation from `--extensions-token` or the
+`DECAID_EXTENSIONS_TOKEN` environment variable at launch.
 
 ### Design Choices
 
 - Matching builds a real `shelf_router` `Router` from the table, so encoding,
   case and trailing slashes are judged as the handlers' router judges them and
   method-specific entries leave plugin endpoints with reserved names alone.
-- The middleware is installed even without a `ProxyTokenService`; then only
-  in-process grants pass, so the routes fail closed.
+- The mode is one lazy, memoized `_ExtensionManagementModeSnapshot` per request,
+  created by the middleware and stored in the shelf request context (the
+  existing `_authorizationContextKey` slot). The stored read is resolved at most
+  once and reused by the route gate and the body-dependent handlers, so the two
+  can never disagree and a settings write that flips the toggle cannot land
+  between them. Handlers never read storage, and an active in-process grant is
+  decided before the read is ever started. The reader is only touched when the
+  outcome can depend on the mode: the 18 management routes, a
+  `POST /api/v1/settings` body with a gated key, an import, and a pull/two-way
+  sync that includes `settings`. Machine, state, polling, account, read-only,
+  plugin-defined routes, ordinary settings bodies, `automaticUpdateCheck: false`
+  and a push or non-settings sync never resolve it, so they do not queue behind
+  storage. Import reads it once after its bounded stream because the gated keys
+  are only known after ZIP parsing; an origin refusal short-circuits before any
+  read.
+- The middleware is installed even without a `ProxyTokenService`; in protected
+  mode only in-process grants pass then, so the routes fail closed.
 - Body-dependent gates (`POST /api/v1/settings` with `webUiPath`, a changed
   `defaultSkinId` or `automaticUpdateCheck` turned on; import and pull-sync of a
   changed `defaultSkinId` or `automaticUpdateCheck: true`) read the middleware's
@@ -263,13 +313,219 @@ the `DECAID_EXTENSIONS_TOKEN` environment variable at launch.
   plugin source and approve updates can install one holding `api`, or add
   `api` to itself with one source write, which issue #1031 accepts as the
   delegated authority of the permission.
+- The server cannot tell a plugin's `fetch` from any other client on loopback or
+  the LAN, so a plugin managing another plugin, rewriting its own code or
+  permissions to gain `manage.extensions`, or installing, picking or serving a
+  skin (whose trusted page origin would then manage plugins for it, including
+  through `webUiPath`, `defaultSkinId` and `automaticUpdateCheck` in
+  `POST /api/v1/settings`) is refused in the runtime:
+  `PluginManager._hostApiFetchRefusal` checks the request after it connects and
+  before any header is sent, against `request.connectionInfo`, so a host name
+  cannot resolve one way for the check and another for the connection. Raw
+  `tcp`/`tls` to the API port is refused for the same reason: raw bytes cannot
+  be attributed to a route. The API port these checks compare with is
+  `PluginManager.hostApiPort`, which `startWebServer` wires to the
+  `ApiListener`'s bound port; do not give it a port of its own. Pages a plugin
+  serves are browser requests and stay under the browser-origin and credential
+  rules.
 - A bearer the token service recognises is removed from the request before
   handlers run, so plugin-defined endpoints never see it.
 - The scope is independent of `account:proxy`; each middleware checks its own.
+- The toggle is native-only by construction: `extensionManagementSettingsKeys`
+  stays `{defaultSkinId, automaticUpdateCheck}`, `SettingsExportSection` neither
+  exports nor imports the key, `POST /api/v1/settings` ignores it as an unknown
+  key, and `GET /api/v1/settings` does not expose it.
+- The retired #1163 loopback update exception is gone, not merely disabled:
+  `_TokenlessUpdateCheckPolicy`, its 30-second throttle, its per-route CORS echo
+  and the middleware's `automaticUpdateCheckEnabled`/`localOrigins`/`clock`
+  parameters were deleted. Background scheduling still reads
+  `automaticUpdateCheck` inside the update services.
+- The browser boundary is `browserAdmissionMiddleware`
+  (`webserver/browser_admission.dart`), the only browser-origin middleware in
+  `buildWebServerHandler`. It runs directly after the built-in page redirect and
+  before `accountProxyCorsMiddleware`, the CORS allowlist, authentication and
+  body reading, on every route. `buildWebServerHandler` requires
+  `browserOrigins`, so the pipeline cannot be built without it. The former
+  `extensionManagementBrowserOriginMiddleware` and the handler-level
+  `requireTrustedBrowserOrigin`/`isUntrustedBrowserOrigin` checks in the
+  settings, import and sync handlers were removed: an untrusted origin never
+  reaches a handler, so they were unreachable, and every refusal now has the
+  same body.
+- It classifies `Origin` through `ExtensionManagementBrowserOrigins`: trusted
+  means scheme `http`, a literal local host (`localhost`, `127.0.0.1`, `::1` or
+  a numeric local-interface address) and a port that is either the live skin
+  page port (`WebUIService.browserOriginPorts`, which follows the active
+  server, restart and dynamic allocation), the actual API listener port, or the
+  built-in API docs viewer port while `startApiDocsServer`'s bind succeeded
+  (`docsListenerPort` callback, null after `WebServerPortInUse`); every other
+  value is untrusted. A literal loopback host additionally needs socket peer
+  provenance: `classify` takes the `shelf.io.connection_info` context value,
+  and a loopback origin is trusted only when `remoteAddress` is loopback or
+  equals an address from the fresh interface listing, so another machine's
+  browser cannot borrow `localhost`. The address listing is
+  `WebUIService.currentBrowserOriginAddresses()`; the middleware takes one
+  `snapshot()` per request, so a request enumerates the interfaces at most
+  once however many checks it needs, and an enumeration failure is a
+  fail-closed refusal.
+- Before any of that, `admittedHostMiddleware` (`webserver/request_host.dart`)
+  is the first middleware of `buildWebServerHandler` and wraps every skin
+  listener (skin port, port 3000 entry, alias ports). It reads the raw `Host`
+  through `rawRequestHost` (forwarding headers ignored; no `Host` falls back to
+  the listener address, `0.0.0.0` on a wildcard bind, which is refused) and
+  admits only `isAdmittedHost`: numeric addresses except the unspecified ones,
+  `localhost`/`*.localhost`, `*.local`, `Platform.localHostname` and the
+  `allowedHostNames` setting (`hostNameAllowlist`, fed through
+  `WebUIService.allowedHostNamesProvider` from `SettingsController`). It runs
+  for every request, browser or not, because over plain HTTP browsers send no
+  Fetch Metadata and a rebound `fetch(..., {referrerPolicy: 'no-referrer'})`
+  carries no browser signal at all. Changing `allowedHostNames` over
+  `POST /api/v1/settings` goes through `requireExtensionManagement`; it is not
+  in `extensionManagementSettingsKeys`, so `host.localApi` cannot change it.
+- A request is a browser request when it carries `Origin`, `Referer` or any
+  `Sec-Fetch-*` header; everything else passes on. For a browser
+  request the middleware refuses `Forwarded` and `X-Forwarded-*` headers and
+  validates the raw `Host` header with `directRequestHost`
+  (`webserver/request_host.dart`), never `requestedUri.host`: `dart:io`
+  builds `requestedUri` from `X-Forwarded-Host` and `X-Forwarded-Proto` when
+  they are present, so a rebound same-origin page could otherwise name the
+  device address in a header. `admitsBrowserHost` requires a numeric host to
+  be loopback or in the same listing (`isDeviceHost`) and a name to pass
+  `isAdmittedHost`; a name is still never a trusted origin.
+- With `Origin` it refuses every method from an untrusted origin, `GET`
+  included: `GET /api/v1/devices/scan` scans and connects, so "safe" methods
+  are not assumed to be side-effect free. Without `Origin` it reads
+  `Sec-Fetch-Site`: `none` and `same-origin` pass, `same-site` and a missing
+  value (a `Referer` without Fetch Metadata) pass only with a `Referer` whose
+  origin `classify` trusts (the device's other ports share its site), and
+  `cross-site` or an unknown value is refused. That closes navigation,
+  prefetch and `<img>`-triggered GETs to loopback, the only potentially
+  trustworthy URL a browser reaches the API on. To a plain-HTTP LAN address
+  browsers send no Fetch Metadata, and the default referrer policy drops the
+  `Referer` from an HTTPS page, so those arrive header-less and pass as
+  non-browser clients under the host name rule alone. A request the
+  rule admits is marked with `admittedBrowserRequestContextKey`; in protected
+  mode `extensionManagementAuthMiddleware` asks a request to a
+  `sideEffectGetRoutes` entry (`GET /api/v1/devices/scan`) for an
+  `extensions:manage` credential unless it carries that mark, which closes the
+  header-less navigation or `<img>` GET over plain HTTP. Each such route has a
+  `POST` form.
+- `classify` gets the raw `Host` address as `requestHost` and trusts a
+  non-loopback Origin or Referer only when its host equals it. Membership in
+  the device's addresses alone is not enough: on a network that reuses one of
+  them (overlapping private ranges, a VPN or second interface), a page at that
+  address belongs to another host and would otherwise get a CORS grant for the
+  device's other address.
+- `frameAncestorsMiddleware` (`request_host.dart`) stamps
+  `frame-ancestors` on every response of the API, skin and docs listeners,
+  appending to a route's own CSP rather than replacing it. The API lists
+  `'self'` plus `http://<raw Host>:<port>` for every trusted page port because
+  bundled skins (Insight, Streamline) embed `/api/v1/plugins/<id>/ui` from the
+  skin port; skin and docs pages get `'self'`. CSP host sources cannot spell an
+  IPv6 literal, so an IPv6 `Host` (or a forwarded request) gets `'self'` only.
+  The in-app WebView loads skins top level, so it is unaffected.
+- An admitted origin is recorded in the request context.
+  `browserCorsMiddleware`, which replaced the reflecting `shelf_cors_headers`
+  middleware at the same pipeline position, emits CORS headers only for that
+  recorded origin and adds `Vary: Origin` to every response.
+  `admittedWebSocketHandler` refuses an upgrade whose `Origin` is not the
+  recorded one, so a socket reached without the pipeline still fails closed.
+- Origin is not authentication: an originless or forged-origin LAN client is
+  unaffected, which is why originless LAN compatibility and the protected-mode
+  recommendation for shared deployments both stay explicit in `doc/Api.md`.
+  The privileged machine routes (`privilegedMachineRoutes`) share the
+  extension-management credential gate in `extensionManagementAuthMiddleware`,
+  so they read the protection mode and need `extensions:manage` only while it
+  is ON; a `push` or `two_way` sync is gated in `DataSyncHandler` through
+  `requireExtensionManagement` because the mode is in the body.
+- The skin server reads the same raw `Host` through `directRequestHost`: a
+  request with forwarding headers gets neither the skin API script nor the
+  account-proxy token, and the port 3000 entry and alias redirects send a name
+  that resolves to the device to a numeric address: `canonicalPageHost` over
+  the device addresses the name resolves to, and when that is ambiguous
+  `onLinkPageHost`, the candidate sharing the longest prefix with the peer
+  (at least /16 IPv4, /64 IPv6; dart:io exposes neither netmasks nor the
+  socket's local address). Only when nothing fits is the name kept. The
+  built-in pages keep `canonicalPageHost`'s fail-closed tie handling.
+- A name is still never authority, but a browser that reached a built-in page
+  through one would load a page whose every management request is then refused.
+  `builtinBrowserCanonicalRedirect` therefore canonicalises the *page entry*
+  only: `GET /` and `GET /index.html` on the docs listener
+  (`createApiDocsHandler` + `builtinApiDocsViewerPaths`) and
+  `GET /api/v1/plugins/settings.reaplugin/ui` on the API pipeline
+  (`builtinSettingsPagePath`), which is where `buildWebServerHandler` adds the
+  middleware - ahead of the origin middleware, authentication, body reading and
+  the plugin dispatch that would generate the page. The incoming `Host` decides
+  only whether a redirect is needed (`_requiresCanonicalPageHost` is false for a
+  numeric host or `localhost`, so a working numeric or localhost entry is never
+  redirected); an absent or unclassifiable `Host` on a page path answers `403`
+  from `_pageHostName` instead of serving the alias page, and `_pageHostName`
+  validates the whole value rather than accepting anything colon-free: a
+  bracketed host has to parse as an IPv6 literal with no zone id, a plain host
+  has to be dot-separated DNS labels of `A-Z`, `a-z`, `0-9`, `_` and `-` with an
+  optional trailing dot, and the optional port has to be `1`-`65535`. `/`, `?`,
+  `#`, `,`, `;`, `@`, internal whitespace or control characters, `[localhost]`,
+  a bracketed IPv4 address, port `0`, a port above `65535` and two ports are
+  refused, not treated as names. Nothing is built from the value either way.
+  The destination is
+  `canonicalPageHost`: a loopback peer keeps `127.0.0.1`/`::1`; otherwise the
+  listener's concrete bound address wins when it has one, and the fallback is
+  the peer's address family (IPv4-mapped peers are unmapped first) filtered to
+  usable addresses and deduplicated by raw address, with `null` unless exactly
+  one candidate remains. Unspecified, multicast and broadcast addresses, plus
+  link-local or scoped IPv6 addresses, are never destinations; no subnet, `/24` or `/64`
+  match is used to break a tie; `builtinPageLocation` brackets IPv6. This is an
+  interface-derived destination, not the accepted socket's own local address,
+  so a device with two current addresses of one family fails closed on a
+  hostname entry (open the numeric address instead) even though one of them
+  would have worked; `BuiltinPageListener.listenerAddress` only supplies the
+  bound address, and both `startWebServer` and `startApiDocsServer` bind
+  `0.0.0.0`, so in production that callback resolves to the wildcard and the
+  interface fallback is what runs. The
+  listener port comes from the same closures the origin policy uses, so an
+  unbound listener trusts nothing. Anything unreliable - no
+  `shelf.io.connection_info`, an unreadable peer, an unusable or ambiguous local
+  address, a throwing enumeration - answers `403`
+  `{"error":"This page is only served from the device address"}` rather than
+  guessing. The redirect carries only `http`, the numeric host, the bound port
+  and the requested page path: the incoming query string and credentials are
+  never copied, and the `Location` ends in an explicitly empty fragment, so the
+  answer reads `http://127.0.0.1:8080/api/v1/plugins/settings.reaplugin/ui#`
+  rather than the same URL without a fragment component. Omitting the fragment
+  is not enough: a browser reattaches the fragment of the page it entered
+  through whenever the redirect target has none, and that fragment never
+  appears in the HTTP request, so the redirect is the only place it can be
+  cleared. Both page surfaces (`createApiDocsHandler` and
+  `buildWebServerHandler`) go through `builtinPageLocation`, which supplies the
+  empty fragment. The answer carries `Cache-Control: no-store` plus
+  `Referrer-Policy: no-referrer`. It adds no trusted origin, so a direct
+  name-origin `POST`/`OPTIONS` stays `403` in both modes even with a valid
+  `extensions:manage` bearer; the browser simply ends up on the numeric origin
+  the existing policy already trusts. Nothing else is redirected: spec files,
+  `/api/v1/manifest`, third-party plugin pages and every mutation keep their
+  behaviour.
+- `assets/api/index.html` never trusts the shipped spec's `localhost` default
+  either: its inline script fetches `rest_v1.yml`/`websocket_v1.yml`, rewrites
+  only each server's `tablet-ip` `default` to `window.location.hostname` (the
+  numeric host after the redirect; no other variable or default is touched) and
+  hands the parsed spec to
+  `SwaggerUIBundle` as `spec`, falling back to `url: 'rest_v1.yml'` only when
+  the fetch or parse fails. The page fetches nothing but its own relative
+  specs, so it is not an open proxy. Keep the full spec compatible with the
+  shipped browser YAML parser: a parse failure takes the fallback and restores
+  Swagger's shipped `localhost` target. The multiline capability and calibration
+  lists use block style because js-yaml 5 rejects their former closing-bracket
+  indentation. `test/api/browser_spec_yaml_test.dart` guards that indentation
+  pitfall in both shipped specs.
+  `test/plugins/builtin_browser_requests.cjs` executes the inline script in a
+  Node VM but parses only the `servers:` blocks, not the whole YAML document.
+  Use a real browser to verify complete spec parsing and the resulting Execute
+  request destination.
 
 When adding a plugin or skin mutation route, add it to
-`extensionManagementRoutes` and declare `security: [extensionsManage]` with
-401/403 in `rest_v1.yml`; `test/api/extension_management_spec_test.dart`
+`extensionManagementRoutes` and declare `security: [{}, extensionsManage]` with
+401/403 responses in `rest_v1.yml`. The empty alternative is what tells a
+generated client the credential is optional; the descriptions state the
+protection-conditional requirement. `test/api/extension_management_spec_test.dart`
 fails until both agree or the route is listed as reviewed-open there, and
 `test/webserver/extension_management_route_coverage_test.dart` fails for any
 mutating route `PluginsHandler` or `WebUIHandler` registers that is in neither
@@ -278,7 +534,8 @@ list, whether or not the spec mentions it.
 ### Focused Tests
 
 ```sh
-flutter test test/webserver/extension_management_auth_test.dart test/webserver/extension_management_route_coverage_test.dart test/api/extension_management_spec_test.dart
+flutter test test/webserver/extension_management_auth_test.dart test/webserver/extension_management_route_coverage_test.dart test/api/extension_management_spec_test.dart test/api/browser_spec_yaml_test.dart test/webserver/builtin_browser_compatibility_test.dart
+node --test test/plugins/builtin_browser_requests.cjs
 ```
 
 ## Decent Binary Protocol
@@ -301,7 +558,7 @@ Workflow JSON has both `context` (new: `WorkflowContext` with `grinderModel`, `c
 3. Register in `webserver_service.dart` `_init()`.
 4. Update `assets/api/rest_v1.yml` (or `websocket_v1.yml`) in the same commit.
 5. Update `doc/Api.md` if user-facing.
-6. A route that installs, configures or removes plugins or skins goes in `extensionManagementRoutes` and gets the `extensionsManage` security in the spec (enforced by `test/api/extension_management_spec_test.dart`).
+6. A route that installs, configures or removes plugins or skins goes in `extensionManagementRoutes` and gets the `[{}, extensionsManage]` security alternatives in the spec (enforced by `test/api/extension_management_spec_test.dart`).
 7. Smoke-test via `scripts/sb-dev.sh` + `curl`/`websocat`.
 
 ## Focused Tests
@@ -420,11 +677,35 @@ A step limiter is `{value, range}`. Both fields are required numbers.
 non-numeric `range` with `FormatException: limiter "range" must be a number`.
 A field that parses to NaN or an infinity (`"NaN"`, `"Infinity"`, `1e400`) is
 refused with `FormatException: limiter "<field>" must be a finite number`.
-There is no default for either field. An explicit `range: 0` is accepted and
-stored as 0.
+`fromJson` has no default for either field. An explicit `range: 0` is accepted
+and stored as 0. A step with no limiter object is valid; on a pressure step
+the upload then sends the default 8.0 / 1.0 mL/s flow limiter, but only in the
+frames to the machine (see the `StepLimiter` schema in `rest_v1.yml`).
 
 `POST /api/v1/profiles` and `PUT /api/v1/profiles/{id}` both answer such a body
 with a 400 and the same message.
+
+## Skin In-App Browser Links (PR #1437)
+
+`classifySkinNavigation` sends `https://decentespresso.com` and
+`https://www.decentespresso.com` (port 443, no user info) to
+`launchInAppBrowser` in `lib/src/skin_feature/skin_view.dart`. It falls back
+to the system browser only when `supportsLaunchMode(inAppBrowserView)` is
+false or `launchUrl` throws. A `false` result is not a failure:
+
+- `url_launcher_ios` 6.4.1 returns `false` only for `InAppLoadResult.dismissed`
+  (the user closed the Safari view before the first load finished); load,
+  presentation and invalid-URL failures throw. Falling back on `false` would
+  open Safari after the user had already closed the page.
+- `url_launcher_android` 6.3.32 throws `ACTIVITY_NOT_FOUND` instead of
+  returning `false`. If the Custom Tab launch fails after the capability
+  check, `openUrlInApp` opens the plugin's own `WebViewActivity` and reports
+  success, so Decaid's system-browser fallback does not run on that path.
+  This is accepted; no native handling is added for it.
+- Desktop platforms report `inAppBrowserView` unsupported and go straight to
+  the system browser.
+
+Focused test: `test/unit/skin_feature/skin_in_app_browser_test.dart`.
 
 ## Keeping Notes Fresh
 
