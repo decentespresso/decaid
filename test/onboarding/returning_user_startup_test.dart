@@ -108,7 +108,6 @@ void main() {
     final ids = steps.map((step) => step.id).toList();
 
     expect(ids, [
-      'androidWarning',
       'welcome',
       'login',
       'shot-upload',
@@ -117,6 +116,7 @@ void main() {
       'import',
       'scan',
     ]);
+    expect(ids, isNot(contains('androidWarning')));
     expect(() => validateOnboardingFlow(steps), returnsNormally);
 
     final byId = {for (final step in steps) step.id: step};

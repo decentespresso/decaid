@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:logging/logging.dart';
 import 'package:reaprime/main.dart';
@@ -22,7 +21,6 @@ import 'package:reaprime/src/controllers/scan_state_guardian.dart';
 import 'package:reaprime/src/onboarding_feature/onboarding_controller.dart';
 import 'package:reaprime/src/onboarding_feature/onboarding_view.dart';
 import 'package:reaprime/src/onboarding_feature/startup_navigation_guard.dart';
-import 'package:reaprime/src/onboarding_feature/steps/android_warning_step.dart';
 import 'package:reaprime/src/onboarding_feature/steps/import_step.dart';
 import 'package:reaprime/src/onboarding_feature/steps/initialization_step.dart';
 import 'package:reaprime/src/onboarding_feature/steps/permissions_step.dart';
@@ -175,16 +173,12 @@ List<OnboardingStep> buildOnboardingSteps({
 
   return [
     presentation(
-      createAndroidWarningStep(settingsController: settingsController),
-      0,
-    ),
-    presentation(
       OnboardingStep(
         id: 'welcome',
         shouldShow: () async => !settingsController.onboardingCompleted,
         builder: createWelcomeStep().builder,
       ),
-      1,
+      0,
     ),
     if (decentAccountService != null)
       presentation(
@@ -193,7 +187,7 @@ List<OnboardingStep> buildOnboardingSteps({
           settingsController: settingsController,
           appLogUploadService: appLogUploadService,
         ),
-        2,
+        1,
         completion: OnboardingStepCompletion.always,
       ),
     if (decentAccountService != null && accountConsentStore != null)
@@ -202,11 +196,11 @@ List<OnboardingStep> buildOnboardingSteps({
           accountService: decentAccountService,
           settingsController: settingsController,
         ),
-        3,
+        2,
       ),
     sideEffect(
       createPermissionsStep(),
-      4,
+      3,
       completion: OnboardingStepCompletion.always,
     ),
     sideEffect(
@@ -214,7 +208,7 @@ List<OnboardingStep> buildOnboardingSteps({
         grants: const {OnboardingReadiness.appStartup},
         prerequisites: const {'permissions'},
       ),
-      5,
+      4,
       completion: OnboardingStepCompletion.always,
     ),
     if (profileStorageService != null &&
@@ -237,7 +231,7 @@ List<OnboardingStep> buildOnboardingSteps({
           readiness: const {OnboardingReadiness.appStartup},
           prerequisites: const {'initialization'},
         ),
-        6,
+        5,
         completion: OnboardingStepCompletion.once,
         isRequired: false,
       ),
@@ -256,7 +250,7 @@ List<OnboardingStep> buildOnboardingSteps({
           readiness: const {OnboardingReadiness.appStartup},
           prerequisites: const {'initialization'},
         ),
-        7,
+        6,
         completion: OnboardingStepCompletion.always,
         isRequired: false,
       ),
@@ -354,8 +348,6 @@ class _MyAppState extends State<MyApp> {
   AccountMigrationNotifications? _accountMigrationNotifications;
   UpdateNotifications? _updateNotifications;
 
-  bool _degradedAndroid = false;
-
   bool _deviceSetupSkipped = false;
 
   final _startupNavigationGuard = StartupNavigationGuard();
@@ -414,23 +406,10 @@ class _MyAppState extends State<MyApp> {
       ),
     );
     _onboardingController.initialize();
-    _resolveDegradedAndroid();
   }
 
   Future<void> _persistOnboardingCompletion() async {
     await widget.settingsController.setOnboardingCompleted(true);
-  }
-
-  Future<void> _resolveDegradedAndroid() async {
-    if (!Platform.isAndroid) return;
-    try {
-      final info = await DeviceInfoPlugin().androidInfo;
-      if (mounted && info.version.sdkInt < 31) {
-        setState(() => _degradedAndroid = true);
-      }
-    } catch (e) {
-      _log.warning('Failed to resolve Android SDK for degraded check: $e');
-    }
   }
 
   Future<void> _openAppUpdate(UpdateInfo update) async {
@@ -493,10 +472,10 @@ class _MyAppState extends State<MyApp> {
         Platform.isAndroid ||
         Platform.isMacOS ||
         Platform.isWindows;
-    if (!supportedPlatforms || _degradedAndroid || _deviceSetupSkipped) {
+    if (!supportedPlatforms || _deviceSetupSkipped) {
       _log.info(
-        'Skin not auto-opened (unsupported platform, degraded Android or '
-        'skipped device setup) — launcher shows the browser hero card.',
+        'Skin not auto-opened (unsupported platform or skipped device setup) '
+        '— staying on launcher.',
       );
       return;
     }
@@ -697,7 +676,6 @@ class _MyAppState extends State<MyApp> {
                           webUIService: widget.webUIService,
                           batteryController: widget.batteryController,
                           decentAccountService: widget.decentAccountService,
-                          isDegradedAndroid: _degradedAndroid,
                           connectionManager: widget.connectionManager,
                           deviceController: widget.deviceController,
                           settingsController: widget.settingsController,
