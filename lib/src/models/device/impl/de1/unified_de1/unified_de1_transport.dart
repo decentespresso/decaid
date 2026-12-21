@@ -1145,6 +1145,7 @@ class UnifiedDe1Transport {
     } catch (reconnectError) {
       _log.severe('BLE reconnect failed, disconnecting', reconnectError);
       _recovering = false;
+      _setEstimatorAvailable(false);
       try {
         _transport.disconnect();
       } catch (e, st) {
