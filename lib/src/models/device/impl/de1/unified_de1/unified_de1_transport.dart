@@ -76,6 +76,7 @@ class UnifiedDe1Transport {
   ReplaySubject<ByteData?> _bengleShotSampleSubject = ReplaySubject(maxSize: 1);
   PublishSubject<ByteData> _calibrationSubject = PublishSubject();
   bool _bengleShotSampleEnabled = false;
+  bool _estimatorEnabled = false;
 
   Stream<ByteData> get state => _stateSubject.stream.whereType<ByteData>();
   ByteData? get latestStateInfo => _stateSubject.valueOrNull;
@@ -288,6 +289,7 @@ class UnifiedDe1Transport {
   /// observer simply never emits a frame.
   Future<bool> subscribeEstimator() async {
     if (transportType != TransportType.ble) return true;
+    final generation = _notificationGeneration;
     final t = _transport;
     if (t is! BLETransport) return false;
 
@@ -296,6 +298,7 @@ class UnifiedDe1Transport {
     final present = await t.discoverCharacteristics(de1ServiceUUID);
     final wanted = BleServiceIdentifier.parse(Endpoint.estimator.uuid);
     if (!wanted.matchesAny(present)) {
+      if (generation == _notificationGeneration) _estimatorEnabled = false;
       _log.info(
         'BengleEstSample characteristic not present on this machine; '
         'skipping the estimator subscribe (firmware predates it, or the '
@@ -311,6 +314,7 @@ class UnifiedDe1Transport {
         ByteData.sublistView(Uint8List.fromList(data)),
       ),
     );
+    if (generation == _notificationGeneration) _estimatorEnabled = true;
     return true;
   }
 
@@ -480,6 +484,7 @@ class UnifiedDe1Transport {
     _bengleShotSampleSubject = ReplaySubject(maxSize: 1);
     _calibrationSubject = PublishSubject();
     _bengleShotSampleEnabled = false;
+    _estimatorEnabled = false;
     _estimatorSubject.close();
     _estimatorSubject = BehaviorSubject.seeded(ByteData(0));
   }
@@ -1080,6 +1085,7 @@ class UnifiedDe1Transport {
     final token = ++_recoveryToken;
     onSessionRecoveryStarted?.call(token);
     final restoreBengleShotSample = _bengleShotSampleEnabled;
+    final restoreEstimator = _estimatorEnabled;
     try {
       _notificationGeneration++;
       clearRawStateInfoEvidence();
@@ -1098,6 +1104,9 @@ class UnifiedDe1Transport {
       await _bleConnect();
       if (restoreBengleShotSample) {
         await subscribeBengleShotSample();
+      }
+      if (restoreEstimator) {
+        await subscribeEstimator();
       }
       _log.info('BLE reconnect successful after timeout');
       onSessionRecovered?.call(token);
