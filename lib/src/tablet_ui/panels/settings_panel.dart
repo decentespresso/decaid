@@ -714,6 +714,7 @@ class _ScreensaverTab extends StatelessWidget {
         final transition = settings.photoFrameTransition;
         final shuffle = settings.photoFrameShuffle;
         final fillMode = settings.photoFrameFillMode;
+        final weatherEnabled = settings.photoFrameWeatherEnabled;
         return _TabBody(
           title: 'Screensaver',
           subtitle: 'Photo frame timing, transitions and framing',
@@ -733,9 +734,9 @@ class _ScreensaverTab extends StatelessWidget {
                   ),
               ],
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 18),
             const DialCaption('Transition'),
-            const SizedBox(height: 10),
+            const SizedBox(height: 8),
             Wrap(
               spacing: 10,
               runSpacing: 10,
@@ -750,7 +751,7 @@ class _ScreensaverTab extends StatelessWidget {
                   ),
               ],
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 8),
             Text(
               PhotoFrameTransition.fromStorageKey(transition).shortDescription,
               key: const Key('photo-transition-description'),
@@ -759,47 +760,76 @@ class _ScreensaverTab extends StatelessWidget {
                 fontSize: 15,
               ),
             ),
-            const SizedBox(height: 24),
-            const DialCaption('Order'),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
+            const SizedBox(height: 18),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _ChoicePill(
-                  key: const Key('photo-order-shuffle'),
-                  label: 'Shuffle',
-                  selected: shuffle,
-                  onTap: () => settings.setPhotoFrameShuffle(true),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const DialCaption('Order'),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 10,
+                        children: [
+                          _ChoicePill(
+                            key: const Key('photo-order-shuffle'),
+                            label: 'Shuffle',
+                            selected: shuffle,
+                            onTap: () => settings.setPhotoFrameShuffle(true),
+                          ),
+                          _ChoicePill(
+                            key: const Key('photo-order-sequential'),
+                            label: 'In order',
+                            selected: !shuffle,
+                            onTap: () => settings.setPhotoFrameShuffle(false),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
-                _ChoicePill(
-                  key: const Key('photo-order-sequential'),
-                  label: 'In order',
-                  selected: !shuffle,
-                  onTap: () => settings.setPhotoFrameShuffle(false),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const DialCaption('Framing'),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 10,
+                        children: [
+                          _ChoicePill(
+                            key: const Key('photo-fill-fill'),
+                            label: 'Fill frame',
+                            selected: fillMode == 'fill',
+                            onTap: () => settings.setPhotoFrameFillMode('fill'),
+                          ),
+                          _ChoicePill(
+                            key: const Key('photo-fill-fit'),
+                            label: 'Fit photo',
+                            selected: fillMode == 'fit',
+                            onTap: () => settings.setPhotoFrameFillMode('fit'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
-            const SizedBox(height: 24),
-            const DialCaption('Framing'),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              children: [
-                _ChoicePill(
-                  key: const Key('photo-fill-fill'),
-                  label: 'Fill frame',
-                  selected: fillMode == 'fill',
-                  onTap: () => settings.setPhotoFrameFillMode('fill'),
-                ),
-                _ChoicePill(
-                  key: const Key('photo-fill-fit'),
-                  label: 'Fit photo',
-                  selected: fillMode == 'fit',
-                  onTap: () => settings.setPhotoFrameFillMode('fit'),
-                ),
-              ],
+            const SizedBox(height: 18),
+            DialSettingRow(
+              title: 'Enable weather',
+              subtitle: 'Alternates every other screen with Google Photos, or stays on weather when no photos are active',
+              trailing: DialSwitch(
+                key: const Key('photo-weather-enabled'),
+                value: weatherEnabled,
+                onChanged: settings.setPhotoFrameWeatherEnabled,
+              ),
             ),
           ],
         );

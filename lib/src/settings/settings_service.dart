@@ -128,6 +128,9 @@ abstract class SettingsService {
   Future<void> setPhotoFrameShuffle(bool value) async {}
   Future<String> photoFrameFillMode() async => defaultPhotoFrameFillMode;
   Future<void> setPhotoFrameFillMode(String mode) async {}
+  Future<bool> photoFrameWeatherEnabled() async =>
+      defaultPhotoFrameWeatherEnabled;
+  Future<void> setPhotoFrameWeatherEnabled(bool enabled) async {}
 }
 
 const int defaultMcpServerPort = 8765;
@@ -157,6 +160,7 @@ const Set<String> photoFrameTransitions = {
 const bool defaultPhotoFrameShuffle = true;
 const String defaultPhotoFrameFillMode = 'fill';
 const Set<String> photoFrameFillModes = {'fill', 'fit'};
+const bool defaultPhotoFrameWeatherEnabled = true;
 
 abstract class LegacySelectedSkinLookup {
   Future<String?> selectedSkinId();
@@ -867,6 +871,17 @@ class SharedPreferencesSettingsService extends SettingsService {
   Future<void> setPhotoFrameFillMode(String mode) async {
     await prefs.setString(SettingsKeys.photoFrameFillMode.name, mode);
   }
+
+  @override
+  Future<bool> photoFrameWeatherEnabled() async {
+    return await prefs.getBool(SettingsKeys.photoFrameWeatherEnabled.name) ??
+        defaultPhotoFrameWeatherEnabled;
+  }
+
+  @override
+  Future<void> setPhotoFrameWeatherEnabled(bool enabled) async {
+    await prefs.setBool(SettingsKeys.photoFrameWeatherEnabled.name, enabled);
+  }
 }
 
 enum SettingsKeys {
@@ -924,6 +939,7 @@ enum SettingsKeys {
   photoFrameTransition,
   photoFrameShuffle,
   photoFrameFillMode,
+  photoFrameWeatherEnabled,
 }
 
 enum SimulatedDevicesTypes { machine, scale, sensor, bengle, replay }

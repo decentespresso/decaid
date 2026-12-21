@@ -14,11 +14,14 @@ import 'package:reaprime/src/tablet_ui/dial_widgets.dart';
 import 'package:reaprime/src/tablet_ui/landscape_scenes.dart';
 import 'package:reaprime/src/tablet_ui/machine_readiness.dart';
 import 'package:reaprime/src/tablet_ui/photo_frame_transition.dart';
+import 'package:reaprime/src/tablet_ui/weather_atmosphere_layer.dart';
+import 'package:reaprime/src/tablet_ui/weather_cinema_ribbon_view.dart';
 
 export 'package:reaprime/src/tablet_ui/photo_frame_transition.dart';
 
 const Duration ambientCrossfadeDuration = Duration(milliseconds: 900);
 const Duration photoFramePrecacheLead = Duration(milliseconds: 1500);
+const Duration weatherTapHoldDuration = Duration(minutes: 1);
 const int photoFrameDecodeWidth = 1280;
 const Color photoFrameBackdropColor = Color(0xFF0D1015);
 
@@ -115,6 +118,7 @@ class AmbientPhotoFrameView extends StatefulWidget {
   final int intervalSeconds;
   final PhotoFrameTransition transition;
   final BoxFit fit;
+  final bool weatherEnabled;
 
   const AmbientPhotoFrameView({
     super.key,
@@ -126,27 +130,68 @@ class AmbientPhotoFrameView extends StatefulWidget {
     this.intervalSeconds = defaultPhotoFrameIntervalSeconds,
     this.transition = PhotoFrameTransition.all,
     this.fit = BoxFit.cover,
+    this.weatherEnabled = false,
   });
 
   @override
   State<AmbientPhotoFrameView> createState() => _AmbientPhotoFrameViewState();
 }
 
-class _AmbientPhotoFrameViewState extends State<AmbientPhotoFrameView> {
+class _AmbientPhotoFrameViewState extends State<AmbientPhotoFrameView>
+    with SingleTickerProviderStateMixin {
   Timer? _sceneTimer;
   Timer? _precacheTimer;
+  Timer? _weatherHoldTimer;
   int _sceneIndex = 0;
+  bool _showingWeatherSlide = false;
+  bool _lastShowingWeather = false;
+  late final AnimationController _hudOpacity;
+  WeatherAtmosphereResources? _atmosphere;
+  String? _lastPhotoId;
   String? _scheduledFor;
   final Map<String, double> _aspectRatios = {};
   final Map<String, (ImageStream, ImageStreamListener)> _aspectProbes = {};
 
   Duration get _interval => Duration(seconds: widget.intervalSeconds);
 
+  bool get _hasPhotos => widget.photosService?.currentPhoto != null;
+
+  bool get _hasWeather => widget.weatherService?.snapshot != null;
+
+  bool get _staysOnWeather =>
+      widget.weatherEnabled && !_hasPhotos && _hasWeather;
+
+  bool get _weatherHoldActive => _weatherHoldTimer != null;
+
+  bool get _alternatesWithPhotos =>
+      widget.weatherEnabled && _hasPhotos && _hasWeather;
+
+  bool get _effectiveShowingWeather =>
+      _showingWeatherSlide && widget.weatherEnabled && _hasWeather;
+
+  WeatherAtmosphereResources _bakeAtmosphere() =>
+      _atmosphere ??= WeatherAtmosphereResources();
+
+  bool get _photosDriveTimer {
+    final photos = widget.photosService;
+    return photos != null &&
+        photos.cachedPhotos.length >= 2 &&
+        photos.autoAdvance;
+  }
+
   @override
   void initState() {
     super.initState();
     _enterScreensaverSystemUi();
+    _lastPhotoId = widget.photosService?.currentPhoto?.id;
+    _showingWeatherSlide = _staysOnWeather;
+    _lastShowingWeather = _effectiveShowingWeather;
+    _hudOpacity = AnimationController(
+      vsync: this,
+      value: _lastShowingWeather ? 0.0 : 1.0,
+    );
     widget.photosService?.addListener(_onPhotosChanged);
+    widget.weatherService?.addListener(_onWeatherChanged);
     _syncSceneTimer();
     _schedulePrecache();
   }
@@ -155,6 +200,7 @@ class _AmbientPhotoFrameViewState extends State<AmbientPhotoFrameView> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _probeCurrentAspect();
+    if (widget.weatherEnabled) _precacheWeatherArt();
   }
 
   @override
@@ -164,9 +210,29 @@ class _AmbientPhotoFrameViewState extends State<AmbientPhotoFrameView> {
     if (serviceChanged) {
       oldWidget.photosService?.removeListener(_onPhotosChanged);
       widget.photosService?.addListener(_onPhotosChanged);
+      _lastPhotoId = widget.photosService?.currentPhoto?.id;
       _probeCurrentAspect();
     }
-    if (serviceChanged || oldWidget.intervalSeconds != widget.intervalSeconds) {
+    if (oldWidget.weatherService != widget.weatherService) {
+      oldWidget.weatherService?.removeListener(_onWeatherChanged);
+      widget.weatherService?.addListener(_onWeatherChanged);
+    }
+    final weatherToggleChanged =
+        oldWidget.weatherEnabled != widget.weatherEnabled;
+    if (weatherToggleChanged) {
+      _cancelWeatherHold();
+      _showingWeatherSlide = _staysOnWeather;
+    } else if (_staysOnWeather) {
+      _cancelWeatherHold();
+      _showingWeatherSlide = true;
+    } else if (!widget.weatherEnabled) {
+      _cancelWeatherHold();
+      _showingWeatherSlide = false;
+    }
+    _syncHudVisibility(animate: true);
+    if (serviceChanged ||
+        weatherToggleChanged ||
+        oldWidget.intervalSeconds != widget.intervalSeconds) {
       _cancelSceneTimer();
       _syncSceneTimer();
       _scheduledFor = null;
@@ -177,24 +243,131 @@ class _AmbientPhotoFrameViewState extends State<AmbientPhotoFrameView> {
   @override
   void dispose() {
     widget.photosService?.removeListener(_onPhotosChanged);
+    widget.weatherService?.removeListener(_onWeatherChanged);
     _cancelSceneTimer();
     _precacheTimer?.cancel();
+    _cancelWeatherHold();
+    _hudOpacity.dispose();
     for (final (stream, listener) in _aspectProbes.values) {
       stream.removeListener(listener);
     }
     _aspectProbes.clear();
+    _atmosphere?.dispose();
     _restoreAppSystemUi();
     super.dispose();
   }
 
-  bool get _hasPhotos => widget.photosService?.currentPhoto != null;
+  void _syncHudVisibility({required bool animate}) {
+    final showing = _effectiveShowingWeather;
+    if (showing == _lastShowingWeather) return;
+    _lastShowingWeather = showing;
+    final target = showing ? 0.0 : 1.0;
+    if (!animate) {
+      _hudOpacity.value = target;
+      return;
+    }
+    if (showing) {
+      unawaited(
+        _hudOpacity.animateTo(
+          0,
+          duration: const Duration(milliseconds: 280),
+          curve: Curves.easeOut,
+        ),
+      );
+    } else {
+      unawaited(
+        _hudOpacity.animateTo(
+          1,
+          duration: widget.transition.duration,
+          curve: const Interval(0.45, 1, curve: Curves.easeOut),
+        ),
+      );
+    }
+  }
+
+  void _cancelWeatherHold() {
+    _weatherHoldTimer?.cancel();
+    _weatherHoldTimer = null;
+  }
+
+  void _openWeatherFromBadge() {
+    if (!mounted || !widget.weatherEnabled || !_hasWeather) return;
+    _cancelWeatherHold();
+    _showingWeatherSlide = true;
+    _precacheWeatherArt();
+    if (!_staysOnWeather) {
+      _weatherHoldTimer = Timer(weatherTapHoldDuration, _onWeatherHoldExpired);
+    }
+    _syncHudVisibility(animate: true);
+    _syncSceneTimer();
+    _scheduledFor = null;
+    _schedulePrecache();
+    setState(() {});
+  }
+
+  void _onWeatherHoldExpired() {
+    _weatherHoldTimer = null;
+    if (!mounted) return;
+    if (_staysOnWeather) return;
+    _showingWeatherSlide = false;
+    _syncHudVisibility(animate: true);
+    _syncSceneTimer();
+    _scheduledFor = null;
+    _schedulePrecache();
+    setState(() {});
+  }
+
+  void _onWeatherChanged() {
+    if (!mounted) return;
+    if (!_hasWeather) {
+      _cancelWeatherHold();
+      _showingWeatherSlide = false;
+    } else if (_staysOnWeather) {
+      _cancelWeatherHold();
+      _showingWeatherSlide = true;
+    }
+    _syncHudVisibility(animate: true);
+    _syncSceneTimer();
+    if (widget.weatherEnabled) _precacheWeatherArt();
+    setState(() {});
+  }
 
   void _onPhotosChanged() {
     if (!mounted) return;
+    final nextPhotoId = widget.photosService?.currentPhoto?.id;
+    final photoChanged = nextPhotoId != _lastPhotoId;
+    _lastPhotoId = nextPhotoId;
+    if (_staysOnWeather) {
+      _cancelWeatherHold();
+      _showingWeatherSlide = true;
+    } else if (!widget.weatherEnabled) {
+      _cancelWeatherHold();
+      _showingWeatherSlide = false;
+    } else if (!_weatherHoldActive && photoChanged && _photosDriveTimer) {
+      _advanceWeatherCycle(advanceScene: false);
+    }
+    _syncHudVisibility(animate: true);
     _syncSceneTimer();
     _schedulePrecache();
     _probeCurrentAspect();
     setState(() {});
+  }
+
+  void _advanceWeatherCycle({required bool advanceScene}) {
+    if (_staysOnWeather) {
+      _showingWeatherSlide = true;
+      _precacheWeatherArt();
+      return;
+    }
+    if (_alternatesWithPhotos) {
+      _showingWeatherSlide = !_showingWeatherSlide;
+      if (_showingWeatherSlide) _precacheWeatherArt();
+      return;
+    }
+    _showingWeatherSlide = false;
+    if (advanceScene && !_hasPhotos) {
+      _sceneIndex = (_sceneIndex + 1) % LandscapeScene.values.length;
+    }
   }
 
   void _probeCurrentAspect() {
@@ -239,27 +412,60 @@ class _AmbientPhotoFrameViewState extends State<AmbientPhotoFrameView> {
 
   void _syncSceneTimer() {
     final paused = widget.photosService?.isPaused ?? false;
-    if (_hasPhotos || paused) {
+    final needsWeatherOnSinglePhoto =
+        _alternatesWithPhotos && !_photosDriveTimer;
+    final needsTimer =
+        !paused &&
+        !_staysOnWeather &&
+        !_weatherHoldActive &&
+        (!_hasPhotos || needsWeatherOnSinglePhoto);
+    if (!needsTimer) {
       _cancelSceneTimer();
       return;
     }
     if (_sceneTimer != null) return;
     _sceneTimer = Timer.periodic(_interval, (_) {
       if (!mounted) return;
-      setState(
-        () => _sceneIndex = (_sceneIndex + 1) % LandscapeScene.values.length,
-      );
+      setState(() {
+        _advanceWeatherCycle(advanceScene: true);
+        _syncHudVisibility(animate: true);
+      });
     });
   }
 
+  void _precacheWeatherArt() {
+    if (!mounted) return;
+    final snapshot = widget.weatherService?.snapshot;
+    if (snapshot == null) return;
+    _bakeAtmosphere();
+    final mood = WeatherArtMood.fromSnapshot(snapshot);
+    for (final provider in [
+      weatherArtImageProvider(mood),
+      weatherArtTintImageProvider(mood),
+    ]) {
+      unawaited(
+        precacheImage(
+          provider,
+          context,
+          onError: (_, _) {},
+        ).catchError((Object _) {}),
+      );
+    }
+  }
+
   void _schedulePrecache() {
-    final current = widget.photosService?.currentPhoto?.id;
+    final current = _showingWeatherSlide
+        ? 'weather'
+        : widget.photosService?.currentPhoto?.id;
     if (current == _scheduledFor) return;
     _scheduledFor = current;
     _precacheTimer?.cancel();
     _precacheTimer = null;
     if (current == null) return;
-    final lead = _interval - photoFramePrecacheLead;
+    final leadDuration = _weatherHoldActive
+        ? weatherTapHoldDuration
+        : _interval;
+    final lead = leadDuration - photoFramePrecacheLead;
     _precacheTimer = Timer(
       lead.isNegative ? Duration.zero : lead,
       _precacheUpcoming,
@@ -268,6 +474,10 @@ class _AmbientPhotoFrameViewState extends State<AmbientPhotoFrameView> {
 
   void _precacheUpcoming() {
     if (!mounted) return;
+    if (!_showingWeatherSlide && _alternatesWithPhotos) {
+      _precacheWeatherArt();
+      return;
+    }
     final upcoming = widget.photosService?.upcomingPhoto;
     if (upcoming == null) return;
     for (final provider in [
@@ -288,7 +498,8 @@ class _AmbientPhotoFrameViewState extends State<AmbientPhotoFrameView> {
 
   @override
   Widget build(BuildContext context) {
-    final slide = _currentSlide();
+    final showingWeather = _effectiveShowingWeather;
+    final slide = _currentSlide(showingWeather: showingWeather);
     final photo = widget.photosService?.currentPhoto;
     final layout = AmbientHudLayout.resolve(
       screen: MediaQuery.sizeOf(context),
@@ -305,41 +516,55 @@ class _AmbientPhotoFrameViewState extends State<AmbientPhotoFrameView> {
           PhotoFrameTransitionStage(
             transition: widget.transition,
             fit: widget.fit,
+            allowDrift: !showingWeather,
+            holdWhileEntering: showingWeather,
             displayDuration: _interval,
             slideKey: slide.key,
             child: slide.child,
           ),
-          RepaintBoundary(
-            key: const Key('ambient-hud'),
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                if (!layout.inMargins) ...const [
-                  _LegibilityScrim(),
-                  _CornerLegibilityGradient(),
-                ],
-                Positioned(
-                  left: AmbientHudLayout.edgeInset,
-                  top: 48,
-                  child: _buildClock(layout.clockMaxWidth),
-                ),
-                Positioned(
-                  left: AmbientHudLayout.edgeInset,
-                  bottom: 24,
-                  child: _buildWeatherBadge(layout),
-                ),
-                Positioned(
-                  right: AmbientHudLayout.edgeInset,
-                  bottom: 24,
-                  child: _AmbientPill(
-                    key: const Key('ambient-readiness'),
-                    maxWidth: layout.pillMaxWidth,
-                    leading: StatusDot(color: _readinessColor(), size: 8),
-                    label: _readinessLabel(),
-                    semanticsLabel: widget.readiness.label,
+          AnimatedBuilder(
+            animation: _hudOpacity,
+            builder: (context, child) {
+              if (showingWeather && _hudOpacity.value == 0) {
+                return const SizedBox.shrink();
+              }
+              return IgnorePointer(
+                ignoring: showingWeather,
+                child: FadeTransition(opacity: _hudOpacity, child: child),
+              );
+            },
+            child: RepaintBoundary(
+              key: const Key('ambient-hud'),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (!layout.inMargins) ...const [
+                    _LegibilityScrim(),
+                    _CornerLegibilityGradient(),
+                  ],
+                  Positioned(
+                    left: AmbientHudLayout.edgeInset,
+                    top: 48,
+                    child: _buildClock(layout.clockMaxWidth),
                   ),
-                ),
-              ],
+                  Positioned(
+                    left: AmbientHudLayout.edgeInset,
+                    bottom: 24,
+                    child: _buildWeatherBadge(layout),
+                  ),
+                  Positioned(
+                    right: AmbientHudLayout.edgeInset,
+                    bottom: 24,
+                    child: _AmbientPill(
+                      key: const Key('ambient-readiness'),
+                      maxWidth: layout.pillMaxWidth,
+                      leading: StatusDot(color: _readinessColor(), size: 8),
+                      label: _readinessLabel(),
+                      semanticsLabel: widget.readiness.label,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ],
@@ -347,7 +572,20 @@ class _AmbientPhotoFrameViewState extends State<AmbientPhotoFrameView> {
     );
   }
 
-  ({String key, Widget child}) _currentSlide() {
+  ({String key, Widget child}) _currentSlide({required bool showingWeather}) {
+    final snapshot = widget.weatherService?.snapshot;
+    if (showingWeather && snapshot != null) {
+      final mood = WeatherArtMood.fromSnapshot(snapshot);
+      return (
+        key: 'weather-${mood.name}',
+        child: WeatherCinemaRibbonView(
+          snapshot: snapshot,
+          readiness: widget.readiness,
+          now: widget.now,
+          atmosphere: _bakeAtmosphere(),
+        ),
+      );
+    }
     final photo = widget.photosService?.currentPhoto;
     final scene = LandscapeScene.values[_sceneIndex];
     if (photo == null) {
@@ -450,7 +688,7 @@ class _AmbientPhotoFrameViewState extends State<AmbientPhotoFrameView> {
                 )
             ? full
             : temperature;
-        return _AmbientPill(
+        final pill = _AmbientPill(
           key: const Key('ambient-weather'),
           maxWidth: layout.pillMaxWidth,
           leading: Icon(
@@ -459,6 +697,12 @@ class _AmbientPhotoFrameViewState extends State<AmbientPhotoFrameView> {
             size: _AmbientPill.iconSize,
           ),
           label: label,
+        );
+        if (!widget.weatherEnabled) return pill;
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: _openWeatherFromBadge,
+          child: pill,
         );
       },
     );
@@ -768,6 +1012,8 @@ class _AmbientPill extends StatelessWidget {
 class PhotoFrameTransitionStage extends StatefulWidget {
   final PhotoFrameTransition transition;
   final BoxFit fit;
+  final bool allowDrift;
+  final bool holdWhileEntering;
   final Duration displayDuration;
   final String slideKey;
   final Widget child;
@@ -776,6 +1022,8 @@ class PhotoFrameTransitionStage extends StatefulWidget {
     super.key,
     required this.transition,
     this.fit = BoxFit.cover,
+    this.allowDrift = true,
+    this.holdWhileEntering = false,
     required this.displayDuration,
     required this.slideKey,
     required this.child,
@@ -788,6 +1036,8 @@ class PhotoFrameTransitionStage extends StatefulWidget {
 
 class _Slide {
   final String key;
+  final GlobalKey contentKey;
+  final SnapshotController snapshot;
   final Widget child;
   final int panDirection;
   final bool drifts;
@@ -795,6 +1045,8 @@ class _Slide {
 
   const _Slide({
     required this.key,
+    required this.contentKey,
+    required this.snapshot,
     required this.child,
     required this.panDirection,
     required this.drifts,
@@ -803,6 +1055,8 @@ class _Slide {
 
   _Slide frozenAt(double drift) => _Slide(
     key: key,
+    contentKey: contentKey,
+    snapshot: snapshot,
     child: child,
     panDirection: panDirection,
     drifts: drifts,
@@ -811,6 +1065,8 @@ class _Slide {
 
   _Slide withChild(Widget next) => _Slide(
     key: key,
+    contentKey: contentKey,
+    snapshot: snapshot,
     child: next,
     panDirection: panDirection,
     drifts: drifts,
@@ -819,12 +1075,16 @@ class _Slide {
 
   _Slide withDrift(bool next) => _Slide(
     key: key,
+    contentKey: contentKey,
+    snapshot: snapshot,
     child: child,
     panDirection: panDirection,
     drifts: next,
     frozenDrift: frozenDrift,
   );
 }
+
+const Curve _fastStart = Interval(0.12, 1, curve: Curves.easeOutCubic);
 
 class _PhotoFrameTransitionStageState extends State<PhotoFrameTransitionStage>
     with TickerProviderStateMixin {
@@ -841,13 +1101,16 @@ class _PhotoFrameTransitionStageState extends State<PhotoFrameTransitionStage>
   );
   late _Slide _current = _Slide(
     key: widget.slideKey,
+    contentKey: GlobalKey(),
+    snapshot: SnapshotController(),
     child: widget.child,
     panDirection: 1,
     drifts: _usesDrift,
   );
   _Slide? _outgoing;
 
-  bool get _usesDrift => _style == PhotoFrameTransition.kenBurns;
+  bool get _usesDrift =>
+      widget.allowDrift && _style == PhotoFrameTransition.kenBurns;
 
   Duration get _driftDuration => widget.displayDuration + _style.duration;
 
@@ -869,9 +1132,15 @@ class _PhotoFrameTransitionStageState extends State<PhotoFrameTransitionStage>
       _style = widget.transition.styleForSwap(_swaps++);
       _transition.duration = _style.duration;
       _drift.duration = _driftDuration;
+      _outgoing?.snapshot.dispose();
+      _current.snapshot.allowSnapshotting = true;
       _outgoing = _current.frozenAt(_drift.value);
       _current = _Slide(
         key: widget.slideKey,
+        contentKey: GlobalKey(),
+        snapshot: SnapshotController(
+          allowSnapshotting: widget.holdWhileEntering,
+        ),
         child: widget.child,
         panDirection: -_current.panDirection,
         drifts: _usesDrift,
@@ -886,7 +1155,7 @@ class _PhotoFrameTransitionStageState extends State<PhotoFrameTransitionStage>
       _transition.duration = _style.duration;
       _drift.duration = _driftDuration;
       _current = _current.withChild(widget.child);
-      if (transitionChanged) {
+      if (transitionChanged || oldWidget.allowDrift != widget.allowDrift) {
         _current = _current.withDrift(_usesDrift);
         if (_usesDrift) {
           _drift.forward(from: 0);
@@ -901,13 +1170,19 @@ class _PhotoFrameTransitionStageState extends State<PhotoFrameTransitionStage>
   void dispose() {
     _transition.dispose();
     _drift.dispose();
+    _outgoing?.snapshot.dispose();
+    _current.snapshot.dispose();
     super.dispose();
   }
 
   void _onTransitionStatus(AnimationStatus status) {
-    if (status == AnimationStatus.completed && _outgoing != null && mounted) {
-      setState(() => _outgoing = null);
+    final outgoing = _outgoing;
+    if (status != AnimationStatus.completed || outgoing == null || !mounted) {
+      return;
     }
+    outgoing.snapshot.dispose();
+    _current.snapshot.allowSnapshotting = false;
+    setState(() => _outgoing = null);
   }
 
   Animation<double> _eased(Curve curve, {double from = 0, double to = 1}) =>
@@ -949,7 +1224,16 @@ class _PhotoFrameTransitionStageState extends State<PhotoFrameTransitionStage>
         ? slide.child
         : ColoredBox(color: photoFrameBackdropColor, child: slide.child);
     final layer = RepaintBoundary(
-      child: SizedBox.expand(key: ValueKey(slide.key), child: framed),
+      key: slide.contentKey,
+      child: SnapshotWidget(
+        controller: slide.snapshot,
+        mode: SnapshotMode.permissive,
+        autoresize: true,
+        child: TickerMode(
+          enabled: !slide.snapshot.allowSnapshotting,
+          child: SizedBox.expand(key: ValueKey(slide.key), child: framed),
+        ),
+      ),
     );
     if (!slide.drifts) return layer;
     final drift = outgoing
@@ -981,8 +1265,8 @@ class _PhotoFrameTransitionStageState extends State<PhotoFrameTransitionStage>
       child: child,
     ),
     PhotoFrameTransition.smoothSlide => SlideTransition(
-      position: _slid(Curves.easeOutCubic, const Offset(0.18, 0), Offset.zero),
-      child: FadeTransition(opacity: _eased(Curves.easeOutCubic), child: child),
+      position: _slid(_fastStart, const Offset(0.18, 0), Offset.zero),
+      child: FadeTransition(opacity: _eased(_fastStart), child: child),
     ),
     PhotoFrameTransition.zoomDissolve => ScaleTransition(
       scale: _eased(Curves.easeInOutCubic, from: 0.95),
@@ -992,7 +1276,7 @@ class _PhotoFrameTransitionStageState extends State<PhotoFrameTransitionStage>
       ),
     ),
     PhotoFrameTransition.cardCover => SlideTransition(
-      position: _slid(Curves.easeOutCubic, const Offset(1, 0), Offset.zero),
+      position: _slid(_fastStart, const Offset(1, 0), Offset.zero),
       child: child,
     ),
   };
@@ -1010,9 +1294,9 @@ class _PhotoFrameTransitionStageState extends State<PhotoFrameTransitionStage>
       child: child,
     ),
     PhotoFrameTransition.smoothSlide => SlideTransition(
-      position: _slid(Curves.easeOutCubic, Offset.zero, const Offset(-0.12, 0)),
+      position: _slid(_fastStart, Offset.zero, const Offset(-0.12, 0)),
       child: FadeTransition(
-        opacity: _eased(Curves.easeOutCubic, from: 1, to: 0),
+        opacity: _eased(_fastStart, from: 1, to: 0),
         child: child,
       ),
     ),
@@ -1024,7 +1308,7 @@ class _PhotoFrameTransitionStageState extends State<PhotoFrameTransitionStage>
       ),
     ),
     PhotoFrameTransition.cardCover => FadeTransition(
-      opacity: _eased(Curves.easeOutCubic, from: 1, to: 0.72),
+      opacity: _eased(_fastStart, from: 1, to: 0.72),
       child: child,
     ),
   };
