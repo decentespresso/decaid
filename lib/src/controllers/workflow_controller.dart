@@ -15,11 +15,27 @@ class WorkflowCommit {
 
 typedef WorkflowCommitListener = void Function(WorkflowCommit commit);
 
+@immutable
+class WorkflowImportCommit {
+  const WorkflowImportCommit({
+    required this.previousWorkflow,
+    required this.workflow,
+    required this.revision,
+  });
+
+  final Workflow previousWorkflow;
+  final Workflow workflow;
+  final int revision;
+}
+
+typedef WorkflowImportListener = void Function(WorkflowImportCommit commit);
+
 class WorkflowController extends ChangeNotifier {
   WorkflowController();
 
   final Logger _log = Logger('WorkflowController');
   final List<WorkflowCommitListener> _commitListeners = [];
+  final List<WorkflowImportListener> _importListeners = [];
   final List<WorkflowCommit> _pendingCommits = [];
   bool _dispatchingCommits = false;
 
@@ -42,6 +58,26 @@ class WorkflowController extends ChangeNotifier {
 
   void removeCommitListener(WorkflowCommitListener listener) {
     _commitListeners.remove(listener);
+  }
+
+  void addImportListener(WorkflowImportListener listener) {
+    if (_importListeners.contains(listener)) return;
+    _importListeners.add(listener);
+  }
+
+  void removeImportListener(WorkflowImportListener listener) {
+    _importListeners.remove(listener);
+  }
+
+  void _dispatchImportCommit(WorkflowImportCommit commit) {
+    if (_importListeners.isEmpty) return;
+    for (final listener in List<WorkflowImportListener>.of(_importListeners)) {
+      try {
+        listener(commit);
+      } catch (error, stackTrace) {
+        _log.warning('Workflow import listener failed', error, stackTrace);
+      }
+    }
   }
 
   void _commitWorkflow() {
@@ -96,6 +132,30 @@ class WorkflowController extends ChangeNotifier {
   bool setWorkflowIfRevision(Workflow newWorkflow, int expectedRevision) {
     if (_revision != expectedRevision) return false;
     setWorkflow(newWorkflow);
+    return true;
+  }
+
+  void setWorkflowFromImport(Workflow newWorkflow) {
+    final previous = _currentWorkflow;
+    _currentWorkflow = newWorkflow;
+    _revision++;
+    _commitWorkflow();
+    notifyListeners();
+    _dispatchImportCommit(
+      WorkflowImportCommit(
+        previousWorkflow: previous,
+        workflow: newWorkflow,
+        revision: _revision,
+      ),
+    );
+  }
+
+  bool setWorkflowFromImportIfRevision(
+    Workflow newWorkflow,
+    int expectedRevision,
+  ) {
+    if (_revision != expectedRevision) return false;
+    setWorkflowFromImport(newWorkflow);
     return true;
   }
 

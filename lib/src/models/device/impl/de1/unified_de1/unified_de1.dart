@@ -196,6 +196,13 @@ class UnifiedDe1
   @override
   TransportType get transportType => _transport.transportType;
 
+  bool get supportsGuardedWorkflowDispatch =>
+      _transport.supportsGuardedDispatch;
+
+  int get transportSessionGeneration => _transport.connectionGeneration;
+
+  int get workflowImportRecoveryStartIdentity => _recoveryToken;
+
   MachineInfo? _info;
   MachineInfo? _rawInfo;
 
@@ -1160,8 +1167,7 @@ class UnifiedDe1
     }
   }
 
-  @override
-  Future<void> updateShotSettings(De1ShotSettings newSettings) async {
+  Uint8List _encodeShotSettings(De1ShotSettings newSettings) {
     Uint8List data = Uint8List(9);
 
     int index = 0;
@@ -1185,9 +1191,83 @@ class UnifiedDe1
     data[index] =
         ((newSettings.groupTemp - newSettings.groupTemp.floor()) * 256.0)
             .toInt();
-    index++;
+    return data;
+  }
 
+  @override
+  Future<void> updateShotSettings(De1ShotSettings newSettings) async {
+    final data = _encodeShotSettings(newSettings);
     await _transport.writeWithResponse(Endpoint.shotSettings, data);
+    _transport.recordLocalShotSettings(ByteData.sublistView(data));
+  }
+
+  Future<void> writeSteamFlowForWorkflowImport(
+    double value, {
+    required void Function() beforeDispatch,
+    required bool Function() shouldRetryAfterRecovery,
+  }) => UnifiedDe1MMR(this)._writeWorkflowImportScaled(
+    MMRItem.targetSteamFlow,
+    value,
+    beforeDispatch: beforeDispatch,
+    shouldRetryAfterRecovery: shouldRetryAfterRecovery,
+  );
+
+  Future<void> writeHotWaterFlowForWorkflowImport(
+    double value, {
+    required void Function() beforeDispatch,
+    required bool Function() shouldRetryAfterRecovery,
+  }) => UnifiedDe1MMR(this)._writeWorkflowImportScaled(
+    MMRItem.hotWaterFlowRate,
+    value,
+    beforeDispatch: beforeDispatch,
+    shouldRetryAfterRecovery: shouldRetryAfterRecovery,
+  );
+
+  Future<void> writeFlushFlowForWorkflowImport(
+    double value, {
+    required void Function() beforeDispatch,
+    required bool Function() shouldRetryAfterRecovery,
+  }) => UnifiedDe1MMR(this)._writeWorkflowImportScaled(
+    MMRItem.flushFlowRate,
+    value,
+    beforeDispatch: beforeDispatch,
+    shouldRetryAfterRecovery: shouldRetryAfterRecovery,
+  );
+
+  Future<void> writeFlushTimeoutForWorkflowImport(
+    double value, {
+    required void Function() beforeDispatch,
+    required bool Function() shouldRetryAfterRecovery,
+  }) => UnifiedDe1MMR(this)._writeWorkflowImportScaled(
+    MMRItem.flushTimeout,
+    value,
+    beforeDispatch: beforeDispatch,
+    shouldRetryAfterRecovery: shouldRetryAfterRecovery,
+  );
+
+  Future<void> writeFlushTemperatureForWorkflowImport(
+    double value, {
+    required void Function() beforeDispatch,
+    required bool Function() shouldRetryAfterRecovery,
+  }) => UnifiedDe1MMR(this)._writeWorkflowImportScaled(
+    MMRItem.flushTemp,
+    value,
+    beforeDispatch: beforeDispatch,
+    shouldRetryAfterRecovery: shouldRetryAfterRecovery,
+  );
+
+  Future<void> writeShotSettingsForWorkflowImport(
+    De1ShotSettings newSettings, {
+    required void Function() beforeDispatch,
+    required bool Function() shouldRetryAfterRecovery,
+  }) async {
+    final data = _encodeShotSettings(newSettings);
+    await _transport.writeWithResponse(
+      Endpoint.shotSettings,
+      data,
+      beforeDispatch: beforeDispatch,
+      shouldRetryAfterRecovery: shouldRetryAfterRecovery,
+    );
     _transport.recordLocalShotSettings(ByteData.sublistView(data));
   }
 

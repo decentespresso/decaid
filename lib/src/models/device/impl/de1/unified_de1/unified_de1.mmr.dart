@@ -6,6 +6,33 @@ const _mmrReadRetries = 2;
 
 const _mmrReadRetrySettle = Duration(milliseconds: 300);
 
+int _scaledClampedWireInt(MMRItem item, double value) {
+  final scaledValue = (value * item.writeScale).toInt();
+  return (item.min != null && item.max != null)
+      ? scaledValue.clamp(item.min!, item.max!)
+      : scaledValue;
+}
+
+double _effectiveWireScaled(MMRItem item, double value) =>
+    _scaledClampedWireInt(item, value).toDouble() * item.readScale;
+
+double effectiveWiredSteamFlow(double value) =>
+    _effectiveWireScaled(MMRItem.targetSteamFlow, value);
+
+double effectiveWiredHotWaterFlow(double value) =>
+    _effectiveWireScaled(MMRItem.hotWaterFlowRate, value);
+
+double effectiveWiredRinseFlow(double value) =>
+    _effectiveWireScaled(MMRItem.flushFlowRate, value);
+
+double effectiveWiredRinseTimeout(double value) =>
+    _effectiveWireScaled(MMRItem.flushTimeout, value);
+
+double effectiveWiredRinseTemperature(double value) =>
+    _effectiveWireScaled(MMRItem.flushTemp, value);
+
+int effectiveWiredShotSettingByte(int value) => value & 0xFF;
+
 extension UnifiedDe1MMR on UnifiedDe1 {
   Future<List<int>> _mmrRead(
     MMRItem item, {
@@ -24,6 +51,19 @@ extension UnifiedDe1MMR on UnifiedDe1 {
 
   Future<void> _mmrWrite(MMRItem item, List<int> bufferData) =>
       _mmrWriteRaw(item.address, bufferData, label: item.name);
+
+  Future<void> _writeWorkflowImportScaled(
+    MMRItem item,
+    double value, {
+    required void Function() beforeDispatch,
+    required bool Function() shouldRetryAfterRecovery,
+  }) => _mmrWriteRaw(
+    item.address,
+    _packMMRInt(_scaledClampedMMRInt(item, value)),
+    label: item.name,
+    beforeDispatch: beforeDispatch,
+    shouldRetryAfterRecovery: shouldRetryAfterRecovery,
+  );
 
   Future<List<int>> _mmrReadRaw(
     int address, {
@@ -358,12 +398,8 @@ extension UnifiedDe1MMR on UnifiedDe1 {
     await _mmrWrite(item, _packMMRInt(clampedValue));
   }
 
-  int _scaledClampedMMRInt(MMRItem item, double value) {
-    final scaledValue = (value * item.writeScale).toInt();
-    return (item.min != null && item.max != null)
-        ? scaledValue.clamp(item.min!, item.max!)
-        : scaledValue;
-  }
+  int _scaledClampedMMRInt(MMRItem item, double value) =>
+      _scaledClampedWireInt(item, value);
 
   Future<void> _writeMMRScaled(MMRItem item, double value) async {
     await _writeMMRInt(item, _scaledClampedMMRInt(item, value));

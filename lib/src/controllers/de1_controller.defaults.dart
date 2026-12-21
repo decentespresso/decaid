@@ -19,37 +19,61 @@ extension Defaults on De1Controller {
       await device.setRefillLevel(savedRefillLevel);
       if (!stillCurrent()) return;
     }
-    if (defaultWorkflow == null) {
-      return;
+    final steamWorkflow = defaultWorkflow;
+    if (steamWorkflow != null) {
+      final steamSettings = steamWorkflow.steamSettings;
+      await _updateSteamSettingsFor(
+        device,
+        SteamFormSettings(
+          steamEnabled: steamSettings.targetTemperature >= 135,
+          targetTemp: steamSettings.targetTemperature,
+          targetDuration: steamSettings.duration,
+          targetFlow: steamSettings.flow,
+        ),
+        () =>
+            stillCurrent() &&
+            !_isImportedWorkflowGroupClaimedForStartup(
+              _ImportedWorkflowGroup.steam,
+              device,
+            ),
+      );
     }
-    SteamSettings steamSettings = defaultWorkflow!.steamSettings;
-    await _updateSteamSettingsFor(
-      device,
-      SteamFormSettings(
-        steamEnabled: steamSettings.targetTemperature >= 135,
-        targetTemp: steamSettings.targetTemperature,
-        targetDuration: steamSettings.duration,
-        targetFlow: steamSettings.flow,
-      ),
-      stillCurrent,
-    );
     if (!stillCurrent()) return;
 
-    HotWaterData hotWaterData = defaultWorkflow!.hotWaterData;
-    await _updateHotWaterSettingsFor(
-      device,
-      HotWaterFormSettings(
-        targetTemperature: hotWaterData.targetTemperature,
-        flow: hotWaterData.flow,
-        volume: hotWaterData.volume,
-        duration: hotWaterData.duration,
-      ),
-      stillCurrent,
-    );
+    final hotWaterWorkflow = defaultWorkflow;
+    if (hotWaterWorkflow != null) {
+      final hotWaterData = hotWaterWorkflow.hotWaterData;
+      await _updateHotWaterSettingsFor(
+        device,
+        HotWaterFormSettings(
+          targetTemperature: hotWaterData.targetTemperature,
+          flow: hotWaterData.flow,
+          volume: hotWaterData.volume,
+          duration: hotWaterData.duration,
+        ),
+        () =>
+            stillCurrent() &&
+            !_isImportedWorkflowGroupClaimedForStartup(
+              _ImportedWorkflowGroup.hotWater,
+              device,
+            ),
+      );
+    }
     if (!stillCurrent()) return;
 
-    RinseData rinseData = defaultWorkflow!.rinseData;
-    await _updateFlushSettingsFor(device, rinseData, stillCurrent);
+    final rinseWorkflow = defaultWorkflow;
+    if (rinseWorkflow != null) {
+      await _updateFlushSettingsFor(
+        device,
+        rinseWorkflow.rinseData,
+        () =>
+            stillCurrent() &&
+            !_isImportedWorkflowGroupClaimedForStartup(
+              _ImportedWorkflowGroup.rinse,
+              device,
+            ),
+      );
+    }
   }
 
   Future<void> _updateSteamSettingsFor(
@@ -57,6 +81,7 @@ extension Defaults on De1Controller {
     SteamFormSettings settings,
     bool Function() stillCurrent,
   ) async {
+    if (!stillCurrent()) return;
     De1ShotSettings shotSettings = await _readShotSettings(device);
     if (!stillCurrent()) return;
     await device.setSteamFlow(settings.targetFlow);
@@ -82,6 +107,7 @@ extension Defaults on De1Controller {
     HotWaterFormSettings settings,
     bool Function() stillCurrent,
   ) async {
+    if (!stillCurrent()) return;
     await device.setHotWaterFlow(settings.flow);
     if (!stillCurrent()) return;
     De1ShotSettings shotSettings = await _readShotSettings(device);
@@ -109,6 +135,7 @@ extension Defaults on De1Controller {
     RinseData settings,
     bool Function() stillCurrent,
   ) async {
+    if (!stillCurrent()) return;
     await device.setFlushTimeout(settings.duration.toDouble());
     if (!stillCurrent()) return;
     await device.setFlushFlow(settings.flow);

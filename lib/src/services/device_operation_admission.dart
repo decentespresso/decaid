@@ -128,6 +128,8 @@ class DeviceOperationAdmission {
   bool _closing = false;
   bool _closed = false;
   bool _restorationReleasePending = false;
+  final StreamController<void> _restorationCompleted =
+      StreamController<void>.broadcast(sync: true);
   Completer<void>? _closeCompleter;
   Timer? _closeTimer;
 
@@ -137,6 +139,7 @@ class DeviceOperationAdmission {
   bool ownsRestorationLease(RestorationLease lease) =>
       identical(lease._owner, this) && !lease._released;
   bool get isRestoring => _restoring;
+  Stream<void> get restorationCompleted => _restorationCompleted.stream;
   bool get isClosing => _closing;
   bool get isClosed => _closed;
 
@@ -249,6 +252,7 @@ class DeviceOperationAdmission {
     if (!_restorationReleasePending || _activeOperations != 0) return;
     _restorationReleasePending = false;
     _restoring = false;
+    if (!_restorationCompleted.isClosed) _restorationCompleted.add(null);
   }
 
   Future<T> _trackCleanupBackend<T>(

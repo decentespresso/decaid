@@ -3,7 +3,11 @@ import 'dart:io';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:logging/logging.dart';
+import 'package:reaprime/src/controllers/de1_controller.dart';
+import 'package:reaprime/src/controllers/device_controller.dart';
 import 'package:reaprime/src/controllers/persistence_controller.dart';
+import 'package:reaprime/src/controllers/workflow_controller.dart';
 import 'package:reaprime/src/import/de1app_importer.dart';
 import 'package:reaprime/src/import/import_result.dart';
 import 'package:reaprime/src/import/parsers/shot_v2_json_parser.dart';
@@ -15,6 +19,7 @@ import 'package:reaprime/src/models/data/shot_record.dart';
 import 'package:reaprime/src/models/data/steam_record.dart';
 import 'package:reaprime/src/models/data/workflow.dart';
 import 'package:reaprime/src/models/data/workflow_context.dart';
+import 'package:reaprime/src/models/device/device.dart';
 import 'package:reaprime/src/models/wake_schedule.dart';
 import 'package:reaprime/src/services/storage/bean_storage_service.dart';
 import 'package:reaprime/src/services/storage/grinder_storage_service.dart';
@@ -24,8 +29,10 @@ import 'package:reaprime/src/settings/charging_mode.dart';
 import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:reaprime/src/settings/scale_power_mode.dart';
 
+import '../helpers/mock_device_discovery_service.dart';
 import '../helpers/mock_settings_service.dart';
 import '../helpers/shot_event_storage.dart';
+import '../helpers/workflow_import_mock_de1.dart';
 import 'helpers/synthetic_de1app_history.dart';
 
 var _onCallerIsolate = false;
@@ -290,6 +297,55 @@ class _GatedStorage extends FakeStorageService {
   }
 }
 
+class _GatedWorkflowStorage extends FakeStorageService {
+  _GatedWorkflowStorage({super.currentWorkflow});
+
+  final entered = Completer<void>();
+  final release = Completer<void>();
+  var _gated = false;
+
+  @override
+  Future<void> storeCurrentWorkflow(Workflow workflow) async {
+    if (!_gated) {
+      _gated = true;
+      entered.complete();
+      await release.future;
+    }
+    await super.storeCurrentWorkflow(workflow);
+  }
+}
+
+class _FailingWorkflowStorage extends FakeStorageService {
+  _FailingWorkflowStorage({super.currentWorkflow});
+
+  @override
+  Future<void> storeCurrentWorkflow(Workflow workflow) async {
+    throw StateError('workflow storage failed');
+  }
+}
+
+class _ConnectedImport {
+  _ConnectedImport({
+    required this.storage,
+    required this.workflowController,
+    required this.de1Controller,
+    required this.machine,
+    required this.deviceController,
+  });
+
+  final FakeStorageService storage;
+  final WorkflowController workflowController;
+  final De1Controller de1Controller;
+  final WorkflowImportMockDe1 machine;
+  final DeviceController deviceController;
+
+  Future<void> dispose() async {
+    await de1Controller.dispose();
+    await machine.dispose();
+    deviceController.dispose();
+  }
+}
+
 De1appImporter makeImporter({
   FakeStorageService? storage,
   PersistenceController? controller,
@@ -297,6 +353,7 @@ De1appImporter makeImporter({
   FakeBeanStorageService? beanStorage,
   FakeGrinderStorageService? grinderStorage,
   SettingsController? settingsController,
+  WorkflowController? workflowController,
   ParsedShot Function(Map<String, dynamic>) parseV2Shot =
       ShotV2JsonParser.parse,
 }) {
@@ -308,6 +365,7 @@ De1appImporter makeImporter({
     beanStorageService: beanStorage ?? FakeBeanStorageService(),
     grinderStorageService: grinderStorage ?? FakeGrinderStorageService(),
     settingsController: settingsController,
+    workflowController: workflowController,
     parseV2Shot: parseV2Shot,
   );
 }
@@ -1778,6 +1836,458 @@ void main() {
         );
         expect(result.settingsApplied, isFalse);
         expect(steam, equals(existingSteam));
+      });
+    });
+
+    group('synchronizes settings.tdb imports with a connected DE1', () {
+      late Directory tempDir;
+
+      setUp(() async {
+        tempDir = await Directory.systemTemp.createTemp(
+          'de1app_importer_connected_',
+        );
+      });
+
+      tearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      Future<void> writeSettings(String content) =>
+          File('${tempDir.path}/settings.tdb').writeAsString(content);
+
+      ScanResult settingsScan() => ScanResult(
+        shotCount: 0,
+        profileCount: 0,
+        hasDyeGrinders: false,
+        hasSettings: true,
+        sourcePath: tempDir.path,
+        shotSource: null,
+      );
+
+      Future<_ConnectedImport> connectedImport({
+        FakeStorageService? storage,
+        Workflow? initial,
+        bool connect = true,
+      }) async {
+        final baseWorkflow = initial ?? workflowWith();
+        final storageService =
+            storage ?? FakeStorageService(currentWorkflow: baseWorkflow);
+        final workflowController = WorkflowController()
+          ..setWorkflow(baseWorkflow);
+        final deviceController = DeviceController([
+          MockDeviceDiscoveryService(),
+        ]);
+        await deviceController.initialize();
+        final de1Controller = De1Controller(controller: deviceController);
+        wireWorkflowImports(workflowController, de1Controller);
+        final machine = WorkflowImportMockDe1(initialWorkflow: baseWorkflow);
+        if (connect) {
+          await connectWorkflowImportDe1(de1Controller, machine);
+          machine.clearRecordedWrites();
+        }
+        final harness = _ConnectedImport(
+          storage: storageService,
+          workflowController: workflowController,
+          de1Controller: de1Controller,
+          machine: machine,
+          deviceController: deviceController,
+        );
+        addTearDown(harness.dispose);
+        return harness;
+      }
+
+      Future<ImportResult> runSettingsImport(_ConnectedImport harness) async {
+        final settingsController = SettingsController(MockSettingsService());
+        await settingsController.loadSettings();
+        return makeImporter(
+          storage: harness.storage,
+          settingsController: settingsController,
+          workflowController: harness.workflowController,
+        ).import(settingsScan());
+      }
+
+      test('updates an idle connected DE1 for steam, hot water and rinse without reconnect', () async {
+        final harness = await connectedImport();
+        await writeSettings(
+          'steam_temperature 160\n'
+          'steam_timeout 42\n'
+          'steam_flow 200\n'
+          'water_temperature 82\n'
+          'water_volume 120\n'
+          'flush_flow 4.5\n'
+          'flush_seconds 8\n',
+        );
+
+        final result = await runSettingsImport(harness);
+
+        expect(result.settingsApplied, isTrue);
+        expect(result.hasErrors, isFalse);
+        final workflow = harness.workflowController.currentWorkflow;
+        expect(workflow.steamSettings.targetTemperature, 160);
+        expect(workflow.steamSettings.duration, 42);
+        expect(workflow.steamSettings.flow, 2.0);
+        expect(workflow.hotWaterData.targetTemperature, 82);
+        expect(workflow.hotWaterData.volume, 120);
+        expect(workflow.rinseData.duration, 8);
+        expect(workflow.rinseData.flow, 4.5);
+        expect(harness.storage._currentWorkflow, same(workflow));
+
+        await pumpEventQueue(times: 30);
+
+        final settings = harness.machine.currentShotSettings;
+        expect(settings.targetSteamTemp, 160);
+        expect(settings.targetSteamDuration, 42);
+        expect(harness.machine.actualSteamFlow, 2.0);
+        expect(settings.targetHotWaterTemp, 82);
+        expect(settings.targetHotWaterVolume, 120);
+        expect(settings.targetHotWaterDuration, 30);
+        expect(harness.machine.actualHotWaterFlow, 10.0);
+        expect(harness.machine.actualRinseDuration, 8.0);
+        expect(harness.machine.actualRinseFlow, 4.5);
+        expect(harness.machine.actualRinseTemperature, 90.0);
+        expect(harness.machine.writeCounts['steamFlow'], 1);
+        expect(harness.machine.writeCounts['hotWaterFlow'], 1);
+        expect(harness.machine.writeCounts['flushFlow'], 1);
+        expect(harness.machine.writeCounts['flushTimeout'], 1);
+        expect(harness.machine.writeCounts['flushTemp'], 1);
+        expect(harness.machine.writeCounts['shotSettings'], 2);
+
+        await pumpEventQueue(times: 20);
+        expect(harness.machine.writeCounts['steamFlow'], 1);
+      });
+
+      test(
+        'steam_timeout 0 imports 255 s and writes only the steam group',
+        () async {
+          final harness = await connectedImport();
+          await writeSettings('steam_timeout 0\n');
+
+          final result = await runSettingsImport(harness);
+          expect(result.settingsApplied, isTrue);
+          expect(result.hasErrors, isFalse);
+
+          await pumpEventQueue(times: 30);
+
+          expect(
+            harness.workflowController.currentWorkflow.steamSettings.duration,
+            255,
+          );
+          expect(harness.machine.currentShotSettings.targetSteamDuration, 255);
+          expect(harness.machine.currentShotSettings.targetSteamTemp, 150);
+          expect(harness.machine.actualSteamFlow, 0.8);
+          expect(harness.machine.writeCounts['steamFlow'], 1);
+          expect(harness.machine.writeCounts['shotSettings'], 1);
+          expect(harness.machine.writeCounts['hotWaterFlow'], isNull);
+          expect(harness.machine.writeCounts['flushFlow'], isNull);
+          expect(harness.machine.writeCounts['flushTimeout'], isNull);
+          expect(harness.machine.writeCounts['flushTemp'], isNull);
+        },
+      );
+
+      test('writes only the hot-water group for a hot-water change', () async {
+        final harness = await connectedImport();
+        await writeSettings('water_volume 120\n');
+
+        final result = await runSettingsImport(harness);
+        expect(result.settingsApplied, isTrue);
+
+        await pumpEventQueue(times: 30);
+
+        expect(harness.machine.currentShotSettings.targetHotWaterVolume, 120);
+        expect(harness.machine.currentShotSettings.targetHotWaterTemp, 75);
+        expect(harness.machine.writeCounts['hotWaterFlow'], 1);
+        expect(harness.machine.writeCounts['shotSettings'], 1);
+        expect(harness.machine.writeCounts['steamFlow'], isNull);
+        expect(harness.machine.writeCounts['flushFlow'], isNull);
+        expect(harness.machine.writeCounts['flushTimeout'], isNull);
+      });
+
+      test('writes only the rinse group for a rinse change', () async {
+        final harness = await connectedImport();
+        await writeSettings('flush_seconds 8\n');
+
+        final result = await runSettingsImport(harness);
+        expect(result.settingsApplied, isTrue);
+
+        await pumpEventQueue(times: 30);
+
+        expect(harness.machine.actualRinseDuration, 8.0);
+        expect(harness.machine.actualRinseFlow, 6.0);
+        expect(harness.machine.actualRinseTemperature, 90.0);
+        expect(harness.machine.writeCounts['flushTimeout'], 1);
+        expect(harness.machine.writeCounts['flushFlow'], 1);
+        expect(harness.machine.writeCounts['flushTemp'], 1);
+        expect(harness.machine.writeCounts['steamFlow'], isNull);
+        expect(harness.machine.writeCounts['hotWaterFlow'], isNull);
+        expect(harness.machine.writeCounts['shotSettings'], isNull);
+      });
+
+      test('unchanged settings import causes no machine writes', () async {
+        final harness = await connectedImport();
+        await writeSettings(
+          'steam_temperature 150\n'
+          'steam_timeout 50\n'
+          'steam_flow 80\n'
+          'water_temperature 75\n'
+          'water_volume 50\n'
+          'flush_flow 6\n'
+          'flush_seconds 10\n',
+        );
+
+        final result = await runSettingsImport(harness);
+        expect(result.settingsApplied, isTrue);
+        expect(result.hasErrors, isFalse);
+
+        await pumpEventQueue(times: 30);
+
+        expect(harness.machine.writes, isEmpty);
+      });
+
+      test('context-only settings import causes no machine writes', () async {
+        final harness = await connectedImport();
+        await writeSettings('grinder_dose_weight 18.5\n');
+
+        final result = await runSettingsImport(harness);
+        expect(result.settingsApplied, isTrue);
+        expect(result.hasErrors, isFalse);
+
+        await pumpEventQueue(times: 30);
+
+        expect(harness.machine.writes, isEmpty);
+        expect(
+          harness.workflowController.currentWorkflow.context?.targetDoseWeight,
+          18.5,
+        );
+      });
+
+      test('rejected settings values cause no machine writes', () async {
+        final harness = await connectedImport();
+        final initialWorkflow = harness.workflowController.currentWorkflow;
+        await writeSettings(
+          'steam_timeout 256\nsteam_flow 39\nsteam_max_time 120\n',
+        );
+
+        final result = await runSettingsImport(harness);
+        expect(result.settingsApplied, isFalse);
+
+        await pumpEventQueue(times: 30);
+
+        expect(harness.machine.writes, isEmpty);
+        expect(
+          harness.workflowController.currentWorkflow,
+          same(initialWorkflow),
+        );
+      });
+
+      test(
+        'storage failure rejects settings and causes no machine writes',
+        () async {
+          final initial = workflowWith();
+          final storage = _FailingWorkflowStorage(currentWorkflow: initial);
+          final harness = await connectedImport(
+            initial: initial,
+            storage: storage,
+          );
+          await writeSettings('steam_timeout 42\n');
+
+          final result = await runSettingsImport(harness);
+
+          expect(result.settingsApplied, isFalse);
+          expect(result.hasErrors, isTrue);
+          expect(
+            harness.workflowController.currentWorkflow.steamSettings.duration,
+            50,
+          );
+
+          await pumpEventQueue(times: 30);
+          expect(harness.machine.writes, isEmpty);
+        },
+      );
+
+      test('offline import succeeds and the next connection applies the latest workflow', () async {
+        final harness = await connectedImport(connect: false);
+        await writeSettings(
+          'steam_timeout 42\n'
+          'steam_flow 200\n'
+          'water_volume 120\n'
+          'flush_flow 4.5\n',
+        );
+
+        final result = await runSettingsImport(harness);
+        expect(result.settingsApplied, isTrue);
+        expect(result.hasErrors, isFalse);
+        expect(harness.de1Controller.connectedDe1OrNull, isNull);
+        expect(harness.machine.writes, isEmpty);
+
+        await connectWorkflowImportDe1(harness.de1Controller, harness.machine);
+        await pumpEventQueue(times: 30);
+
+        final settings = harness.machine.currentShotSettings;
+        expect(settings.targetSteamDuration, 42);
+        expect(harness.machine.actualSteamFlow, 2.0);
+        expect(settings.targetHotWaterVolume, 120);
+        expect(harness.machine.actualRinseFlow, 4.5);
+      });
+
+      test('machine write failure is logged, import stays successful and reconnect restores latest', () async {
+        final records = <LogRecord>[];
+        final previousLevel = Logger.root.level;
+        Logger.root.level = Level.ALL;
+        final subscription = Logger.root.onRecord.listen(records.add);
+        addTearDown(() {
+          subscription.cancel();
+          Logger.root.level = previousLevel;
+        });
+
+        final initial = workflowWith();
+        final harness = await connectedImport(initial: initial);
+        harness.machine.failNext('steamFlow');
+        await writeSettings('steam_timeout 42\n');
+
+        final result = await runSettingsImport(harness);
+        expect(result.settingsApplied, isTrue);
+        expect(result.hasErrors, isFalse);
+        expect(
+          harness.workflowController.currentWorkflow.steamSettings.duration,
+          42,
+        );
+        expect(harness.storage._currentWorkflow!.steamSettings.duration, 42);
+
+        await pumpEventQueue(times: 30);
+        expect(harness.machine.writeCounts['steamFlow'], 1);
+        expect(harness.machine.writeCounts['shotSettings'], isNull);
+        expect(
+          harness.machine.currentShotSettings.targetSteamDuration,
+          50,
+          reason: 'failed write leaves the machine on its previous value',
+        );
+        expect(
+          records.any(
+            (record) =>
+                record.loggerName == 'De1Controller' &&
+                record.level >= Level.WARNING &&
+                (record.error?.toString().contains('Injected') ?? false),
+          ),
+          isTrue,
+          reason: 'the machine write failure must be logged',
+        );
+
+        await pumpEventQueue(times: 20);
+        expect(
+          harness.machine.writeCounts['steamFlow'],
+          1,
+          reason: 'no unbounded same-link retry after a backend failure',
+        );
+
+        harness.machine.setConnectionState(ConnectionState.disconnected);
+        await pumpEventQueue(times: 10);
+        final replacement = WorkflowImportMockDe1(
+          initialWorkflow: initial,
+          serialNumber: harness.machine.serialNumber,
+          deviceId: harness.machine.deviceId,
+        );
+        addTearDown(replacement.dispose);
+        await connectWorkflowImportDe1(harness.de1Controller, replacement);
+        await pumpEventQueue(times: 30);
+
+        expect(replacement.currentShotSettings.targetSteamDuration, 42);
+        expect(replacement.actualSteamFlow, 0.8);
+      });
+
+      test('partial settings merge onto the live workflow and concurrent edits win over stale import data', () async {
+        final initial = workflowWith();
+        final storage = _GatedWorkflowStorage(currentWorkflow: initial);
+        final harness = await connectedImport(
+          initial: initial,
+          storage: storage,
+        );
+        await writeSettings('steam_timeout 42\n');
+
+        final importFuture = runSettingsImport(harness);
+        await storage.entered.future.timeout(const Duration(seconds: 2));
+        harness.workflowController.updateWorkflow(
+          description: 'concurrent edit',
+          steamSettings: harness
+              .workflowController
+              .currentWorkflow
+              .steamSettings
+              .copyWith(flow: 1.5),
+        );
+        storage.release.complete();
+
+        final result = await importFuture.timeout(const Duration(seconds: 2));
+        expect(result.settingsApplied, isTrue);
+        expect(result.hasErrors, isFalse);
+
+        await pumpEventQueue(times: 30);
+
+        final latest = harness.workflowController.currentWorkflow;
+        expect(latest.description, 'concurrent edit');
+        expect(latest.steamSettings.duration, 42);
+        expect(latest.steamSettings.flow, 1.5);
+        expect(
+          harness.storage._currentWorkflow!.description,
+          'concurrent edit',
+        );
+        expect(harness.storage._currentWorkflow!.steamSettings.flow, 1.5);
+        expect(harness.machine.currentShotSettings.targetSteamDuration, 42);
+        expect(harness.machine.actualSteamFlow, 1.5);
+        expect(harness.machine.writeCounts['steamFlow'], 1);
+        expect(harness.machine.writeCounts['shotSettings'], 1);
+        expect(harness.machine.writeCounts['hotWaterFlow'], isNull);
+        expect(harness.machine.writeCounts['flushFlow'], isNull);
+      });
+
+      test('same-field concurrent edit during persistence is preserved and not dispatched stale', () async {
+        final initial = workflowWith();
+        final storage = _GatedWorkflowStorage(currentWorkflow: initial);
+        final harness = await connectedImport(
+          initial: initial,
+          storage: storage,
+        );
+        await writeSettings('steam_timeout 42\n');
+
+        final importFuture = runSettingsImport(harness);
+        await storage.entered.future.timeout(const Duration(seconds: 2));
+        harness.workflowController.updateWorkflow(
+          description: 'concurrent same-field edit',
+          steamSettings: harness
+              .workflowController
+              .currentWorkflow
+              .steamSettings
+              .copyWith(duration: 30),
+        );
+        storage.release.complete();
+
+        final result = await importFuture.timeout(const Duration(seconds: 2));
+        expect(result.settingsApplied, isTrue);
+        expect(result.hasErrors, isFalse);
+
+        await pumpEventQueue(times: 30);
+
+        final latest = harness.workflowController.currentWorkflow;
+        expect(latest.description, 'concurrent same-field edit');
+        expect(latest.steamSettings.duration, 30);
+        expect(
+          harness.storage._currentWorkflow!.description,
+          'concurrent same-field edit',
+        );
+        expect(harness.storage._currentWorkflow!.steamSettings.duration, 30);
+        expect(
+          harness.machine.currentShotSettings.targetSteamDuration,
+          50,
+          reason: 'the stale imported duration must not be dispatched',
+        );
+        expect(
+          harness.machine.writtenShotSettings.any(
+            (settings) => settings.targetSteamDuration == 42,
+          ),
+          isFalse,
+          reason: 'the stale imported duration must never reach the machine',
+        );
+        expect(harness.machine.writes, isEmpty);
       });
     });
 

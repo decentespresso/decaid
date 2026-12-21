@@ -174,20 +174,27 @@ class WorkflowHandler {
         throw const FormatException('Field "context" must be an object');
       }
 
-      while (true) {
-        final oldWorkflow = _controller.currentWorkflow;
-        final revision = _controller.revision;
-        final currentJson = oldWorkflow.toJson();
-        final resultJson = deepMergeJson(currentJson, merge);
-        final updatedWorkflow = Workflow.fromJson(resultJson);
+      final importExclusion = _de1controller
+          .beginImportedWorkflowDispatchExclusion();
+      try {
+        while (true) {
+          final oldWorkflow = _controller.currentWorkflow;
+          final revision = _controller.revision;
+          final currentJson = oldWorkflow.toJson();
+          final resultJson = deepMergeJson(currentJson, merge);
+          final updatedWorkflow = Workflow.fromJson(resultJson);
+          importExclusion.protect(oldWorkflow, updatedWorkflow);
 
-        await _de1controller.updateWorkflowSettings(
-          oldWorkflow,
-          updatedWorkflow,
-        );
-        if (_controller.setWorkflowIfRevision(updatedWorkflow, revision)) {
-          return jsonOk(updatedWorkflow.toJson());
+          await _de1controller.updateWorkflowSettings(
+            oldWorkflow,
+            updatedWorkflow,
+          );
+          if (_controller.setWorkflowIfRevision(updatedWorkflow, revision)) {
+            return jsonOk(updatedWorkflow.toJson());
+          }
         }
+      } finally {
+        importExclusion.release();
       }
     } on De1WriteQueueFullException catch (e) {
       return jsonServiceUnavailable({
