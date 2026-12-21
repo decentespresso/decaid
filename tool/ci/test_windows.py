@@ -188,10 +188,42 @@ def make_release_dir(root):
 SMOKE_SCRIPT = (
     "import os, sys, time\n"
     "if sys.argv[1:] != ['--print-storage-paths']: sys.exit(7)\n"
-    "if os.environ.get('FAKE_DECAID_MODE') == 'fail': sys.exit(3)\n"
-    "if os.environ.get('FAKE_DECAID_MODE') == 'sleep': time.sleep(10)\n"
-    "print('support: /tmp/decaid/support')\n"
+    "mode = os.environ.get('FAKE_DECAID_MODE')\n"
+    "if mode == 'fail':\n"
+    "    sys.exit(3)\n"
+    "elif mode == 'sleep':\n"
+    "    time.sleep(10)\n"
+    "elif mode == 'flush_hang':\n"
+    "    for label in ('support', 'hive', 'drift', 'logs', 'plugins', 'webUi', 'temp'):\n"
+    "        print(f'{label}: /tmp/decaid/{label}')\n"
+    "    print('stderr: detail', file=sys.stderr)\n"
+    "    sys.stdout.flush()\n"
+    "    sys.stderr.flush()\n"
+    "    time.sleep(10)\n"
+    "elif mode == 'stderr_hang':\n"
+    "    print('stderr: detail', file=sys.stderr)\n"
+    "    sys.stderr.flush()\n"
+    "    time.sleep(10)\n"
+    "else:\n"
+    "    print('support: /tmp/decaid/support')\n"
 )
+
+TIMEOUT_SUMMARY_RE = re.compile(
+    r"SMOKE_TIMEOUT: (?P<command>.+?) bounded (?P<timeout>[0-9.]+)s wait did not finish; "
+    r"stdout=(?P<stdout>unavailable|empty|present) "
+    r"storage_path_markers=(?P<markers>[0-7])/7 "
+    r"stderr=(?P<stderr>unavailable|empty|present)"
+)
+
+
+def parse_timeout_summary(case, message):
+    match = TIMEOUT_SUMMARY_RE.fullmatch(message)
+    if match is None:
+        case.fail(
+            "SMOKE_TIMEOUT_DIAGNOSTIC_MISSING: expected bounded wait summary with "
+            f"stdout/markers/stderr fields, got {message!r}"
+        )
+    return match.groupdict()
 
 
 def make_smoke_dir(root, mode="release"):
@@ -955,6 +987,113 @@ class SmokeTest(WindowsTestBase):
                     "SMOKE_FAILURE_IGNORED",
                 )
                 self.assertLess(time.monotonic() - started, 5.0)
+
+    def test_timeout_distinguishes_real_flushed_and_silent_fixtures(self):
+        cases = (
+            ("sleep", {"unavailable", "empty"}, "0", {"unavailable", "empty"}),
+            ("flush_hang", {"present"}, "7", {"present"}),
+            ("stderr_hang", {"unavailable", "empty"}, "0", {"present"}),
+        )
+        for fixture_mode, stdout_states, markers, stderr_states in cases:
+            with self.subTest(fixture_mode=fixture_mode), tempfile.TemporaryDirectory() as directory, \
+                    mock.patch.dict(os.environ, {"FAKE_DECAID_MODE": fixture_mode}):
+                extract = make_smoke_dir(directory)
+                started = time.monotonic()
+                with self.assertRaises(windows.PackagingError) as raised:
+                    windows.verify_extracted(extract, "release", timeout=2.0)
+                elapsed = time.monotonic() - started
+                if elapsed >= 6.0:
+                    self.fail(
+                        f"SMOKE_TIMEOUT_BOUND_REGRESSION: {fixture_mode} took {elapsed:.2f}s"
+                    )
+                error = raised.exception
+                if "SMOKE_TIMEOUT" not in str(error):
+                    self.fail(f"SMOKE_TIMEOUT_MARKER_REGRESSION: {fixture_mode} {error}")
+                if not isinstance(error.__cause__, subprocess.TimeoutExpired):
+                    self.fail(
+                        f"SMOKE_TIMEOUT_CHAINING_REGRESSION: {fixture_mode} lost TimeoutExpired"
+                    )
+                fields = parse_timeout_summary(self, str(error))
+                if fields["stdout"] not in stdout_states:
+                    self.fail(
+                        f"SMOKE_TIMEOUT_STDOUT_REGRESSION: {fixture_mode} stdout="
+                        f"{fields['stdout']!r}, expected one of {sorted(stdout_states)}"
+                    )
+                if fields["markers"] != markers:
+                    self.fail(
+                        f"SMOKE_TIMEOUT_MARKERS_REGRESSION: {fixture_mode} markers="
+                        f"{fields['markers']!r}, expected {markers!r}"
+                    )
+                if fields["stderr"] not in stderr_states:
+                    self.fail(
+                        f"SMOKE_TIMEOUT_STDERR_REGRESSION: {fixture_mode} stderr="
+                        f"{fields['stderr']!r}, expected one of {sorted(stderr_states)}"
+                    )
+
+    def test_timeout_summary_reports_synthetic_captures_without_raw_output(self):
+        command = ["/fixture/Decaid.exe", "--print-storage-paths"]
+        all_markers = "\r\n".join(
+            f"{label}: /tmp/{label}"
+            for label in ("support", "hive", "drift", "logs", "plugins", "webUi", "temp")
+        ) + "\r\n"
+        cases = (
+            ("unavailable", None, None, "unavailable", "0", "unavailable", ()),
+            ("empty-bytes", b"", b"", "empty", "0", "empty", ()),
+            ("empty-text", "", "", "empty", "0", "empty", ()),
+            ("bytes-crlf",
+             b"support: C:\\Users\\alice\\secret\\a\r\nhive: C:\\Users\\alice\\secret\\b\r\n",
+             None, "present", "2", "unavailable", ("alice", "secret", "C:\\Users")),
+            ("text-crlf-all", all_markers, "stderr detail",
+             "present", "7", "present", ("/tmp", "stderr detail")),
+            ("non-text-bytes", b"\xff\xfe support: /midline\nsupport: /kept\n\xff\n", None,
+             "present", "1", "unavailable", ("/kept", "/midline")),
+            ("duplicate-midline-unknown",
+             "support: /a\nsupport: /b\nprefix support: /c\nSupport: /d\n"
+             "unknown: /e\nwebUi: /f\n",
+             None, "present", "2", "unavailable", ("/a", "/c", "/e", "unknown:")),
+            ("stderr-only", None, "fatal: /secret/stderr\n",
+             "unavailable", "0", "present", ("/secret", "fatal")),
+            ("sensitive-workflow-lines",
+             "support: C:\\Users\\alice\\secret\n::add-mask::TOKEN123\n::warning::boom\n",
+             "SECRET_STDERR", "present", "1", "present",
+             ("alice", "secret", "TOKEN123", "add-mask", "warning", "boom", "SECRET_STDERR",
+              "::")),
+        )
+        for label, stdout, stderr, stdout_state, markers, stderr_state, forbidden in cases:
+            expired = subprocess.TimeoutExpired(
+                command, windows.SMOKE_TIMEOUT_SECONDS, output=stdout, stderr=stderr
+            )
+            with self.subTest(label=label):
+                with mock.patch.object(
+                    windows.subprocess, "run", side_effect=expired
+                ) as run:
+                    with self.assertRaises(windows.PackagingError) as raised:
+                        windows._run_process(command, windows.SMOKE_TIMEOUT_SECONDS)
+                    run.assert_called_once_with(
+                        command, capture_output=True, text=True, errors="replace",
+                        timeout=windows.SMOKE_TIMEOUT_SECONDS,
+                    )
+                error = raised.exception
+                message = str(error)
+                if error.__cause__ is not expired:
+                    self.fail(
+                        f"SMOKE_TIMEOUT_CHAINING_REGRESSION: {label} lost TimeoutExpired cause"
+                    )
+                fields = parse_timeout_summary(self, message)
+                for field, expected in (("timeout", "60"), ("stdout", stdout_state),
+                                        ("markers", markers), ("stderr", stderr_state)):
+                    if fields[field] != expected:
+                        self.fail(
+                            f"SMOKE_TIMEOUT_DIAGNOSTIC_REGRESSION: {label} {field}="
+                            f"{fields[field]!r}, expected {expected!r}"
+                        )
+                for fragment in (*forbidden, "did not exit", "startup", "runner", "process",
+                                 "silent", "hung"):
+                    if fragment in message:
+                        self.fail(
+                            f"SMOKE_TIMEOUT_RAW_OUTPUT_LEAKED: {label} contains {fragment!r}: "
+                            f"{message!r}"
+                        )
 
     def test_smoke_rejects_missing_content_and_wrong_architecture(self):
         with tempfile.TemporaryDirectory() as directory:
