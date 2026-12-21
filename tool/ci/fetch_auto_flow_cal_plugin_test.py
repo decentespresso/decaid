@@ -23,7 +23,7 @@ import fetch_auto_flow_cal_plugin as fetch
 
 
 CANONICAL_URL = (
-    "https://github.com/tadelv/decaid-de1-autocal-plugin/releases/download/"
+    "https://github.com/decentespresso/decaid-de1-autocal-plugin/releases/download/"
     "v2.1.1/auto-flow-cal-v2.1.1.zip"
 )
 ROOT_ENTRY = "auto-flow-cal.reaplugin/"
@@ -135,7 +135,7 @@ class FetchAutoFlowCalPluginTest(unittest.TestCase):
         }
 
     def test_release_pin_is_canonical_and_not_overridable(self):
-        self.assertEqual(fetch.PINNED_RELEASE.repository, "tadelv/decaid-de1-autocal-plugin")
+        self.assertEqual(fetch.PINNED_RELEASE.repository, "decentespresso/decaid-de1-autocal-plugin")
         self.assertEqual(fetch.PINNED_RELEASE.tag, "v2.1.1")
         self.assertEqual(fetch.PINNED_RELEASE.asset, "auto-flow-cal-v2.1.1.zip")
         self.assertEqual(

@@ -117,6 +117,7 @@ class PluginLoaderService {
   static const _loadTimeout = Duration(seconds: 1);
   static const _maxConsecutiveLoadFailures = 3;
   static const _loadingPluginKey = 'plugin.watchdog.loading';
+  static const _autoFlowId = 'auto-flow-cal.reaplugin';
   static const _stagingSuffix = '.staged';
   static const _backupSuffix = '.previous';
 
@@ -182,6 +183,7 @@ class PluginLoaderService {
   }
 
   bool _initialized = false;
+  bool _autoFlowGrantCleared = false;
   PluginLoaderLifecycle get lifecycle => _lifecycle;
 
   void _ensureActive() {
@@ -308,7 +310,34 @@ class PluginLoaderService {
       }
     }
 
+    if (_autoFlowGrantCleared) {
+      await _notifyAutoFlowGrantCleared();
+    }
     _initialized = true;
+  }
+
+  Future<void> _notifyAutoFlowGrantCleared() async {
+    final manifest = _availablePluginsCache[_autoFlowId];
+    if (manifest == null ||
+        !manifest.permissions.contains(PluginPermissions.api)) {
+      return;
+    }
+    try {
+      await pluginManager.notifications.publish(
+        NativeNotification(
+          namespace: NotificationNamespace.plugin,
+          sourceId: _autoFlowId,
+          sourceName: manifest.name,
+          id: machineControlNoticeId,
+          message:
+              'Auto Flow Calibration was updated and can no longer control '
+              'the machine. To allow it again, open Plugins on this device, '
+              'review Auto Flow Calibration and turn on "Allow machine control".',
+        ),
+      );
+    } catch (e) {
+      _log.warning('Could not show Auto Flow machine control notice', e);
+    }
   }
 
   Future<void> addPlugin(String sourcePath) async {
@@ -460,6 +489,13 @@ class PluginLoaderService {
 
       if (hadPrevious && backupDir.existsSync()) {
         backupDir.deleteSync(recursive: true);
+      }
+      if (pluginId == _autoFlowId &&
+          source?.kind == PluginSourceKind.githubRelease &&
+          source?.repo?.toLowerCase() == bundledPluginRepos[_autoFlowId] &&
+          settingsSnapshot!.machineControl &&
+          !machineControlGranted(pluginId)) {
+        await _notifyAutoFlowGrantCleared();
       }
       final removed = settingsSnapshot!.removed;
       if (removed.isNotEmpty) {
@@ -1887,6 +1923,7 @@ class PluginLoaderService {
           newManifest.version,
           existingManifest.version,
         )) {
+          if (pluginName == _autoFlowId) _migrateAutoFlowSource(destDir);
           _log.fine(
             "not overriding bundled plugin: [bundled: ${newManifest.version}], [existing: ${existingManifest.version}]",
           );
@@ -1907,13 +1944,20 @@ class PluginLoaderService {
                     installedAt: recorded.installedAt,
                   ),
                 );
+          final grantKey = _machineControlKey(pluginName);
+          final hadGrant =
+              pluginName == _autoFlowId && _prefs.getBool(grantKey) == true;
           if (changesSource ||
               existingScriptFile.readAsStringSync() != pluginAsset) {
-            await _prefs.remove(_machineControlKey(pluginName));
+            await _prefs.remove(grantKey);
           }
           existingManifestFile.writeAsStringSync(manifestAsset);
           existingScriptFile.writeAsStringSync(pluginAsset);
           _forgetLocalProvenance(destDir);
+          if (pluginName == _autoFlowId) {
+            _autoFlowGrantCleared = hadGrant && !_prefs.containsKey(grantKey);
+            _migrateAutoFlowSource(destDir);
+          }
         });
 
         _log.fine('Updated bundled plugin: $pluginName');
@@ -1926,6 +1970,19 @@ class PluginLoaderService {
     }
   }
 
+  static void _migrateAutoFlowSource(Directory directory) {
+    final source = _sourceOnDisk(directory);
+    if (source == null ||
+        source.kind != PluginSourceKind.githubRelease ||
+        source.repo?.toLowerCase() != 'tadelv/decaid-de1-autocal-plugin') {
+      return;
+    }
+    _writeProvenance(
+      File('${directory.path}/$pluginSourceMetadataFileName'),
+      source.copyWith(repo: bundledPluginRepos[_autoFlowId]!),
+    );
+  }
+
   Future<List<String>> _getBundledPluginPaths() async {
     return [
       'assets/plugins/time-to-ready.reaplugin',
@@ -1935,7 +1992,7 @@ class PluginLoaderService {
       'assets/plugins/decent-profile.reaplugin',
       'assets/plugins/shot-upload.reaplugin',
       'assets/plugins/dcamp.reaplugin',
-      'assets/plugins/auto-flow-cal.reaplugin',
+      'assets/plugins/$_autoFlowId',
     ];
   }
 

@@ -3724,7 +3724,7 @@ identity from them, and a tag is not assumed to equal the manifest version.
 | Repository | Release | Asset | SHA256 | Manifest id |
 | --- | --- | --- | --- | --- |
 | `decentespresso/streamline-js` | <https://github.com/decentespresso/streamline-js/releases/tag/v0.2.35> | `streamline.js-v0.2.35.zip` | `a120fbbdec3551db959b40a8ccd441c1f2c2b19d65536fa7e2206659e07ee544` | `streamline.js` |
-| `tadelv/passione` | <https://github.com/tadelv/passione/releases/tag/v0.9.7> | `passione-v0.9.7.zip` | `33a5eca875e69a265ad61c6501b12c3fdbfdcc25463bc670db719182080db8c8` | `passione` |
+| `decentespresso/passione` | <https://github.com/decentespresso/passione/releases/tag/v0.9.7> | `passione-v0.9.7.zip` | `33a5eca875e69a265ad61c6501b12c3fdbfdcc25463bc670db719182080db8c8` | `passione` |
 | `rotium/OverDose` | <https://github.com/rotium/OverDose/releases/tag/v0.0.13> | `overdose-v0.0.13.zip` | `c713362e78b9744dfaef493b7f1d751d0daefb992b8dacaf61ecac465df92f21` | `overdose` |
 | `giladger/Beanie` | <https://github.com/giladger/Beanie/releases/tag/v0.3.13> | `beanie-v0.3.13.zip` | `a23bb43b5f91d9e7f0bbf8a36783b6dd36646f9443d3ea0f6ae49a69575b0a1d` | `beanie` |
 | `NilsBruch/NSX` | <https://github.com/NilsBruch/NSX/releases/tag/v0.4.4> | `NSX-v0.4.4.zip` | `51e0f33207d8a43344d746aa42ee8b7dbc5bb86d7423900abf532926f03e36b5` | `NSX-skin` |
@@ -3737,6 +3737,11 @@ and its root manifest was printed with `unzip -p`. Observed on 2026-12-03. The
 asset contents were inspected only for that root manifest; nothing was
 extracted or executed. `skin_sources.json` stays the single definition of a
 configured source; no second identity catalog exists.
+
+At startup, Decaid moves Passione's previous GitHub release binding to
+`decentespresso/passione` before checking for duplicate bindings. It keeps
+the installed tag and files. Branch installs and other repositories are
+not redirected.
 
 #### The same skin id from a different source
 

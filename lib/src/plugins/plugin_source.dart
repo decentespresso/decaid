@@ -7,7 +7,7 @@ const bundledPluginRepos = <String, String>{
   'dye2.reaplugin': 'decentespresso/dye2',
   'shot-upload.reaplugin': 'decentespresso/shot-upload',
   'dcamp.reaplugin': 'decentespresso/decaid-dcamp-plugin',
-  'auto-flow-cal.reaplugin': 'tadelv/decaid-de1-autocal-plugin',
+  'auto-flow-cal.reaplugin': 'decentespresso/decaid-de1-autocal-plugin',
 };
 
 enum PluginSourceKind {
@@ -171,6 +171,7 @@ class PluginSource {
   };
 
   PluginSource copyWith({
+    String? repo,
     String? commit,
     String? releaseTag,
     DateTime? lastChecked,
@@ -181,7 +182,7 @@ class PluginSource {
   }) {
     return PluginSource(
       kind: kind,
-      repo: repo,
+      repo: repo ?? this.repo,
       branch: branch,
       commit: commit ?? this.commit,
       releaseTag: releaseTag ?? this.releaseTag,
