@@ -965,8 +965,8 @@ measurement of dispensed hot-water outlet temperature while the machine is in
 #### Derived hydraulic channels
 
 `MachineSnapshot` carries three channels the app computes from pressure and group flow rather than
-reads from the machine: `puckResistanceDerived` (R = P / F², bar·s²/mL²), `loadImpedanceDerived`
-(Z = P / F, bar·s/mL) and `hydraulicPowerDerived` (W = 0.1 · P · F, watts — 1 bar × 1 mL/s = 0.1 W, and espresso sits
+reads from the machine: `puckResistanceDerived` (R = P / F², bar·s²/mL²), `loadImpedanceDerived` (Z = P / F,
+bar·s/mL) and `hydraulicPowerDerived` (W = 0.1 · P · F, watts — 1 bar × 1 mL/s = 0.1 W, and espresso sits
 at roughly 0.5–4 W).
 
 All three are gated on flow ≥ 0.3 mL/s **and** pressure ≥ 0.3 bar. Below either threshold the key is
