@@ -1042,8 +1042,10 @@ components:
     MachineState:
       type: string
       enum:
-        - idle
         - booting
+        - busy
+        - idle
+        - schedIdle
         - sleeping
         - heating
         - preheating
@@ -1051,13 +1053,16 @@ components:
         - hotWater
         - flush
         - steam
+        - steamRinse
         - skipStep
         - cleaning
         - descaling
-        - transportMode
+        - calibration
+        - selfTest
         - airPurge
         - needsWater
         - error
+        - fwUpgrade
         - pistonPurge
       example: espresso
     MachineSubstate:
@@ -1069,12 +1074,30 @@ components:
         - pouring
         - pouringDone
         - cleaningStart
-        - cleaingGroup
+        - cleaningGroup
         - cleanSoaking
         - cleaningSteam
         - pausedSteam
         - puffing
         - refillStopped
+        - errorNaN
+        - errorInf
+        - errorGeneric
+        - errorAcc
+        - errorTSensor
+        - errorPSensor
+        - errorWLevel
+        - errorDip
+        - errorAssertion
+        - errorUnsafe
+        - errorInvalidParam
+        - errorFlash
+        - errorOOM
+        - errorDeadline
+        - errorHiCurrent
+        - errorLoCurrent
+        - errorBootFill
+        - errorNoAC
         - pumpPurgeNeeded
         - purgeCheck
         - purgeOpen
