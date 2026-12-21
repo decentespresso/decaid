@@ -17,10 +17,13 @@ const bookooCommandCharacteristicUuid = '0000ff12-0000-1000-8000-00805f9b34fb';
 PluginManifest bookooManifest() => PluginManifest.fromJson(
   jsonDecode(File('$bookooPluginPath/manifest.json').readAsStringSync()),
 );
-Future<void> loadBookooPlugin(PluginManager manager) => manager.loadPlugin(
+Future<void> loadBookooPlugin(
+  PluginManager manager, {
+  Map<String, Object?> settings = const {},
+}) => manager.loadPlugin(
   id: bookooManifest().id,
   manifest: bookooManifest(),
-  settings: {},
+  settings: settings,
   jsCode: File('$bookooPluginPath/plugin.js').readAsStringSync(),
 );
 
