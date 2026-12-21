@@ -191,23 +191,22 @@ void main() {
   });
 
   group('POST /api/v1/machine/profile — machine-write admission', () {
-    test(
-      'writes no frame and does not answer 200 during a restoration',
-      () async {
-        final admission = DeviceOperationAdmission();
-        final machine = await bengleMachine(0x3);
-        await wireWith(machine, admission: admission);
-        final restoration = admission.tryAcquireRestoration().value!;
-        addTearDown(() => admission.release(restoration));
-        final writesBefore = lastTransport.writes.length;
+    test('writes no frame and answers 503 during a restoration', () async {
+      final admission = DeviceOperationAdmission();
+      final machine = await bengleMachine(0x3);
+      await wireWith(machine, admission: admission);
+      final restoration = admission.tryAcquireRestoration().value!;
+      addTearDown(() => admission.release(restoration));
+      final writesBefore = lastTransport.writes.length;
 
-        final res = await postProfile(leverProfile());
+      final res = await postProfile(leverProfile());
 
-        expect(res.statusCode, isNot(200));
-        expect(machine.setProfileCalls, 0);
-        expect(lastTransport.writes.length, writesBefore);
-      },
-    );
+      expect(res.statusCode, 503);
+      final body = jsonDecode(await res.readAsString()) as Map<String, dynamic>;
+      expect(body['error'], 'Machine operation refused');
+      expect(machine.setProfileCalls, 0);
+      expect(lastTransport.writes.length, writesBefore);
+    });
 
     test('400 for an unsupported mode when admission is open', () async {
       final admission = DeviceOperationAdmission();
