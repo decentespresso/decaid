@@ -10,6 +10,20 @@ committed here, and pushed by a manual `deliver` run. CI never produces or
 uploads listing assets. Submitting the version for review is a deliberate step,
 always with a manual release.
 
+## Setup
+
+Run fastlane through Bundler from the repository root, so it uses the
+versions pinned in `Gemfile.lock` rather than a global or Homebrew fastlane.
+Use a managed Ruby (tested with Ruby 3.4) and the Bundler version named under
+`BUNDLED WITH` in `Gemfile.lock`:
+
+    gem install bundler -v "$(tail -1 Gemfile.lock | tr -d ' ')"
+    bundle install
+
+`bundle install` installs exactly what the lockfile pins. Do not run
+`bundle update` for routine metadata work; dependency updates arrive as
+Dependabot pull requests.
+
 ## Credentials
 
 The API key `.p8` lives at `~/.appstoreconnect/private_keys/AuthKey_<KEY_ID>.p8`.
@@ -37,16 +51,16 @@ Use the printed path as `$KEY_JSON` below, and delete the file when done.
 ## Common commands
 
     # Pull the live listing first and diff it against this folder
-    fastlane deliver download_metadata --api_key_path "$KEY_JSON" --metadata_path /tmp/asc-live
+    bundle exec fastlane deliver download_metadata --api_key_path "$KEY_JSON" --metadata_path /tmp/asc-live
 
     # Push text only
-    fastlane deliver --api_key_path "$KEY_JSON" --skip_binary_upload --skip_screenshots
+    bundle exec fastlane deliver --api_key_path "$KEY_JSON" --skip_binary_upload --skip_screenshots
 
     # Push text and screenshots (Deliverfile leaves screenshot replacement off by default)
-    fastlane deliver --api_key_path "$KEY_JSON" --skip_binary_upload --overwrite_screenshots
+    bundle exec fastlane deliver --api_key_path "$KEY_JSON" --skip_binary_upload --overwrite_screenshots
 
     # Attach a processed build and submit for review (manual release)
-    fastlane deliver --api_key_path "$KEY_JSON" --skip_binary_upload \
+    bundle exec fastlane deliver --api_key_path "$KEY_JSON" --skip_binary_upload \
       --submit_for_review true --automatic_release false --build_number <n>
 
 ## Crash logs

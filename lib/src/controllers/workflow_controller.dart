@@ -1,11 +1,27 @@
 import 'package:flutter/material.dart';
+import 'package:logging/logging.dart';
 import 'package:reaprime/src/models/data/profile.dart';
 import 'package:reaprime/src/models/data/workflow.dart';
 import 'package:reaprime/src/models/data/workflow_context.dart';
 import 'package:uuid/uuid.dart';
 
+@immutable
+class WorkflowCommit {
+  const WorkflowCommit({required this.revision, required this.workflow});
+
+  final int revision;
+  final Workflow workflow;
+}
+
+typedef WorkflowCommitListener = void Function(WorkflowCommit commit);
+
 class WorkflowController extends ChangeNotifier {
   WorkflowController();
+
+  final Logger _log = Logger('WorkflowController');
+  final List<WorkflowCommitListener> _commitListeners = [];
+  final List<WorkflowCommit> _pendingCommits = [];
+  bool _dispatchingCommits = false;
 
   Workflow _currentWorkflow = Workflow(
     id: Uuid().v4(),
@@ -18,6 +34,40 @@ class WorkflowController extends ChangeNotifier {
     rinseData: RinseData.defaults(),
   );
   int _revision = 0;
+
+  void addCommitListener(WorkflowCommitListener listener) {
+    if (_commitListeners.contains(listener)) return;
+    _commitListeners.add(listener);
+  }
+
+  void removeCommitListener(WorkflowCommitListener listener) {
+    _commitListeners.remove(listener);
+  }
+
+  void _commitWorkflow() {
+    if (_commitListeners.isEmpty) return;
+    _pendingCommits.add(
+      WorkflowCommit(revision: _revision, workflow: _currentWorkflow),
+    );
+    if (_dispatchingCommits) return;
+    _dispatchingCommits = true;
+    try {
+      while (_pendingCommits.isNotEmpty) {
+        final commit = _pendingCommits.removeAt(0);
+        for (final listener in List<WorkflowCommitListener>.of(
+          _commitListeners,
+        )) {
+          try {
+            listener(commit);
+          } catch (error, stackTrace) {
+            _log.warning('Workflow commit listener failed', error, stackTrace);
+          }
+        }
+      }
+    } finally {
+      _dispatchingCommits = false;
+    }
+  }
 
   Workflow newWorkflow() {
     return Workflow(
@@ -39,6 +89,7 @@ class WorkflowController extends ChangeNotifier {
   void setWorkflow(Workflow newWorkflow) {
     _currentWorkflow = newWorkflow;
     _revision++;
+    _commitWorkflow();
     notifyListeners();
   }
 
@@ -67,6 +118,7 @@ class WorkflowController extends ChangeNotifier {
       rinseData: rinseData,
     );
     _revision++;
+    _commitWorkflow();
     notifyListeners();
   }
 }

@@ -18,6 +18,8 @@ Values can be comma-separated. Prefer explicit values in tests and CI because
 `simulate=1` exposes both `MockDe1` and `MockBengle`, leaving selection to
 `ConnectionManager` policy.
 
+For the optional Bengle recovery scenario, see [Bengle simulation](bengle.md#simulate-a-required-purge).
+
 ## Replay simulator
 
 `MockReplayDe1` replays recorded shots at 10 Hz. It selects a bundled recording

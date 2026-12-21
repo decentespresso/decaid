@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:reaprime/src/models/device/transport/ble_transport.dart';
 import 'package:reaprime/src/models/device/transport/data_transport.dart';
+import 'package:reaprime/src/services/device_operation_admission.dart';
 
 import 'plugin_ble_registry.dart';
 import 'plugin_ble_session.dart';
@@ -13,6 +14,7 @@ import 'plugin_scale.dart';
 
 class PluginBleBinding {
   final PluginBleRegistry registry;
+  final DeviceOperationAdmission admission;
   final PluginBleDriver driver;
   final String physicalId;
   final String handle;
@@ -24,6 +26,7 @@ class PluginBleBinding {
   final Duration invocationTimeout;
   late final PluginDeviceAdapter device;
   PluginBleSession? _session;
+  PluginBleSession? _handedOffSession;
   String? _domainSession;
   String? _preparedDomainSession;
   bool _disposed = false;
@@ -31,6 +34,7 @@ class PluginBleBinding {
 
   PluginBleBinding({
     required this.registry,
+    required this.admission,
     required this.driver,
     required this.physicalId,
     required this.handle,
@@ -52,8 +56,10 @@ class PluginBleBinding {
         deviceId: publicId,
         name: name,
         invoke: invoke,
+        admission: admission,
         transportType: TransportType.ble,
         prepareConnection: prepareConnection,
+        onSessionDisposed: _cancelPreparedSession,
         onReady: () => _session!.markReady(),
         invocationTimeout: invocationTimeout,
         definition: definition,
@@ -64,8 +70,10 @@ class PluginBleBinding {
         deviceId: publicId,
         name: name,
         invoke: invoke,
+        admission: admission,
         transportType: TransportType.ble,
         prepareConnection: prepareConnection,
+        onSessionDisposed: _cancelPreparedSession,
         onReady: () => _session!.markReady(),
         invocationTimeout: invocationTimeout,
         capabilities: driver.declaration.capabilities,
@@ -74,8 +82,10 @@ class PluginBleBinding {
         deviceId: publicId,
         name: name,
         invoke: invoke,
+        admission: admission,
         transportType: TransportType.ble,
         prepareConnection: prepareConnection,
+        onSessionDisposed: _cancelPreparedSession,
         onReady: () => _session!.markReady(),
         invocationTimeout: invocationTimeout,
         capabilities: driver.declaration.grinderCapabilities,
@@ -131,9 +141,18 @@ class PluginBleBinding {
       rethrow;
     }
     _session = session;
+    _handedOffSession = null;
     _preparedDomainSession = domainSession;
     unawaited(session.closed.then((_) => registry.release(claim)));
     await session.connect();
+  }
+
+  void _cancelPreparedSession(String domainSession) {
+    if (_preparedDomainSession != domainSession) return;
+    _preparedDomainSession = null;
+    _disposed = true;
+    final session = _session;
+    if (session != null) unawaited(session.retire());
   }
 
   void revoke() => _session?.revoke();
@@ -144,13 +163,17 @@ class PluginBleBinding {
   ) async {
     if (operation == PluginDeviceOperation.disconnect) {
       final session = _session;
+      final handedOff = identical(_handedOffSession, session);
+      _handedOffSession = null;
       _domainSession = null;
       _preparedDomainSession = null;
       if (session != null) {
         await session.retire(
-          cleanup: (authority) async {
-            await invokeHandler(operation, {'gattSession': authority});
-          },
+          cleanup: handedOff
+              ? (authority) async {
+                  await invokeHandler(operation, {'gattSession': authority});
+                }
+              : null,
         );
         await session.closed.timeout(invocationTimeout);
       }
@@ -171,6 +194,8 @@ class PluginBleBinding {
       }
       _preparedDomainSession = null;
       _domainSession = payload['session'] as String;
+      _handedOffSession = session;
+      session.markHandedOff();
       try {
         return await invokeHandler(operation, {
           ...payload,
@@ -199,12 +224,18 @@ class PluginBleBinding {
     String authority,
     String operation,
     Map<String, dynamic> args,
+  ) => callWithSettlement(authority, operation, args).result;
+
+  ({Future<Object?> result, Future<void> settlement}) callWithSettlement(
+    String authority,
+    String operation,
+    Map<String, dynamic> args,
   ) {
     final session = _session;
     if (session == null) {
       throw const PluginBleException('stale_session', 'Unknown BLE session');
     }
-    return session.call(authority, operation, args);
+    return session.callWithSettlement(authority, operation, args);
   }
 
   void publish(

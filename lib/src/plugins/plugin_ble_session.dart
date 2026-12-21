@@ -45,6 +45,7 @@ class PluginBleSession {
   final bool Function() runtimeAlive;
   final Future<void> Function(Map<String, dynamic>)? eventSink;
   final Duration cleanupTimeout;
+  final Duration verificationTimeout;
   final int maxPendingOperations;
   final int maxSubscriptions;
   final int maxQueuedEvents;
@@ -59,11 +60,14 @@ class PluginBleSession {
   );
   final Completer<void> _closed = Completer<void>();
   final Completer<void> _cleanupInterrupted = Completer<void>();
+  final Completer<void> _verificationAborted = Completer<void>();
   StreamSubscription<ConnectionState>? _connectionSubscription;
   Completer<void>? _retirement;
   String? _cleanupAuthority;
+  List<String>? _verifiedServices;
   PluginBleSessionState _state = PluginBleSessionState.connecting;
   bool _linkLost = false;
+  bool _handedOff = false;
   bool _draining = false;
   int _queuedBytes = 0;
 
@@ -73,6 +77,7 @@ class PluginBleSession {
     required this.runtimeAlive,
     this.eventSink,
     this.cleanupTimeout = const Duration(seconds: 5),
+    this.verificationTimeout = const Duration(seconds: 30),
     this.maxPendingOperations = 16,
     this.maxSubscriptions = 8,
     this.maxQueuedEvents = 256,
@@ -113,14 +118,103 @@ class PluginBleSession {
     });
     try {
       await transport.connect();
-      if (_retirement != null || !authorized() || !runtimeAlive()) {
-        throw const PluginBleException('stale_session', 'BLE connect retired');
-      }
+      _checkConnectLive();
+      final rawServices = await _discoverHostServices();
+      _checkConnectLive();
+      _verifiedServices = _verifyHostServices(rawServices);
       _state = PluginBleSessionState.initializing;
     } catch (_) {
       await retire();
       rethrow;
     }
+  }
+
+  void _checkConnectLive() {
+    if (_retirement != null || _linkLost || !authorized() || !runtimeAlive()) {
+      throw const PluginBleException('stale_session', 'BLE connect retired');
+    }
+  }
+
+  Future<List<String>> _discoverHostServices() {
+    final completer = Completer<List<String>>();
+    Timer? timer;
+    void fail(Object error, [StackTrace? stackTrace]) {
+      timer?.cancel();
+      if (!completer.isCompleted) {
+        completer.completeError(error, stackTrace);
+      }
+    }
+
+    timer = Timer(verificationTimeout, () {
+      fail(
+        TimeoutException(
+          'BLE service verification timed out',
+          verificationTimeout,
+        ),
+      );
+    });
+    unawaited(
+      _verificationAborted.future.then((_) {
+        fail(
+          const PluginBleException('stale_session', 'BLE verification retired'),
+        );
+      }),
+    );
+    final Future<List<String>> discovery;
+    try {
+      discovery = transport.discoverServices();
+    } catch (error, stackTrace) {
+      fail(error, stackTrace);
+      return completer.future;
+    }
+    discovery.then(
+      (services) {
+        timer?.cancel();
+        if (!completer.isCompleted) completer.complete(services);
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        fail(error, stackTrace);
+      },
+    );
+    return completer.future;
+  }
+
+  static const _genericServiceUuids = {
+    '00001800-0000-1000-8000-00805f9b34fb',
+    '00001801-0000-1000-8000-00805f9b34fb',
+  };
+
+  List<String> _verifyHostServices(Iterable<String> services) {
+    final normalized = <String>[];
+    for (final value in services) {
+      final String uuid;
+      try {
+        uuid = normalizePluginBleUuid(value);
+      } on FormatException {
+        throw const PluginBleException(
+          'permission_denied',
+          'Malformed BLE service inventory',
+        );
+      }
+      if (isProtectedMachineBleService(uuid)) {
+        throw const PluginBleException(
+          'permission_denied',
+          'Machine service A000 is host-only',
+        );
+      }
+      normalized.add(uuid);
+    }
+    if (normalized.isEmpty || normalized.every(_genericServiceUuids.contains)) {
+      throw const PluginBleException(
+        'permission_denied',
+        'Insufficient BLE service verification',
+      );
+    }
+    return List.unmodifiable(normalized);
+  }
+
+  void markHandedOff() {
+    _handedOff = true;
   }
 
   void markReady() {
@@ -159,7 +253,13 @@ class PluginBleSession {
     String authority,
     String operation,
     Map<String, dynamic> args,
-  ) async {
+  ) async => callWithSettlement(authority, operation, args).result;
+
+  ({Future<Object?> result, Future<void> settlement}) callWithSettlement(
+    String authority,
+    String operation,
+    Map<String, dynamic> args,
+  ) {
     _checkAuthority(authority, operation);
     if (_pending.length >= maxPendingOperations) {
       throw const PluginBleException(
@@ -168,6 +268,7 @@ class PluginBleSession {
       );
     }
     final result = Completer<Object?>();
+    final settlement = Completer<void>();
     _pending.add(result);
     unawaited(() async {
       try {
@@ -179,9 +280,10 @@ class PluginBleSession {
         if (error is TimeoutException) revoke();
       } finally {
         _pending.remove(result);
+        if (!settlement.isCompleted) settlement.complete();
       }
     }());
-    return result.future;
+    return (result: result.future, settlement: settlement.future);
   }
 
   Future<Object?> _dispatch(
@@ -190,9 +292,14 @@ class PluginBleSession {
     Map<String, dynamic> args,
   ) async {
     if (operation == 'discoverServices') {
-      return (await transport.discoverServices())
-          .map(normalizePluginBleUuid)
-          .toList();
+      final services = _verifiedServices;
+      if (services == null) {
+        throw const PluginBleException(
+          'stale_session',
+          'BLE services are not verified',
+        );
+      }
+      return List<String>.of(services);
     }
     if (operation == 'unsubscribe') {
       final subscriptionId = args['subscription'];
@@ -204,6 +311,12 @@ class PluginBleSession {
       }
       for (final entry in _subscriptions.entries.toList()) {
         if (entry.value.id != subscriptionId) continue;
+        if (isProtectedMachineBleService(entry.key.$1)) {
+          throw const PluginBleException(
+            'permission_denied',
+            'Machine GATT service is host-only',
+          );
+        }
         final existingRemoval = entry.value.removing;
         if (existingRemoval != null) {
           await existingRemoval;
@@ -227,6 +340,12 @@ class PluginBleSession {
     }
     final service = _uuid(args['service']);
     final characteristic = _uuid(args['characteristic']);
+    if (isProtectedMachineBleService(service)) {
+      throw const PluginBleException(
+        'permission_denied',
+        'Machine GATT service is host-only',
+      );
+    }
     switch (operation) {
       case 'read':
         final bytes = await transport.read(service, characteristic);
@@ -411,12 +530,14 @@ class PluginBleSession {
   void revoke() {
     _cleanupAuthority = null;
     if (!_cleanupInterrupted.isCompleted) _cleanupInterrupted.complete();
+    if (!_verificationAborted.isCompleted) _verificationAborted.complete();
     unawaited(retire());
   }
 
   Future<void> retire({Future<void> Function(String)? cleanup}) {
     final existing = _retirement;
     if (existing != null) return existing.future;
+    if (!_verificationAborted.isCompleted) _verificationAborted.complete();
     final retirement = Completer<void>();
     _retirement = retirement;
     final initialized =
@@ -458,7 +579,7 @@ class PluginBleSession {
     _state = PluginBleSessionState.revoked;
     _rejectPending();
     _subscriptions.clear();
-    if (runtimeAlive()) {
+    if (_handedOff && runtimeAlive()) {
       try {
         await eventSink
             ?.call({'type': 'disconnect', 'session': id})

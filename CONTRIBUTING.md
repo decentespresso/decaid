@@ -10,6 +10,7 @@ Thanks for contributing. This guide tells you what's required to land a PR — i
 |------|-------|
 | Architecture & conventions | [`CLAUDE.md`](CLAUDE.md) |
 | PR template | [`.github/pull_request_template.md`](.github/pull_request_template.md) |
+| Agent workflow: gates, risk levels, PR evidence | [`doc/AGENT_WORKFLOW.md`](doc/AGENT_WORKFLOW.md) |
 | API specs (authoritative) | `assets/api/rest_v1.yml`, `assets/api/websocket_v1.yml` |
 | API docs | [`doc/Api.md`](doc/Api.md) |
 | Dev-loop scripts | `scripts/sb-dev.sh` (macOS/Linux) |
@@ -26,14 +27,14 @@ Thanks for contributing. This guide tells you what's required to land a PR — i
 
 ## Local Setup
 
-Requirements: the Flutter SDK pinned in `.github/workflows/pr-checks.yml` (restated in [README prerequisites](README.md#prerequisites) along with the Dart SDK constraint), the [GitHub CLI](https://cli.github.com) (`gh`, authenticated — used to fetch the DYE2 bundled plugin), `jq` (validates the fetched plugin's manifest).
+Requirements: the Flutter SDK pinned in `.github/workflows/pr-checks.yml` (restated in [README prerequisites](README.md#prerequisites) along with the Dart SDK constraint), the [GitHub CLI](https://cli.github.com) (`gh`, authenticated — used to fetch the DYE2 bundled plugin), `jq` (validates the fetched plugin's manifest), and Python 3.8+ and `curl` for the pinned Auto Flow Calibration bundle.
 
 ```bash
 flutter pub get
 ./scripts/fetch_dye2_plugin.sh   # installs assets/plugins/dye2.reaplugin/ from the latest decentespresso/dye2 release (DYE2_VERSION=vX.Y.Z pins one)
 
-# Run with simulated hardware (no DE1 / scale required):
-flutter run --dart-define=simulate=1
+# Fetch the pinned bundle, then run with simulated hardware (no DE1 / scale required):
+python3 scripts/fetch_auto_flow_cal_plugin.py && flutter run --dart-define=simulate=1
 ```
 
 See [`CLAUDE.md`](CLAUDE.md) for the full command reference.
@@ -87,9 +88,10 @@ Web server handlers have a strong unit-test convention — see `test/services/we
 Run these before pushing. Same checks that CI runs:
 
 ```bash
-flutter analyze                          # must be clean — no new warnings
-flutter test                             # all must pass
 ./scripts/fetch_dye2_plugin.sh           # assets/plugins/dye2.reaplugin/ must exist
+python3 scripts/fetch_auto_flow_cal_plugin.py &&
+  flutter analyze &&                    # must be clean — no new warnings
+  flutter test                          # all must pass
 ```
 
 `dart format` is **enforced** in CI on the Dart files your PR changed, using the SDK pinned in `.github/workflows/pr-checks.yml`. Use the merge-base-plus-untracked Dart formatting command in [`AGENTS.md` → Verification, step 1](AGENTS.md#verification) so in-progress edits and committed branch changes are covered without reformatting untouched files. A local SDK that differs from the pinned one reflows code CI would leave alone, so check out the pinned version (see [README prerequisites](README.md#prerequisites)) instead of matching your local formatter.
@@ -104,6 +106,17 @@ flutter test                             # all must pass
 ### 6. PR Template (required)
 
 Fill out the PR template. Sections marked `(required)` must be completed. The template lives at [`.github/pull_request_template.md`](.github/pull_request_template.md).
+
+## Verification Evidence (Phase 1 advisory pilot)
+
+[`doc/AGENT_WORKFLOW.md`](doc/AGENT_WORKFLOW.md) is the canonical description of the gates, risk levels, and evidence handoff that the PR template's newest fields ask for. It applies to humans and agents alike.
+
+- State the highest affected-behavior risk level (L0–L3) and why, map each acceptance criterion to a test or observed behavior, and record the exact verified commit SHA, environment, linked artifacts, and known gaps.
+- Captures demonstrate a **journey** for user-visible L2/L3 changes — including the intermediate progress and error states the claim depends on — not a single final screenshot. L0/L1 and non-visual changes need no screenshot or recording; API and WebSocket changes are better shown by request/response or stream traces.
+- Label results as simulated, physical, or not exercised. Simulated devices and desktop runs do not prove physical-device behavior, and untested areas must be declared rather than omitted.
+- Evidence must not contain secrets, credentials, user data, production logs, or protected recordings; link durable, access-controlled artifacts instead of committing captures.
+
+These supplemental fields are advisory during Phase 1, and a PR is still reviewable with declared gaps. The accepted-issue policy, test and spec requirements, local gates, and the Contributor Responsibility acknowledgement remain required exactly as written above. Narrow CI enforcement, if any, is a Phase 3 (#1205) question.
 
 ## Code Style
 

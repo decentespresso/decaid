@@ -20,6 +20,9 @@ class SimulatedDeviceService
     : _replayLibrary = replayLibrary ?? SimulatedShotLibrary();
 
   final SimulatedShotLibrary _replayLibrary;
+  static const bool _simulatePistonPurge = bool.fromEnvironment(
+    'simulatePistonPurge',
+  );
 
   final Map<String, Device> _devices = {};
 
@@ -27,6 +30,14 @@ class SimulatedDeviceService
       StreamController.broadcast();
 
   Set<SimulatedDevicesTypes> enabledDevices = {};
+
+  bool _mockDe1GhcPresent = const bool.fromEnvironment('MOCK_DE1_GHC');
+  bool get mockDe1GhcPresent => _mockDe1GhcPresent;
+  set mockDe1GhcPresent(bool value) {
+    _mockDe1GhcPresent = value;
+    final de1 = _devices["MockDe1"];
+    if (de1 is MockDe1) de1.groupHeadControllerPresent = value;
+  }
 
   @override
   Stream<List<Device>> get devices => _deviceStreamController.stream;
@@ -48,12 +59,18 @@ class SimulatedDeviceService
       return;
     }
     if (enabledDevices.contains(SimulatedDevicesTypes.machine)) {
-      _devices.putIfAbsent("MockDe1", () => MockDe1());
+      _devices.putIfAbsent(
+        "MockDe1",
+        () => MockDe1(groupHeadControllerPresent: _mockDe1GhcPresent),
+      );
     } else {
       _devices.remove("MockDe1");
     }
     if (enabledDevices.contains(SimulatedDevicesTypes.bengle)) {
-      _devices.putIfAbsent("MockBengle", () => MockBengle());
+      _devices.putIfAbsent(
+        "MockBengle",
+        () => MockBengle(simulatePistonPurge: _simulatePistonPurge),
+      );
     } else {
       _devices.remove("MockBengle");
     }

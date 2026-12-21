@@ -39,6 +39,15 @@ void main() {
       PluginPermissions.eventsMachine,
       PluginPermissions.eventsShots,
     },
+    'auto-flow-cal.reaplugin': {
+      PluginPermissions.log,
+      PluginPermissions.api,
+      PluginPermissions.emit,
+      PluginPermissions.pluginStorage,
+      PluginPermissions.eventsWorkflow,
+      PluginPermissions.eventsShots,
+      PluginPermissions.eventsMachine,
+    },
   };
   const versionsBeforePermissionEnforcement = <String, String>{
     'time-to-ready.reaplugin': '1.0.2',
@@ -64,6 +73,33 @@ void main() {
       }
     });
   }
+
+  test(
+    'auto flow calibration declares the reviewed permission set exactly',
+    () async {
+      final json = jsonDecode(
+        await File('assets/plugins/auto-flow-cal.reaplugin/manifest.json')
+            .readAsString(),
+      );
+      final manifest = PluginManifest.fromJson(json as Map<String, dynamic>);
+
+      expect(
+        manifest.permissions.map((permission) => permission.wireName).toSet(),
+        {
+          'log',
+          'api',
+          'emit',
+          'pluginStorage',
+          'events.workflow',
+          'events.shots',
+          'events.machine',
+        },
+      );
+      expect(manifest.version, '2.1.1');
+      expect(manifest.apiVersion, 1);
+      expect(manifest.settings['Enabled']['default'], false);
+    },
+  );
 
   test('shot upload bundled copy upgrades existing 0.2.0 installs', () async {
     final manifestJson = jsonDecode(

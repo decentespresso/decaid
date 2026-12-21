@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:fake_async/fake_async.dart';
+import 'package:flutter_js/flutter_js.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/controllers/device_controller.dart';
 import 'package:reaprime/src/controllers/sensor_controller.dart';
@@ -9,8 +12,39 @@ import 'package:reaprime/src/models/device/sensor.dart';
 import 'package:reaprime/src/plugins/plugin_device_service.dart';
 import 'package:reaprime/src/plugins/plugin_manager.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
+import 'package:reaprime/src/services/device_operation_admission.dart';
 
 import 'plugin_test_helpers.dart';
+
+/// The realm of the test's only loaded plugin.
+JavascriptRuntime _js(PluginManager manager) =>
+    manager.jsRealmOf(manager.loadedPlugins.single.pluginId);
+
+/// Mirrors writes to the named JS globals into [values], so a test can still
+/// read what a plugin recorded after unload has disposed its realm.
+void Function(String, JavascriptRuntime) _recordGlobals(
+  List<String> names,
+  Map<String, Object?> values,
+) => (_, js) {
+  js.onMessage('recordedGlobal', (message) {
+    final entry = message as Map<String, dynamic>;
+    values[entry['name'] as String] = entry['value'];
+  });
+  final result = js.evaluate('''
+    for (const name of ${jsonEncode(names)}) {
+      let value;
+      Object.defineProperty(globalThis, name, {
+        configurable: true,
+        get: () => value,
+        set: (next) => {
+          value = next;
+          sendMessage("recordedGlobal", JSON.stringify({ name, value: next }));
+        },
+      });
+    }
+  ''');
+  expect(result.isError, isFalse, reason: result.stringResult);
+};
 
 void main() {
   test(
@@ -20,9 +54,11 @@ void main() {
       final deviceController = DeviceController([deviceService]);
       await deviceController.initialize();
       final sensorController = SensorController(controller: deviceController);
+      final recorded = <String, Object?>{};
       final manager = PluginManager(
         kvStore: FakeKeyValueStoreService(),
         deviceService: deviceService,
+        debugPrepareRealm: _recordGlobals(['disconnectCalls'], recorded),
       );
       addTearDown(() async {
         await manager.dispose();
@@ -33,6 +69,10 @@ void main() {
       final registered = manager.emitStream
           .where((event) => event['event'] == 'registered')
           .map((event) => event['payload'] as String)
+          .first;
+      final authorityProbe = manager.emitStream
+          .where((event) => event['event'] == 'invocationAuthorityProbe')
+          .map((event) => event['payload'] as Map)
           .first;
       await manager.loadPlugin(
         id: 'humidity.plugin',
@@ -52,6 +92,16 @@ void main() {
           return {
             id: "humidity.plugin",
             onLoad() {
+              host.emit("invocationAuthorityProbe", {
+                bare: typeof __deviceActiveInvocations,
+                aliases: [typeof __deviceActiveInvocation, typeof __activeDeviceInvocations],
+                global: Object.getOwnPropertyNames(globalThis)
+                  .filter((key) => ["__deviceActiveInvocations", "__deviceActiveInvocation", "__activeDeviceInvocations"]
+                    .includes(key)),
+                prototype: Object.getOwnPropertyNames(Object.prototype)
+                  .filter((key) => ["__deviceActiveInvocations", "__deviceActiveInvocation", "__activeDeviceInvocations"]
+                    .includes(key))
+              });
               host.devices.register({
                 driverId: "humidity",
                 instanceId: "office",
@@ -98,6 +148,28 @@ void main() {
       await sensor.connectionState
           .where((state) => state == ConnectionState.connected)
           .first;
+      final authorityProbeResult = await authorityProbe.timeout(
+        const Duration(seconds: 2),
+      );
+      expect(
+        authorityProbeResult['bare'],
+        'undefined',
+        reason: 'PLUGIN_READABLE_INVOCATION_AUTHORITY',
+      );
+      expect(authorityProbeResult['aliases'], [
+        'undefined',
+        'undefined',
+      ], reason: 'PLUGIN_READABLE_INVOCATION_AUTHORITY');
+      expect(
+        authorityProbeResult['global'],
+        isEmpty,
+        reason: 'PLUGIN_READABLE_INVOCATION_AUTHORITY',
+      );
+      expect(
+        authorityProbeResult['prototype'],
+        isEmpty,
+        reason: 'PLUGIN_READABLE_INVOCATION_AUTHORITY',
+      );
 
       expect(await sensor.execute('sampleNow', null), {
         'relativeHumidity': 53.1,
@@ -114,7 +186,7 @@ void main() {
         ),
       );
       final snapshot = sensor.data.first;
-      manager.js.evaluate(
+      _js(manager).evaluate(
         'globalThis.testHumidityDevice.publish({ relativeHumidity: 52.4 });',
       );
       expect(await snapshot.timeout(const Duration(seconds: 2)), {
@@ -137,10 +209,7 @@ void main() {
           .where((sensors) => !sensors.containsKey(deviceId))
           .first;
       expect(deviceController.devices, isEmpty);
-      expect(
-        manager.js.evaluate('globalThis.disconnectCalls').stringResult,
-        '1',
-      );
+      expect(recorded['disconnectCalls'], 1);
     },
   );
 
@@ -281,6 +350,98 @@ void main() {
     );
   });
 
+  test('settled timed-out invocation releases its retiring lease', () {
+    fakeAsync((async) {
+      final admission = DeviceOperationAdmission();
+      final deviceService = PluginDeviceService();
+      final deviceController = DeviceController([deviceService]);
+      final manager = PluginManager(
+        kvStore: FakeKeyValueStoreService(),
+        admission: admission,
+        deviceService: deviceService,
+        deviceInvocationTimeout: const Duration(seconds: 10),
+      );
+      Object? failure;
+      var done = false;
+      () async {
+        await deviceController.initialize();
+        final sensorController = SensorController(controller: deviceController);
+        final registered = manager.emitStream
+            .where((event) => event['event'] == 'registered')
+            .map((event) => event['payload'] as String)
+            .first;
+        await manager.loadPlugin(
+          id: 'settlement.plugin',
+          manifest: testManifest(
+            'settlement.plugin',
+            permissions: const {PluginPermissions.emit},
+            drivers: const [
+              PluginDriverDeclaration(
+                id: 'humidity',
+                type: PluginDriverType.sensor,
+              ),
+            ],
+          ),
+          settings: const {},
+          jsCode: '''
+            function createPlugin(host) {
+              return {
+                id: "settlement.plugin",
+                onLoad() {
+                  host.devices.register({
+                    driverId: "humidity",
+                    instanceId: "office",
+                    name: "Office humidity",
+                    vendor: "Test",
+                    dataChannels: [{ key: "relativeHumidity", type: "number" }],
+                    commands: [{ id: "wait" }]
+                  }, {
+                    connect() {},
+                    disconnect() {},
+                    execute() {
+                      return new Promise((resolve) => {
+                        globalThis.resolveWait = resolve;
+                      });
+                    }
+                  }).then((device) => host.emit("registered", device.deviceId));
+                },
+                onUnload() {
+                  globalThis.resolveWait({});
+                }
+              };
+            }
+          ''',
+        );
+        final deviceId = await registered;
+        final sensor = deviceController.devices.whereType<Sensor>().firstWhere(
+          (device) => device.deviceId == deviceId,
+        );
+        await sensor.onConnect();
+        await expectLater(
+          sensor.execute('wait', null),
+          throwsA(isA<PluginDeviceException>()),
+        );
+        expect(admission.activeOperationCount, 1);
+        await manager.unloadPlugin('settlement.plugin');
+        expect(admission.activeOperationCount, 0);
+        expect(admission.unresolvedBackendCount, 0);
+        await manager.dispose();
+        sensorController.dispose();
+        deviceController.dispose();
+        done = true;
+      }().catchError((Object error, StackTrace stackTrace) {
+        failure = error;
+        done = true;
+      });
+      for (var i = 0; i < 20000 && !done; i++) {
+        async.elapse(const Duration(milliseconds: 1));
+        async.flushMicrotasks();
+      }
+      if (failure != null) throw failure!;
+      expect(done, isTrue);
+    });
+  });
+
   test(
     'direct device.unregister calls disconnect once and removes device',
     () async {
@@ -359,17 +520,17 @@ void main() {
       final disconnected = sensor.connectionState
           .where((state) => state == ConnectionState.disconnected)
           .first;
-      manager.js.evaluate('globalThis.performReportDisconnected();');
+      _js(manager).evaluate('globalThis.performReportDisconnected();');
       await disconnected.timeout(const Duration(seconds: 2));
 
       final unregistered = manager.emitStream
           .where((event) => event['event'] == 'unregistered')
           .map((event) => event['payload'] as String)
           .first;
-      manager.js.evaluate('globalThis.performUnregister();');
+      _js(manager).evaluate('globalThis.performUnregister();');
       expect(await unregistered.timeout(const Duration(seconds: 2)), deviceId);
       expect(
-        manager.js
+        _js(manager)
             .evaluate('String(globalThis.disconnectCalls || 0)')
             .stringResult,
         '1',
@@ -459,13 +620,13 @@ void main() {
         .where((event) => event['event'] == 'unregistered-failed')
         .map((event) => event['payload'] as String)
         .first;
-    manager.js.evaluate('globalThis.performFailingUnregister();');
+    _js(manager).evaluate('globalThis.performFailingUnregister();');
     expect(
       await failure.timeout(const Duration(seconds: 2)),
       contains('transport busy'),
     );
     expect(
-      manager.js
+      _js(manager)
           .evaluate('String(globalThis.disconnectCalls || 0)')
           .stringResult,
       '1',
@@ -486,9 +647,11 @@ void main() {
       final deviceController = DeviceController([deviceService]);
       await deviceController.initialize();
       final sensorController = SensorController(controller: deviceController);
+      final recorded = <String, Object?>{};
       final manager = PluginManager(
         kvStore: FakeKeyValueStoreService(),
         deviceService: deviceService,
+        debugPrepareRealm: _recordGlobals(['disconnectClosed'], recorded),
       );
       addTearDown(() async {
         await manager.dispose();
@@ -519,6 +682,7 @@ void main() {
         jsCode:
             '''
         function createPlugin(host) {
+          let transportRef;
           return {
             id: "cleanup-transport.plugin",
             onLoad() {
@@ -530,6 +694,7 @@ void main() {
                 dataChannels: [{ key: "relativeHumidity", type: "number" }]
               }, {
                 connect(transport) {
+                  transportRef = transport;
                   return transport.open({
                     kind: "websocket",
                     url: "ws://127.0.0.1:${server.port}/x"
@@ -538,8 +703,8 @@ void main() {
                     return {};
                   });
                 },
-                disconnect() {
-                  return host.transport.close(globalThis.cleanupTransportHandle)
+                disconnect(_payload, capability) {
+                  return transportRef.close(globalThis.cleanupTransportHandle, capability)
                     .then(() => {
                       globalThis.disconnectClosed =
                         (globalThis.disconnectClosed || 0) + 1;
@@ -571,17 +736,150 @@ void main() {
 
       await manager.unloadPlugin('cleanup-transport.plugin');
 
-      expect(
-        manager.js
-            .evaluate('String(globalThis.disconnectClosed || 0)')
-            .stringResult,
-        '1',
-      );
+      expect(recorded['disconnectClosed'] ?? 0, 1);
       expect(manager.liveTransportCount, 0);
       await sensorController.sensorRegistry
           .where((sensors) => !sensors.containsKey(deviceId))
           .first;
       expect(deviceController.devices, isEmpty);
+    },
+  );
+
+  test(
+    'restricted disconnect cleanup keeps invocation-scoped transport authority',
+    () async {
+      final frames = <String>[];
+      final frameReceived = Completer<void>();
+      final cleanupFrameReceived = Completer<void>();
+      final server = await _startWsServer((ws) {
+        ws.listen((data) {
+          if (data is String) frames.add(data);
+          if (!frameReceived.isCompleted) frameReceived.complete();
+          if (frames.length == 2 && !cleanupFrameReceived.isCompleted) {
+            cleanupFrameReceived.complete();
+          }
+        });
+      });
+      final admission = DeviceOperationAdmission();
+      final deviceService = PluginDeviceService();
+      final deviceController = DeviceController([deviceService]);
+      await deviceController.initialize();
+      final sensorController = SensorController(controller: deviceController);
+      final manager = PluginManager(
+        kvStore: FakeKeyValueStoreService(),
+        deviceService: deviceService,
+        admission: admission,
+      );
+      addTearDown(() async {
+        await manager.dispose();
+        sensorController.dispose();
+        deviceController.dispose();
+      });
+      const pluginId = 'restricted-cleanup-transport.plugin';
+      final registered = manager.emitStream
+          .where((event) => event['event'] == 'registered')
+          .map((event) => event['payload'] as String)
+          .first;
+      final firstRestoration = admission.tryAcquireRestoration().value!;
+      await manager.loadPlugin(
+        id: pluginId,
+        manifest: testManifest(
+          pluginId,
+          permissions: const {
+            PluginPermissions.emit,
+            PluginPermissions.networkWebsocket,
+          },
+          drivers: const [
+            PluginDriverDeclaration(
+              id: 'humidity',
+              type: PluginDriverType.sensor,
+            ),
+          ],
+        ),
+        settings: const {},
+        restorationLease: firstRestoration,
+        restrictedRestoreGeneration: true,
+        jsCode:
+            '''
+        function createPlugin(host) {
+          let handle;
+          let transportRef;
+          return {
+            id: "$pluginId",
+            onLoad() {
+              host.devices.register({
+                driverId: "humidity",
+                instanceId: "office",
+                name: "Office humidity",
+                vendor: "Test",
+                dataChannels: [{ key: "relativeHumidity", type: "number" }]
+              }, {
+                async connect(transport) {
+                  transportRef = transport;
+                  handle = (await transport.open({
+                    kind: "websocket",
+                    url: "ws://127.0.0.1:${server.port}/"
+                  })).handle;
+                  globalThis.ordinaryRestrictedSend = () =>
+                    transportRef.send(handle, {type: "text", data: "ORDINARY"})
+                      .then(() => host.emit("ordinary", "ok"))
+                      .catch(error => host.emit("ordinary", error.code));
+                },
+                async disconnect(_payload, capability) {
+                  await transportRef.send(handle, {
+                    type: "text",
+                    data: "CLEANUP"
+                  }, capability);
+                  await transportRef.close(handle, capability);
+                },
+                execute() {}
+              }).then((device) => host.emit("registered", device.deviceId));
+            }
+          };
+        }
+      ''',
+      );
+      admission.release(firstRestoration);
+      final deviceId = await registered.timeout(const Duration(seconds: 2));
+      final sensor = await sensorController.sensorRegistry
+          .map((sensors) => sensors[deviceId])
+          .where((sensor) => sensor != null)
+          .cast<Sensor>()
+          .first;
+      await sensor.onConnect();
+
+      final scopedSend = manager.emitStream
+          .where((event) => event['event'] == 'ordinary')
+          .map((event) => event['payload'] as String)
+          .first;
+      _js(manager).evaluate('globalThis.ordinaryRestrictedSend();');
+      expect(
+        await scopedSend.timeout(const Duration(seconds: 2)),
+        'ok',
+        reason: 'RESTRICTED_SCOPED_SEND_REFUSED',
+      );
+      await frameReceived.future.timeout(const Duration(seconds: 2));
+      expect(frames, ['ORDINARY'], reason: 'RESTRICTED_SCOPED_SEND_REFUSED');
+
+      final restoration = admission.tryAcquireRestoration().value!;
+      addTearDown(() => admission.release(restoration));
+      final ordinary = manager.emitStream
+          .where((event) => event['event'] == 'ordinary')
+          .map((event) => event['payload'] as String)
+          .first;
+      _js(manager).evaluate('globalThis.ordinaryRestrictedSend();');
+      expect(
+        await ordinary.timeout(const Duration(seconds: 2)),
+        'maintenance',
+        reason: 'RESTRICTED_SCOPED_SEND_REFUSED',
+      );
+      await manager.unloadPlugin(pluginId, restorationLease: restoration);
+      await cleanupFrameReceived.future.timeout(const Duration(seconds: 2));
+      expect(frames, [
+        'ORDINARY',
+        'CLEANUP',
+      ], reason: 'RESTRICTED_CLEANUP_SEND_BLOCKED');
+      expect(manager.liveTransportCount, 0);
     },
   );
 
@@ -683,20 +981,19 @@ void main() {
       final disconnected = sensor.connectionState
           .where((state) => state == ConnectionState.disconnected)
           .first;
-      manager.js.evaluate(
-        'globalThis.directCleanupDevice.reportDisconnected();',
-      );
+      _js(manager)
+          .evaluate('globalThis.directCleanupDevice.reportDisconnected();');
       await disconnected.timeout(const Duration(seconds: 2));
 
       final unregistered = manager.emitStream
           .where((event) => event['event'] == 'unregistered')
           .map((event) => event['payload'] as String)
           .first;
-      manager.js.evaluate('globalThis.performDirectUnregister();');
+      _js(manager).evaluate('globalThis.performDirectUnregister();');
       expect(await unregistered.timeout(const Duration(seconds: 2)), deviceId);
       expect(manager.liveTransportCount, 0);
       expect(
-        manager.js
+        _js(manager)
             .evaluate('String(globalThis.directDisconnectClosed || 0)')
             .stringResult,
         '1',
@@ -718,9 +1015,16 @@ void main() {
       final deviceController = DeviceController([deviceService]);
       await deviceController.initialize();
       final sensorController = SensorController(controller: deviceController);
+      final recorded = <String, Object?>{};
       final manager = PluginManager(
         kvStore: FakeKeyValueStoreService(),
         deviceService: deviceService,
+        debugPrepareRealm: _recordGlobals([
+          'openAllowed',
+          'lateSend',
+          'lateOpen',
+          'disconnectCalls',
+        ], recorded),
         deviceInvocationTimeout: const Duration(seconds: 20),
       );
       addTearDown(() async {
@@ -753,6 +1057,7 @@ void main() {
             '''
         function createPlugin(host) {
           let transportHandle;
+          let transportRef;
           return {
             id: "unload-delayed-connect.plugin",
             onLoad() {
@@ -763,31 +1068,42 @@ void main() {
                 vendor: "Test",
                 dataChannels: [{ key: "relativeHumidity", type: "number" }]
               }, {
-                connect(transport) {
+                async connect(transport) {
+                  transportRef = transport;
                   globalThis.connectStarted = true;
-                  return new Promise((resolve, reject) => {
+                  const opened = await transport.open({
+                    kind: "websocket",
+                    url: "ws://127.0.0.1:${server.port}/x"
+                  });
+                  transportHandle = opened.handle;
+                  globalThis.openAllowed = true;
+                  await new Promise((resolve) => {
                     globalThis.releaseConnect = () => {
+                      transport.send(transportHandle, {
+                        type: "text",
+                        data: "late"
+                      }).then(
+                        () => globalThis.lateSend = "unexpected",
+                        error => globalThis.lateSend = String(error)
+                      );
                       transport.open({
                         kind: "websocket",
-                        url: "ws://127.0.0.1:${server.port}/x"
-                      }).then((opened) => {
-                        transportHandle = opened.handle;
-                        globalThis.openAllowed = true;
-                        resolve({});
-                      }, (error) => {
-                        globalThis.openRejected = true;
-                        reject(error);
-                      });
+                        url: "ws://127.0.0.1:${server.port}/late"
+                      }).then(
+                        () => globalThis.lateOpen = "unexpected",
+                        error => globalThis.lateOpen = String(error)
+                      );
+                      resolve();
                     };
                   });
                 },
-                disconnect() {
+                disconnect(_payload, capability) {
                   const handle = transportHandle;
                   transportHandle = null;
                   globalThis.disconnectCalls =
                     (globalThis.disconnectCalls || 0) + 1;
                   return handle
-                    ? host.transport.close(handle)
+                    ? transportRef.close(handle, capability)
                     : Promise.resolve();
                 },
                 execute() { return {}; }
@@ -812,6 +1128,17 @@ void main() {
           .first
           .timeout(const Duration(seconds: 2));
 
+      var openAllowed = false;
+      for (var i = 0; i < 100 && !openAllowed; i++) {
+        while (_js(manager).executePendingJob() > 0) {}
+        openAllowed = recorded['openAllowed'] == true;
+        if (!openAllowed) {
+          // real-time-test: the plugin JS setTimeout continuation that sets openAllowed runs on host timers; the poll is bounded to 100 attempts of 10ms
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+      }
+      expect(openAllowed, isTrue);
+      expect(manager.liveTransportCount, 1);
       final unloading = manager.unloadPlugin('unload-delayed-connect.plugin');
       var unloadStarted = false;
       for (
@@ -819,9 +1146,8 @@ void main() {
         i < 100 && manager.lifecycle == PluginManagerLifecycle.active;
         i++
       ) {
-        final result = manager.js.evaluate(
-          'String(globalThis.unloadStarted || false)',
-        );
+        final result = _js(manager)
+            .evaluate('String(globalThis.unloadStarted || false)');
         if (!result.isError && result.stringResult == 'true') {
           unloadStarted = true;
           break;
@@ -830,30 +1156,22 @@ void main() {
       }
       expect(unloadStarted, isTrue);
 
-      manager.js.evaluate('globalThis.releaseConnect();');
-      while (manager.js.executePendingJob() > 0) {}
+      _js(manager).evaluate('globalThis.releaseConnect();');
+      while (_js(manager).executePendingJob() > 0) {}
       await expectLater(
         unloading.timeout(const Duration(seconds: 2)),
         completes,
       );
       expect(
-        manager.js
-            .evaluate('String(globalThis.openRejected || false)')
-            .stringResult,
-        'true',
+        recorded['lateSend'] as String? ?? '',
+        contains('Plugin generation changed'),
       );
       expect(
-        manager.js
-            .evaluate('String(globalThis.openAllowed || false)')
-            .stringResult,
-        'false',
+        recorded['lateOpen'] as String? ?? '',
+        contains('Plugin generation changed'),
       );
-      expect(
-        manager.js
-            .evaluate('String(globalThis.disconnectCalls || 0)')
-            .stringResult,
-        '1',
-      );
+      expect(recorded['openAllowed'] ?? false, true);
+      expect(recorded['disconnectCalls'] ?? 0, 1);
       expect(manager.liveTransportCount, 0);
       await sensorController.sensorRegistry
           .where((sensors) => !sensors.containsKey(deviceId))
@@ -862,7 +1180,142 @@ void main() {
     },
   );
 
-  test('direct unregister retires a timed-out connect transport', () async {
+  test(
+    'a retained realm reports only its own timed-out device result',
+    () async {
+      final server = await _startWsServer((ws) {
+        ws.listen((data) {});
+      });
+      final nativeOpen = Completer<WebSocket>();
+      final connectorStarted = Completer<void>();
+      final deviceService = PluginDeviceService();
+      final deviceController = DeviceController([deviceService]);
+      await deviceController.initialize();
+      final sensorController = SensorController(controller: deviceController);
+      final admission = DeviceOperationAdmission();
+      JavascriptRuntime? retiredRealm;
+      final manager = PluginManager(
+        kvStore: FakeKeyValueStoreService(),
+        admission: admission,
+        deviceService: deviceService,
+        deviceInvocationTimeout: const Duration(milliseconds: 30),
+        debugPrepareRealm: (_, js) => retiredRealm = js,
+        connectWebSocket: (url, {protocols}) {
+          if (!connectorStarted.isCompleted) connectorStarted.complete();
+          return nativeOpen.future;
+        },
+      );
+      addTearDown(() async {
+        await manager.dispose();
+        sensorController.dispose();
+        deviceController.dispose();
+      });
+      const pluginId = 'retained-realm.plugin';
+      final events = <String>[];
+      final eventSubscription = manager.emitStream
+          .map((event) => event['event'] as String)
+          .listen(events.add);
+      addTearDown(eventSubscription.cancel);
+      final registered = manager.emitStream
+          .where((event) => event['event'] == 'registered')
+          .map((event) => event['payload'] as String)
+          .first;
+      await manager.loadPlugin(
+        id: pluginId,
+        manifest: testManifest(
+          pluginId,
+          permissions: const {
+            PluginPermissions.emit,
+            PluginPermissions.networkWebsocket,
+          },
+          drivers: const [
+            PluginDriverDeclaration(
+              id: 'humidity',
+              type: PluginDriverType.sensor,
+            ),
+          ],
+        ),
+        settings: const {},
+        jsCode:
+            '''
+        function createPlugin(host) {
+          return {
+            id: "$pluginId",
+            onLoad() {
+              globalThis.lateEmit = () => host.emit("late", "RETAINED_REALM_LEAK");
+              host.devices.register({
+                driverId: "humidity",
+                instanceId: "office",
+                name: "Office humidity",
+                vendor: "Test",
+                dataChannels: [{ key: "relativeHumidity", type: "number" }]
+              }, {
+                connect(transport) {
+                  return transport.open({
+                    kind: "websocket",
+                    url: "ws://127.0.0.1:${server.port}/x"
+                  }).then(() => ({}));
+                },
+                disconnect() { return Promise.resolve(); },
+                execute() { return {}; }
+              }).then((device) => {
+                globalThis.performUnregister = () =>
+                  device.unregister().then(() => {
+                    host.emit("unregistered", device.deviceId);
+                  });
+                host.emit("registered", device.deviceId);
+              });
+            }
+          };
+        }
+      ''',
+      );
+
+      final deviceId = await registered.timeout(const Duration(seconds: 2));
+      final sensor = await sensorController.sensorRegistry
+          .map((sensors) => sensors[deviceId])
+          .where((sensor) => sensor != null)
+          .cast<Sensor>()
+          .first;
+      await sensor.connectionState
+          .where((state) => state == ConnectionState.connecting)
+          .first
+          .timeout(const Duration(seconds: 2));
+      await connectorStarted.future.timeout(const Duration(seconds: 2));
+      final unregistered = manager.emitStream
+          .where((event) => event['event'] == 'unregistered')
+          .first;
+      _js(manager).evaluate('globalThis.performUnregister();');
+      await unregistered.timeout(const Duration(seconds: 2));
+
+      await manager.unloadPlugin(pluginId);
+      expect(manager.loadedPlugins, isEmpty);
+      expect(manager.unresolvedTimedOutDeviceInvocationCount, 1);
+      expect(manager.bridgeTokenCount, 1, reason: 'LATE_RESULT_UNRECONCILED');
+
+      final realm = retiredRealm!;
+      realm.evaluate('globalThis.lateEmit();');
+      while (realm.executePendingJob() > 0) {}
+      await pumpEventQueue();
+      expect(events, isNot(contains('late')), reason: 'RETAINED_REALM_LEAK');
+
+      final disposing = manager.dispose();
+      nativeOpen.complete(
+        await WebSocket.connect('ws://127.0.0.1:${server.port}/x'),
+      );
+      await disposing;
+      for (var i = 0; i < 100 && manager.bridgeTokenCount > 0; i++) {
+        await pumpEventQueue();
+      }
+      expect(manager.bridgeTokenCount, 0, reason: 'LATE_RESULT_UNRECONCILED');
+      expect(manager.unresolvedTimedOutDeviceInvocationCount, 0);
+      expect(admission.unresolvedBackendCount, 0);
+      expect(manager.liveTransportCount, 0);
+      expect(events, isNot(contains('late')), reason: 'RETAINED_REALM_LEAK');
+    },
+  );
+
+  test('direct unregister and dispose retain a timed-out connect lease until settlement', () async {
     final server = await _startWsServer((ws) {
       ws.listen((data) {});
     });
@@ -872,8 +1325,10 @@ void main() {
     final deviceController = DeviceController([deviceService]);
     await deviceController.initialize();
     final sensorController = SensorController(controller: deviceController);
+    final admission = DeviceOperationAdmission();
     final manager = PluginManager(
       kvStore: FakeKeyValueStoreService(),
+      admission: admission,
       deviceService: deviceService,
       deviceInvocationTimeout: const Duration(milliseconds: 30),
       connectWebSocket: (url, {protocols}) {
@@ -977,11 +1432,12 @@ void main() {
         .where((event) => event['event'] == 'unregistered')
         .map((event) => event['payload'] as String)
         .first;
-    manager.js.evaluate('globalThis.performUnregister();');
+    _js(manager).evaluate('globalThis.performUnregister();');
     expect(await unregistered.timeout(const Duration(seconds: 2)), deviceId);
     expect(manager.liveTransportCount, 0);
+    expect(admission.activeOperationCount, greaterThanOrEqualTo(1));
     expect(
-      manager.js
+      _js(manager)
           .evaluate('String(globalThis.disconnectCalls || 0)')
           .stringResult,
       '1',
@@ -992,17 +1448,24 @@ void main() {
     expect(deviceController.devices, isEmpty);
     expect(states, isNot(contains(ConnectionState.connected)));
 
+    final disposing = manager.dispose();
+    await Future<void>.delayed(Duration.zero);
+    expect(admission.activeOperationCount, greaterThanOrEqualTo(1));
+    expect(
+      manager.bridgeTokenCount,
+      greaterThanOrEqualTo(1),
+      reason: 'LATE_RESULT_UNRECONCILED',
+    );
+
     final socket = await WebSocket.connect('ws://127.0.0.1:${server.port}/x');
     nativeOpen.complete(socket);
+    await disposing;
     await Future<void>.delayed(const Duration(milliseconds: 50));
-    while (manager.js.executePendingJob() > 0) {}
     expect(manager.liveTransportCount, 0);
-    expect(
-      manager.js
-          .evaluate('String(globalThis.connectRejected || false)')
-          .stringResult,
-      'true',
-    );
+    expect(admission.activeOperationCount, 0);
+    expect(admission.unresolvedBackendCount, 0);
+    expect(manager.bridgeTokenCount, 0, reason: 'LATE_RESULT_UNRECONCILED');
+    expect(manager.reconciledTimedOutDeviceInvocationCount, 1);
     expect(states, isNot(contains(ConnectionState.connected)));
   });
 
@@ -1123,25 +1586,24 @@ void main() {
           .where((event) => event['event'] == 'unregistered')
           .map((event) => event['payload'] as String)
           .first;
-      manager.js.evaluate('globalThis.performAsyncUnregister();');
+      _js(manager).evaluate('globalThis.performAsyncUnregister();');
       expect(await unregistered.timeout(const Duration(seconds: 2)), deviceId);
       expect(manager.liveTransportCount, 0);
       await deviceService.devices.where((devices) => devices.isEmpty).first;
       expect(deviceController.devices, isEmpty);
       expect(
-        manager.js
+        _js(manager)
             .evaluate('String(globalThis.disconnectCalls || 0)')
             .stringResult,
         '1',
       );
 
-      manager.js.evaluate('globalThis.releaseAsyncConnect();');
+      _js(manager).evaluate('globalThis.releaseAsyncConnect();');
       var connectRejected = false;
       for (var i = 0; i < 100 && !connectRejected; i++) {
-        while (manager.js.executePendingJob() > 0) {}
-        final result = manager.js.evaluate(
-          'String(globalThis.connectRejected || false)',
-        );
+        while (_js(manager).executePendingJob() > 0) {}
+        final result = _js(manager)
+            .evaluate('String(globalThis.connectRejected || false)');
         connectRejected = !result.isError && result.stringResult == 'true';
         if (!connectRejected) {
           await Future<void>.delayed(const Duration(milliseconds: 10));
@@ -1149,13 +1611,13 @@ void main() {
       }
       expect(connectRejected, isTrue);
       for (var i = 0; i < 100 && manager.liveTransportCount != 0; i++) {
-        while (manager.js.executePendingJob() > 0) {}
+        while (_js(manager).executePendingJob() > 0) {}
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
       expect(manager.liveTransportCount, 0);
       expect(states, isNot(contains(ConnectionState.connected)));
       expect(
-        manager.js
+        _js(manager)
             .evaluate('String(globalThis.disconnectCalls || 0)')
             .stringResult,
         '1',
@@ -1208,8 +1670,10 @@ void main() {
         function createPlugin(host) {
           function makeHandlers(instanceKey) {
             let transportHandle;
+            let transportRef;
             return {
               async connect(transport) {
+                transportRef = transport;
                 await new Promise((resolve) => {
                   globalThis.connectGates[instanceKey] = resolve;
                 });
@@ -1226,13 +1690,13 @@ void main() {
                   throw error;
                 }
               },
-              disconnect() {
+              disconnect(_payload, capability) {
                 const handle = transportHandle;
                 transportHandle = null;
                 globalThis.disconnectCounts[instanceKey] =
                   (globalThis.disconnectCounts[instanceKey] || 0) + 1;
                 return handle
-                  ? host.transport.close(handle)
+                  ? transportRef.close(handle, capability)
                   : Promise.resolve();
               },
               execute() { return {}; }
@@ -1311,11 +1775,11 @@ void main() {
           )
           .map((event) => event['payload'] as String)
           .first;
-      manager.js.evaluate('globalThis.performUnregister("office");');
+      _js(manager).evaluate('globalThis.performUnregister("office");');
       expect(await unregistered.timeout(const Duration(seconds: 2)), officeId);
       expect(manager.liveTransportCount, 0);
       expect(
-        manager.js
+        _js(manager)
             .evaluate('String(globalThis.disconnectCounts.office || 0)')
             .stringResult,
         '1',
@@ -1333,14 +1797,13 @@ void main() {
           .where((state) => state == ConnectionState.connecting)
           .first
           .timeout(const Duration(seconds: 2));
-      manager.js.evaluate('globalThis.connectGates.office();');
-      while (manager.js.executePendingJob() > 0) {}
+      _js(manager).evaluate('globalThis.connectGates.office();');
+      while (_js(manager).executePendingJob() > 0) {}
       var officeRejected = false;
       for (var i = 0; i < 100 && !officeRejected; i++) {
-        while (manager.js.executePendingJob() > 0) {}
-        final result = manager.js.evaluate(
-          'String(globalThis.connectOutcomes.office || "")',
-        );
+        while (_js(manager).executePendingJob() > 0) {}
+        final result = _js(manager)
+            .evaluate('String(globalThis.connectOutcomes.office || "")');
         officeRejected = !result.isError && result.stringResult == 'rejected';
         if (!officeRejected) {
           await Future<void>.delayed(const Duration(milliseconds: 10));
@@ -1350,15 +1813,15 @@ void main() {
       expect(manager.liveTransportCount, 0);
       expect(labStates, isNot(contains(ConnectionState.connected)));
       expect(
-        manager.js
+        _js(manager)
             .evaluate('String(globalThis.disconnectCounts.office || 0)')
             .stringResult,
         '1',
       );
       expect(officeStates, isNot(contains(ConnectionState.connected)));
 
-      manager.js.evaluate('globalThis.connectGates.lab();');
-      while (manager.js.executePendingJob() > 0) {}
+      _js(manager).evaluate('globalThis.connectGates.lab();');
+      while (_js(manager).executePendingJob() > 0) {}
       await lab.connectionState
           .where((state) => state == ConnectionState.connected)
           .first
@@ -1415,8 +1878,10 @@ void main() {
         function createPlugin(host) {
           function makeHandlers(instanceKey) {
             let transportHandle;
+            let transportRef;
             return {
               async connect(transport) {
+                transportRef = transport;
                 await new Promise((resolve) => {
                   globalThis.connectGates[instanceKey] = resolve;
                 });
@@ -1433,13 +1898,13 @@ void main() {
                   throw error;
                 }
               },
-              disconnect() {
+              disconnect(_payload, capability) {
                 const handle = transportHandle;
                 transportHandle = null;
                 globalThis.disconnectCounts[instanceKey] =
                   (globalThis.disconnectCounts[instanceKey] || 0) + 1;
                 return handle
-                  ? host.transport.close(handle)
+                  ? transportRef.close(handle, capability)
                   : Promise.resolve();
               },
               execute() { return {}; }
@@ -1533,7 +1998,7 @@ void main() {
         )
         .map((event) => event['payload'] as String)
         .first;
-    manager.js.evaluate('globalThis.performUnregisterOffice();');
+    _js(manager).evaluate('globalThis.performUnregisterOffice();');
     expect(await unregistered.timeout(const Duration(seconds: 2)), officeId);
     await deviceService.devices
         .where(
@@ -1541,13 +2006,12 @@ void main() {
         )
         .first;
 
-    manager.js.evaluate('globalThis.performUnrelatedOpen();');
+    _js(manager).evaluate('globalThis.performUnrelatedOpen();');
     var unrelatedOpened = false;
     for (var i = 0; i < 100 && !unrelatedOpened; i++) {
-      while (manager.js.executePendingJob() > 0) {}
-      final result = manager.js.evaluate(
-        'String(globalThis.unrelatedOpened || false)',
-      );
+      while (_js(manager).executePendingJob() > 0) {}
+      final result = _js(manager)
+          .evaluate('String(globalThis.unrelatedOpened || false)');
       unrelatedOpened = !result.isError && result.stringResult == 'true';
       if (!unrelatedOpened) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
@@ -1556,14 +2020,13 @@ void main() {
     expect(unrelatedOpened, isTrue);
     expect(manager.liveTransportCount, 1);
 
-    manager.js.evaluate('globalThis.connectGates.office();');
-    while (manager.js.executePendingJob() > 0) {}
+    _js(manager).evaluate('globalThis.connectGates.office();');
+    while (_js(manager).executePendingJob() > 0) {}
     var officeRejected = false;
     for (var i = 0; i < 100 && !officeRejected; i++) {
-      while (manager.js.executePendingJob() > 0) {}
-      final result = manager.js.evaluate(
-        'String(globalThis.connectOutcomes.office || "")',
-      );
+      while (_js(manager).executePendingJob() > 0) {}
+      final result = _js(manager)
+          .evaluate('String(globalThis.connectOutcomes.office || "")');
       officeRejected = !result.isError && result.stringResult == 'rejected';
       if (!officeRejected) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
@@ -1573,7 +2036,7 @@ void main() {
     expect(manager.liveTransportCount, 1);
     expect(officeStates, isNot(contains(ConnectionState.connected)));
     expect(
-      manager.js
+      _js(manager)
           .evaluate('String(globalThis.disconnectCounts.office || 0)')
           .stringResult,
       '1',
@@ -1583,13 +2046,13 @@ void main() {
         .where((event) => event['event'] == 'unrelated-roundtrip')
         .map((event) => event['payload'] as String)
         .first;
-    manager.js.evaluate('globalThis.performUnrelatedRoundTrip();');
+    _js(manager).evaluate('globalThis.performUnrelatedRoundTrip();');
     expect(await roundTrip.timeout(const Duration(seconds: 2)), 'still-live');
     expect(manager.liveTransportCount, 1);
 
-    manager.js.evaluate('globalThis.performUnrelatedClose();');
+    _js(manager).evaluate('globalThis.performUnrelatedClose();');
     for (var i = 0; i < 100 && manager.liveTransportCount != 0; i++) {
-      while (manager.js.executePendingJob() > 0) {}
+      while (_js(manager).executePendingJob() > 0) {}
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
     expect(manager.liveTransportCount, 0);
@@ -1693,7 +2156,7 @@ void main() {
     await firstDisconnect;
     expect(manager.liveTransportCount, 0);
     expect(
-      manager.js
+      _js(manager)
           .evaluate('String(globalThis.disconnectCalls || 0)')
           .stringResult,
       '1',
@@ -1702,14 +2165,16 @@ void main() {
     await sensor.onConnect();
     expect(manager.liveTransportCount, 1);
     expect(
-      manager.js.evaluate('String(globalThis.connectCalls || 0)').stringResult,
+      _js(manager)
+          .evaluate('String(globalThis.connectCalls || 0)')
+          .stringResult,
       '2',
     );
 
     await sensor.disconnect();
     expect(manager.liveTransportCount, 0);
     expect(
-      manager.js
+      _js(manager)
           .evaluate('String(globalThis.disconnectCalls || 0)')
           .stringResult,
       '2',
@@ -1828,20 +2293,20 @@ void main() {
           .where((event) => event['event'] == 'unregistered')
           .map((event) => event['payload'] as String)
           .first;
-      manager.js.evaluate('globalThis.performUnregister();');
-      manager.js.evaluate('globalThis.continueConnect();');
-      while (manager.js.executePendingJob() > 0) {}
+      _js(manager).evaluate('globalThis.performUnregister();');
+      _js(manager).evaluate('globalThis.continueConnect();');
+      while (_js(manager).executePendingJob() > 0) {}
 
       expect(await unregistered.timeout(const Duration(seconds: 10)), deviceId);
       expect(manager.liveTransportCount, 0);
       expect(
-        manager.js
+        _js(manager)
             .evaluate('String(globalThis.connectCompleted || 0)')
             .stringResult,
         '1',
       );
       expect(
-        manager.js
+        _js(manager)
             .evaluate('String(globalThis.disconnectCalls || 0)')
             .stringResult,
         '1',
@@ -1929,6 +2394,7 @@ void main() {
         .first
         .timeout(const Duration(seconds: 2));
 
+    final js = _js(manager);
     final disposal = manager.dispose();
     var disconnectStarted = false;
     for (
@@ -1936,7 +2402,7 @@ void main() {
       i < 1000 && manager.lifecycle == PluginManagerLifecycle.disposing;
       i++
     ) {
-      final calls = manager.js.evaluate(
+      final calls = js.evaluate(
         'String(globalThis.disposeDisconnectCalls || 0)',
       );
       if (!calls.isError && calls.stringResult == '1') {
@@ -1947,16 +2413,16 @@ void main() {
     }
     expect(disconnectStarted, isTrue);
     expect(
-      manager.js
+      js
           .evaluate('String(globalThis.disposeDisconnectCalls || 0)')
           .stringResult,
       '1',
     );
 
-    manager.js.evaluate('globalThis.resolveDisposeDisconnect();');
-    while (manager.js.executePendingJob() > 0) {}
+    js.evaluate('globalThis.resolveDisposeDisconnect();');
+    while (js.executePendingJob() > 0) {}
     expect(
-      manager.js
+      js
           .evaluate('String(globalThis.disposeDisconnectCompleted || 0)')
           .stringResult,
       '1',
@@ -2093,13 +2559,13 @@ void main() {
         .where((event) => event['event'] == 'unregistered')
         .map((event) => event['payload'] as String)
         .first;
-    manager.js.evaluate('globalThis.performFirstUnregister();');
-    while (manager.js.executePendingJob() > 0) {}
+    _js(manager).evaluate('globalThis.performFirstUnregister();');
+    while (_js(manager).executePendingJob() > 0) {}
     expect(await unregistered.timeout(const Duration(seconds: 10)), firstId);
     await firstFailure;
-    manager.js.evaluate('globalThis.resolveFirst({});');
-    manager.js.evaluate('globalThis.resolveSecond({});');
-    while (manager.js.executePendingJob() > 0) {}
+    _js(manager).evaluate('globalThis.resolveFirst({});');
+    _js(manager).evaluate('globalThis.resolveSecond({});');
+    while (_js(manager).executePendingJob() > 0) {}
     await secondResult.timeout(const Duration(seconds: 10));
     await sensorController.sensorRegistry
         .where((sensors) => !sensors.containsKey(firstId))

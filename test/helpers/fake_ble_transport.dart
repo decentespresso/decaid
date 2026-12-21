@@ -3,10 +3,12 @@ import 'dart:collection';
 import 'dart:typed_data';
 
 import 'package:reaprime/src/models/device/device.dart';
+import 'package:reaprime/src/models/device/impl/bengle/bengle_mmr.dart';
 import 'package:reaprime/src/models/device/impl/de1/de1.models.dart';
 import 'package:reaprime/src/models/device/impl/de1/mmr_address.dart';
 import 'package:reaprime/src/models/device/machine.dart';
 import 'package:reaprime/src/models/device/transport/ble_transport.dart';
+import 'package:reaprime/src/models/errors.dart';
 import 'package:rxdart/rxdart.dart';
 
 typedef FakeBleWrite = ({
@@ -34,6 +36,8 @@ class FakeBleTransport extends BLETransport {
 
   final Map<int, List<int>> _rawResponses = {};
 
+  final Map<int, Queue<List<int>>> _rawResponseQueues = {};
+
   /// Each entry is either a [Uint8List] payload to return or an error to throw.
   final Map<String, Queue<Object>> _readQueue = {};
   final Queue<Uint8List> _firmwareMapResponses = Queue<Uint8List>();
@@ -43,6 +47,9 @@ class FakeBleTransport extends BLETransport {
   final Set<int> failMmrWritesForAddresses = {};
 
   Duration? requestedStateSleepWriteTimeout;
+  bool firmwareMapReadUnavailable = false;
+  bool firmwareMapReadNotReadable = false;
+  int firmwareMapReadCalls = 0;
 
   final Map<int, int> failMmrWriteOrdinalForAddresses = {};
 
@@ -103,6 +110,10 @@ class FakeBleTransport extends BLETransport {
 
   void queueMmrResponseRaw(MmrAddress item, List<int> payload) {
     _rawResponses[item.address] = payload;
+  }
+
+  void queueMmrResponseRawSequence(MmrAddress item, List<List<int>> payloads) {
+    _rawResponseQueues.putIfAbsent(item.address, Queue.new).addAll(payloads);
   }
 
   void queueRead(String characteristicUUID, Uint8List bytes) {
@@ -180,6 +191,16 @@ class FakeBleTransport extends BLETransport {
     Duration? timeout,
   }) async {
     recordTrace('read endpoint=${_endpointName(characteristicUUID)}');
+    if (characteristicUUID == Endpoint.fwMapRequest.uuid) {
+      firmwareMapReadCalls++;
+    }
+    if (characteristicUUID == Endpoint.fwMapRequest.uuid &&
+        (firmwareMapReadUnavailable || firmwareMapReadNotReadable)) {
+      throw const GattAttributeUnavailableException(
+        operation: 'read',
+        path: 'fwMapRequest',
+      );
+    }
     final q = _readQueue[characteristicUUID];
     if (q != null && q.isNotEmpty) {
       final next = q.removeFirst();
@@ -187,6 +208,18 @@ class FakeBleTransport extends BLETransport {
       throw next;
     }
     return Uint8List(20);
+  }
+
+  @override
+  Future<void> writeGuarded(
+    String serviceUUID,
+    String characteristicUUID,
+    Uint8List data, {
+    Duration? timeout,
+    required void Function() beforeDispatch,
+  }) async {
+    beforeDispatch();
+    await write(serviceUUID, characteristicUUID, data, timeout: timeout);
   }
 
   @override
@@ -287,6 +320,38 @@ class FakeBleTransport extends BLETransport {
     final addrMid2 = data[2];
     final addrLow = data[3];
 
+    int? matchedRawQueueAddr;
+    for (final addr in _rawResponseQueues.keys) {
+      final bytes = ByteData(4)..setInt32(0, addr, Endian.big);
+      if (bytes.getUint8(1) == addrMid1 &&
+          bytes.getUint8(2) == addrMid2 &&
+          bytes.getUint8(3) == addrLow) {
+        matchedRawQueueAddr = addr;
+        break;
+      }
+    }
+    if (matchedRawQueueAddr != null) {
+      final queue = _rawResponseQueues[matchedRawQueueAddr]!;
+      if (queue.isNotEmpty) {
+        final payload = queue.removeFirst();
+        if (queue.isEmpty) _rawResponseQueues.remove(matchedRawQueueAddr);
+        final resp = Uint8List(20);
+        resp[0] = data[0];
+        resp[1] = addrMid1;
+        resp[2] = addrMid2;
+        resp[3] = addrLow;
+        for (var i = 0; i < payload.length && i + 4 < 20; i++) {
+          resp[i + 4] = payload[i];
+        }
+        final cb = subscribers[Endpoint.readFromMMR.uuid];
+        if (cb != null) {
+          scheduleMicrotask(() => cb(resp));
+        }
+        return;
+      }
+      _rawResponseQueues.remove(matchedRawQueueAddr);
+    }
+
     int? matchedRawAddr;
     for (final addr in _rawResponses.keys) {
       final bytes = ByteData(4)..setInt32(0, addr, Endian.big);
@@ -377,7 +442,27 @@ class FakeBleTransport extends BLETransport {
         break;
       }
     }
-    if (matchedAddr == null) return;
+    if (matchedAddr == null) {
+      final featureCaps = ByteData(4)
+        ..setInt32(0, BengleMmr.featureCaps.address, Endian.big);
+      if (featureCaps.getUint8(1) == addrMid1 &&
+          featureCaps.getUint8(2) == addrMid2 &&
+          featureCaps.getUint8(3) == addrLow) {
+        final cb = subscribers[Endpoint.readFromMMR.uuid];
+        if (cb != null) {
+          scheduleMicrotask(() {
+            final resp = Uint8List(20);
+            final view = ByteData.sublistView(resp);
+            view.setUint8(0, _mmrResponseHeaderByte(1));
+            view.setUint8(1, addrMid1);
+            view.setUint8(2, addrMid2);
+            view.setUint8(3, addrLow);
+            cb(resp);
+          });
+        }
+      }
+      return;
+    }
     final value = _intResponses.remove(matchedAddr)!;
     final resp = Uint8List(20);
     final view = ByteData.sublistView(resp);

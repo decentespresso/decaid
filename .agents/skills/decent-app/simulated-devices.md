@@ -17,6 +17,8 @@ Registered in `lib/src/services/simulated_device_service.dart`:
 
 The internal id (left column) is what you pass to `preferredMachineId` / `preferredScaleId` dart-defines and to `sb-dev`'s `--connect-machine` / `--connect-scale` flags — case-sensitive. The REST `name` is what you match on when reading `/api/v1/devices`.
 
+**MockDe1 options.** `MockDe1` reports no group head controller by default. Turn on Settings -> Advanced -> Simulated Devices -> **Mock DE1: GHC on** to make `GET /api/v1/machine/info` report `"GHC": true`; the switch is persisted, applies to a connected `MockDe1` immediately, and leaves app-driven state changes (espresso, steam, hot water, flush, sleep, idle) working. Clients that read machine info only at connect see the change after reconnecting. `--dart-define=MOCK_DE1_GHC=true` sets the switch's default until it is changed in the UI. `--dart-define=MOCK_DE1_SERIAL=<serial>` overrides the reported serial number. Requesting `steam` runs `preparingForShot`, then `pouring` with steam flow and rising steam temperature for `targetSteamDuration` seconds, then `puffing`, then `idle`; requesting `idle` stops it at once.
+
 **Scale weight synthesis.** `MockScale`'s weight follows the simulated machine's flow — `SimulatedDeviceService` wires it to the enabled mock machine on every scan. Like real scale firmware, the emitted stream is stability-filtered: at rest it holds one steady value (~0 after tare), and only actual weight changes move the reading (with a hair of load-cell jitter while in motion). During a simulated espresso shot the weight lags the pour start (preinfusion absorbed, first-drops holdback, ramp-in) and then tracks flow 1:1; hot water lands in the cup directly. The same model (`lib/src/models/device/impl/simulated_shot_weight_model.dart`) drives `MockBengle`'s integrated scale. With no mock machine enabled the scale just sits at ~0 — it no longer self-generates a climbing weight, so weight-based flows (SAW, shot timers) only trigger when the machine actually pours.
 
 ## Auto-connect fast-path
@@ -30,7 +32,7 @@ flutter run \
   --dart-define=preferredScaleId=MockScale
 ```
 
-`lib/main.dart` (~line 360) reads those defines and seeds `settingsController.setPreferredMachineId` / `setPreferredScaleId`, which `ConnectionManager` then uses to bypass the device selection screen and direct-connect on the first scan. After boot, `sb-dev`'s `connect_machine` helper polls `GET /api/v1/devices/scan?connect=true` and `GET /api/v1/devices` in a 30s loop, checking with `jq` that an entry with the requested machine `name` has `state == "connected"` before returning. For the scale, `sb-dev` just passes the dart-define and trusts the auto-connect — no post-boot verification.
+`lib/main.dart` (~line 360) reads those defines and seeds `settingsController.setPreferredMachineId` / `setPreferredScaleId`, which `ConnectionManager` then uses to bypass the device selection screen and direct-connect on the first scan. After boot, `sb-dev`'s `connect_machine` helper polls `POST /api/v1/devices/scan?connect=true` and `GET /api/v1/devices` in a 30s loop, checking with `jq` that an entry with the requested machine `name` has `state == "connected"` before returning. For the scale, `sb-dev` just passes the dart-define and trusts the auto-connect — no post-boot verification.
 
 ## Typical TDD recipes
 
@@ -75,5 +77,5 @@ Persistent desktop state lives under `AppDirectories.support`, which uses `getAp
 
 ## Known weirdness
 
-- **First scan can be empty.** `SimulatedDeviceService.enabledDevices` is populated by a `settingsController` listener (`lib/main.dart` ~line 349). If you scan before that listener fires, `scanForDevices()` returns with no devices and the stream emits nothing. `sb-dev connect_machine` works around this with a 30s re-scan loop; a manual `curl /api/v1/devices/scan?connect=true` may need retrying.
+- **First scan can be empty.** `SimulatedDeviceService.enabledDevices` is populated by a `settingsController` listener (`lib/main.dart` ~line 349). If you scan before that listener fires, `scanForDevices()` returns with no devices and the stream emits nothing. `sb-dev connect_machine` works around this with a 30s re-scan loop; a manual `curl -X POST /api/v1/devices/scan?connect=true` may need retrying.
 - **Scale id `MockScale` vs display name `Mock Scale`.** The scale's `deviceId` is `MockScale` (no space) — that's what you pass to `preferredScaleId` / `sb-dev --connect-scale` and what matches in connection policy. Its human-facing `name` field returned by `/api/v1/devices` is `"Mock Scale"` (with a space), so filter on `"Mock Scale"` when matching by name. The `MockDe1` machine uses the same string for both.

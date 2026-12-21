@@ -47,6 +47,9 @@ class MachineSnapshot {
   final double targetGroupTemperature;
   final int profileFrame;
   final int steamTemperature;
+  final bool? pumpPurgeRequired;
+
+  static const Object _pumpPurgeRequiredUnset = Object();
 
   MachineSnapshot({
     required this.timestamp,
@@ -61,6 +64,7 @@ class MachineSnapshot {
     required this.targetGroupTemperature,
     required this.profileFrame,
     required this.steamTemperature,
+    this.pumpPurgeRequired,
   });
 
   // Derived hydraulic channels R / Z / W, computed on read from the raw
@@ -111,6 +115,7 @@ class MachineSnapshot {
     double? targetGroupTemperature,
     int? profileFrame,
     int? steamTemperature,
+    Object? pumpPurgeRequired = _pumpPurgeRequiredUnset,
   }) {
     return MachineSnapshot(
       timestamp: timestamp ?? this.timestamp,
@@ -126,10 +131,13 @@ class MachineSnapshot {
           targetGroupTemperature ?? this.targetGroupTemperature,
       profileFrame: profileFrame ?? this.profileFrame,
       steamTemperature: steamTemperature ?? this.steamTemperature,
+      pumpPurgeRequired: identical(pumpPurgeRequired, _pumpPurgeRequiredUnset)
+          ? this.pumpPurgeRequired
+          : pumpPurgeRequired as bool?,
     );
   }
 
-  Map<String, dynamic> toJson() {
+  Map<String, dynamic> toJson({bool includeUnknownPumpPurgeRequired = false}) {
     return {
       'timestamp': timestamp.toIso8601String(),
       'state': {'state': state.state.name, 'substate': state.substate.name},
@@ -149,6 +157,8 @@ class MachineSnapshot {
       if (puckResistance != null) 'puckResistance': puckResistance,
       if (loadImpedance != null) 'loadImpedance': loadImpedance,
       if (hydraulicPower != null) 'hydraulicPower': hydraulicPower,
+      if (pumpPurgeRequired != null || includeUnknownPumpPurgeRequired)
+        'pumpPurgeRequired': pumpPurgeRequired,
     };
   }
 
@@ -173,6 +183,7 @@ class MachineSnapshot {
       targetGroupTemperature: json["targetGroupTemperature"],
       profileFrame: json["profileFrame"],
       steamTemperature: json["steamTemperature"],
+      pumpPurgeRequired: json["pumpPurgeRequired"] as bool?,
     );
   }
 }
@@ -199,6 +210,7 @@ enum MachineState {
   needsWater,
   error,
   fwUpgrade,
+  pistonPurge,
 }
 
 enum MachineSubstate {
@@ -237,6 +249,22 @@ enum MachineSubstate {
   errorLoCurrent,
   errorBootFill,
   errorNoAC,
+  pumpPurgeNeeded,
+  purgeCheck,
+  purgeOpen,
+  purgeFill,
+  purgeFast,
+  purgeBottom,
+  purgeRetractM1,
+  purgeWalkM1,
+  purgeSeatM1,
+  purgeRetractM2,
+  purgeWalkM2,
+  purgeSeatM2,
+  purgeRetractSlow,
+  purgeFlush,
+  purgeDone,
+  purgeUnknown,
 }
 
 class MachineStateSnapshot {

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter/services.dart';
@@ -19,6 +20,7 @@ import 'package:reaprime/src/models/errors.dart';
 import 'package:reaprime/src/settings/machine_settings_store.dart';
 import 'package:reaprime/src/services/firmware/bundled_firmware_catalog.dart';
 import 'package:reaprime/src/services/webserver/firmware_handler.dart';
+import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:shelf_plus/shelf_plus.dart';
 
 import '../helpers/fake_ble_transport.dart';
@@ -469,6 +471,63 @@ void main() {
     },
   );
 
+  test(
+    'progress events reach a socket client before the upload ends',
+    () async {
+      final harness = await _governedHandler();
+      addTearDown(harness.controller.dispose);
+      harness.machine.firmwareStarted = Completer<void>();
+      harness.machine.firmwareRelease = Completer<void>();
+
+      final server = await shelf_io.serve(
+        harness.handler,
+        InternetAddress.loopbackIPv4,
+        0,
+      );
+      addTearDown(() => server.close(force: true));
+
+      final socket = await Socket.connect(server.address, server.port);
+      addTearDown(socket.destroy);
+      socket.add(
+        utf8.encode(
+          'POST /api/v1/machine/firmware HTTP/1.1\r\n'
+          'Host: ${server.address.address}:${server.port}\r\n'
+          'Content-Type: application/octet-stream\r\n'
+          'Content-Length: 1\r\n'
+          'Connection: close\r\n'
+          '\r\n',
+        ),
+      );
+      socket.add(const [1]);
+      await socket.flush();
+
+      final received = StringBuffer();
+      final erasingSeen = Completer<void>();
+      final doneSeen = Completer<void>();
+      final subscription = socket.listen((chunk) {
+        received.write(utf8.decode(chunk, allowMalformed: true));
+        final text = received.toString();
+        if (!erasingSeen.isCompleted && text.contains('"status":"erasing"')) {
+          erasingSeen.complete();
+        }
+        if (!doneSeen.isCompleted && text.contains('"status":"done"')) {
+          doneSeen.complete();
+        }
+      });
+      addTearDown(subscription.cancel);
+
+      await harness.machine.firmwareStarted!.future;
+      await erasingSeen.future.timeout(
+        const Duration(seconds: 5),
+        onTimeout: () =>
+            fail('no progress event reached the client while the upload ran'),
+      );
+
+      harness.machine.firmwareRelease!.complete();
+      await doneSeen.future.timeout(const Duration(seconds: 5));
+    },
+  );
+
   test('NDJSON stays open until successful verification', () async {
     final transport = _VerificationTransport();
     addTearDown(transport.dispose);
@@ -480,7 +539,7 @@ void main() {
     );
     await de1.onConnect();
     controller.machine = de1;
-    transport.queueFirmwareMapResponse([0, 0, 0, 1, 0xff, 0xff, 0xff]);
+    transport.queueFirmwareMapResponse([0, 0, 0, 1, 0, 0, 0]);
 
     final response = await _raw(handler, List.filled(16, 1));
     final events = response
@@ -798,7 +857,7 @@ void main() {
       (generation) => generation == harness.controller.connectionGeneration,
     );
     expect(harness.machine.firmwareUpdateState, FirmwareUpdateState.idle);
-    harness.transport.queueFirmwareMapResponse([0, 0, 0, 1, 0xff, 0xff, 0xff]);
+    harness.transport.queueFirmwareMapResponse([0, 0, 0, 1, 0, 0, 0]);
     harness.transport.queueFirmwareMapResponse([0, 0, 0, 1, 0xff, 0xff, 0xfd]);
     await harness.controller.updateFirmware(Uint8List(16), onProgress: (_) {});
     expect(harness.machine.firmwareUpdateState, FirmwareUpdateState.idle);
@@ -888,7 +947,7 @@ void main() {
     await harness.controller.initSettled.firstWhere(
       (generation) => generation == harness.controller.connectionGeneration,
     );
-    harness.transport.queueFirmwareMapResponse([0, 0, 0, 1, 0xff, 0xff, 0xff]);
+    harness.transport.queueFirmwareMapResponse([0, 0, 0, 1, 0, 0, 0]);
     harness.transport.queueFirmwareMapResponse([0, 0, 0, 1, 0xff, 0xff, 0xfd]);
 
     final response = await _apply(
@@ -1074,7 +1133,7 @@ void main() {
     );
     await de1.onConnect();
     controller.machine = de1;
-    transport.queueFirmwareMapResponse([0, 0, 0, 1, 0xff, 0xff, 0xff]);
+    transport.queueFirmwareMapResponse([0, 0, 0, 1, 0, 0, 0]);
     transport.queueFirmwareMapResponse([0, 0, 0, 1, 0, 0, 1]);
 
     final response = await _raw(handler, List.filled(16, 1));
@@ -1099,7 +1158,7 @@ void main() {
     );
     await de1.onConnect();
     controller.machine = de1;
-    transport.queueFirmwareMapResponse([0, 0, 0, 1, 0xff, 0xff, 0xff]);
+    transport.queueFirmwareMapResponse([0, 0, 0, 1, 0, 0, 0]);
 
     final time = FakeAsync();
     final response = await _flushVirtual(

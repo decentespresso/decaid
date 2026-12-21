@@ -1,8 +1,15 @@
 class TclParser {
-  static Map<String, dynamic> parse(String input) {
+  static Map<String, dynamic> parse(
+    String input, {
+    Set<String>? duplicateKeys,
+    Set<String>? duplicateTopLevelKeys,
+  }) {
     final lines = input.split('\n');
-    final _Parser parser = _Parser(lines);
-    return parser.parseBlock(endMarker: null);
+    final _Parser parser = _Parser(lines, duplicateKeys);
+    return parser.parseBlock(
+      endMarker: null,
+      duplicateTopLevelKeys: duplicateTopLevelKeys,
+    );
   }
 
   static List<String> splitList(String input) {
@@ -14,9 +21,14 @@ class _Parser {
   final List<String> _lines;
   int _pos = 0;
 
-  _Parser(this._lines);
+  final Set<String>? _duplicateKeys;
 
-  Map<String, dynamic> parseBlock({required String? endMarker}) {
+  _Parser(this._lines, [this._duplicateKeys]);
+
+  Map<String, dynamic> parseBlock({
+    required String? endMarker,
+    Set<String>? duplicateTopLevelKeys,
+  }) {
     final result = <String, dynamic>{};
 
     while (_pos < _lines.length) {
@@ -39,8 +51,15 @@ class _Parser {
       final key = _unescapeKey(rawKey);
       final rest = trimmed.substring(keyEnd + 1).trim();
 
+      if (result.containsKey(key)) {
+        _duplicateKeys?.add(key);
+        duplicateTopLevelKeys?.add(key);
+      }
       if (rest == '{') {
-        result[key] = _Parser(_consumeBlockBody()).parseBlock(endMarker: null);
+        result[key] = _Parser(
+          _consumeBlockBody(),
+          _duplicateKeys,
+        ).parseBlock(endMarker: null);
       } else if (rest.startsWith('{')) {
         final value = _completeBracedValue(rest);
         result[key] = value.endsWith('}')
@@ -142,6 +161,9 @@ class _Parser {
     final map = <String, dynamic>{};
     for (int i = 0; i < tokens.length; i += 2) {
       final key = tokens[i].value;
+      if (_duplicateKeys != null && map.containsKey(key)) {
+        _duplicateKeys.add(key);
+      }
       final valToken = tokens[i + 1];
       if (valToken.isBraced) {
         map[key] = _parseBracedValue(valToken.value);

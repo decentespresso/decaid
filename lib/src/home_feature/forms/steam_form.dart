@@ -88,8 +88,8 @@ class _SteamFormState extends State<SteamForm> {
                 ShadSlider(
                   initialValue: steamSettings.targetDuration.toDouble(),
                   min: 0,
-                  max: 120,
-                  divisions: 24,
+                  max: 255,
+                  divisions: 51,
                   thumbRadius: 15,
                   trackHeight: 15,
                   enabled: steamSettings.steamEnabled,

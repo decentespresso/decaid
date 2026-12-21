@@ -43,7 +43,36 @@ complexity of machine communication and device connectivity.
 - **Presence-based auto-sleep** with configurable timeouts and scheduled wake times
 - **Plugin system** for extensibility
 - **WebUI support** with multiple skins
+- **Optional Decent account linking** through browser sign-in (no password
+  entered in Decaid); the machine works fully offline and without an account
 - **Cross-platform** support (Android, macOS, Linux, Windows, iOS)
+
+## Decent Account
+
+Linking a Decent account is optional. It enables machine serial verification,
+account proxy tokens and support feedback, and the app runs fully offline
+without it.
+
+Decaid uses browser sign-in: the system browser opens the Decent authorization
+page, and the app receives an authorization code with PKCE on its registered
+callback. Your password is entered only in the browser and is never given to
+Decaid. Cancelling, closing the browser, missing browser installation or an
+occupied callback port leaves the app usable and can be retried. Signing in as
+a different account requires unlinking first.
+
+Browser sign-in is enabled by a source-level switch in this build (#1360); no
+setting, environment variable or build flag changes it. Activation evidence is
+still partial: sign-in and website sign-out were verified on one Android
+device, while the remaining platforms, the final redirect registrations and
+independent review are outstanding.
+
+Accounts linked before this change keep working with their stored credential
+until you explicitly move them: the account page offers a browser sign-in
+button for that move, keeps registered machines only for the same verified
+account, and removes the old credential after the migration succeeds. A
+cancelled or failed migration changes nothing. Once an account has moved to
+browser sign-in, the old credential is never used again and cannot be restored
+by turning the gate off.
 
 ## API Documentation
 
@@ -170,6 +199,7 @@ In-depth guides and API references are available in the [`doc/`](doc/) directory
 | [Plugins.md](doc/Plugins.md) | JavaScript plugin development — host API, event system, manifest structure, and examples |
 | [Profiles.md](doc/Profiles.md) | Profiles API — content-based hash IDs, version tracking, import/export, and storage architecture |
 | [DeviceManagement.md](doc/DeviceManagement.md) | Device discovery and connection management — transport abstraction, auto-connect logic, adding new device types |
+| [cafe-provisioning.md](doc/deployment/cafe-provisioning.md) | Café and commercial device provisioning — hardening a tablet in a shared space: protected mode, network restrictions, API tokens, remote management and upkeep |
 | [RELEASE.md](doc/RELEASE.md) | Release process — Git tag workflow, GitHub Actions CI, versioning conventions |
 
 ## Building
@@ -178,9 +208,10 @@ In-depth guides and API references are available in the [`doc/`](doc/) directory
 
 - **Flutter SDK**: 3.47.9 (project/CI development version)
 - **Dart SDK**: `^3.13.0` (from `pubspec.yaml`)
+- **Build tools**: Python 3.8+ and `curl` for the pinned Auto Flow Calibration bundle
 - **Platform-specific tools**:
   - Android: Android Studio / SDK
-  - macOS: Xcode
+  - macOS / iOS: Xcode with Swift Package Manager (CocoaPods and Ruby/CocoaPods setup are not required)
   - Linux: Standard build tools
   - Windows: Visual Studio
 
@@ -192,10 +223,10 @@ The project includes a build script that injects version information from Git:
 ./flutter_with_commit.sh run
 ```
 
-For standard Flutter builds:
+If you run Flutter directly, prepare the [other bundled plugins](doc/Plugins.md#external-first-party-plugins) and fetch the pinned Auto Flow Calibration bundle before launching:
 
 ```bash
-flutter run
+python3 scripts/fetch_auto_flow_cal_plugin.py && flutter run
 ```
 
 ### Linux ARM64 (Docker/Colima)

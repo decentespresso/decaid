@@ -69,6 +69,234 @@ void main() {
     },
   );
 
+  test('a plugin driver never owns a machine advertisement', () {
+    final registry = PluginBleRegistry();
+    addTearDown(registry.dispose);
+    for (final (id, match) in [
+      (
+        'de1',
+        {
+          'name': {'prefix': 'DE1'},
+        },
+      ),
+      (
+        'bengle',
+        {
+          'name': {'contains': 'engle'},
+        },
+      ),
+      (
+        'nrf',
+        {
+          'name': {'exact': 'nRF5x'},
+        },
+      ),
+      (
+        'advertised',
+        {
+          'serviceUuids': ['ffff'],
+        },
+      ),
+      (
+        'gatt',
+        {
+          'serviceUuids': ['0000a000-0000-1000-8000-00805f9b34fb'],
+        },
+      ),
+    ]) {
+      registry.register(
+        pluginId: id,
+        generation: 1,
+        declaration: driver(id, match),
+        permissions: {PluginPermissions.transportBle},
+        factoryHandle: id,
+      );
+    }
+
+    for (final evidence in [
+      BleAdvertisementEvidence(name: 'DE1', serviceUuids: const []),
+      BleAdvertisementEvidence(name: 'de1plus', serviceUuids: const []),
+      BleAdvertisementEvidence(name: 'Bengle', serviceUuids: const []),
+      BleAdvertisementEvidence(name: 'nRF5x', serviceUuids: const []),
+      BleAdvertisementEvidence(name: 'Coffee', serviceUuids: const ['FFFF']),
+      BleAdvertisementEvidence(name: 'Coffee', serviceUuids: const ['a000']),
+      BleAdvertisementEvidence(
+        name: 'DE1',
+        nameComplete: false,
+        servicesComplete: false,
+        source: BleEvidenceSource.system,
+      ),
+    ]) {
+      final decision = registry.decide(evidence);
+      expect(
+        decision.kind,
+        PluginBleOwnership.native,
+        reason: '${evidence.name} ${evidence.serviceUuids}',
+      );
+      expect(decision.drivers, isEmpty);
+    }
+    expect(
+      registry
+          .decide(
+            BleAdvertisementEvidence(name: 'Gengle', serviceUuids: const []),
+          )
+          .drivers
+          .single
+          .pluginId,
+      'bengle',
+    );
+  });
+
+  test('shared FFFF is not itself machine evidence', () {
+    expect(
+      PluginBleRegistry.isMachineAdvertisement(
+        BleAdvertisementEvidence(
+          name: 'BOOKOO MT80 9fccd820',
+          serviceUuids: const ['ffff'],
+        ),
+      ),
+      isFalse,
+      reason: 'PLUGIN_FFFF_NOT_MACHINE_EVIDENCE',
+    );
+    expect(
+      PluginBleRegistry.isMachineAdvertisement(
+        BleAdvertisementEvidence(
+          name: 'Coffee',
+          serviceUuids: const ['0000FFFF-0000-1000-8000-00805F9B34FB'],
+        ),
+      ),
+      isFalse,
+      reason: 'PLUGIN_FFFF_NOT_MACHINE_EVIDENCE',
+    );
+    for (final evidence in [
+      BleAdvertisementEvidence(name: 'DE1', serviceUuids: const ['ffff']),
+      BleAdvertisementEvidence(name: 'nRF5x', serviceUuids: const ['ffff']),
+      BleAdvertisementEvidence(name: 'Bengle', serviceUuids: const ['ffff']),
+      BleAdvertisementEvidence(name: 'Coffee', serviceUuids: const ['a000']),
+      BleAdvertisementEvidence(
+        name: 'Coffee',
+        serviceUuids: const ['0000A000-0000-1000-8000-00805F9B34FB'],
+      ),
+    ]) {
+      expect(
+        PluginBleRegistry.isMachineAdvertisement(evidence),
+        isTrue,
+        reason: 'PLUGIN_MACHINE_EVIDENCE_NATIVE ${evidence.name}',
+      );
+    }
+  });
+
+  test('shared FFFF plugin eligibility requires a matching name predicate', () {
+    final registry = PluginBleRegistry();
+    addTearDown(registry.dispose);
+    registry.register(
+      pluginId: 'mt80',
+      generation: 1,
+      declaration: driver('grinder', {
+        'name': {'contains': 'MT80'},
+      }),
+      permissions: {PluginPermissions.transportBle},
+      factoryHandle: 'mt80',
+    );
+    registry.register(
+      pluginId: 'uuid-only',
+      generation: 1,
+      declaration: driver('scale', {
+        'serviceUuids': ['ffff'],
+      }),
+      permissions: {PluginPermissions.transportBle},
+      factoryHandle: 'uuid-only',
+    );
+    for (final services in [
+      const ['ffff'],
+      const ['FFFF'],
+      const ['0000ffff'],
+      const ['0000ffff-0000-1000-8000-00805f9b34fb'],
+      const ['0000FFFF-0000-1000-8000-00805F9B34FB'],
+    ]) {
+      final decision = registry.decide(
+        BleAdvertisementEvidence(
+          name: 'BOOKOO MT80 9fccd820',
+          serviceUuids: services,
+        ),
+      );
+      expect(
+        decision.kind,
+        PluginBleOwnership.plugin,
+        reason: 'PLUGIN_FFFF_NAME_ELIGIBILITY $services',
+      );
+      expect(decision.drivers.single.pluginId, 'mt80');
+    }
+    expect(
+      registry
+          .decide(
+            BleAdvertisementEvidence(
+              name: 'BOOKOO MT80 9fccd820',
+              serviceUuids: const [],
+            ),
+          )
+          .kind,
+      PluginBleOwnership.plugin,
+      reason: 'PLUGIN_DISCOVERY_WITHOUT_ADVERTISED_SERVICES',
+    );
+    final denied = registry.decide(
+      BleAdvertisementEvidence(name: 'Coffee', serviceUuids: const ['FFFF']),
+    );
+    expect(
+      denied.kind,
+      PluginBleOwnership.native,
+      reason: 'PLUGIN_FFFF_UUID_ONLY_DENIED',
+    );
+    expect(denied.drivers, isEmpty);
+    for (final evidence in [
+      BleAdvertisementEvidence(name: 'DE1', serviceUuids: const ['ffff']),
+      BleAdvertisementEvidence(name: 'de1plus', serviceUuids: const ['ffff']),
+      BleAdvertisementEvidence(name: 'Bengle', serviceUuids: const ['ffff']),
+      BleAdvertisementEvidence(name: 'nRF5x', serviceUuids: const ['ffff']),
+      BleAdvertisementEvidence(name: 'MT80', serviceUuids: const ['a000']),
+      BleAdvertisementEvidence(
+        name: 'MT80',
+        serviceUuids: const ['0000A000-0000-1000-8000-00805F9B34FB'],
+      ),
+    ]) {
+      final decision = registry.decide(evidence);
+      expect(
+        decision.kind,
+        PluginBleOwnership.native,
+        reason: 'PLUGIN_MACHINE_EVIDENCE_NATIVE ${evidence.name}',
+      );
+      expect(decision.drivers, isEmpty);
+    }
+  });
+
+  test('shared FFFF keeps conflict handling among name-matched plugins', () {
+    final registry = PluginBleRegistry();
+    addTearDown(registry.dispose);
+    for (final (id, value) in [('a', 'MT80'), ('b', 'BOOKOO')]) {
+      registry.register(
+        pluginId: id,
+        generation: 1,
+        declaration: driver('grinder-$id', {
+          'name': {'contains': value},
+        }),
+        permissions: {PluginPermissions.transportBle},
+        factoryHandle: id,
+      );
+    }
+    final decision = registry.decide(
+      BleAdvertisementEvidence(
+        name: 'BOOKOO MT80 9fccd820',
+        serviceUuids: const ['ffff'],
+      ),
+    );
+    expect(
+      decision.kind,
+      PluginBleOwnership.conflict,
+      reason: 'PLUGIN_FFFF_CONFLICT_PRESERVED',
+    );
+    expect(decision.drivers, hasLength(2));
+  });
+
   test('name completeness reaches ownership decisions', () {
     final registry = PluginBleRegistry();
     addTearDown(registry.dispose);

@@ -7,6 +7,9 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/plugins/plugin_manager.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
+import 'package:reaprime/src/services/device_operation_admission.dart';
+import 'package:reaprime/src/services/webserver/api_listener.dart';
+import 'package:shelf/shelf.dart' as shelf;
 
 import 'plugin_test_helpers.dart';
 
@@ -146,6 +149,12 @@ class _RecordingSocket implements Socket {
 
   final Socket _inner;
   final List<String> calls = [];
+
+  @override
+  InternetAddress get remoteAddress => _inner.remoteAddress;
+
+  @override
+  int get remotePort => _inner.remotePort;
   final List<Completer<void>> flushGates = [];
 
   Future<void> releaseFlush() async {
@@ -211,6 +220,49 @@ void main() {
   });
 
   tearDown(() async => manager.dispose());
+
+  test('the host API checks follow the port the API listener bound', () async {
+    final hits = <String>[];
+    final listener = ApiListener(
+      handler: (request) {
+        hits.add('api ${request.method} /${request.url.path}');
+        return shelf.Response.ok('{}');
+      },
+      port: 0,
+    );
+    await listener.start();
+    addTearDown(listener.stop);
+    expect(listener.port, isNot(8080));
+    final other = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => other.close(force: true));
+    other.listen((request) async {
+      hits.add('other ${request.method} ${request.uri.path}');
+      await request.response.close();
+    });
+    // As startWebServer wires it.
+    manager.hostApiPort = () => listener.port;
+
+    Future<Object?> enableVia(String id, int port) => runPluginResult(
+      manager,
+      id: id,
+      jsBody:
+          'fetch("http://127.0.0.1:$port/api/v1/plugins/other.plugin/enable", '
+          '{ method: "POST" }).then((r) => r.text().then((t) => '
+          'host.emit("result", { status: r.status, body: t })), '
+          '(e) => host.emit("result", { error: String(e) }));',
+    );
+
+    final refused = await enableVia('moved.plugin', listener.port) as Map;
+    expect(refused['status'], 403);
+    expect(
+      jsonDecode(refused['body'] as String),
+      containsPair('code', 'plugin_management_forbidden'),
+    );
+    // A server on any other port is not the host API.
+    final reached = await enableVia('elsewhere.plugin', other.port) as Map;
+    expect(reached['status'], 200);
+    expect(hits, ['other POST /api/v1/plugins/other.plugin/enable']);
+  });
 
   group('permissions', () {
     test(
@@ -322,6 +374,137 @@ void main() {
   });
 
   group('websocket', () {
+    test(
+      'dispose retains blocked native connect admission until settlement',
+      () async {
+        final server = await startWsServer((ws) {
+          ws.listen((_) {});
+        });
+        final connector = Completer<WebSocket>();
+        final admission = DeviceOperationAdmission();
+        final manager = PluginManager(
+          kvStore: FakeKeyValueStoreService(),
+          admission: admission,
+          connectWebSocket: (url, {protocols}) => connector.future,
+        );
+        await manager.loadPlugin(
+          id: 'dispose-blocked-connect.plugin',
+          manifest: testManifest(
+            'dispose-blocked-connect.plugin',
+            permissions: const {
+              PluginPermissions.emit,
+              PluginPermissions.networkWebsocket,
+            },
+          ),
+          settings: const {},
+          jsCode:
+              '''
+          function createPlugin(host) {
+            return {
+              id: "dispose-blocked-connect.plugin",
+              onLoad() {
+                host.transport.open({
+                  kind: "websocket",
+                  url: "ws://127.0.0.1:${server.port}/blocked"
+                });
+              }
+            };
+          }
+        ''',
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(admission.activeOperationCount, 1);
+
+        await manager.dispose();
+        expect(admission.activeOperationCount, 1);
+        connector.complete(
+          await WebSocket.connect('ws://127.0.0.1:${server.port}/settlement'),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(admission.activeOperationCount, 0);
+        expect(admission.unresolvedBackendCount, 0);
+      },
+    );
+
+    test('onLoad transport action is refused during restoration', () async {
+      final admission = DeviceOperationAdmission();
+      final restoringManager = PluginManager(
+        kvStore: FakeKeyValueStoreService(),
+        admission: admission,
+      );
+      addTearDown(restoringManager.dispose);
+      final lease = admission.tryAcquireRestoration().value!;
+      addTearDown(() => admission.release(lease));
+      final result = restoringManager.emitStream
+          .where((event) => event['event'] == 'result')
+          .map((event) => event['payload'])
+          .first;
+
+      await restoringManager.loadPlugin(
+        id: 'onload-restoration.plugin',
+        manifest: testManifest(
+          'onload-restoration.plugin',
+          permissions: const {
+            PluginPermissions.emit,
+            PluginPermissions.networkWebsocket,
+          },
+        ),
+        settings: const {},
+        restorationLease: lease,
+        jsCode: '''
+          function createPlugin(host) {
+            return {
+              id: "onload-restoration.plugin",
+              onLoad() {
+                host.transport.open({
+                  kind: "websocket",
+                  url: "ws://127.0.0.1:1/refused"
+                }).then(
+                  () => host.emit("result", "unexpected"),
+                  (e) => host.emit("result", JSON.stringify({ code: e.code, message: e.message }))
+                );
+              }
+            };
+          }
+        ''',
+      );
+
+      final payload = jsonDecode(
+        await result.timeout(const Duration(seconds: 2)),
+      );
+      expect(payload['code'], 'maintenance');
+      expect(admission.activeOperationCount, 0);
+    });
+
+    test('send failure releases host admission lease', () async {
+      final server = await startWsServer((ws) {
+        ws.listen((data) {});
+      });
+      final result = await runPluginResult(
+        manager,
+        id: 'send-failure-admission.plugin',
+        permissions: const {
+          PluginPermissions.emit,
+          PluginPermissions.networkWebsocket,
+        },
+        jsBody:
+            '''
+          host.transport.open({
+            kind: "websocket",
+            url: "ws://127.0.0.1:${server.port}/x"
+          }).then((opened) =>
+            host.transport.send(opened.handle, { type: "invalid" })
+          ).then(
+            () => host.emit("result", "unexpected"),
+            (e) => host.emit("result", e.message)
+          );
+        ''',
+      );
+
+      expect(result, contains('type'));
+      expect(manager.admission.activeOperationCount, 0);
+    });
+
     test('text frame round-trips with dataType text', () async {
       final server = await startWsServer((ws) {
         ws.listen((data) {

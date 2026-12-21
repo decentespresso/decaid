@@ -264,8 +264,8 @@ class _RealtimeSteamFeatureState extends State<RealtimeSteamFeature> {
             child: ShadSlider(
               initialValue: _steamFlow,
               min: 0.4,
-              max: 2.0,
-              divisions: 16,
+              max: 2.5,
+              divisions: 21,
               thumbRadius: 16.0,
               trackHeight: 24.0,
               label: _steamFlow.toStringAsFixed(1),

@@ -128,7 +128,11 @@ void main() {
     await temp.delete(recursive: true);
   });
 
-  Future<void> assertShare(WidgetTester tester, String label) async {
+  Future<void> assertShare(
+    WidgetTester tester,
+    String label, {
+    bool confirmShareDelivery = false,
+  }) async {
     final button = find.ancestor(
       of: find.text(label),
       matching: find.byType(ShadButton),
@@ -139,6 +143,12 @@ void main() {
     expect(expected.isEmpty, isFalse);
     final args = await tester.runAsync(() async {
       await tester.tap(button);
+      if (confirmShareDelivery &&
+          defaultTargetPlatform == TargetPlatform.android) {
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Share…'));
+        await tester.pump();
+      }
       return shared.future.timeout(const Duration(seconds: 10));
     });
     await tester.pumpAndSettle();
@@ -172,7 +182,11 @@ void main() {
         ),
       );
       await HttpOverrides.runZoned(
-        () => assertShare(tester, 'Export Full Backup'),
+        () => assertShare(
+          tester,
+          'Export Full Backup',
+          confirmShareDelivery: true,
+        ),
         createHttpClient: _Http().createHttpClient,
       );
       expect(find.text('Full backup exported successfully'), findsNothing);
@@ -216,6 +230,11 @@ void main() {
       await HttpOverrides.runZoned(() async {
         await tester.runAsync(() async {
           await tester.tap(button);
+          if (defaultTargetPlatform == TargetPlatform.android) {
+            await tester.pumpAndSettle();
+            await tester.tap(find.text('Share…'));
+            await tester.pump();
+          }
           await preparation.started.future.timeout(const Duration(seconds: 10));
         });
         tester.view.physicalSize = const Size(500, 820);
@@ -274,6 +293,11 @@ void main() {
         late Future<void> pending;
         await tester.runAsync(() async {
           pending = (tester.widget<ShadButton>(button).onPressed as dynamic)();
+          if (defaultTargetPlatform == TargetPlatform.android) {
+            await tester.pumpAndSettle();
+            await tester.tap(find.text('Share…'));
+            await tester.pump();
+          }
           await preparation.started.future.timeout(const Duration(seconds: 10));
         });
         tester.view.physicalSize = const Size(1180, 100);

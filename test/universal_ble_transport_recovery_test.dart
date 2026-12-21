@@ -3,6 +3,9 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/models/device/device.dart' as device;
+import 'package:reaprime/src/models/device/impl/de1/de1.models.dart';
+import 'package:reaprime/src/models/device/impl/de1/unified_de1/unified_de1_transport.dart';
+import 'package:reaprime/src/models/device/transport/ble_transport.dart';
 import 'package:reaprime/src/models/errors.dart';
 import 'package:reaprime/src/plugins/plugin_ble_session.dart';
 import 'package:reaprime/src/services/ble/universal_ble_transport.dart';
@@ -36,6 +39,7 @@ class _FakeBlePlatform extends UniversalBlePlatform {
   Completer<void>? disconnectRequested;
   final List<BleInputProperty> notificationProperties = [];
   final List<BleOutputProperty> writeProperties = [];
+  final List<Uint8List> writeValues = [];
   final Set<BleOutputProperty> unsupportedWriteProperties = {};
 
   bool throwOnSecondSetNotifiable = false;
@@ -154,6 +158,7 @@ class _FakeBlePlatform extends UniversalBlePlatform {
   ) async {
     writeCalls++;
     writeProperties.add(bleOutputProperty);
+    writeValues.add(Uint8List.fromList(value));
     if (unsupportedWriteProperties.contains(bleOutputProperty)) {
       throw UniversalBleException(
         code: bleOutputProperty == BleOutputProperty.withoutResponse
@@ -378,6 +383,376 @@ void main() {
           throwsA(isA<UniversalBleException>()),
         );
         expect(platform.writeProperties.length, 2);
+      },
+    );
+  });
+
+  group('guarded acknowledged write', () {
+    Future<Object?> startGuarded(
+      List<int> bytes, {
+      required void Function() beforeDispatch,
+    }) => transport
+        .writeGuarded(
+          _serviceUuid,
+          _charUuid,
+          Uint8List.fromList(bytes),
+          timeout: const Duration(seconds: 5),
+          beforeDispatch: beforeDispatch,
+        )
+        .then<Object?>((_) => null, onError: (Object error) => error);
+
+    test('held native write: queued guarded write cancelled at dispatch sends nothing', () async {
+      platform.hangWrites = true;
+      platform.writeBlocker = Completer<void>();
+      final active = transport.write(
+        _serviceUuid,
+        _charUuid,
+        Uint8List.fromList([0x01]),
+        timeout: const Duration(seconds: 5),
+      );
+      await pumpEventQueue();
+      expect(platform.writeCalls, 1);
+
+      var cancelled = false;
+      final queued = startGuarded(
+        [0x17],
+        beforeDispatch: () {
+          if (cancelled) throw StateError('cancelled at dispatch');
+        },
+      );
+      await pumpEventQueue();
+      expect(platform.writeCalls, 1);
+
+      cancelled = true;
+      platform.hangWrites = false;
+      platform.writeBlocker!.complete();
+      await active;
+
+      expect(
+        await queued,
+        isA<StateError>().having(
+          (error) => error.message,
+          'message',
+          'cancelled at dispatch',
+        ),
+        reason: 'GUARDED_DISPATCH_CANCELS_BEFORE_NATIVE_WRITE',
+      );
+      expect(
+        platform.writeCalls,
+        1,
+        reason: 'GUARDED_DISPATCH_CANCELS_BEFORE_NATIVE_WRITE',
+      );
+      expect(platform.writeValues, [
+        [0x01],
+      ]);
+
+      await transport.write(
+        _serviceUuid,
+        _charUuid,
+        Uint8List.fromList([0x02]),
+        timeout: const Duration(seconds: 5),
+      );
+      expect(
+        platform.writeCalls,
+        2,
+        reason: 'ORDINARY_WRITE_UNCHANGED_AFTER_GUARDED_CANCEL',
+      );
+      expect(platform.writeValues.last, [0x02]);
+      expect(platform.writeProperties.last, BleOutputProperty.withResponse);
+      expect(
+        UniversalBle.getQueueDiagnostics(deviceId).state,
+        QueueDiagnosticsState.running,
+      );
+      expect(
+        observedStates,
+        isNot(contains(device.ConnectionState.disconnected)),
+      );
+    });
+
+    test(
+      'guarded write requires exact connected state before dispatch',
+      () async {
+        final offline = UniversalBleTransport(
+          device: bleDevice('FF:EE:DD:CC:BB:99'),
+          isAndroidOverride: false,
+          isLinuxOverride: false,
+        );
+        addTearDown(offline.dispose);
+        final callsBefore = platform.writeCalls;
+        var callbackRan = false;
+        final outcome = await offline
+            .writeGuarded(
+              _serviceUuid,
+              _charUuid,
+              Uint8List.fromList([0x17]),
+              timeout: const Duration(seconds: 5),
+              beforeDispatch: () {
+                callbackRan = true;
+              },
+            )
+            .then<Object?>((_) => null, onError: (Object error) => error);
+        expect(
+          outcome,
+          isA<BleGuardedWriteCancelledException>(),
+          reason: 'BLE_GUARD_REQUIRES_EXACT_CONNECTED',
+        );
+        expect(
+          callbackRan,
+          isFalse,
+          reason: 'BLE_GUARD_REQUIRES_EXACT_CONNECTED_SKIPS_CALLBACK',
+        );
+        expect(
+          platform.writeCalls,
+          callsBefore,
+          reason: 'BLE_GUARD_REQUIRES_EXACT_CONNECTED_ZERO_WRITE',
+        );
+      },
+    );
+
+    test('generation replacement rejects queued guarded write at dispatch; fresh control dispatches once', () async {
+      platform.hangWrites = true;
+      platform.writeBlocker = Completer<void>();
+      final active = transport.write(
+        _serviceUuid,
+        _charUuid,
+        Uint8List.fromList([0x01]),
+        timeout: const Duration(seconds: 5),
+      );
+      await pumpEventQueue();
+      expect(platform.writeCalls, 1);
+
+      var staleCallbackRan = false;
+      final queued = startGuarded(
+        [0x17],
+        beforeDispatch: () {
+          staleCallbackRan = true;
+        },
+      );
+      await pumpEventQueue();
+
+      await transport.connect();
+      await pump(10);
+
+      platform.hangWrites = false;
+      platform.writeBlocker!.complete();
+      await active;
+
+      expect(
+        await queued,
+        isA<BleGuardedWriteCancelledException>(),
+        reason: 'STALE_GENERATION_GUARDED_WRITE_ZERO_NATIVE_WRITES',
+      );
+      expect(
+        platform.writeCalls,
+        1,
+        reason: 'STALE_GENERATION_GUARDED_WRITE_ZERO_NATIVE_WRITES',
+      );
+      expect(
+        staleCallbackRan,
+        isFalse,
+        reason: 'STALE_GENERATION_GUARDED_WRITE_SKIPS_DEVICE_CALLBACK',
+      );
+
+      var controlCallbackRan = false;
+      expect(
+        await startGuarded(
+          [0x18],
+          beforeDispatch: () {
+            controlCallbackRan = true;
+          },
+        ),
+        isNull,
+        reason: 'ADJACENT_VALID_GUARDED_CONTROL_SINGLE_NATIVE_WRITE',
+      );
+      expect(controlCallbackRan, isTrue);
+      expect(
+        platform.writeCalls,
+        2,
+        reason: 'ADJACENT_VALID_GUARDED_CONTROL_SINGLE_NATIVE_WRITE',
+      );
+      expect(platform.writeValues.last, [0x18]);
+    });
+
+    test('unconfirmed disconnect hold: queued guarded write never dispatches after teardown; fresh control works', () async {
+      platform.emitDisconnectEvent = false;
+      final probe = Completer<BleConnectionState>();
+      platform.connectionStateBlocker = probe;
+      platform.updateConnection(deviceId, false);
+      await pumpEventQueue();
+      expect(platform.getConnectionStateCalls, greaterThan(0));
+
+      var callbackRan = false;
+      final queued = startGuarded(
+        [0x17],
+        beforeDispatch: () {
+          callbackRan = true;
+        },
+      );
+      await pumpEventQueue();
+      expect(platform.writeCalls, 0);
+
+      await transport.connect();
+      await pump(10);
+      probe.complete(BleConnectionState.connected);
+      await pumpEventQueue();
+
+      expect(
+        await queued,
+        isA<BleGuardedWriteCancelledException>(),
+        reason: 'HELD_EMPTY_QUEUE_GUARDED_WRITE_ZERO_NATIVE_WRITES',
+      );
+      expect(
+        platform.writeCalls,
+        0,
+        reason: 'HELD_EMPTY_QUEUE_GUARDED_WRITE_ZERO_NATIVE_WRITES',
+      );
+      expect(
+        callbackRan,
+        isFalse,
+        reason: 'HELD_EMPTY_QUEUE_GUARDED_WRITE_SKIPS_DEVICE_CALLBACK',
+      );
+
+      platform.connectionStateBlocker = null;
+      expect(observedStates.last, device.ConnectionState.connected);
+
+      var controlCallbackRan = false;
+      expect(
+        await startGuarded(
+          [0x18],
+          beforeDispatch: () {
+            controlCallbackRan = true;
+          },
+        ),
+        isNull,
+        reason: 'HELD_EMPTY_QUEUE_FRESH_CONTROL_SINGLE_NATIVE_WRITE',
+      );
+      expect(controlCallbackRan, isTrue);
+      expect(
+        platform.writeCalls,
+        1,
+        reason: 'HELD_EMPTY_QUEUE_FRESH_CONTROL_SINGLE_NATIVE_WRITE',
+      );
+      expect(platform.writeValues.single, [0x18]);
+    });
+
+    test(
+      'stale guarded write completion does not drain replacement queue',
+      () async {
+        platform.hangWrites = true;
+        platform.writeBlocker = Completer<void>();
+        var firstCallbackRan = false;
+        final first = startGuarded(
+          [0x17],
+          beforeDispatch: () {
+            firstCallbackRan = true;
+          },
+        );
+        await pumpEventQueue();
+        expect(firstCallbackRan, isTrue);
+        expect(platform.writeCalls, 1);
+
+        await transport.connect();
+        await pump(10);
+
+        var controlCallbackRan = false;
+        final control = startGuarded(
+          [0x18],
+          beforeDispatch: () {
+            controlCallbackRan = true;
+          },
+        );
+        await pumpEventQueue();
+        expect(
+          platform.writeCalls,
+          1,
+          reason: 'STALE_GUARDED_ERROR_DOES_NOT_DRAIN_REPLACEMENT_QUEUE',
+        );
+
+        platform.hangWrites = false;
+        platform.writeBlocker!.complete();
+        expect(
+          await first,
+          isA<BleGuardedWriteCancelledException>(),
+          reason: 'STALE_GUARDED_COMPLETION_REJECTS_OLD_ACK',
+        );
+        expect(
+          await control,
+          isNull,
+          reason: 'STALE_GUARDED_ERROR_DOES_NOT_DRAIN_REPLACEMENT_QUEUE',
+        );
+        expect(controlCallbackRan, isTrue);
+        expect(
+          platform.writeCalls,
+          2,
+          reason: 'STALE_GUARDED_ERROR_DOES_NOT_DRAIN_REPLACEMENT_QUEUE',
+        );
+        expect(platform.writeValues.last, [0x18]);
+        expect(
+          UniversalBle.getQueueDiagnostics(deviceId).state,
+          QueueDiagnosticsState.running,
+        );
+      },
+    );
+
+    test(
+      'UnifiedDe1Transport beforeDispatch executes in native queue dispatch',
+      () async {
+        final unified = UnifiedDe1Transport(transport: transport);
+        platform.hangWrites = true;
+        platform.writeBlocker = Completer<void>();
+        final active = unified.writeWithResponse(
+          Endpoint.requestedState,
+          Uint8List.fromList([0x02]),
+          retryOnTimeout: false,
+        );
+        await pumpEventQueue();
+        expect(platform.writeCalls, 1);
+
+        var cancelled = false;
+        final queued = unified
+            .writeWithResponse(
+              Endpoint.requestedState,
+              Uint8List.fromList([0x17]),
+              retryOnTimeout: false,
+              beforeDispatch: () {
+                if (cancelled) throw StateError('unified cancelled');
+              },
+            )
+            .then<Object?>((_) => null, onError: (Object error) => error);
+        await pumpEventQueue();
+        expect(platform.writeCalls, 1);
+
+        cancelled = true;
+        platform.hangWrites = false;
+        platform.writeBlocker!.complete();
+        await active;
+
+        expect(
+          await queued,
+          isA<StateError>().having(
+            (error) => error.message,
+            'message',
+            'unified cancelled',
+          ),
+          reason: 'UNIFIED_GUARDED_DISPATCH_CANCELS_BEFORE_NATIVE_WRITE',
+        );
+        expect(
+          platform.writeCalls,
+          1,
+          reason: 'UNIFIED_GUARDED_DISPATCH_CANCELS_BEFORE_NATIVE_WRITE',
+        );
+
+        await unified.writeWithResponse(
+          Endpoint.requestedState,
+          Uint8List.fromList([0x03]),
+          retryOnTimeout: false,
+        );
+        expect(
+          platform.writeCalls,
+          2,
+          reason: 'UNIFIED_ORDINARY_WRITE_UNCHANGED_AFTER_GUARDED_CANCEL',
+        );
+        expect(platform.writeValues.last, [0x03]);
       },
     );
   });
@@ -892,6 +1267,9 @@ void main() {
       () async {
         platform.updateConnectionStateOnLifecycle = true;
         final events = <Map<String, dynamic>>[];
+        platform.serviceDiscoveryResults.add([
+          BleService('0000180f-0000-1000-8000-00805f9b34fb', []),
+        ]);
         final session = PluginBleSession(
           transport: transport,
           authorized: () => true,
@@ -901,7 +1279,10 @@ void main() {
           },
         );
         await session.connect();
-        final args = {'service': _serviceUuid, 'characteristic': _charUuid};
+        final args = {
+          'service': '0000180f-0000-1000-8000-00805f9b34fb',
+          'characteristic': _charUuid,
+        };
         final first = await session.call(session.id, 'subscribe', args);
         final second = await session.call(session.id, 'subscribe', args);
         await session.call(session.id, 'unsubscribe', {'subscription': first});
@@ -1243,6 +1624,156 @@ void main() {
       );
       await disconnect;
       expect(platform.connectCalls, connectCallsBeforeDiscovery);
+    });
+
+    test('confirmed disconnect cancels maintenance before reconnect', () async {
+      final (linux, states, subscription) = await createLinuxTransport();
+      addTearDown(subscription.cancel);
+      addTearDown(linux.dispose);
+      platform.clearGattCacheBlocker = Completer<void>();
+      platform.serviceDiscoveryResults.add(unresolved());
+      final connectCallsBeforeDiscovery = platform.connectCalls;
+
+      final discovery = linux.discoverServices();
+      while (platform.clearGattCacheCalls == 0) {
+        await pump(1);
+      }
+      final disconnect = linux.disconnectConfirmed();
+      platform.clearGattCacheBlocker!.complete();
+
+      await expectLater(
+        discovery,
+        throwsA(
+          isA<UniversalBleException>().having(
+            (error) => error.code,
+            'code',
+            UniversalBleErrorCode.operationCancelled,
+          ),
+        ),
+        reason: 'CONFIRMED_TEARDOWN_CANCELS_RECOVERY_BEFORE_RECONNECT',
+      );
+      await disconnect;
+      expect(
+        platform.connectCalls,
+        connectCallsBeforeDiscovery,
+        reason: 'CONFIRMED_TEARDOWN_CANCELS_RECOVERY_BEFORE_RECONNECT',
+      );
+      expect(platform.disconnectCalls, contains(linux.id));
+      await pump(10);
+      expect(states, contains(device.ConnectionState.disconnected));
+    });
+
+    test('queued discovery is cancelled before entry by pending confirmed '
+        'teardown', () async {
+      final (linux, states, subscription) = await createLinuxTransport();
+      addTearDown(subscription.cancel);
+      addTearDown(linux.dispose);
+      platform.serviceDiscoveryResults.add(unresolved());
+      final discoveryCallsBefore = platform.discoverServicesCalls;
+      final connectCallsBefore = platform.connectCalls;
+
+      final discovery = linux.discoverServices();
+      final disconnect = linux.disconnectConfirmed();
+
+      await expectLater(
+        discovery,
+        throwsA(
+          isA<UniversalBleException>().having(
+            (error) => error.code,
+            'code',
+            UniversalBleErrorCode.operationCancelled,
+          ),
+        ),
+        reason: 'QUEUED_DISCOVERY_CANCELLED_BY_CONFIRMED_TEARDOWN',
+      );
+      await disconnect;
+      expect(
+        platform.discoverServicesCalls,
+        discoveryCallsBefore,
+        reason: 'QUEUED_DISCOVERY_CANCELLED_BY_CONFIRMED_TEARDOWN',
+      );
+      expect(
+        platform.connectCalls,
+        connectCallsBefore,
+        reason: 'QUEUED_DISCOVERY_CANCELLED_BY_CONFIRMED_TEARDOWN',
+      );
+      expect(platform.disconnectCalls, contains(linux.id));
+      await pump(10);
+      expect(states, contains(device.ConnectionState.disconnected));
+    });
+
+    test(
+      'queued discovery is cancelled before entry by pending disposal',
+      () async {
+        final (linux, _, subscription) = await createLinuxTransport();
+        addTearDown(subscription.cancel);
+        addTearDown(linux.dispose);
+        platform.serviceDiscoveryResults.add(unresolved());
+        final discoveryCallsBefore = platform.discoverServicesCalls;
+        final connectCallsBefore = platform.connectCalls;
+
+        final discovery = linux.discoverServices();
+        final dispose = linux.dispose();
+
+        await expectLater(
+          discovery,
+          throwsA(
+            isA<UniversalBleException>().having(
+              (error) => error.code,
+              'code',
+              UniversalBleErrorCode.operationCancelled,
+            ),
+          ),
+          reason: 'QUEUED_DISCOVERY_CANCELLED_BY_DISPOSE',
+        );
+        await dispose;
+        expect(
+          platform.discoverServicesCalls,
+          discoveryCallsBefore,
+          reason: 'QUEUED_DISCOVERY_CANCELLED_BY_DISPOSE',
+        );
+        expect(
+          platform.connectCalls,
+          connectCallsBefore,
+          reason: 'QUEUED_DISCOVERY_CANCELLED_BY_DISPOSE',
+        );
+      },
+    );
+
+    test('queued discovery behind a healthy connect still recovers', () async {
+      final linux = UniversalBleTransport(
+        device: bleDevice('$deviceId-linux-queued'),
+        isLinuxOverride: true,
+        bluezPostConnectDelay: Duration.zero,
+        bluezScanSettleDelay: Duration.zero,
+        bluezCacheRefreshScan: Duration.zero,
+        faultRecoveryDisconnectTimeout: const Duration(milliseconds: 100),
+      );
+      final states = <device.ConnectionState>[];
+      final subscription = linux.connectionState.listen(states.add);
+      addTearDown(subscription.cancel);
+      addTearDown(linux.dispose);
+      platform.updateConnectionStateOnLifecycle = true;
+      platform.serviceDiscoveryResults.addAll([
+        unresolved(),
+        <BleService>[BleService(_serviceUuid, [])],
+      ]);
+      final connectCallsBefore = platform.connectCalls;
+
+      final connect = linux.connect();
+      final discovery = linux.discoverServices();
+      await connect;
+      final services = await discovery;
+
+      expect(services, [
+        _serviceUuid,
+      ], reason: 'QUEUED_DISCOVERY_AFTER_CONNECT_STILL_WORKS');
+      expect(
+        platform.connectCalls,
+        connectCallsBefore + 2,
+        reason: 'QUEUED_DISCOVERY_AFTER_CONNECT_STILL_WORKS',
+      );
+      expect(platform.clearGattCacheCalls, 1);
     });
 
     test('disconnect during initial discovery prevents reconnect', () async {

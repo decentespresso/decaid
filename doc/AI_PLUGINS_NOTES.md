@@ -51,3 +51,83 @@ via `combineModelAndBurrs`. Invariants to preserve when changing this:
 - **Keep the `storageRead` layering.** The reply for `uploadedGrinderModels` layers under
   whatever the session has already recorded, because that read can land after an upload has
   remembered its string.
+
+## Visualizer: roast date and level from the shot's bean batch
+
+`assets/plugins/visualizer.reaplugin/plugin.js` (`convertShotForUpload`). Both automatic and
+manual uploads read `GET /api/v1/bean-batches/<id>` for the shot's own
+`workflow.context.beanBatchId` and add `roast_date` and `roast_level` to `app.data.settings`.
+Invariants to preserve when changing this:
+
+- **Use the shot's batch, not the current selection.** A manual upload of an older shot must
+  describe the beans that shot was pulled with.
+- **Keep the calendar date; never convert through UTC.** `roastDate` is an ISO date-time, with
+  or without an offset. The upload sends the leading `YYYY-MM-DD` of that value as written:
+  `2026-11-27T00:00:00+01:00` is `2026-11-27`, while a UTC conversion would yield the 26th.
+- **Each field stands alone.** An invalid date or blank level is omitted without dropping the
+  other field.
+- **The lookup never blocks the upload.** No batch id skips it; a missing batch, a failed
+  request, or no answer within `BEAN_BATCH_LOOKUP_TIMEOUT_MS` (3 s) is logged and the shot
+  uploads once, without either roast field. A late answer is ignored. Without this deadline a
+  stalled lookup could take the whole plugin `fetch` timeout, which is as long as the host's
+  plugin HTTP deadline for the entire manual upload request (both 30 s by default).
+- **Roast values flow one way.** The plugin only reads bean batches. Back-sync mirrors
+  Visualizer's `roast_date` and `roast_level` into `annotations.extras.visualizer`, so the echo
+  of an uploaded value never reaches the batch.
+
+## Plugin runtime: one realm per plugin
+
+Not a bundled plugin's logic, but it decides what every plugin can trust.
+`PluginManager` creates one `JavascriptRuntime` per loaded plugin (`_PluginRealm`) and
+disposes it when the plugin unloads, reloads or the manager is disposed. Invariants to
+preserve when changing this:
+
+- **Route by realm, never by a plugin-supplied id.** Each realm's `sendMessage` channels are
+  registered with closures bound to that realm, and `_pluginIdForBridgeMessage` rejects a
+  message unless the realm is still the plugin's current one, the bridge token is that
+  realm's token, and any `pluginId`/`generation` field matches the realm. Every Dart-to-JS
+  call (`__handleFetchResponse`, `__handleTransportReply`, `__handleDeviceReply`,
+  `__fireTimer`, `__dispatchToPlugin`, ...) goes through `_realmOf(pluginId, generation)`.
+  Do not add a manager-wide runtime or a global registry again: that is what let one plugin
+  hook another plugin's built-ins and read its bridge token.
+- **Ids are per realm, so key host maps by generation and check identity.** Timer ids and
+  fetch ids restart at 1 in every realm, and a retired generation's work can still finish
+  after a reload (a fetch still in `openUrl` cannot be aborted). Host-side maps are keyed by
+  plugin id and generation (`_timers` by `(pluginId, generation, id)`, `_PendingOp.keyFor`),
+  and completion removes an entry only if it is still the same object (`_completeOp`,
+  `_fireTimer`). Transport handles and device invocation ids are host-generated and unique.
+- **Keep the realm until cleanup is done.** `_unloadPlugin` runs `onUnload`, rejects pending
+  work and runs device disconnect cleanup inside the old realm, and only disposes it in its
+  `finally`. A new generation's realm is created after the old one is disposed.
+- **Engines differ, so test on both.** `flutter_js` runs QuickJS (vendored `2026-06-04` in
+  dart_js, the same source on Android, Linux and Windows; Linux CI loads the prebuilt
+  `linux/shared/libquickjs_c_bridge_plugin.so`) and JavaScriptCore on macOS and iOS, so a
+  plain `flutter test` on a Mac never exercises the engine Android ships. Build the bridge
+  from dart_js's `linux/shared/CMakeLists.txt` on macOS and run
+  `LIBQUICKJSC_PATH=<path>/libquickjs_c_bridge_plugin.dylib flutter test
+  test/plugins/plugin_realm_isolation_test.dart` to run the isolation suite on QuickJS too.
+- **The in-realm lock is defence in depth, not the boundary.** QuickJS stores global-object
+  properties as variable references and `JS_DefineProperty` updates them without the
+  non-writable check, so `Object.defineProperty(globalThis, name, { value })` replaces a
+  `writable: false, configurable: false` global (unfixed on bellard/quickjs master as of
+  2026-11-23). `__pinGlobal` therefore pins the host's globals and `globalThis` as
+  non-configurable getters, which both engines honour, and the host shims call built-ins
+  captured at bootstrap. Built-ins and their prototypes are deliberately not frozen: inside a
+  single-plugin realm that would only stop a plugin changing its own realm, and it breaks
+  ordinary code through the override mistake (`o.toString = ...` or `arr.push = ...` ignored
+  in sloppy code and throwing in strict code, subclasses of `Array`/`Map`/`Promise`).
+  `__NATIVE_FLUTTER_JS__*` stays unpinned because `flutter_js` must keep it writable or every
+  engine-level timer id repeats.
+- **Realm creation can fail.** `_createRealm` turns a throwing `createJsRuntime` or a realm
+  that cannot evaluate into a failed load of that plugin only. A `NULL` from QuickJS's
+  `JS_NewRuntime`/`JS_NewContext` is not checked inside dart_js's native bridge
+  (`jsNewRuntime`), so that case needs a dart_js fix. A per-realm `memoryLimit` (supported
+  by `QuickJsRuntime2`) is now cheap to add and would bound each plugin separately.
+- **Cost.** One engine instance per loaded plugin. Measured on macOS arm64 with 40 trivial
+  plugins: QuickJS about 0.4 MiB RSS and 3 ms per load (the QuickJS heap of a bootstrapped,
+  locked realm is about 0.33 MiB, `qjs -d`), JavaScriptCore about 2 MiB and 3.6 ms, against
+  about 0.2 MiB and 0.7 ms per plugin in the former shared runtime. The cost scales with the
+  number of loaded plugins, not with reloads, because a reload disposes the old realm first.
+- **Test seam.** `debugPrepareRealm` runs in a new realm after the host bootstrap and before
+  the lock, where tests stub `__timerSet`, `__fetchFor` or `fetch`; `jsRealmOf(pluginId)`
+  returns a plugin's runtime for assertions.

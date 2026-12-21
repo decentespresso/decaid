@@ -56,6 +56,30 @@ void main() {
     }
   });
 
+  test('downloadExportZipToSink forwards the streamed bytes', () async {
+    final payload = Uint8List.fromList(
+      List.generate(1024 * 64, (i) => i % 251),
+    );
+    await serve((request) async {
+      request.response.headers.contentType = ContentType('application', 'zip');
+      request.response.add(payload.sublist(0, 1000));
+      request.response.add(payload.sublist(1000));
+      await request.response.close();
+    });
+
+    final service = BackupTransferService();
+    try {
+      final received = BytesBuilder();
+      await service.downloadExportZipToSink(
+        '$baseUrl/api/v1/data/export',
+        (chunk) async => received.add(chunk),
+      );
+      expect(received.takeBytes(), payload);
+    } finally {
+      service.close();
+    }
+  });
+
   test('downloadExportZip rejects a non-200 response before saving', () async {
     await serve((request) async {
       request.response.statusCode = 500;

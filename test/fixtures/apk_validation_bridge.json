@@ -1,0 +1,30 @@
+{
+  "requests": {
+    "canonicalApkPath": "/fixture.apk",
+    "isValidApkEnvelopeBase64": "Bwppc1ZhbGlkQXBrDQEHB2Fwa1BhdGgHDC9maXh0dXJlLmFwaw==",
+    "installApkEnvelopeBase64": "BwppbnN0YWxsQXBrDQEHB2Fwa1BhdGgHDC9maXh0dXJlLmFwaw=="
+  },
+  "cases": [
+    {
+      "name": "success",
+      "response": {"valid": true, "code": "valid", "reason": null},
+      "encodedEnvelopeBase64": "AA0DBwV2YWxpZAEHBGNvZGUHBXZhbGlkBwZyZWFzb24A"
+    },
+    {
+      "name": "missing_signing_metadata",
+      "response": {"valid": false, "code": "missing_signing_metadata", "reason": "APK does not contain signing certificate metadata"},
+      "encodedEnvelopeBase64": "AA0DBwV2YWxpZAIHBGNvZGUHGG1pc3Npbmdfc2lnbmluZ19tZXRhZGF0YQcGcmVhc29uBzFBUEsgZG9lcyBub3QgY29udGFpbiBzaWduaW5nIGNlcnRpZmljYXRlIG1ldGFkYXRh"
+    },
+    {
+      "name": "signer_mismatch",
+      "response": {"valid": false, "code": "signer_mismatch", "reason": "APK signer does not match the installed application"},
+      "encodedEnvelopeBase64": "AA0DBwV2YWxpZAIHBGNvZGUHD3NpZ25lcl9taXNtYXRjaAcGcmVhc29uBzNBUEsgc2lnbmVyIGRvZXMgbm90IG1hdGNoIHRoZSBpbnN0YWxsZWQgYXBwbGljYXRpb24=",
+      "installErrorEnvelopeBase64": "AQcLSU5WQUxJRF9BUEsHE0FQSyBmaWxlIGlzIGludmFsaWQNAwcFdmFsaWQCBwRjb2RlBw9zaWduZXJfbWlzbWF0Y2gHBnJlYXNvbgczQVBLIHNpZ25lciBkb2VzIG5vdCBtYXRjaCB0aGUgaW5zdGFsbGVkIGFwcGxpY2F0aW9u"
+    },
+    {
+      "name": "unexpected_exception",
+      "response": {"valid": false, "code": "unexpected_exception", "reason": "Native APK validation failed unexpectedly"},
+      "encodedEnvelopeBase64": "AA0DBwV2YWxpZAIHBGNvZGUHFHVuZXhwZWN0ZWRfZXhjZXB0aW9uBwZyZWFzb24HKU5hdGl2ZSBBUEsgdmFsaWRhdGlvbiBmYWlsZWQgdW5leHBlY3RlZGx5"
+    }
+  ]
+}

@@ -10,6 +10,7 @@ import 'plugin_test_helpers.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(useEmptyAssetBundle);
 
   group('PluginLoaderService source updates', () {
     late Directory tempDir;
@@ -61,6 +62,7 @@ function createPlugin() {
           );
       service = PluginLoaderService(kvStore: FakeKeyValueStoreService());
       await service.initialize();
+      expect(service.availablePlugins, isEmpty);
     });
 
     tearDown(() async {
@@ -252,6 +254,118 @@ function createPlugin() {
 
       expect(service.getPluginManifest(id)?.version, '1.1.0');
       expect(service.isPluginLoaded(id), await service.shouldAutoLoad(id));
+    });
+
+    group('machine control grant', () {
+      const id = 'skale.reaplugin';
+
+      Future<void> installCode(String version, String code) async {
+        final dir = Directory('${tempDir.path}/code_${id}_$version')
+          ..createSync(recursive: true);
+        File('${dir.path}/manifest.json')
+            .writeAsStringSync(jsonEncode(manifestJson(id, version: version)));
+        File('${dir.path}/plugin.js').writeAsStringSync(code);
+        await service.addPlugin(dir.path);
+      }
+
+      test('a grant persists and can be revoked', () async {
+        await install(id);
+        expect(service.machineControlGranted(id), isFalse);
+
+        await service.setMachineControlGrant(id, true);
+        expect(service.machineControlGranted(id), isTrue);
+        expect(service.pluginManager.machineControlGranted(id), isTrue);
+
+        await service.setMachineControlGrant(id, false);
+        expect(service.machineControlGranted(id), isFalse);
+      });
+
+      test('a source write that changes the code clears the grant', () async {
+        await install(id);
+        await service.setMachineControlGrant(id, true);
+
+        await service.updatePluginSource(
+          id,
+          manifestJson: manifestJson(id, version: '1.0.1'),
+          pluginJs: pluginJs(id),
+        );
+        expect(service.machineControlGranted(id), isTrue);
+
+        await update(id, '1.0.2');
+        expect(service.machineControlGranted(id), isFalse);
+      });
+
+      test(
+        'a package install keeps the grant only for unchanged code',
+        () async {
+          await install(id);
+          await service.setMachineControlGrant(id, true);
+
+          await install(id, version: '1.1.0');
+          expect(service.getPluginManifest(id)?.version, '1.1.0');
+          expect(service.machineControlGranted(id), isTrue);
+
+          await installCode('1.2.0', '// new code\n${pluginJs(id)}');
+          expect(service.getPluginManifest(id)?.version, '1.2.0');
+          expect(service.machineControlGranted(id), isFalse);
+        },
+      );
+
+      const failingJs = 'function createPlugin() { throw new Error("boom"); }';
+
+      test(
+        'a source write that fails and rolls back keeps the grant',
+        () async {
+          await install(id);
+          await service.loadPlugin(id);
+          await service.setMachineControlGrant(id, true);
+
+          await expectLater(
+            service.updatePluginSource(
+              id,
+              manifestJson: manifestJson(id, version: '1.1.0'),
+              pluginJs: failingJs,
+            ),
+            throwsA(anything),
+          );
+
+          expect(service.getPluginManifest(id)?.version, '1.0.0');
+          expect(service.isPluginLoaded(id), isTrue);
+          expect(service.machineControlGranted(id), isTrue);
+        },
+      );
+
+      test(
+        'a package install that fails and rolls back keeps the grant',
+        () async {
+          await install(id);
+          await service.loadPlugin(id);
+          await service.setMachineControlGrant(id, true);
+
+          await expectLater(installCode('1.1.0', failingJs), throwsA(anything));
+
+          expect(service.getPluginManifest(id)?.version, '1.0.0');
+          expect(service.isPluginLoaded(id), isTrue);
+          expect(service.machineControlGranted(id), isTrue);
+        },
+      );
+
+      test('removing the plugin clears the grant', () async {
+        await install(id);
+        await service.setMachineControlGrant(id, true);
+
+        await service.removePlugin(id);
+        await install(id);
+
+        expect(service.machineControlGranted(id), isFalse);
+      });
+
+      test('an unknown plugin cannot be granted', () async {
+        await expectLater(
+          service.setMachineControlGrant('missing.reaplugin', true),
+          throwsA(isA<Exception>()),
+        );
+      });
     });
   });
 }

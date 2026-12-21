@@ -30,6 +30,31 @@ class BackupTransferService {
   }
 
   Future<File> downloadExportZipTo(String url, File destination) async {
+    final response = await _openExportResponse(url);
+
+    final raf = await destination.open(mode: FileMode.write);
+    try {
+      await for (final chunk in response) {
+        raf.writeFromSync(chunk);
+      }
+    } finally {
+      await raf.close();
+    }
+    return destination;
+  }
+
+  /// Streams the export archive into [writeChunk] without buffering it.
+  Future<void> downloadExportZipToSink(
+    String url,
+    Future<void> Function(List<int> chunk) writeChunk,
+  ) async {
+    final response = await _openExportResponse(url);
+    await for (final chunk in response) {
+      await writeChunk(chunk);
+    }
+  }
+
+  Future<HttpClientResponse> _openExportResponse(String url) async {
     final request = await _client.getUrl(Uri.parse(url));
     final response = await request.close();
 
@@ -46,16 +71,7 @@ class BackupTransferService {
         'The server returned an invalid backup archive.',
       );
     }
-
-    final raf = await destination.open(mode: FileMode.write);
-    try {
-      await for (final chunk in response) {
-        raf.writeFromSync(chunk);
-      }
-    } finally {
-      await raf.close();
-    }
-    return destination;
+    return response;
   }
 
   Future<BackupImportResponse> uploadZip(

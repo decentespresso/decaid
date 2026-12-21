@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
 
@@ -24,6 +25,15 @@ import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:reaprime/src/settings/scale_power_mode.dart';
 
 import '../helpers/mock_settings_service.dart';
+import '../helpers/shot_event_storage.dart';
+import 'helpers/synthetic_de1app_history.dart';
+
+var _onCallerIsolate = false;
+
+ParsedShot _parseOnlyOffCallerIsolate(Map<String, dynamic> json) {
+  if (_onCallerIsolate) throw StateError('parsed on the calling isolate');
+  return ShotV2JsonParser.parse(json);
+}
 
 class FakeStorageService implements StorageService {
   final shots = <String, ShotRecord>{};
@@ -41,7 +51,8 @@ class FakeStorageService implements StorageService {
   }
 
   @override
-  Future<List<String>> getShotIds() async => List.unmodifiable(_existingIds);
+  Future<List<String>> getShotIds() async =>
+      List.unmodifiable({..._existingIds, ...shots.keys});
 
   @override
   Future<void> updateShot(ShotRecord record) => throw UnimplementedError();
@@ -261,6 +272,22 @@ class FakeGrinderStorageService implements GrinderStorageService {
 
   @override
   Future<void> deleteGrinder(String id) async => grinders.remove(id);
+}
+
+class _GatedStorage extends FakeStorageService {
+  final blocked = Completer<void>();
+  final gate = Completer<void>();
+  var _blocked = false;
+
+  @override
+  Future<void> storeShot(ShotRecord record) async {
+    if (!_blocked && record.id.startsWith('de1app-')) {
+      _blocked = true;
+      blocked.complete();
+      await gate.future;
+    }
+    await super.storeShot(record);
+  }
 }
 
 De1appImporter makeImporter({
@@ -736,6 +763,78 @@ void main() {
       final older = DateTime.utc(2024, 1, 1);
       final newer = DateTime.utc(2024, 2, 1);
 
+      test(
+        'serial follows shot ID, not filename or metadata precedence',
+        () async {
+          final legacy = '$_legacyFixture\nmachine {\n\tsn 6262\n}\n';
+          for (final basename in ['same-basename', 'renamed']) {
+            final storage = await _importShots(
+              legacy: legacy,
+              v2: _v2FixtureWithClock(_legacyClock),
+              v2Basename: basename,
+            );
+            final shot = storage.shots.values.single;
+            expect(shot.workflow.machine?.toJson(), {
+              'provenanceStatus': 'captured',
+              'serialNumber': '6262',
+            });
+            expect(shot.workflow.profile.title, 'Best Practice');
+            expect(shot.measurements, isNotEmpty);
+          }
+          final separate = await _importShots(legacy: legacy, v2: _v2Fixture);
+          expect(
+            separate
+                .shots['de1app-$_legacyClock']!
+                .workflow
+                .machine
+                ?.serialNumber,
+            '6262',
+          );
+          expect(
+            separate.shots['de1app-1710510622']!.workflow.machine?.toJson(),
+            {'provenanceStatus': 'unavailable'},
+          );
+        },
+      );
+
+      test(
+        'duplicate legacy clocks cannot credit the matching v2 shot',
+        () async {
+          final storage = await _importShots(
+            legacy: '$_legacyFixture\nmachine {sn 6262}\nclock 1710510622\n',
+            v2: _v2Fixture,
+          );
+          final shot = storage.shots.values.single;
+          expect(shot.id, 'de1app-1710510622');
+          expect(shot.workflow.profile.title, 'Best Practice');
+          expect(shot.workflow.machine?.toJson(), {
+            'provenanceStatus': 'unavailable',
+          });
+        },
+      );
+
+      for (final (reason, clock, timestamp) in [
+        ('fractional clock', _legacyClock + 0.5, null),
+        ('conflicting timestamp', _legacyClock, _legacyClock + 1),
+        ('fractional timestamp', _legacyClock, _legacyClock + 0.5),
+      ]) {
+        test('v2 $reason cannot inherit a legacy serial', () async {
+          final json = jsonDecode(_v2Fixture) as Map<String, dynamic>;
+          json['clock'] = clock;
+          if (timestamp != null) json['timestamp'] = timestamp;
+          final storage = await _importShots(
+            legacy: '$_legacyFixture\nmachine {sn 6262}\n',
+            v2: jsonEncode(json),
+          );
+          final shot = storage.shots.values.single;
+          expect(shot.id, 'de1app-$_legacyClock');
+          expect(shot.workflow.profile.title, 'Best Practice');
+          expect(shot.workflow.machine?.toJson(), {
+            'provenanceStatus': 'unavailable',
+          });
+        });
+      }
+
       test('the v2 shot supplies the profile', () async {
         final storage = await _importShots(
           legacy: _legacyFixture,
@@ -1207,6 +1306,210 @@ void main() {
       });
     });
 
+    group('parses shot files off the calling isolate', () {
+      test('runs the v2 parser on a worker isolate', () async {
+        _onCallerIsolate = true;
+        addTearDown(() => _onCallerIsolate = false);
+        final storage = FakeStorageService();
+
+        final result =
+            await makeImporter(
+              storage: storage,
+              parseV2Shot: _parseOnlyOffCallerIsolate,
+            ).import(
+              const ScanResult(
+                shotCount: 2,
+                profileCount: 0,
+                hasDyeGrinders: false,
+                hasSettings: false,
+                sourcePath: _fixturesPath,
+                shotSource: 'both',
+              ),
+            );
+
+        expect(result.errors, isEmpty);
+        expect(result.shotsImported, 2);
+        expect(storage.shots.keys, contains('de1app-1710510622'));
+      });
+
+      test('reports a worker parse failure per file', () async {
+        final directory = await Directory.systemTemp.createTemp('de1app_bad');
+        addTearDown(() => directory.delete(recursive: true));
+        await Directory('${directory.path}/history_v2').create();
+        await File('${directory.path}/history_v2/20240101T000000.json')
+            .writeAsString('{not json');
+
+        final result = await makeImporter().import(
+          ScanResult(
+            shotCount: 1,
+            profileCount: 0,
+            hasDyeGrinders: false,
+            hasSettings: false,
+            sourcePath: directory.path,
+            shotSource: 'history_v2',
+          ),
+        );
+
+        expect(result.shotsImported, 0);
+        expect(result.errors, hasLength(1));
+        expect(result.errors.single.filename, '20240101T000000.json');
+        expect(result.errors.single.reason, 'Parse error');
+      });
+
+      test('reports monotonic progress across many shots', () async {
+        final directory = await Directory.systemTemp.createTemp('de1app_many');
+        addTearDown(() => directory.delete(recursive: true));
+        await writeSyntheticHistory(directory, shotCount: 120, sampleCount: 10);
+        final storage = FakeStorageService();
+        final progress = <ImportProgress>[];
+
+        final result = await makeImporter(storage: storage).import(
+          ScanResult(
+            shotCount: 120,
+            profileCount: 0,
+            hasDyeGrinders: false,
+            hasSettings: false,
+            sourcePath: directory.path,
+            shotSource: 'both',
+          ),
+          onProgress: progress.add,
+        );
+
+        expect(result.errors, isEmpty);
+        expect(result.shotsImported, 120);
+        expect(storage.shots, hasLength(120));
+        for (final phase in ['shots', 'storing shots']) {
+          final events = progress.where((e) => e.phase == phase).toList();
+          expect(events, isNotEmpty, reason: phase);
+          final currents = events.map((e) => e.current).toList();
+          expect(currents, orderedEquals([...currents]..sort()), reason: phase);
+          expect(events.last.current, 120, reason: phase);
+          expect(events.every((e) => e.total == 120), isTrue, reason: phase);
+        }
+      });
+
+      test(
+        'keeps order, merges, links and skips across parse chunks',
+        () async {
+          final directory = await Directory.systemTemp.createTemp(
+            'de1app_chunks',
+          );
+          addTearDown(() => directory.delete(recursive: true));
+          const shotCount = 130;
+          const firstClock = 1699432544;
+          await writeSyntheticHistory(
+            directory,
+            shotCount: shotCount,
+            sampleCount: 10,
+            firstClock: firstClock,
+          );
+          int clockAt(int index) => firstClock + index * 3600;
+          String idAt(int index) => 'de1app-${clockAt(index)}';
+          String basenameAt(int clock) {
+            final t = DateTime.fromMillisecondsSinceEpoch(
+              clock * 1000,
+              isUtc: true,
+            );
+            String two(int v) => v.toString().padLeft(2, '0');
+            return '${t.year}${two(t.month)}${two(t.day)}T'
+                '${two(t.hour)}${two(t.minute)}${two(t.second)}';
+          }
+
+          const mergedIndex = 10;
+          final mergedBasename = basenameAt(clockAt(mergedIndex));
+          await File('${directory.path}/history/$mergedBasename.shot').delete();
+          final mergedV2 = File(
+            '${directory.path}/history_v2/$mergedBasename.json',
+          );
+          final v2Json =
+              jsonDecode(await mergedV2.readAsString()) as Map<String, dynamic>;
+          ((v2Json['meta'] as Map<String, dynamic>)['shot']
+                  as Map<String, dynamic>)
+              .remove('tds');
+          (((v2Json['app'] as Map<String, dynamic>)['data']
+                      as Map<String, dynamic>)['settings']
+                  as Map<String, dynamic>)
+              .remove('drink_tds');
+          await mergedV2.writeAsString(jsonEncode(v2Json));
+          await File('${directory.path}/history/20991231T000000.shot')
+              .writeAsString(
+                syntheticLegacyShot(
+                  clockAt(mergedIndex),
+                  sampleCount: 10,
+                  meta: SyntheticShotMeta.forIndex(mergedIndex),
+                ).replaceFirst(
+                  '\tdrink_weight {36.0}',
+                  '\tdrink_weight {36.0}\n\tdrink_tds {9.5}',
+                ),
+              );
+
+          final corruptName = '${basenameAt(clockAt(49) + 1)}.shot';
+          await File('${directory.path}/history/$corruptName')
+              .writeAsString('clock {not a shot');
+
+          const skippedIndexes = {0, 60, 125};
+          final storage = FakeStorageService(
+            existingIds: [for (final i in skippedIndexes) idAt(i)],
+          );
+          final beans = FakeBeanStorageService();
+          final grinders = FakeGrinderStorageService();
+
+          final result =
+              await makeImporter(
+                storage: storage,
+                beanStorage: beans,
+                grinderStorage: grinders,
+              ).import(
+                ScanResult(
+                  shotCount: shotCount + 2,
+                  profileCount: 0,
+                  hasDyeGrinders: false,
+                  hasSettings: false,
+                  sourcePath: directory.path,
+                  shotSource: 'both',
+                ),
+              );
+
+          expect(result.errors, hasLength(1));
+          expect(result.errors.single.filename, corruptName);
+          expect(result.errors.single.reason, 'Parse error');
+          expect(result.shotsSkipped, skippedIndexes.length);
+          expect(result.shotsImported, shotCount - skippedIndexes.length);
+          expect(storage.shots.keys, [
+            for (var i = 0; i < shotCount; i++)
+              if (!skippedIndexes.contains(i)) idAt(i),
+          ]);
+          expect(storage.shots.keys, containsAll([idAt(49), idAt(50)]));
+
+          final merged = storage.shots[idAt(mergedIndex)]!;
+          expect(merged.annotations?.drinkTds, 9.5);
+          expect(merged.annotations?.enjoyment, isNotNull);
+
+          expect(grinders.grinders, hasLength(3));
+          expect(beans.beans, hasLength(12));
+          for (var i = 0; i < shotCount; i++) {
+            if (skippedIndexes.contains(i)) continue;
+            final meta = SyntheticShotMeta.forIndex(i);
+            final context = storage.shots[idAt(i)]!.workflow.context!;
+            expect(context.coffeeRoaster, meta.beanBrand, reason: idAt(i));
+            expect(context.coffeeName, meta.beanType, reason: idAt(i));
+            expect(
+              grinders.grinders[context.grinderId]?.model,
+              meta.grinderModel,
+              reason: idAt(i),
+            );
+            final batch = beans.batches[context.beanBatchId]!;
+            final bean = beans.beans[batch.beanId]!;
+            expect(
+              (bean.roaster, bean.name),
+              (meta.beanBrand, meta.beanType),
+              reason: idAt(i),
+            );
+          }
+        },
+      );
+    });
+
     group('merges DYE grinder specs when available', () {
       late FakeGrinderStorageService grinderStorage;
       late ImportResult result;
@@ -1254,7 +1557,9 @@ void main() {
           'grinder_model {Niche Zero}\n'
           'grinder_setting 22\n'
           'steam_temperature 155\n'
-          'steam_max_time 60\n'
+          'steam_timeout 42\n'
+          'steam_max_time 120\n'
+          'steam_flow 200\n'
           'water_temperature 80\n'
           'water_volume 200\n'
           'flush_flow 4.5\n'
@@ -1275,7 +1580,9 @@ void main() {
             targetVolumeCountStart: 0,
             tankTemperature: 0,
           ),
-          steamSettings: SteamSettings.defaults(),
+          steamSettings: SteamSettings.defaults().copyWith(
+            stopAtTemperature: 62.0,
+          ),
           hotWaterData: HotWaterData.defaults(),
           rinseData: RinseData.defaults(),
         );
@@ -1342,7 +1649,9 @@ void main() {
       test('updates workflow steam settings', () {
         final steam = storage._currentWorkflow!.steamSettings;
         expect(steam.targetTemperature, equals(155));
-        expect(steam.duration, equals(60));
+        expect(steam.duration, equals(42));
+        expect(steam.flow, equals(2.0));
+        expect(steam.stopAtTemperature, equals(62.0));
       });
 
       test('updates workflow hot water settings', () {
@@ -1366,6 +1675,109 @@ void main() {
 
       test('has no errors', () {
         expect(result.hasErrors, isFalse);
+      });
+    });
+
+    group('imports steam settings field by field', () {
+      final existingSteam = SteamSettings(
+        targetTemperature: 148,
+        duration: 33,
+        flow: 1.1,
+        stopAtTemperature: 62.0,
+      );
+
+      Future<(ImportResult, SteamSettings)> importSteam(
+        String settingsTdb,
+      ) async {
+        final tempDir = await Directory.systemTemp.createTemp(
+          'de1app_importer_steam_',
+        );
+        addTearDown(() => tempDir.delete(recursive: true));
+        await File('${tempDir.path}/settings.tdb').writeAsString(settingsTdb);
+
+        final storage = FakeStorageService(
+          currentWorkflow: Workflow(
+            id: 'test-workflow',
+            name: 'Default',
+            profile: const Profile(
+              version: '2',
+              title: 'Test Profile',
+              notes: '',
+              author: 'test',
+              beverageType: BeverageType.espresso,
+              steps: [],
+              targetVolumeCountStart: 0,
+              tankTemperature: 0,
+            ),
+            steamSettings: existingSteam.copyWith(),
+            hotWaterData: HotWaterData.defaults(),
+            rinseData: RinseData.defaults(),
+          ),
+        );
+        final settingsController = SettingsController(MockSettingsService());
+        await settingsController.loadSettings();
+
+        final result =
+            await makeImporter(
+              storage: storage,
+              settingsController: settingsController,
+            ).import(
+              ScanResult(
+                shotCount: 0,
+                profileCount: 0,
+                hasDyeGrinders: false,
+                hasSettings: true,
+                sourcePath: tempDir.path,
+                shotSource: null,
+              ),
+            );
+        return (result, storage._currentWorkflow!.steamSettings);
+      }
+
+      test('a backup with only steam_flow imports the flow', () async {
+        final (result, steam) = await importSteam('steam_flow 200\n');
+        expect(result.settingsApplied, isTrue);
+        expect(result.hasErrors, isFalse);
+        expect(steam.flow, equals(2.0));
+        expect(steam.duration, equals(33));
+        expect(steam.targetTemperature, equals(148));
+        expect(steam.stopAtTemperature, equals(62.0));
+      });
+
+      test('steam_timeout 0 imports as 255 seconds', () async {
+        final (_, steam) = await importSteam('steam_timeout 0\n');
+        expect(steam.duration, equals(255));
+        expect(steam.flow, equals(1.1));
+      });
+
+      test('steam_max_time alone leaves duration unchanged', () async {
+        final (result, steam) = await importSteam('steam_max_time 120\n');
+        expect(result.settingsApplied, isFalse);
+        expect(steam, equals(existingSteam));
+      });
+
+      test('a valid flow is applied when duration is invalid', () async {
+        final (_, steam) = await importSteam(
+          'steam_timeout abc\nsteam_flow 150\n',
+        );
+        expect(steam.duration, equals(33));
+        expect(steam.flow, equals(1.5));
+      });
+
+      test('a valid duration is applied when flow is out of range', () async {
+        final (_, steam) = await importSteam(
+          'steam_timeout 30\nsteam_flow 300\n',
+        );
+        expect(steam.duration, equals(30));
+        expect(steam.flow, equals(1.1));
+      });
+
+      test('out-of-range values preserve existing steam settings', () async {
+        final (result, steam) = await importSteam(
+          'steam_timeout 256\nsteam_flow 39\nsteam_max_time 120\n',
+        );
+        expect(result.settingsApplied, isFalse);
+        expect(steam, equals(existingSteam));
       });
     });
 
@@ -1454,7 +1866,7 @@ void main() {
       );
     });
 
-    group('notifies plugin shot events', () {
+    group('notifies imported shots', () {
       late Directory tempDir;
       late ScanResult scanResult;
 
@@ -1479,113 +1891,257 @@ void main() {
         await tempDir.delete(recursive: true);
       });
 
+      Future<ScanResult> writeShots(int count) async {
+        final directory = await Directory.systemTemp.createTemp('de1app_bulk_');
+        addTearDown(() => directory.delete(recursive: true));
+        await Directory('${directory.path}/history_v2').create();
+        final fixture = jsonDecode(
+          await File('$_fixturesPath/history_v2/20240315T143022.json')
+              .readAsString(),
+        ) as Map<String, dynamic>;
+        for (var i = 0; i < count; i++) {
+          await File('${directory.path}/history_v2/shot-$i.json')
+              .writeAsString(jsonEncode({...fixture, 'clock': 1710510622 + i}));
+        }
+        return ScanResult(
+          shotCount: count,
+          profileCount: 0,
+          hasDyeGrinders: false,
+          hasSettings: false,
+          sourcePath: directory.path,
+          shotSource: 'history_v2',
+        );
+      }
+
+      ({
+        PersistenceController controller,
+        List<String> stored,
+        List<List<String>> batches,
+        int Function() changes,
+      })
+      recordEvents(FakeStorageService storage) {
+        final stored = <String>[];
+        final batches = <List<String>>[];
+        final controller = PersistenceController(storageService: storage)
+          ..onShotStored = stored.add
+          ..onShotsImported = batches.add;
+        addTearDown(controller.dispose);
+        var changes = 0;
+        final subscription = controller.shotsChanged.listen((_) => changes++);
+        addTearDown(subscription.cancel);
+        return (
+          controller: controller,
+          stored: stored,
+          batches: batches,
+          changes: () => changes,
+        );
+      }
+
       test(
-        'bulk import keeps per-shot plugin events and one refresh',
+        'bulk import sends one shotsImported batch and one refresh',
         () async {
-          final bulkDir = await Directory.systemTemp.createTemp('de1app_bulk_');
-          addTearDown(() => bulkDir.delete(recursive: true));
-          await Directory('${bulkDir.path}/history_v2').create();
-          final fixture = jsonDecode(
-            await File('$_fixturesPath/history_v2/20240315T143022.json')
-                .readAsString(),
-          ) as Map<String, dynamic>;
-          for (var i = 0; i < 3; i++) {
-            await File(
-              '${bulkDir.path}/history_v2/shot-$i.json',
-            ).writeAsString(jsonEncode({...fixture, 'clock': 1710510622 + i}));
-          }
-          final received = <String>[];
-          final controller = PersistenceController(
-            storageService: FakeStorageService(),
-          )..onShotStored = received.add;
-          addTearDown(controller.dispose);
-          var changes = 0;
-          final subscription = controller.shotsChanged.listen((_) => changes++);
-          addTearDown(subscription.cancel);
-          final result = await makeImporter(controller: controller).import(
-            ScanResult(
-              shotCount: 3,
-              profileCount: 0,
-              hasDyeGrinders: false,
-              hasSettings: false,
-              sourcePath: bulkDir.path,
-              shotSource: 'history_v2',
-            ),
-          );
+          final bulkScan = await writeShots(3);
+          final events = recordEvents(FakeStorageService());
+
+          final result = await makeImporter(controller: events.controller)
+              .import(bulkScan);
           await Future<void>.delayed(Duration.zero);
+
           expect(result.shotsImported, 3);
-          expect(received.toSet(), {
-            'de1app-1710510622',
-            'de1app-1710510623',
-            'de1app-1710510624',
-          });
-          expect(received, hasLength(3));
-          expect(changes, 1);
+          expect(events.stored, isEmpty);
+          expect(events.batches, [
+            ['de1app-1710510622', 'de1app-1710510623', 'de1app-1710510624'],
+          ]);
+          expect(events.changes(), 1);
         },
       );
 
-      test('emits exactly one shotStored per stored shot', () async {
-        final received = <String>[];
-        final controller = PersistenceController(
-          storageService: FakeStorageService(),
-        )..onShotStored = received.add;
+      test('partial failure sends only successfully stored IDs', () async {
+        final bulkScan = await writeShots(3);
+        final storage = FakeStorageService()
+          ..failedIds.add('de1app-1710510623');
+        final events = recordEvents(storage);
 
-        addTearDown(controller.dispose);
-        var changes = 0;
-        final subscription = controller.shotsChanged.listen((_) => changes++);
-        addTearDown(subscription.cancel);
-
-        final result = await makeImporter(controller: controller)
-            .import(scanResult);
-
-        expect(result.shotsImported, equals(1));
-        expect(received, equals(['de1app-1710510622']));
+        final result = await makeImporter(controller: events.controller)
+            .import(bulkScan);
         await Future<void>.delayed(Duration.zero);
-        expect(changes, 1);
-      });
 
-      test('emits nothing for a shot skipped as already present', () async {
-        final received = <String>[];
-        final controller = PersistenceController(
-          storageService: FakeStorageService(
-            existingIds: ['de1app-1710510622'],
-          ),
-        )..onShotStored = received.add;
-
-        addTearDown(controller.dispose);
-        var changes = 0;
-        final subscription = controller.shotsChanged.listen((_) => changes++);
-        addTearDown(subscription.cancel);
-
-        final result = await makeImporter(controller: controller)
-            .import(scanResult);
-
-        expect(result.shotsSkipped, equals(1));
-        expect(received, isEmpty);
-        await Future<void>.delayed(Duration.zero);
-        expect(changes, 0);
-      });
-
-      test('emits nothing for a shot whose store fails', () async {
-        final received = <String>[];
-        final controller = PersistenceController(
-          storageService: FakeStorageService()
-            ..failedIds.add('de1app-1710510622'),
-        )..onShotStored = received.add;
-
-        addTearDown(controller.dispose);
-        var changes = 0;
-        final subscription = controller.shotsChanged.listen((_) => changes++);
-        addTearDown(subscription.cancel);
-
-        final result = await makeImporter(controller: controller)
-            .import(scanResult);
-
-        expect(result.shotsImported, equals(0));
+        expect(result.shotsImported, 2);
+        expect(result.shotsSkipped, 0);
         expect(result.errors, hasLength(1));
-        expect(received, isEmpty);
+        expect(result.errors.single.filename, 'de1app-1710510623');
+        expect(result.errors.single.reason, 'Storage error');
+        expect(storage.shots.keys, ['de1app-1710510622', 'de1app-1710510624']);
+        expect(events.stored, isEmpty);
+        expect(events.batches, [
+          ['de1app-1710510622', 'de1app-1710510624'],
+        ]);
+        expect(events.changes(), 1);
+      });
+
+      test('duplicate skips stay out of the batch', () async {
+        final bulkScan = await writeShots(3);
+        final storage = FakeStorageService(existingIds: ['de1app-1710510622']);
+        final events = recordEvents(storage);
+
+        final result = await makeImporter(controller: events.controller)
+            .import(bulkScan);
         await Future<void>.delayed(Duration.zero);
-        expect(changes, 0);
+
+        expect(result.shotsImported, 2);
+        expect(result.shotsSkipped, 1);
+        expect(result.errors, isEmpty);
+        expect(storage.shots.keys, ['de1app-1710510623', 'de1app-1710510624']);
+        expect(events.stored, isEmpty);
+        expect(events.batches, [
+          ['de1app-1710510623', 'de1app-1710510624'],
+        ]);
+        expect(events.changes(), 1);
+      });
+
+      test('interrupted import still sends one batch and retry skips persisted shots', () async {
+        final storage = FakeStorageService();
+        final events = recordEvents(storage);
+        final importer = makeImporter(controller: events.controller);
+        final interrupted = StateError('progress interrupted');
+
+        await expectLater(
+          importer.import(
+            scanResult,
+            onProgress: (progress) {
+              if (progress.phase == 'storing shots') throw interrupted;
+            },
+          ),
+          throwsA(same(interrupted)),
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        expect(storage.shots.keys, ['de1app-1710510622']);
+        expect(events.stored, isEmpty);
+        expect(events.batches, [
+          ['de1app-1710510622'],
+        ]);
+        expect(events.changes(), 1);
+
+        final retry = await importer.import(scanResult);
+        await Future<void>.delayed(Duration.zero);
+
+        expect(retry.shotsImported, 0);
+        expect(retry.shotsSkipped, 1);
+        expect(retry.errors, isEmpty);
+        expect(storage.shots.keys, ['de1app-1710510622']);
+        expect(events.stored, isEmpty);
+        expect(events.batches, [
+          ['de1app-1710510622'],
+        ]);
+        expect(events.changes(), 1);
+      });
+
+      test('empty import sends neither event', () async {
+        final emptyScan = await writeShots(0);
+        final events = recordEvents(FakeStorageService());
+
+        final result = await makeImporter(controller: events.controller)
+            .import(emptyScan);
+        await Future<void>.delayed(Duration.zero);
+
+        expect(result.shotsImported, 0);
+        expect(result.shotsSkipped, 0);
+        expect(result.errors, isEmpty);
+        expect(events.stored, isEmpty);
+        expect(events.batches, isEmpty);
+        expect(events.changes(), 0);
+      });
+
+      test(
+        'emits nothing when every shot is skipped as already present',
+        () async {
+          final events = recordEvents(
+            FakeStorageService(existingIds: ['de1app-1710510622']),
+          );
+
+          final result = await makeImporter(controller: events.controller)
+              .import(scanResult);
+          await Future<void>.delayed(Duration.zero);
+
+          expect(result.shotsSkipped, 1);
+          expect(result.shotsImported, 0);
+          expect(result.errors, isEmpty);
+          expect(events.stored, isEmpty);
+          expect(events.batches, isEmpty);
+          expect(events.changes(), 0);
+        },
+      );
+
+      test('emits nothing when every shot fails to store', () async {
+        final events = recordEvents(
+          FakeStorageService()..failedIds.add('de1app-1710510622'),
+        );
+
+        final result = await makeImporter(controller: events.controller)
+            .import(scanResult);
+        await Future<void>.delayed(Duration.zero);
+
+        expect(result.shotsImported, 0);
+        expect(result.errors, hasLength(1));
+        expect(events.stored, isEmpty);
+        expect(events.batches, isEmpty);
+        expect(events.changes(), 0);
+      });
+
+      test(
+        'a concurrent live shot emits shotStored and stays out of the batch',
+        () async {
+          final bulkScan = await writeShots(2);
+          final storage = _GatedStorage();
+          final events = recordEvents(storage);
+
+          final importFuture = makeImporter(controller: events.controller)
+              .import(bulkScan);
+          await storage.blocked.future;
+          await events.controller.persistShot(eventShot(id: 'live-shot'));
+          await Future<void>.delayed(Duration.zero);
+
+          expect(events.stored, ['live-shot']);
+          expect(events.batches, isEmpty);
+          expect(events.changes(), 1);
+          expect(storage.shots.keys, ['live-shot']);
+
+          storage.gate.complete();
+          final result = await importFuture;
+          await Future<void>.delayed(Duration.zero);
+
+          expect(result.shotsImported, 2);
+          expect(result.errors, isEmpty);
+          expect(events.stored, ['live-shot']);
+          expect(events.batches, [
+            ['de1app-1710510622', 'de1app-1710510623'],
+          ]);
+          expect(events.changes(), 2);
+          expect(storage.shots.keys, [
+            'live-shot',
+            'de1app-1710510622',
+            'de1app-1710510623',
+          ]);
+        },
+      );
+
+      test('plugin notification failure does not fail the import', () async {
+        final events = recordEvents(FakeStorageService());
+        events.controller.onShotsImported = (ids) {
+          events.batches.add(ids);
+          ids.clear();
+        };
+
+        final result = await makeImporter(controller: events.controller)
+            .import(scanResult);
+        await Future<void>.delayed(Duration.zero);
+
+        expect(result.shotsImported, 1);
+        expect(result.errors, isEmpty);
+        expect(events.stored, isEmpty);
+        expect(events.batches.single, ['de1app-1710510622']);
+        expect(events.changes(), 1);
       });
     });
   });

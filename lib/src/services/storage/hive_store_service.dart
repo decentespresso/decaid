@@ -12,6 +12,7 @@ void ensureFlutterTypeAdaptersRegistered() {
 class HiveStoreService implements KeyValueStoreService {
   final String defaultNamespace;
   final Map<String, Box> _boxes = {};
+  final Map<String, Box> _canonicalBoxes = {};
   HiveStoreService({required this.defaultNamespace});
 
   @override
@@ -29,7 +30,9 @@ class HiveStoreService implements KeyValueStoreService {
 
   @override
   Future<void> initialize() async {
-    _boxes["default"] = await Hive.openBox(defaultNamespace);
+    final box = await Hive.openBox(defaultNamespace);
+    _boxes["default"] = box;
+    _canonicalBoxes[defaultNamespace.toLowerCase()] = box;
   }
 
   @override
@@ -50,13 +53,26 @@ class HiveStoreService implements KeyValueStoreService {
 
   @override
   List<String> get namespaces {
-    final result = <String>{defaultNamespace};
-    for (final key in _boxes.keys) {
-      if (key != 'default') {
-        result.add(key);
+    final result = <String>[];
+    final identities = <String>{};
+    void addNamespace(String namespace) {
+      final identity = namespaceIdentity(namespace);
+      if (identities.add(identity)) {
+        result.add(namespace == 'default' ? defaultNamespace : namespace);
       }
     }
-    return result.toList();
+
+    addNamespace('default');
+    for (final namespace in _boxes.keys) {
+      addNamespace(namespace);
+    }
+    for (final identity in _canonicalBoxes.keys) {
+      final canonicalIdentity = identity.toLowerCase();
+      if (identities.add(canonicalIdentity)) {
+        result.add(canonicalIdentity);
+      }
+    }
+    return result;
   }
 
   @override
@@ -72,11 +88,29 @@ class HiveStoreService implements KeyValueStoreService {
     return result;
   }
 
-  Future<Box> _getOrCreateNamespace(String namespace) async {
-    if (_boxes.containsKey(namespace)) {
-      return _boxes[namespace]!;
-    }
-    _boxes[namespace] = await Hive.openBox(namespace);
-    return _boxes[namespace]!;
+  @override
+  String namespaceIdentity(String namespace) =>
+      (namespace == 'default' ? defaultNamespace : namespace).toLowerCase();
+
+  Future<List<String>> keysForCanonicalIdentity(String identity) async =>
+      (await _getOrCreateCanonicalIdentity(identity)).keys
+          .map((e) => e.toString())
+          .toList();
+
+  Future<Object?> getForCanonicalIdentity(String identity, String key) async =>
+      (await _getOrCreateCanonicalIdentity(identity)).get(key);
+
+  Future<void> setForCanonicalIdentity(
+    String identity,
+    String key,
+    Object value,
+  ) async {
+    await (await _getOrCreateCanonicalIdentity(identity)).put(key, value);
   }
+
+  Future<Box> _getOrCreateCanonicalIdentity(String identity) async =>
+      _canonicalBoxes[identity] ??= await Hive.openBox(identity);
+
+  Future<Box> _getOrCreateNamespace(String namespace) async =>
+      _boxes[namespace] ??= await Hive.openBox(namespaceIdentity(namespace));
 }

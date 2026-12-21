@@ -72,6 +72,60 @@ class PluginTransportService {
       _records.values.where((record) => !record.terminal).length;
   int get retiredDeviceConnectCount => _retiredDeviceConnects.length;
 
+  Set<(String, int)> get liveDeviceConnectSessions => {
+    for (final record in _records.values)
+      if (!record.terminal &&
+          record.deviceRegistrationHandle != null &&
+          record.deviceInvocationId != null)
+        (record.pluginId, record.generation),
+  };
+
+  bool isDeviceConnectTransport(
+    String pluginId,
+    int generation,
+    String handle,
+  ) => deviceConnectRegistrationHandle(pluginId, generation, handle) != null;
+
+  ({String registrationHandle, String invocationId})? deviceConnectClaim(
+    String pluginId,
+    int generation,
+    String handle, {
+    bool includeRetired = false,
+  }) {
+    final record = _records[handle];
+    if (record == null ||
+        (!includeRetired && record.terminal) ||
+        record.pluginId != pluginId ||
+        record.generation != generation ||
+        record.deviceRegistrationHandle == null ||
+        record.deviceInvocationId == null ||
+        (!includeRetired &&
+            _retiredDeviceConnects.contains((
+              pluginId,
+              generation,
+              record.deviceRegistrationHandle!,
+              record.deviceInvocationId!,
+            )))) {
+      return null;
+    }
+    return (
+      registrationHandle: record.deviceRegistrationHandle!,
+      invocationId: record.deviceInvocationId!,
+    );
+  }
+
+  String? deviceConnectRegistrationHandle(
+    String pluginId,
+    int generation,
+    String handle, {
+    bool includeRetired = false,
+  }) => deviceConnectClaim(
+    pluginId,
+    generation,
+    handle,
+    includeRetired: includeRetired,
+  )?.registrationHandle;
+
   Set<String> deviceConnectInvocations(
     String pluginId,
     int generation,
@@ -161,7 +215,7 @@ class PluginTransportService {
       if (data is! String) {
         throw const PluginTransportException('Text payload must be a string');
       }
-      _enqueueOutbound(record, data, utf8.encode(data).length);
+      unawaited(_enqueueOutbound(record, data, utf8.encode(data).length));
       return;
     }
     if (type == 'binary') {
@@ -181,7 +235,7 @@ class PluginTransportService {
       }
       final ws = record.webSocket;
       if (ws != null) {
-        _enqueueOutbound(record, bytes, bytes.length);
+        unawaited(_enqueueOutbound(record, bytes, bytes.length));
         return;
       }
       final socket = record.socket!;
@@ -213,6 +267,18 @@ class PluginTransportService {
     throw const PluginTransportException(
       'Send payload must have type "text" or "binary"',
     );
+  }
+
+  Future<void> waitForSendSettlement(
+    String pluginId,
+    int generation,
+    String handle,
+  ) async {
+    final record = _recordFor(pluginId, generation, handle);
+    final pending = <Future<void>>[];
+    if (record.outboundDrain != null) pending.add(record.outboundDrain!);
+    pending.addAll(record.tcpFlushes);
+    if (pending.isNotEmpty) await Future.wait(pending);
   }
 
   Future<void> close(String pluginId, int generation, String handle) async {
@@ -385,10 +451,14 @@ class PluginTransportService {
     return TransportOpenResult(handle: record.handle);
   }
 
-  void _enqueueOutbound(_TransportRecord record, Object data, int size) {
+  Future<void> _enqueueOutbound(
+    _TransportRecord record,
+    Object data,
+    int size,
+  ) {
     _reserveOutbound(record, size);
     record.outboundQueue.add(_OutboundFrame(data, size));
-    unawaited(_drainOutbound(record));
+    return _drainOutbound(record);
   }
 
   Future<void> _drainOutbound(_TransportRecord record) {

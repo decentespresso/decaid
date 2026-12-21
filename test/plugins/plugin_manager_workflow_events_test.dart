@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/controllers/workflow_controller.dart';
+import 'package:reaprime/src/models/data/profile_hash.dart';
+import 'package:reaprime/src/models/data/workflow.dart';
 import 'package:reaprime/src/plugins/plugin_manager.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
 
@@ -57,9 +59,9 @@ Future<void> _loadPlugin(
 }
 
 List<Map<String, dynamic>> _events(PluginManager manager, String id) {
-  final result = manager.js.evaluate(
-    'JSON.stringify(globalThis.__workflowEvents?.["$id"] ?? [])',
-  );
+  final result = manager
+      .jsRealmOf(id)
+      .evaluate('JSON.stringify(globalThis.__workflowEvents?.["$id"] ?? [])');
   return (jsonDecode(result.stringResult) as List<dynamic>)
       .cast<Map<String, dynamic>>();
 }
@@ -108,12 +110,11 @@ void main() {
     _advance(controller);
     final currentWorkflow = controller.currentWorkflow.toJson();
     await _loadPlugin(manager, 'reloaded.plugin');
+    expect(_events(manager, 'reloaded.plugin'), [currentWorkflow]);
     await _loadPlugin(manager, 'reloaded.plugin');
 
-    expect(_events(manager, 'reloaded.plugin'), [
-      currentWorkflow,
-      currentWorkflow,
-    ]);
+    // The reload runs in a fresh realm, so it must hold exactly its own one.
+    expect(_events(manager, 'reloaded.plugin'), [currentWorkflow]);
   });
 
   test('loading another plugin does not repeat existing snapshots', () async {
@@ -181,17 +182,124 @@ void main() {
   });
 
   test('failed loads do not receive snapshots', () async {
-    final manager = PluginManager(kvStore: FakeKeyValueStoreService());
+    // A failed load disposes its realm, so record deliveries on the Dart side.
+    final delivered = <String, List<Object?>>{};
+    final manager = PluginManager(
+      kvStore: FakeKeyValueStoreService(),
+      debugPrepareRealm: (pluginId, js) {
+        js.onMessage(
+          'workflowEvents',
+          (payload) => (delivered[pluginId] ??= []).add(payload),
+        );
+        final result = js.evaluate('''
+          const sink = [];
+          sink.push = (payload) =>
+            sendMessage("workflowEvents", JSON.stringify(payload));
+          globalThis.__workflowEvents = { [${jsonEncode(pluginId)}]: sink };
+        ''');
+        expect(result.isError, isFalse, reason: result.stringResult);
+      },
+    );
     final controller = WorkflowController();
     addTearDown(manager.dispose);
     addTearDown(controller.dispose);
 
     manager.attachWorkflowController(controller);
+    await _loadPlugin(manager, 'control.plugin');
+    expect(delivered['control.plugin'], hasLength(1));
     await expectLater(
       _loadPlugin(manager, 'failed.plugin', onLoad: 'throw new Error("boom");'),
       throwsException,
     );
 
-    expect(_events(manager, 'failed.plugin'), isEmpty);
+    expect(delivered['failed.plugin'], isNull);
+  });
+
+  group('workflowUpdated profileHash', () {
+    test('the initial snapshot carries the embedded profile hash', () async {
+      final manager = PluginManager(kvStore: FakeKeyValueStoreService());
+      final controller = WorkflowController();
+      addTearDown(manager.dispose);
+      addTearDown(controller.dispose);
+
+      manager.attachWorkflowController(controller);
+      await _loadPlugin(manager, 'hash.plugin');
+
+      final payload = _events(manager, 'hash.plugin').single;
+      expect(
+        payload['profileHash'],
+        ProfileHash.calculateProfileHash(controller.currentWorkflow.profile),
+      );
+      expect(
+        payload['profileHash'],
+        matches(RegExp(r'^profile:[0-9a-f]{20}$')),
+      );
+      expect(
+        payload,
+        equals(controller.currentWorkflow.toJson()),
+        reason:
+            'the plugin payload is the shared workflow serialization the '
+            'REST endpoint also returns',
+      );
+    });
+
+    test(
+      'later updates agree with the serializer and follow content',
+      () async {
+        final manager = PluginManager(kvStore: FakeKeyValueStoreService());
+        final controller = WorkflowController();
+        addTearDown(manager.dispose);
+        addTearDown(controller.dispose);
+
+        manager.attachWorkflowController(controller);
+        await _loadPlugin(manager, 'hash.plugin');
+        final initialHash = _events(
+          manager,
+          'hash.plugin',
+        ).single['profileHash'];
+
+        controller.updateWorkflow(name: 'Renamed workflow');
+        final renamed = _events(manager, 'hash.plugin').last;
+        expect(renamed, equals(controller.currentWorkflow.toJson()));
+        expect(renamed['profileHash'], initialHash);
+
+        controller.updateWorkflow(
+          profile: controller.currentWorkflow.profile.copyWith(
+            tankTemperature: 96,
+          ),
+        );
+        final retempered = _events(manager, 'hash.plugin').last;
+        expect(retempered, equals(controller.currentWorkflow.toJson()));
+        expect(retempered['profileHash'], isNot(initialHash));
+        expect(
+          retempered['profileHash'],
+          ProfileHash.calculateProfileHash(controller.currentWorkflow.profile),
+        );
+      },
+    );
+
+    test('a supplied profileHash is not echoed back', () async {
+      final manager = PluginManager(kvStore: FakeKeyValueStoreService());
+      final controller = WorkflowController();
+      addTearDown(manager.dispose);
+      addTearDown(controller.dispose);
+
+      manager.attachWorkflowController(controller);
+      await _loadPlugin(manager, 'recomputed.plugin');
+
+      controller.setWorkflow(
+        Workflow.fromJson({
+          ...controller.currentWorkflow.toJson(),
+          'profileHash': 'profile:ffffffffffffffffffff',
+        }),
+      );
+
+      final payload = _events(manager, 'recomputed.plugin').last;
+      expect(
+        payload['profileHash'],
+        ProfileHash.calculateProfileHash(controller.currentWorkflow.profile),
+      );
+      expect(payload['profileHash'], isNot('profile:ffffffffffffffffffff'));
+    });
   });
 }
