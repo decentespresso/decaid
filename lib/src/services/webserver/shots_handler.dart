@@ -5,9 +5,25 @@ import 'package:reaprime/src/controllers/persistence_controller.dart';
 import 'package:reaprime/src/import/parsers/enjoyment_scale.dart';
 import 'package:reaprime/src/models/data/shot_record.dart';
 import 'package:reaprime/src/services/storage/bean_storage_service.dart';
+import 'package:reaprime/src/services/storage/storage_service.dart';
 import 'package:reaprime/src/services/webserver/bounded_request_body.dart';
 import 'package:reaprime/src/services/webserver/json_response.dart';
 import 'package:shelf_plus/shelf_plus.dart';
+
+typedef _ShotSummaryPage = Future<List<ShotSummary>> Function({
+  required int limit,
+  required int offset,
+  required String? grinderId,
+  required String? grinderModel,
+  required String? beanBatchId,
+  required List<String>? beanBatchIds,
+  required String? coffeeName,
+  required String? coffeeRoaster,
+  required String? profileTitle,
+  required String? search,
+  required double? minEnjoyment,
+  required bool ascending,
+});
 
 class ShotsHandler {
   final PersistenceController _controller;
@@ -122,7 +138,11 @@ class ShotsHandler {
         });
       }
 
-      final shots = await _controller.storageService.getShotsPaginated(
+      final storage = _controller.storageService;
+      final _ShotSummaryPage fetchPage = storage is ShotSummaryStorage
+          ? storage.getShotSummariesPaginated
+          : storage.getShotsPaginated;
+      final summaries = await fetchPage(
         limit: limit.clamp(1, 100),
         offset: offset.clamp(0, 1 << 30),
         grinderId: grinderId,
@@ -137,7 +157,7 @@ class ShotsHandler {
         ascending: ascending,
       );
 
-      final total = await _controller.storageService.countShots(
+      final total = await storage.countShots(
         grinderId: grinderId,
         grinderModel: grinderModel,
         beanBatchId: beanBatchId,
@@ -149,7 +169,9 @@ class ShotsHandler {
         minEnjoyment: minEnjoyment,
       );
 
-      final items = shots.map((s) => s.toJsonWithoutMeasurements()).toList();
+      final items = [
+        for (final summary in summaries) summary.toJsonWithoutMeasurements(),
+      ];
 
       return jsonOkConditional(req, {
         'items': items,

@@ -8,6 +8,16 @@ import 'package:reaprime/src/models/data/shot_snapshot.dart';
 import 'package:reaprime/src/models/data/workflow.dart' as domain_workflow;
 import 'package:reaprime/src/services/database/database.dart' as db;
 
+typedef _RawSummaryRow = ({
+  String id,
+  DateTime timestamp,
+  DateTime? createdAt,
+  DateTime? updatedAt,
+  Map<String, dynamic> workflowJson,
+  Map<String, dynamic>? annotationsJson,
+  String? stopReason,
+});
+
 class ShotMapper {
   static final Logger _log = Logger('ShotMapper');
 
@@ -23,15 +33,91 @@ class ShotMapper {
     return records;
   }
 
-  static domain.ShotRecord fromRow(db.ShotRecord row) {
-    final workflow = domain_workflow.Workflow.fromRecordedJson(
-      row.workflowJson,
-    );
+  static ({
+    domain_workflow.Workflow workflow,
+    ShotAnnotations? annotations,
+    DateTime createdAt,
+    DateTime updatedAt,
+  })
+  _recordMetadata({
+    required DateTime timestamp,
+    required DateTime? createdAt,
+    required DateTime? updatedAt,
+    required Map<String, dynamic> workflowJson,
+    required Map<String, dynamic>? annotationsJson,
+  }) => (
+    workflow: domain_workflow.Workflow.fromRecordedJson(workflowJson),
+    annotations: annotationsJson == null
+        ? null
+        : ShotAnnotations.fromJson(annotationsJson),
+    createdAt: createdAt ?? timestamp,
+    updatedAt: updatedAt ?? createdAt ?? timestamp,
+  );
 
-    ShotAnnotations? annotations;
-    if (row.annotationsJson != null) {
-      annotations = ShotAnnotations.fromJson(row.annotationsJson!);
+  static List<domain.ShotSummary> summariesFromRows(Iterable<QueryRow> rows) {
+    final rawRows = [for (final row in rows) _rawSummaryRow(row)];
+    final summaries = <domain.ShotSummary>[];
+    for (final row in rawRows) {
+      try {
+        summaries.add(_summaryFromRawRow(row));
+      } catch (e) {
+        _log.warning('Skipping unreadable shot ${row.id}', e);
+      }
     }
+    return summaries;
+  }
+
+  static domain.ShotSummary summaryFromRow(QueryRow row) =>
+      _summaryFromRawRow(_rawSummaryRow(row));
+
+  static _RawSummaryRow _rawSummaryRow(QueryRow row) {
+    final id = row.read<String>('id');
+    final timestamp = row.read<DateTime>('timestamp');
+    row.readNullable<double>('target_dose_weight');
+    row.readNullable<double>('target_yield');
+    row.readNullable<double>('enjoyment');
+    return (
+      id: id,
+      timestamp: timestamp,
+      createdAt: row.readNullable<DateTime>('created_at'),
+      updatedAt: row.readNullable<DateTime>('updated_at'),
+      workflowJson: db.$ShotRecordsTable.$converterworkflowJson.fromSql(
+        row.read<String>('workflow_json'),
+      ),
+      annotationsJson: db.$ShotRecordsTable.$converterannotationsJson.fromSql(
+        row.readNullable<String>('annotations_json'),
+      ),
+      stopReason: row.readNullable<String>('stop_reason'),
+    );
+  }
+
+  static domain.ShotSummary _summaryFromRawRow(_RawSummaryRow row) {
+    final metadata = _recordMetadata(
+      timestamp: row.timestamp,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+      workflowJson: row.workflowJson,
+      annotationsJson: row.annotationsJson,
+    );
+    return domain.ShotSummary(
+      id: row.id,
+      timestamp: row.timestamp,
+      createdAt: metadata.createdAt,
+      updatedAt: metadata.updatedAt,
+      workflow: metadata.workflow,
+      annotations: metadata.annotations,
+      stopReason: row.stopReason,
+    );
+  }
+
+  static domain.ShotRecord fromRow(db.ShotRecord row) {
+    final metadata = _recordMetadata(
+      timestamp: row.timestamp,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+      workflowJson: row.workflowJson,
+      annotationsJson: row.annotationsJson,
+    );
 
     final measurements = (jsonDecode(row.measurementsJson) as List)
         .map((e) => ShotSnapshot.fromJson(e as Map<String, dynamic>))
@@ -40,11 +126,11 @@ class ShotMapper {
     return domain.ShotRecord(
       id: row.id,
       timestamp: row.timestamp,
-      createdAt: row.createdAt ?? row.timestamp,
-      updatedAt: row.updatedAt ?? row.createdAt ?? row.timestamp,
+      createdAt: metadata.createdAt,
+      updatedAt: metadata.updatedAt,
       measurements: measurements,
-      workflow: workflow,
-      annotations: annotations,
+      workflow: metadata.workflow,
+      annotations: metadata.annotations,
       stopReason: row.stopReason,
     );
   }

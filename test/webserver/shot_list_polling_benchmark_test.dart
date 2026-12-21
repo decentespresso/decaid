@@ -379,7 +379,7 @@ Future<_StageSample> _runStageSample(
   int expectedSeedCount,
 ) async {
   var watch = Stopwatch()..start();
-  final rows = await stack.db.shotDao.getShotsPaginated(limit: limit);
+  final rows = await stack.db.shotDao.getShotSummariesPaginated(limit: limit);
   final queryMicros = watch.elapsedMicroseconds;
   final expectedRows = limit < expectedSeedCount ? limit : expectedSeedCount;
   if (rows.length != expectedRows) {
@@ -389,15 +389,12 @@ Future<_StageSample> _runStageSample(
   }
 
   watch = Stopwatch()..start();
-  final shots = ShotMapper.fromRows(rows);
+  final shots = ShotMapper.summariesFromRows(rows);
   final mapMicros = watch.elapsedMicroseconds;
   if (shots.length != rows.length) {
     throw StateError('mapped shot count ${shots.length} != ${rows.length}');
   }
-  final decodedMeasurements = shots.fold<int>(
-    0,
-    (sum, shot) => sum + shot.measurements.length,
-  );
+  const decodedMeasurements = 0;
 
   watch = Stopwatch()..start();
   final total = await stack.storage.countShots();
@@ -514,6 +511,7 @@ Future<Map<String, Object?>> _measureIsolatedStages(
   }
   return {
     'limit': limit,
+    'path': 'summary_projection',
     'samples': rawSamples,
     'summary': {
       'query': _summarizeMicros(queryMicros),

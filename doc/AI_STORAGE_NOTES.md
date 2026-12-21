@@ -688,6 +688,30 @@ backup. `pageShotsForExport` re-queries past a dropped row, using the raw
 row's cursor (not the last successfully mapped shot's) to advance, until it
 either fills the requested page or the table is genuinely exhausted.
 
+### Paginated Shot Summaries
+
+`GET /api/v1/shots` reads summaries through `ShotSummaryStorage`
+(`DriftStorageService.getShotSummariesPaginated`): the projected DAO query
+selects only the metadata columns and never selects or decodes
+`measurements_json`. A row with readable summary metadata and an unreadable
+measurements blob can therefore appear in the paginated summary while
+`GET /api/v1/shots/<id>` and other full-record paths still fail on that blob.
+This is the same narrow difference already established by `getLatestShotMeta`
+and the REST summary contract; it makes no measurement-validity claim and no
+partial record is returned to a full-record consumer.
+Raw metadata conversion keeps the preexisting full-row behavior: projected
+rows use the same Drift JSON map converters, date-time mapping and
+nullable-double conversion for `target_dose_weight`, `target_yield` and
+`enjoyment`, so malformed workflow or annotation JSON, nonnumeric raw numeric
+metadata and invalid raw timestamp, `created_at` or `updated_at` values fail
+the whole page with 500 just as the full-row list path did.
+`ShotMapper.summariesFromRows` guards only the semantic per-row mapping after
+raw conversion: a validly decoded metadata map that cannot be interpreted as
+a workflow or annotations is skipped and logged per row without hiding
+readable rows, while `total`/`countShots` semantics are unchanged. Full-record storage reads, detail, IDs, export and UI consumers
+keep using the full rows; storage implementations without the summary
+capability fall back to the original full-read list path.
+
 ### Legacy Profile Corpus Ingestion
 
 This DE1-specific conversion constraint is documented in

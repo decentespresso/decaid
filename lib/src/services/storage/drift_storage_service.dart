@@ -7,7 +7,7 @@ import 'package:reaprime/src/services/database/mappers/steam_mapper.dart';
 import 'package:reaprime/src/services/database/mappers/workflow_mapper.dart';
 import 'package:reaprime/src/services/storage/storage_service.dart';
 
-class DriftStorageService implements StorageService {
+class DriftStorageService implements ShotSummaryStorage {
   final AppDatabase _db;
 
   DriftStorageService(this._db);
@@ -95,6 +95,38 @@ class DriftStorageService implements StorageService {
       ascending: ascending,
     );
     return ShotMapper.fromRows(rows);
+  }
+
+  @override
+  Future<List<domain.ShotSummary>> getShotSummariesPaginated({
+    int limit = 20,
+    int offset = 0,
+    String? grinderId,
+    String? grinderModel,
+    String? beanBatchId,
+    List<String>? beanBatchIds,
+    String? coffeeName,
+    String? coffeeRoaster,
+    String? profileTitle,
+    String? search,
+    double? minEnjoyment,
+    bool ascending = false,
+  }) async {
+    final rows = await _db.shotDao.getShotSummariesPaginated(
+      limit: limit,
+      offset: offset,
+      grinderId: grinderId,
+      grinderModel: grinderModel,
+      beanBatchId: beanBatchId,
+      beanBatchIds: beanBatchIds,
+      coffeeName: coffeeName,
+      coffeeRoaster: coffeeRoaster,
+      profileTitle: profileTitle,
+      search: search,
+      minEnjoyment: minEnjoyment,
+      ascending: ascending,
+    );
+    return ShotMapper.summariesFromRows(rows);
   }
 
   @override
