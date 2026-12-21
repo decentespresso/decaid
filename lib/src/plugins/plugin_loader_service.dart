@@ -334,6 +334,9 @@ class PluginLoaderService {
               'the machine. To allow it again, open Plugins on this device, '
               'review Auto Flow Calibration and turn on "Allow machine control".',
         ),
+        binding: NotificationBinding(
+          isAlive: () => _lifecycle == PluginLoaderLifecycle.active,
+        ),
       );
     } catch (e) {
       _log.warning('Could not show Auto Flow machine control notice', e);

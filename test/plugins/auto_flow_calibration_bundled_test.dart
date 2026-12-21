@@ -588,6 +588,8 @@ void main() {
         );
         if (granted && replaced) {
           expect(prompts.single.message, contains('Allow machine control'));
+          expect(notices.isConfirmed(prompts.single), isTrue);
+          expect(prompts.single.actions, isEmpty);
           await harness.loader.setMachineControlGrant(_id, true);
           expect(
             notices.value.where((n) => n.id == machineControlNoticeId),
