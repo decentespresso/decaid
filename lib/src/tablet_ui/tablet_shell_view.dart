@@ -2,41 +2,61 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:logging/logging.dart';
+import 'package:reaprime/src/controllers/battery_controller.dart';
 import 'package:reaprime/src/controllers/connection_manager.dart';
 import 'package:reaprime/src/controllers/de1_controller.dart';
+import 'package:reaprime/src/controllers/maintenance_controller.dart';
+import 'package:reaprime/src/controllers/persistence_controller.dart';
+import 'package:reaprime/src/controllers/presence_controller.dart';
 import 'package:reaprime/src/controllers/profile_controller.dart';
 import 'package:reaprime/src/controllers/scale_controller.dart';
+import 'package:reaprime/src/controllers/shot_editor.dart';
+import 'package:reaprime/src/controllers/shot_review_session.dart';
 import 'package:reaprime/src/controllers/workflow_controller.dart';
+import 'package:reaprime/src/controllers/workflow_settings_committer.dart';
+import 'package:reaprime/src/models/data/profile.dart';
 import 'package:reaprime/src/models/data/shot_record.dart' as domain;
+import 'package:reaprime/src/models/data/shot_state_event.dart';
 import 'package:reaprime/src/models/data/workflow.dart';
 import 'package:reaprime/src/models/data/workflow_context.dart';
 import 'package:reaprime/src/models/device/de1_interface.dart';
 import 'package:reaprime/src/models/device/device.dart' as device;
 import 'package:reaprime/src/models/device/machine.dart';
+import 'package:reaprime/src/models/device/start_policy.dart';
+import 'package:reaprime/src/plugins/plugin_loader_service.dart';
 import 'package:reaprime/src/services/mcp/mcp_server_service.dart';
 import 'package:reaprime/src/services/photos/google_photos_picker_service.dart';
+import 'package:reaprime/src/services/storage/bean_storage_service.dart';
+import 'package:reaprime/src/services/storage/grinder_storage_service.dart';
 import 'package:reaprime/src/services/storage/storage_service.dart';
 import 'package:reaprime/src/services/weather/weather_service.dart';
+import 'package:reaprime/src/settings/gateway_mode.dart';
 import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:reaprime/src/tablet_ui/ambient_photo_frame_view.dart';
 import 'package:reaprime/src/tablet_ui/dial_home_view.dart';
 import 'package:reaprime/src/tablet_ui/dial_theme.dart';
 import 'package:reaprime/src/tablet_ui/dial_widgets.dart';
+import 'package:reaprime/src/tablet_ui/home/quick_editors.dart';
+import 'package:reaprime/src/tablet_ui/home/scale_strip.dart';
+import 'package:reaprime/src/tablet_ui/live/live_telemetry.dart';
 import 'package:reaprime/src/tablet_ui/live_brew_view.dart';
 import 'package:reaprime/src/tablet_ui/machine_readiness.dart';
+import 'package:reaprime/src/tablet_ui/maintenance/maintenance_prepare_view.dart';
+import 'package:reaprime/src/tablet_ui/maintenance/maintenance_run_view.dart';
 import 'package:reaprime/src/tablet_ui/panels/recipes_panel.dart';
 import 'package:reaprime/src/tablet_ui/panels/settings_panel.dart';
 import 'package:reaprime/src/tablet_ui/panels/shot_history_panel.dart';
 import 'package:reaprime/src/tablet_ui/panels/weather_panel.dart';
+import 'package:reaprime/src/tablet_ui/shot_summary_view.dart';
 import 'package:reaprime/src/tablet_ui/tablet_display_controller.dart';
 
 enum TabletPanel { recipes, history, weather, settings }
 
 const Duration defaultTabletIdleTimeout = Duration(minutes: 5);
-const Duration _liveTick = Duration(milliseconds: 100);
 const Duration _noticeDuration = Duration(seconds: 4);
 const Duration _lastShotRefreshDelay = Duration(seconds: 3);
 const double _defaultEspressoSeconds = 30;
+const int _steamExtensionSeconds = 10;
 
 class TabletShellView extends StatefulWidget {
   static const routeName = '/tablet-dial';
@@ -46,12 +66,18 @@ class TabletShellView extends StatefulWidget {
   final ScaleController scaleController;
   final WorkflowController workflowController;
   final StorageService? shotStorage;
+  final PersistenceController? persistenceController;
   final ProfileController? profileController;
   final WeatherService? weatherService;
   final GooglePhotosPickerService? photosService;
   final McpServerService? mcpServerService;
   final TabletDisplayController? displayController;
   final ConnectionManager? connectionManager;
+  final PresenceController? presenceController;
+  final BatteryController? batteryController;
+  final PluginLoaderService? pluginLoaderService;
+  final BeanStorageService? beanStorage;
+  final GrinderStorageService? grinderStorage;
   final DateTime Function() clock;
   final Duration? idleTimeout;
   final bool startInPhotoFrame;
@@ -63,12 +89,18 @@ class TabletShellView extends StatefulWidget {
     required this.scaleController,
     required this.workflowController,
     this.shotStorage,
+    this.persistenceController,
     this.profileController,
     this.weatherService,
     this.photosService,
     this.mcpServerService,
     this.displayController,
     this.connectionManager,
+    this.presenceController,
+    this.batteryController,
+    this.pluginLoaderService,
+    this.beanStorage,
+    this.grinderStorage,
     this.clock = DateTime.now,
     this.idleTimeout = defaultTabletIdleTimeout,
     this.startInPhotoFrame = false,
@@ -85,18 +117,41 @@ class TabletShellViewState extends State<TabletShellView> {
       ? TabletDisplayMode.photoFrame
       : TabletDisplayMode.home;
   TabletPanel? _panel;
+  String? _compareShotId;
+  QuickEditor? _editor;
+  late final WorkflowSettingsCommitter _committer = WorkflowSettingsCommitter(
+    workflowController: widget.workflowController,
+    de1Controller: widget.de1Controller,
+  );
+  late final MaintenanceController _maintenance = MaintenanceController(
+    settingsController: widget.settingsController,
+    workflowController: widget.workflowController,
+    de1Controller: widget.de1Controller,
+    clock: widget.clock,
+  );
+  MaintenanceAction? _preparing;
   late DateTime _now = _wallNow();
 
   De1Interface? _machine;
   MachineSnapshot? _snapshot;
   De1WaterLevels? _waterLevels;
   device.ConnectionState _scaleState = device.ConnectionState.discovered;
-  double? _scaleWeight;
+  final ValueNotifier<double?> _weight = ValueNotifier(null);
+  StartPolicy _startPolicy = StartPolicy.unknown;
 
   LiveMode? _liveMode;
-  DateTime? _liveStartedAt;
-  BrewPhase _phase = BrewPhase.soaking;
+  late final LiveTelemetry _telemetry = LiveTelemetry(clock: widget.clock);
+  BrewPhase _phase = BrewPhase.gettingReady;
+  String _stageLabel = '';
+  LiveTargets? _liveTargets;
+  bool _scaleLost = false;
   bool _stopRequested = false;
+  String? _shotId;
+  bool _shotDiscarded = false;
+  ShotReviewSession? _review;
+  late final ShotEditor? _shotEditor = widget.persistenceController == null
+      ? null
+      : ShotEditor(persistence: widget.persistenceController!);
   LiveSummary? _summary;
 
   domain.ShotRecord? _lastShot;
@@ -111,8 +166,9 @@ class TabletShellViewState extends State<TabletShellView> {
   StreamSubscription<WeightSnapshot>? _weightSubscription;
   StreamSubscription<TabletDisplayCommand>? _commandSubscription;
   StreamSubscription<ConnectionStatus>? _connectionSubscription;
+  StreamSubscription<ShotStateEvent>? _shotStateSubscription;
+  StreamSubscription<void>? _shotsChangedSubscription;
   Timer? _clockTimer;
-  Timer? _liveTimer;
   Timer? _idleTimer;
   Timer? _noticeTimer;
   Timer? _lastShotTimer;
@@ -125,8 +181,11 @@ class TabletShellViewState extends State<TabletShellView> {
   void initState() {
     super.initState();
     widget.settingsController.addListener(_onExternalChange);
-    widget.workflowController.addListener(_onExternalChange);
+    widget.workflowController.addListener(_onWorkflowChange);
     widget.weatherService?.addListener(_onExternalChange);
+    _maintenance
+      ..addListener(_onMaintenance)
+      ..initialize();
     _machineSubscription = widget.de1Controller.de1.listen(_attachMachine);
     _scaleStateSubscription = widget.scaleController.connectionState.listen(
       _onScaleState,
@@ -143,18 +202,27 @@ class TabletShellViewState extends State<TabletShellView> {
     _connectionSubscription = widget.connectionManager?.status.listen(
       _onConnectionStatus,
     );
+    _shotStateSubscription = widget.de1Controller.shotState.listen(
+      _onShotState,
+    );
+    _shotsChangedSubscription = widget.persistenceController?.shotsChanged
+        .listen((_) => unawaited(_loadLastShot()));
     _clockTimer = Timer.periodic(const Duration(seconds: 10), (_) => _tick());
     _syncPhotoInterval();
     _syncPhotoShuffle();
     _restartIdleTimer();
     unawaited(_loadLastShot());
-    WidgetsBinding.instance.addPostFrameCallback((_) => _autoConnect());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _persistDisplayedTargetYield();
+      _autoConnect();
+    });
   }
 
   @override
   void dispose() {
     widget.settingsController.removeListener(_onExternalChange);
-    widget.workflowController.removeListener(_onExternalChange);
+    widget.workflowController.removeListener(_onWorkflowChange);
     widget.weatherService?.removeListener(_onExternalChange);
     _machineSubscription?.cancel();
     _snapshotSubscription?.cancel();
@@ -163,11 +231,17 @@ class TabletShellViewState extends State<TabletShellView> {
     _weightSubscription?.cancel();
     _commandSubscription?.cancel();
     _connectionSubscription?.cancel();
+    _shotStateSubscription?.cancel();
+    _shotsChangedSubscription?.cancel();
     _clockTimer?.cancel();
-    _liveTimer?.cancel();
     _idleTimer?.cancel();
     _noticeTimer?.cancel();
     _lastShotTimer?.cancel();
+    _maintenance.dispose();
+    unawaited(_committer.dispose());
+    _finishReview();
+    _telemetry.dispose();
+    _weight.dispose();
     widget.displayController?.detach();
     super.dispose();
   }
@@ -212,6 +286,21 @@ class TabletShellViewState extends State<TabletShellView> {
     setState(() => _connectionPhase = status.phase);
   }
 
+  void _onWorkflowChange() {
+    _persistDisplayedTargetYield();
+    _syncLiveTargets();
+    _onExternalChange();
+  }
+
+  void _syncLiveTargets() {
+    final mode = _liveMode;
+    if (mode == null) return;
+    final targets = _targetsFor(mode);
+    if (targets == _liveTargets) return;
+    _liveTargets = targets;
+    _telemetry.retarget(targets);
+  }
+
   void _onExternalChange() {
     _syncPhotoInterval();
     _syncPhotoShuffle();
@@ -245,14 +334,23 @@ class TabletShellViewState extends State<TabletShellView> {
   void _tick() {
     final now = _wallNow();
     if (now.minute == _now.minute && now.hour == _now.hour) return;
+    if (_screen == TabletDisplayMode.live &&
+        _finishAt(now) == _finishAt(_now)) {
+      _now = now;
+      return;
+    }
     setState(() => _now = now);
   }
 
   void _go(TabletDisplayMode screen, {TabletPanel? panel}) {
     if (!mounted) return;
+    if (screen != TabletDisplayMode.summary) _finishReview();
     setState(() {
       _screen = screen;
       _panel = screen == TabletDisplayMode.panel ? panel : null;
+      _compareShotId = null;
+      _editor = null;
+      _preparing = null;
       _now = _wallNow();
     });
     widget.displayController?.reportMode(screen);
@@ -262,12 +360,42 @@ class TabletShellViewState extends State<TabletShellView> {
   void _openPanel(TabletPanel panel) =>
       _go(TabletDisplayMode.panel, panel: panel);
 
+  void _openComparison(String shotId) {
+    _openPanel(TabletPanel.history);
+    setState(() => _compareShotId = shotId);
+  }
+
   void _goHome() => _go(TabletDisplayMode.home);
+
+  void _onMaintenance() {
+    if (!mounted) return;
+    if (_maintenance.isActive && _screen == TabletDisplayMode.photoFrame) {
+      _go(TabletDisplayMode.home);
+      return;
+    }
+    setState(() {});
+    _restartIdleTimer();
+  }
+
+  void _prepareMaintenance(MaintenanceAction action) =>
+      setState(() => _preparing = action);
+
+  Future<void> _startMaintenance(MaintenanceAction action) async {
+    await _committer.flush();
+    if (!mounted) return;
+    setState(() => _preparing = null);
+    await _maintenance.start(action);
+  }
+
+  void _closeMaintenance() {
+    _maintenance.dismiss();
+    _openPanel(TabletPanel.settings);
+  }
 
   void _onDisplayCommand(TabletDisplayCommand command) {
     switch (command) {
       case TabletDisplayCommand.enterPhotoFrame:
-        if (_liveMode == null) enterPhotoFrame();
+        if (_liveMode == null && !_maintenance.isActive) enterPhotoFrame();
       case TabletDisplayCommand.wakeFromPhotoFrame:
         wakeFromPhotoFrame();
     }
@@ -275,8 +403,14 @@ class TabletShellViewState extends State<TabletShellView> {
 
   bool get _idleEligible =>
       _liveMode == null &&
+      !_maintenance.isActive &&
       _screen != TabletDisplayMode.photoFrame &&
       _screen != TabletDisplayMode.live;
+
+  void _onUserActivity() {
+    widget.presenceController?.heartbeat();
+    _restartIdleTimer();
+  }
 
   void _restartIdleTimer() {
     _idleTimer?.cancel();
@@ -297,6 +431,8 @@ class TabletShellViewState extends State<TabletShellView> {
       _machine = machine;
       _snapshot = null;
       _waterLevels = null;
+      _startPolicy = startPolicyFor(machine);
+      if (machine == null && _editor == QuickEditor.tank) _editor = null;
     });
     if (machine == null) {
       if (_liveMode != null) _endLive();
@@ -307,91 +443,195 @@ class TabletShellViewState extends State<TabletShellView> {
       onError: (Object error) => _log.fine('Snapshot stream error: $error'),
     );
     _waterSubscription = machine.waterLevels.listen(
-      (levels) {
-        if (mounted) setState(() => _waterLevels = levels);
-      },
+      _onWaterLevels,
       onError: (Object error) => _log.fine('Water level stream error: $error'),
     );
+  }
+
+  void _onWaterLevels(De1WaterLevels levels) {
+    if (!mounted) return;
+    final previous = _waterLevels;
+    final previousReadiness = _readiness;
+    _waterLevels = levels;
+    if (_screen == TabletDisplayMode.live) return;
+    if (previous?.currentLevel.floor() == levels.currentLevel.floor() &&
+        previous?.refillLevel == levels.refillLevel &&
+        previousReadiness == _readiness) {
+      return;
+    }
+    setState(() {});
   }
 
   void _onSnapshot(MachineSnapshot snapshot) {
     if (!mounted) return;
     final state = snapshot.state.state;
-    final mode = liveModeFor(state);
+    final mode = _maintenance.ownsState(state) ? null : liveModeFor(state);
     final previousReadiness = _readiness;
+    final previousPolicy = _startPolicy;
     _snapshot = snapshot;
-    if (state == MachineState.skipStep && _liveMode != null) {
-      setState(() {});
-      return;
-    }
+    _startPolicy = startPolicyFor(_machine);
+    if (state == MachineState.skipStep && _liveMode != null) return;
     if (mode != null && mode != _liveMode) {
       if (_liveMode != null) _endLive(showSummary: false);
       _beginLive(mode, snapshot);
     } else if (mode == null && _liveMode != null) {
       _endLive();
     } else if (mode != null) {
-      if (mode == LiveMode.espresso) {
-        _phase = brewPhaseFor(snapshot.state.substate);
-      }
-      setState(() {});
-    } else if (_readiness != previousReadiness) {
+      _continueLive(mode, snapshot);
+    } else if (_readiness != previousReadiness ||
+        _startPolicy != previousPolicy) {
       setState(() {});
     }
   }
+
+  void _continueLive(LiveMode mode, MachineSnapshot snapshot) {
+    _telemetry.addMachine(snapshot);
+    if (_updateStage(mode, snapshot.state.substate)) setState(() {});
+  }
+
+  bool _updateStage(LiveMode mode, MachineSubstate substate) {
+    final reported = brewPhaseFor(substate);
+    final phase = reported == BrewPhase.gettingReady ? _phase : reported;
+    final label = liveStageLabel(mode, phase, substate);
+    if (phase == _phase && label == _stageLabel) return false;
+    _phase = phase;
+    _stageLabel = label;
+    return true;
+  }
+
+  void _onShotState(ShotStateEvent event) {
+    if (!mounted) return;
+    final id = event.shotId;
+    if (id == null) return;
+    if (_liveMode == LiveMode.espresso) {
+      _shotId = id;
+      if (event.scaleLost != _scaleLost) {
+        setState(() => _scaleLost = event.scaleLost);
+      }
+    }
+    if (id != _shotId || !_discardsShot(event.decision)) return;
+    _shotDiscarded = true;
+    _review?.markNotStored();
+  }
+
+  static bool _discardsShot(ShotDecision? decision) =>
+      decision != null &&
+      (decision.kind == ShotDecisionKind.abort ||
+          (decision.kind == ShotDecisionKind.terminal &&
+              decision.reason == ShotDecisionReason.disconnected));
 
   void _onScaleState(device.ConnectionState state) {
     if (!mounted) return;
     setState(() {
       _scaleState = state;
-      if (state != device.ConnectionState.connected) _scaleWeight = null;
+      if (state != device.ConnectionState.connected) {
+        _weight.value = null;
+        _telemetry.clearWeight();
+        if (_editor == QuickEditor.dose) _editor = null;
+      }
     });
   }
 
   void _onWeight(WeightSnapshot snapshot) {
     if (!mounted) return;
-    _scaleWeight = snapshot.weight;
-    if (_liveMode != null || _panel == TabletPanel.settings) setState(() {});
+    _weight.value = snapshot.weight;
+    _telemetry.addWeight(snapshot);
+    if (_panel == TabletPanel.settings && !_maintenance.isActive) {
+      setState(() {});
+    }
   }
 
   bool get _scaleConnected => _scaleState == device.ConnectionState.connected;
 
   void _beginLive(LiveMode mode, MachineSnapshot snapshot) {
-    _liveTimer?.cancel();
+    unawaited(_committer.flush());
     _liveMode = mode;
-    _liveStartedAt = widget.clock();
-    _phase = brewPhaseFor(snapshot.state.substate);
+    _phase = BrewPhase.gettingReady;
+    _stageLabel = '';
     _stopRequested = false;
-    _liveTimer = Timer.periodic(_liveTick, (_) {
-      if (mounted) setState(() {});
-    });
+    _scaleLost = false;
+    _shotDiscarded = false;
+    _shotId = mode == LiveMode.espresso
+        ? widget.de1Controller.currentShotState.shotId
+        : null;
+    final targets = _liveTargets = _targetsFor(mode);
+    _telemetry
+      ..begin(mode, targets, weight: _weight.value)
+      ..addMachine(snapshot);
+    _updateStage(mode, snapshot.state.substate);
     _go(TabletDisplayMode.live);
   }
 
   void _endLive({bool showSummary = true}) {
     final mode = _liveMode;
-    _liveTimer?.cancel();
-    _liveTimer = null;
     if (mode == null) return;
-    final summary = _buildSummary(mode);
+    _telemetry.end();
+    _summary = _buildSummary(mode);
     _liveMode = null;
-    _liveStartedAt = null;
-    _summary = summary;
-    if (mode == LiveMode.espresso) _scheduleLastShotRefresh();
+    if (mode == LiveMode.espresso && widget.persistenceController == null) {
+      _scheduleLastShotRefresh();
+    }
     if (showSummary && _screen == TabletDisplayMode.live) {
-      _go(TabletDisplayMode.summary);
+      if (mode == LiveMode.espresso) {
+        _review = _beginReview();
+        _go(TabletDisplayMode.summary);
+      } else {
+        _summary = null;
+        _goHome();
+      }
     } else {
       setState(() {});
     }
   }
 
-  Duration get _elapsed {
-    final started = _liveStartedAt;
-    if (started == null) return Duration.zero;
-    final elapsed = widget.clock().difference(started);
-    return elapsed.isNegative ? Duration.zero : elapsed;
+  bool get _storesShots =>
+      _workflow.profile.beverageType != BeverageType.cleaning &&
+      _workflow.profile.beverageType != BeverageType.calibrate;
+
+  ShotReviewSession? _beginReview() {
+    final editor = _shotEditor;
+    final shotId = _shotId;
+    if (editor == null || shotId == null || _shotDiscarded || !_storesShots) {
+      return null;
+    }
+    return ShotReviewSession.awaiting(
+      shotId: shotId,
+      editor: editor,
+      context: _workflow.context,
+    );
   }
 
-  double get _elapsedSeconds => _elapsed.inMilliseconds / 1000;
+  void _finishReview() {
+    final session = _review;
+    if (session == null) return;
+    _review = null;
+    unawaited(
+      session.finish().then((saved) {
+        if (!saved) _reportShotNotSaved();
+      }),
+    );
+  }
+
+  void _reportShotNotSaved() {
+    if (mounted) _showNotice('Your changes to that shot were not saved.');
+  }
+
+  LiveTargets _targetsFor(LiveMode mode) => LiveTargets(
+    seconds: _expectedSeconds(mode),
+    weight: switch (mode) {
+      LiveMode.espresso => _targetYield,
+      LiveMode.hotWater => _workflow.hotWaterData.volume.toDouble(),
+      LiveMode.steam || LiveMode.flush => 0,
+    },
+    temperature: _targetTemperature(mode),
+  );
+
+  double _targetTemperature(LiveMode mode) => switch (mode) {
+    LiveMode.espresso => workflowTemperature(_workflow),
+    LiveMode.steam => _workflow.steamSettings.targetTemperature.toDouble(),
+    LiveMode.hotWater => _workflow.hotWaterData.targetTemperature.toDouble(),
+    LiveMode.flush => _workflow.rinseData.targetTemperature.toDouble(),
+  };
 
   Workflow get _workflow => widget.workflowController.currentWorkflow;
 
@@ -415,42 +655,13 @@ class TabletShellViewState extends State<TabletShellView> {
     return total <= 0 ? _defaultEspressoSeconds : total.clamp(20.0, 60.0);
   }
 
-  bool _weighs(LiveMode mode) =>
-      _scaleConnected &&
-      _scaleWeight != null &&
-      (mode == LiveMode.espresso ||
-          (mode == LiveMode.hotWater && _workflow.hotWaterData.volume > 0));
-
-  double _progress(LiveMode mode) {
-    final weight = _scaleWeight;
-    if (_weighs(mode) && weight != null) {
-      final target = mode == LiveMode.espresso
-          ? _targetYield
-          : _workflow.hotWaterData.volume.toDouble();
-      return target <= 0 ? 0 : (weight / target).clamp(0.0, 1.0);
-    }
-    return (_elapsedSeconds / _expectedSeconds(mode)).clamp(0.0, 1.0);
-  }
-
-  String _valueLabel(LiveMode mode) {
-    final weight = _scaleWeight;
-    if (_weighs(mode) && weight != null) {
-      final shown = weight < 0 ? 0.0 : weight;
-      return mode == LiveMode.espresso
-          ? '${shown.toStringAsFixed(1)} g'
-          : '${shown.round()} ml';
-    }
-    if (mode == LiveMode.espresso) {
-      return '${(_progress(mode) * 100).round()}%';
-    }
-    final remaining = (_expectedSeconds(mode) - _elapsedSeconds).ceil();
-    return '${remaining < 0 ? 0 : remaining} s left';
-  }
-
   String _goalLabel(LiveMode mode) => switch (mode) {
-    LiveMode.espresso when _scaleConnected =>
-      'Auto-stop at ${formatGrams(_targetYield)} g',
-    LiveMode.espresso => 'Timed stop · scale offline',
+    LiveMode.espresso when !_scaleConnected || _scaleLost =>
+      'No scale: stops with the recipe',
+    LiveMode.espresso
+        when widget.settingsController.gatewayMode == GatewayMode.full =>
+      'Stops with the recipe',
+    LiveMode.espresso => 'Auto-stop at ${formatGrams(_targetYield)} g',
     LiveMode.hotWater => 'Target · ${_workflow.hotWaterData.volume} ml',
     _ => 'Timed stop · ${_expectedSeconds(mode).round()} s',
   };
@@ -464,28 +675,22 @@ class TabletShellViewState extends State<TabletShellView> {
   };
 
   LiveSummary _buildSummary(LiveMode mode) {
-    final weight = _scaleWeight;
-    final weighed = _weighs(mode) && weight != null;
+    final weight = _telemetry.isWeighing ? _telemetry.weight : null;
     final amount = switch (mode) {
-      LiveMode.espresso when weighed => '${weight.toStringAsFixed(1)} g',
-      LiveMode.espresso => '-',
-      LiveMode.hotWater when weighed => '${weight.round()} ml',
-      _ => _valueLabel(mode),
-    };
-    final temperature = switch (mode) {
-      LiveMode.espresso => workflowTemperature(_workflow),
-      LiveMode.steam => _workflow.steamSettings.targetTemperature.toDouble(),
-      LiveMode.hotWater => _workflow.hotWaterData.targetTemperature.toDouble(),
-      LiveMode.flush => _workflow.rinseData.targetTemperature.toDouble(),
+      LiveMode.espresso =>
+        weight == null ? '-' : '${weight.toStringAsFixed(1)} g',
+      LiveMode.hotWater when weight != null => '${weight.round()} ml',
+      _ => _telemetry.readout.value.value,
     };
     return LiveSummary(
       mode: mode,
       title: _liveTitle(mode),
       stopped: _stopRequested,
-      duration: _elapsed,
+      duration: _telemetry.elapsed,
       amountLabel: amount,
+      amount: weight,
       amountCaption: mode == LiveMode.espresso ? 'In your cup' : 'Delivered',
-      temperature: temperature,
+      temperature: _targetTemperature(mode),
     );
   }
 
@@ -494,7 +699,9 @@ class TabletShellViewState extends State<TabletShellView> {
     if (storage == null) return;
     try {
       final shot = await storage.getLatestShotMeta();
-      if (mounted) setState(() => _lastShot = shot);
+      if (!mounted) return;
+      _lastShot = shot;
+      if (_screen != TabletDisplayMode.live) setState(() {});
     } catch (error) {
       _log.fine('Could not load the latest shot: $error');
     }
@@ -528,12 +735,11 @@ class TabletShellViewState extends State<TabletShellView> {
 
   void _start(LiveMode mode) => _request(mode.machineState);
 
-  Future<void> _brew() async {
-    if (_machine != null) _persistDisplayedTargetYield();
-    await _request(MachineState.espresso);
-  }
-
   void _persistDisplayedTargetYield() {
+    if (_workflow.profile.beverageType == BeverageType.cleaning ||
+        _workflow.profile.beverageType == BeverageType.calibrate) {
+      return;
+    }
     final stored = _workflow.context?.targetYield;
     if (stored != null && stored > 0) return;
     _setTargetYield(_targetYield);
@@ -541,7 +747,51 @@ class TabletShellViewState extends State<TabletShellView> {
 
   void _stop() {
     _stopRequested = true;
+    if (_liveMode == LiveMode.espresso) {
+      widget.de1Controller.recordStopIntent(ShotDecisionReason.appStop);
+    }
     _request(MachineState.idle);
+  }
+
+  void _openEditor(QuickEditor editor) => setState(() => _editor = editor);
+
+  void _closeEditor() {
+    unawaited(_committer.flush());
+    setState(() => _editor = null);
+  }
+
+  Future<bool> _saveEdit(WorkflowEdit edit) =>
+      _reportFailure(_committer.commit(edit));
+
+  Future<bool> _saveSteamPurgeMode(int mode) => _reportFailure(
+    _committer.commitMachineSetting(
+      'steamPurgeMode',
+      (controller) => controller.updateMachineSettings(steamPurgeMode: mode),
+    ),
+  );
+
+  Future<bool> _saveRefillLevel(int millimeters) => _reportFailure(
+    _committer.commitMachineSetting(
+      'refillLevel',
+      (controller) => controller.updateRefillLevel(millimeters),
+    ),
+  );
+
+  Future<bool> _reportFailure(Future<CommitResult> commit) async {
+    final result = await commit;
+    if (!result.isSaved && mounted) {
+      _showNotice('The machine did not save that. Try again.');
+    }
+    return result.isSaved;
+  }
+
+  void _useDose(double grams) {
+    final context = _workflow.context ?? const WorkflowContext();
+    widget.workflowController.updateWorkflow(
+      context: context.copyWith(targetDoseWeight: grams),
+    );
+    _closeEditor();
+    _showNotice('Dose set to ${formatGrams(grams)} g');
   }
 
   void _skip() {
@@ -555,6 +805,27 @@ class TabletShellViewState extends State<TabletShellView> {
     );
   }
 
+  Future<void> _extendSteam() async {
+    try {
+      final seconds = await widget.de1Controller.extendSteamDuration(
+        _steamExtensionSeconds,
+      );
+      if (mounted && _liveMode == LiveMode.steam) {
+        _telemetry.extendTo(seconds.toDouble());
+      }
+    } catch (error) {
+      _log.warning('Steam extension failed', error);
+      if (mounted) _showNotice('The machine did not add time. Try again.');
+    }
+  }
+
+  void _useGrind(String setting) {
+    final context = _workflow.context ?? const WorkflowContext();
+    widget.workflowController.updateWorkflow(
+      context: context.copyWith(grinderSetting: setting),
+    );
+  }
+
   void _setTargetYield(double grams) {
     final context = _workflow.context ?? const WorkflowContext();
     widget.workflowController.updateWorkflow(
@@ -562,28 +833,56 @@ class TabletShellViewState extends State<TabletShellView> {
     );
   }
 
-  void _openRoute(String routeName) {
-    Navigator.of(context).pushNamed(routeName);
-  }
+  Future<void> _openRoute(String routeName) =>
+      Navigator.of(context).pushNamed(routeName);
 
   void _onApplied(String message) {
     _goHome();
     _showNotice(message);
   }
 
+  Widget? _buildEditor() {
+    final editor = _editor;
+    if (editor == null) return null;
+    return QuickEditorView(
+      editor: editor,
+      workflow: _workflow,
+      startPolicy: _startPolicy,
+      waterLevels: _waterLevels,
+      scaleWeight: _weight,
+      onEdit: _saveEdit,
+      loadSteamPurgeMode: _machine?.getSteamPurgeMode,
+      onSteamPurgeMode: _saveSteamPurgeMode,
+      onRefillLevel: _saveRefillLevel,
+      onUseDose: _useDose,
+      onClose: _closeEditor,
+    );
+  }
+
+  Widget? _buildScaleStrip() {
+    if (!_scaleConnected || _liveMode == LiveMode.espresso) return null;
+    return ScaleStrip(
+      weight: _weight,
+      onTare: widget.scaleController.tare,
+      onTareFailed: () => _showNotice('Scale did not zero. Try again.'),
+      onWeightTap: () => _openEditor(QuickEditor.dose),
+    );
+  }
+
   MachineReadiness get _readiness => MachineReadiness.resolve(
     machineName: _machine?.name,
     snapshot: _snapshot,
     waterLevels: _waterLevels,
+    fallbackTargetTemperature: workflowTemperature(_workflow),
   );
 
-  DialTheme get _theme => DialTheme.of(
-    resolveDialFinish(
-      storedFinish: widget.settingsController.dialThemeFinish,
-      autoDayNight: widget.settingsController.dialAutoDayNight,
-      now: _now,
-    ),
+  DialFinish _finishAt(DateTime now) => resolveDialFinish(
+    storedFinish: widget.settingsController.dialThemeFinish,
+    autoDayNight: widget.settingsController.dialAutoDayNight,
+    now: now,
   );
+
+  DialTheme get _theme => DialTheme.of(_finishAt(_now));
 
   @override
   Widget build(BuildContext context) {
@@ -601,12 +900,16 @@ class TabletShellViewState extends State<TabletShellView> {
         ),
         child: Scaffold(
           backgroundColor: theme.backdrop.last,
+          resizeToAvoidBottomInset: false,
           body: Listener(
             behavior: HitTestBehavior.translucent,
-            onPointerDown: (_) => _restartIdleTimer(),
+            onPointerDown: (_) => _onUserActivity(),
             child: DialCanvas(
               child: KeyedSubtree(
-                key: ValueKey('tablet-${_screen.wireName}-${_panel?.name}'),
+                key: ValueKey(
+                  'tablet-${_screen.wireName}-${_panel?.name}'
+                  '-${_preparing?.name}-${_maintenance.run?.action.name}',
+                ),
                 child: _buildScreen(),
               ),
             ),
@@ -621,6 +924,8 @@ class TabletShellViewState extends State<TabletShellView> {
     if (_screen == TabletDisplayMode.live && mode != null) {
       return _buildLive(mode);
     }
+    final maintenanceView = _buildMaintenance();
+    if (maintenanceView != null) return maintenanceView;
     return switch (_screen) {
       TabletDisplayMode.photoFrame => AmbientPhotoFrameView(
         photosService: widget.photosService,
@@ -639,6 +944,10 @@ class TabletShellViewState extends State<TabletShellView> {
         summary: _summary!,
         onDone: _goHome,
         onPhotoFrame: enterPhotoFrame,
+        review: _review,
+        samples: _telemetry.samples,
+        onUseGrind: _useGrind,
+        onCompare: widget.shotStorage == null ? null : _openComparison,
         onOpenHistory: _summary!.mode == LiveMode.espresso
             ? () => _openPanel(TabletPanel.history)
             : null,
@@ -648,10 +957,33 @@ class TabletShellViewState extends State<TabletShellView> {
     };
   }
 
+  Widget? _buildMaintenance() {
+    if (_screen == TabletDisplayMode.photoFrame) return null;
+    final run = _maintenance.run;
+    if (run != null) {
+      return MaintenanceRunView(
+        maintenance: _maintenance,
+        run: run,
+        onDone: _closeMaintenance,
+      );
+    }
+    final preparing = _preparing;
+    if (preparing == null) return null;
+    return MaintenancePrepareView(
+      action: preparing,
+      block: _maintenance.startBlock,
+      startPolicy: _startPolicy,
+      onStart: () => _startMaintenance(preparing),
+      onBack: () => setState(() => _preparing = null),
+    );
+  }
+
   Widget _buildHome() {
     return DialHomeView(
       workflow: _workflow,
       readiness: _readiness,
+      startPolicy: _startPolicy,
+      waterLevels: _waterLevels,
       scaleConnected: _scaleConnected,
       now: _now,
       weather: widget.weatherService?.snapshot,
@@ -660,10 +992,12 @@ class TabletShellViewState extends State<TabletShellView> {
       connectionPhase: _connectionPhase,
       onConnectTap: widget.connectionManager == null ? null : _scanAndConnect,
       onTargetChanged: _setTargetYield,
-      onBrew: _brew,
-      onSteam: () => _start(LiveMode.steam),
-      onHotWater: () => _start(LiveMode.hotWater),
-      onFlush: () => _start(LiveMode.flush),
+      onStart: _start,
+      onOpenEditor: _openEditor,
+      onSleep: () => _request(MachineState.sleeping),
+      onWake: () => _request(MachineState.idle),
+      editor: _buildEditor(),
+      scaleStrip: _buildScaleStrip(),
       onOpenRecipes: () => _openPanel(TabletPanel.recipes),
       onOpenHistory: () => _openPanel(TabletPanel.history),
       onOpenWeather: () => _openPanel(TabletPanel.weather),
@@ -678,26 +1012,37 @@ class TabletShellViewState extends State<TabletShellView> {
       machineName: _machine?.name ?? 'Machine',
       title: _liveTitle(mode),
       phase: _phase,
-      progress: _progress(mode),
-      valueLabel: _valueLabel(mode),
-      elapsedLabel: '${_elapsedSeconds.toStringAsFixed(1)} s',
-      goalLabel: _goalLabel(mode),
+      stageLabel: _stageLabel,
+      telemetry: _telemetry,
+      hasScale: _scaleConnected,
+      goalLabel: _notice ?? _goalLabel(mode),
       onStop: _stop,
-      onSkip: mode == LiveMode.espresso && _phase != BrewPhase.finishing
-          ? _skip
+      onSkip: mode == LiveMode.espresso && _canSkip ? _skip : null,
+      onExtend: mode == LiveMode.steam && _stageLabel == mode.activeLabel
+          ? _extendSteam
           : null,
     );
   }
+
+  bool get _canSkip =>
+      _phase == BrewPhase.soaking || _phase == BrewPhase.pouring;
 
   Widget _buildPanel(TabletPanel panel) => switch (panel) {
     TabletPanel.recipes => RecipesPanel(
       profileController: widget.profileController,
       workflowController: widget.workflowController,
+      beanStorage: widget.beanStorage,
+      grinderStorage: widget.grinderStorage,
+      now: _now,
       onBack: _goHome,
       onApplied: (title) => _onApplied('$title is ready'),
     ),
     TabletPanel.history => ShotHistoryPanel(
       storage: widget.shotStorage,
+      editor: _shotEditor,
+      compareShotId: _compareShotId,
+      onUseGrind: _useGrind,
+      onEditNotSaved: _reportShotNotSaved,
       workflowController: widget.workflowController,
       now: _now,
       onBack: _goHome,
@@ -712,10 +1057,18 @@ class TabletShellViewState extends State<TabletShellView> {
       photosService: widget.photosService,
       weatherService: widget.weatherService,
       mcpServerService: widget.mcpServerService,
+      maintenance: _maintenance,
+      presenceController: widget.presenceController,
+      batteryController: widget.batteryController,
+      pluginLoaderService: widget.pluginLoaderService,
+      machineInfo: _machine?.machineInfo,
+      refillLevel: _waterLevels?.refillLevel.round(),
+      onPrepareMaintenance: _prepareMaintenance,
+      onRefillLevel: _saveRefillLevel,
       readiness: _readiness,
       machineName: _machine?.name,
       scaleConnected: _scaleConnected,
-      scaleWeight: _scaleWeight,
+      scaleWeight: _weight.value,
       now: _now,
       onBack: _goHome,
       onWakeMachine: () => _request(MachineState.idle),

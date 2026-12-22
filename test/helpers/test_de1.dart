@@ -14,11 +14,13 @@ class TestDe1 implements De1Interface {
   final String _deviceId;
   final String _name;
   final String serialNumber;
+  final bool groupHeadControllerPresent;
 
   TestDe1({
     this._deviceId = 'test-de1',
     this._name = 'TestDe1',
     this.serialNumber = '1',
+    this.groupHeadControllerPresent = false,
   });
   final BehaviorSubject<MachineSnapshot> snapshotSubject =
       BehaviorSubject.seeded(
@@ -104,7 +106,7 @@ class TestDe1 implements De1Interface {
     version: '1',
     model: '1',
     serialNumber: serialNumber,
-    groupHeadControllerPresent: false,
+    groupHeadControllerPresent: groupHeadControllerPresent,
     extra: {},
   );
 

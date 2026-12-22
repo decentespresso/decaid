@@ -333,6 +333,7 @@ void main() {
     (tester) async {
       final harness = _Harness();
       await _pumpShell(tester, harness, weather: weather);
+      await _connectMachine(tester, harness);
 
       expect(_textOf(tester, const Key('dial-target-yield')), '36');
       expect(find.byKey(const Key('dial-brew')), findsOneWidget);
@@ -572,7 +573,10 @@ void main() {
 
   test('brew phases map from machine substates', () {
     expect(brewPhaseFor(MachineSubstate.preinfusion), BrewPhase.soaking);
-    expect(brewPhaseFor(MachineSubstate.preparingForShot), BrewPhase.soaking);
+    expect(
+      brewPhaseFor(MachineSubstate.preparingForShot),
+      BrewPhase.gettingReady,
+    );
     expect(brewPhaseFor(MachineSubstate.pouring), BrewPhase.pouring);
     expect(brewPhaseFor(MachineSubstate.pouringDone), BrewPhase.finishing);
     expect(liveModeFor(MachineState.steam), LiveMode.steam);
@@ -607,13 +611,14 @@ void main() {
       await tester.tap(find.byKey(const Key('home-settings')));
       await tester.pump();
       expect(find.byKey(const Key('settings-panel')), findsOneWidget);
-      expect(
-        find.byKey(const Key('settings-content-googlePhotos')),
-        findsOneWidget,
-      );
+      expect(find.byKey(const Key('settings-content-machine')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('settings-tab-googlePhotos')));
+      await tester.pump();
       expect(find.byKey(const Key('photos-client-id')), findsOneWidget);
 
       const tabs = [
+        'machine',
+        'power',
         'googlePhotos',
         'appearance',
         'screensaver',
@@ -755,6 +760,8 @@ void main() {
       await _pumpShell(tester, harness, photos: photos);
       await tester.tap(find.byKey(const Key('home-settings')));
       await tester.pump();
+      await tester.tap(find.byKey(const Key('settings-tab-googlePhotos')));
+      await tester.pump();
 
       final secretField = find.byKey(const Key('photos-client-secret'));
       expect(secretField, findsOneWidget);
@@ -816,6 +823,8 @@ void main() {
       final harness = _Harness();
       await _pumpShell(tester, harness, photos: buildDefaultPhotos);
       await tester.tap(find.byKey(const Key('home-settings')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('settings-tab-googlePhotos')));
       await tester.pump();
 
       expect(buildDefaultPhotos.isConfigured, isTrue);
@@ -892,6 +901,8 @@ void main() {
       final harness = _Harness();
       await _pumpShell(tester, harness, photos: relayPhotos);
       await tester.tap(find.byKey(const Key('home-settings')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('settings-tab-googlePhotos')));
       await tester.pump();
 
       expect(relayPhotos.usesRelay, isTrue);
@@ -2022,6 +2033,8 @@ void main() {
 
         await _expectNoLayoutErrors(tester, 'Settings panel', () async {
           await tester.tap(find.byKey(const Key('home-settings')));
+          await tester.pump();
+          await tester.tap(find.byKey(const Key('settings-tab-googlePhotos')));
           await tester.pump();
           await tester.enterText(
             find.byKey(const Key('photos-client-id')),

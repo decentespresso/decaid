@@ -876,11 +876,10 @@ class De1StateManager with WidgetsBindingObserver {
   }
 
   void _persistShotIfNeeded() {
-    final beverageType =
-        _workflowController.currentWorkflow.profile.beverageType;
-    if (beverageType == BeverageType.cleaning ||
-        beverageType == BeverageType.calibrate ||
-        _currentShotSequencer == null) {
+    final beverageType = _currentShotSequencer?.targetProfile.beverageType;
+    if (beverageType == null ||
+        beverageType == BeverageType.cleaning ||
+        beverageType == BeverageType.calibrate) {
       return;
     }
 

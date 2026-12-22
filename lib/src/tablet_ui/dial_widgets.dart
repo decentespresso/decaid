@@ -121,6 +121,22 @@ class GlassPane extends StatelessWidget {
   }
 }
 
+class _DimmedWhenDisabled extends StatelessWidget {
+  final bool enabled;
+  final double opacity;
+  final Widget child;
+
+  const _DimmedWhenDisabled({
+    required this.enabled,
+    required this.opacity,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) =>
+      enabled ? child : Opacity(opacity: opacity, child: child);
+}
+
 class DialRoundButton extends StatelessWidget {
   final IconData icon;
   final VoidCallback? onPressed;
@@ -143,8 +159,9 @@ class DialRoundButton extends StatelessWidget {
     return Semantics(
       button: true,
       label: tooltip,
-      child: Opacity(
-        opacity: onPressed == null ? 0.4 : 1,
+      child: _DimmedWhenDisabled(
+        enabled: onPressed != null,
+        opacity: 0.4,
         child: Material(
           color: theme.buttonFill,
           shape: CircleBorder(side: BorderSide(color: theme.buttonLine)),
@@ -190,8 +207,9 @@ class DialPillButton extends StatelessWidget {
     final theme = DialThemeScope.of(context);
     final colors = gradient;
     final foreground = ink ?? theme.foreground;
-    return Opacity(
-      opacity: onPressed == null ? 0.45 : 1,
+    return _DimmedWhenDisabled(
+      enabled: onPressed != null,
+      opacity: 0.45,
       child: Material(
         type: MaterialType.transparency,
         child: Ink(
@@ -265,13 +283,15 @@ class StatusDot extends StatelessWidget {
 
 class DialPanelScaffold extends StatelessWidget {
   final String title;
-  final VoidCallback onBack;
+  final VoidCallback? onBack;
   final Widget child;
   final Widget? trailing;
+  final Key? titleKey;
 
   const DialPanelScaffold({
     super.key,
     required this.title,
+    this.titleKey,
     required this.onBack,
     required this.child,
     this.trailing,
@@ -313,6 +333,9 @@ class DialPanelScaffold extends StatelessWidget {
                     Expanded(
                       child: Text(
                         title,
+                        key: titleKey,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: theme.foreground,
                           fontSize: 32,
@@ -332,6 +355,54 @@ class DialPanelScaffold extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+class DialTextField extends StatelessWidget {
+  final TextEditingController controller;
+  final String hint;
+  final IconData? icon;
+  final ValueChanged<String> onChanged;
+  final TextCapitalization textCapitalization;
+
+  const DialTextField({
+    super.key,
+    required this.controller,
+    required this.hint,
+    required this.onChanged,
+    this.icon,
+    this.textCapitalization = TextCapitalization.none,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = DialThemeScope.of(context);
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(16),
+      borderSide: BorderSide(color: theme.border),
+    );
+    return Material(
+      type: MaterialType.transparency,
+      child: TextField(
+        controller: controller,
+        onChanged: onChanged,
+        textCapitalization: textCapitalization,
+        style: TextStyle(color: theme.foreground, fontSize: 16),
+        decoration: InputDecoration(
+          isDense: true,
+          constraints: const BoxConstraints(minHeight: 48),
+          hintText: hint,
+          hintStyle: TextStyle(color: theme.muted),
+          prefixIcon: icon == null
+              ? null
+              : Icon(icon, color: theme.muted, size: 18),
+          filled: true,
+          fillColor: theme.soft,
+          border: border,
+          enabledBorder: border,
+        ),
+      ),
     );
   }
 }
@@ -514,14 +585,17 @@ class DialSectionTitle extends StatelessWidget {
 
 class DialCaption extends StatelessWidget {
   final String text;
+  final int? maxLines;
 
-  const DialCaption(this.text, {super.key});
+  const DialCaption(this.text, {super.key, this.maxLines});
 
   @override
   Widget build(BuildContext context) {
     final theme = DialThemeScope.of(context);
     return Text(
       text.toUpperCase(),
+      maxLines: maxLines,
+      overflow: maxLines == null ? null : TextOverflow.ellipsis,
       style: TextStyle(
         color: theme.mark,
         fontSize: 13,
@@ -582,6 +656,9 @@ String formatShortDate(DateTime time) =>
 String formatShortWeekday(DateTime time) =>
     _weekdays[time.weekday - 1].substring(0, 3);
 
+String formatMonthDay(DateTime time) =>
+    '${_months[time.month - 1].substring(0, 3)} ${time.day}';
+
 String formatRelativeDay(
   DateTime time,
   DateTime now, {
@@ -594,7 +671,7 @@ String formatRelativeDay(
   if (difference == 0) return 'Today · $clock';
   if (difference == 1) return 'Yesterday · $clock';
   if (difference < 7) return '${formatShortWeekday(time)} · $clock';
-  return '${_months[time.month - 1].substring(0, 3)} ${time.day} · $clock';
+  return '${formatMonthDay(time)} · $clock';
 }
 
 String formatGrams(double grams) => grams == grams.roundToDouble()

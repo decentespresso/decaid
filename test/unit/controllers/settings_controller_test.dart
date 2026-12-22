@@ -299,6 +299,36 @@ void main() {
       }
     });
 
+    test(
+      'lean mode plugins and the workflow marker survive a restart',
+      () async {
+        SharedPreferencesAsyncPlatform.instance =
+            InMemorySharedPreferencesAsync.empty();
+        addTearDown(() => SharedPreferencesAsyncPlatform.instance = null);
+        final service = SharedPreferencesSettingsService();
+        final controller = SettingsController(service);
+        await controller.loadSettings();
+        expect(controller.leanModePluginIds, isEmpty);
+        expect(controller.pendingWorkflowRestore, isNull);
+
+        var notifications = 0;
+        controller.addListener(() => notifications++);
+        await controller.setLeanModePluginIds({'b.reaplugin', 'a.reaplugin'});
+        await controller.setLeanModePluginIds({'a.reaplugin', 'b.reaplugin'});
+        expect(notifications, 1);
+        await controller.setPendingWorkflowRestore('{"id":"w"}');
+
+        final restarted = SettingsController(service);
+        await restarted.loadSettings();
+        expect(restarted.leanModePluginIds, {'a.reaplugin', 'b.reaplugin'});
+        expect(restarted.pendingWorkflowRestore, '{"id":"w"}');
+        await restarted.setPendingWorkflowRestore(null);
+        await restarted.setLeanModePluginIds({});
+        expect(await service.pendingWorkflowRestore(), isNull);
+        expect(await service.leanModePluginIds(), isEmpty);
+      },
+    );
+
     test('SharedPreferences round-trips photo frame settings', () async {
       SharedPreferencesAsyncPlatform.instance =
           InMemorySharedPreferencesAsync.empty();

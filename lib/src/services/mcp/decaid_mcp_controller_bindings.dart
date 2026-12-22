@@ -9,9 +9,15 @@ import 'package:reaprime/src/models/data/shot_record.dart';
 import 'package:reaprime/src/models/data/workflow_context.dart';
 import 'package:reaprime/src/models/device/de1_interface.dart';
 import 'package:reaprime/src/models/device/machine.dart';
+import 'package:reaprime/src/models/device/start_policy.dart';
 import 'package:reaprime/src/models/wake_schedule.dart';
 import 'package:reaprime/src/services/mcp/decaid_mcp_tools.dart';
+import 'package:reaprime/src/services/mcp/mcp_models.dart';
 import 'package:reaprime/src/services/storage/storage_service.dart';
+
+const String groupHeadStartRefusedMessage =
+    'This machine has a group head controller, so espresso, steam, hot water '
+    'and flush must be started at the group head. Nothing was started.';
 
 class DecaidControllerMcpBindings {
   final De1Controller de1Controller;
@@ -111,7 +117,12 @@ class DecaidControllerMcpBindings {
       case DecaidMachineAction.skipStep:
         await de1Controller.requestShotStepSkip(() => true);
       case _:
-        await de1Controller.requestMachineState(machineStateFor(action));
+        final state = machineStateFor(action);
+        if (startsAtGroupHead(state) &&
+            startPolicyFor(_machine) == StartPolicy.groupHead) {
+          throw const McpToolException(groupHeadStartRefusedMessage);
+        }
+        await de1Controller.requestMachineState(state);
     }
   }
 

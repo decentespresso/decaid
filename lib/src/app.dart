@@ -690,12 +690,18 @@ class _MyAppState extends State<MyApp> {
                         workflowController: widget.workflowController,
                         shotStorage:
                             widget.persistenceController.storageService,
+                        persistenceController: widget.persistenceController,
                         profileController: widget.profileController,
                         weatherService: widget.weatherService,
                         photosService: widget.googlePhotosService,
                         mcpServerService: widget.mcpServerService,
                         displayController: widget.tabletDisplayController,
                         connectionManager: widget.connectionManager,
+                        presenceController: widget.presenceController,
+                        batteryController: widget.batteryController,
+                        pluginLoaderService: widget.pluginLoaderService,
+                        beanStorage: widget.beanStorage,
+                        grinderStorage: widget.grinderStorage,
                       );
                     case HistoryFeature.routeName:
                       final possibleShot = routeSettings.arguments as String;

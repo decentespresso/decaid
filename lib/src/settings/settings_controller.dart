@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:reaprime/src/models/device/device_identity.dart';
 import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
@@ -89,6 +90,8 @@ class SettingsController with ChangeNotifier {
   bool _mockDe1GhcPresent = false;
   bool _tabletNativeUiEnabled = false;
   bool _leanModeEnabled = false;
+  Set<String> _leanModePluginIds = const {};
+  String? _pendingWorkflowRestore;
   bool _mcpServerEnabled = false;
   int _mcpServerPort = defaultMcpServerPort;
   String _dialThemeFinish = defaultDialThemeFinish;
@@ -148,6 +151,8 @@ class SettingsController with ChangeNotifier {
   bool get mockDe1GhcPresent => _mockDe1GhcPresent;
   bool get tabletNativeUiEnabled => _tabletNativeUiEnabled;
   bool get leanModeEnabled => _leanModeEnabled;
+  Set<String> get leanModePluginIds => _leanModePluginIds;
+  String? get pendingWorkflowRestore => _pendingWorkflowRestore;
   bool get mcpServerEnabled => _mcpServerEnabled;
   int get mcpServerPort => _mcpServerPort;
   String get dialThemeFinish => _dialThemeFinish;
@@ -220,6 +225,10 @@ class SettingsController with ChangeNotifier {
     _mockDe1GhcPresent = await _settingsService.mockDe1GhcPresent();
     _tabletNativeUiEnabled = await _settingsService.tabletNativeUiEnabled();
     _leanModeEnabled = await _settingsService.leanModeEnabled();
+    _leanModePluginIds = Set.unmodifiable(
+      await _settingsService.leanModePluginIds(),
+    );
+    _pendingWorkflowRestore = await _settingsService.pendingWorkflowRestore();
     _mcpServerEnabled = await _settingsService.mcpServerEnabled();
     _mcpServerPort = _clampMcpServerPort(
       await _settingsService.mcpServerPort(),
@@ -708,6 +717,19 @@ class SettingsController with ChangeNotifier {
     _leanModeEnabled = value;
     await _settingsService.setLeanModeEnabled(value);
     notifyListeners();
+  }
+
+  Future<void> setLeanModePluginIds(Set<String> ids) async {
+    if (setEquals(ids, _leanModePluginIds)) return;
+    _leanModePluginIds = Set.unmodifiable(ids);
+    await _settingsService.setLeanModePluginIds(ids);
+    notifyListeners();
+  }
+
+  Future<void> setPendingWorkflowRestore(String? json) async {
+    if (json == _pendingWorkflowRestore) return;
+    await _settingsService.setPendingWorkflowRestore(json);
+    _pendingWorkflowRestore = json;
   }
 
   Future<void> setMcpServerEnabled(bool value) async {

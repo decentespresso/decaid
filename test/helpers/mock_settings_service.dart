@@ -367,6 +367,22 @@ class MockSettingsService extends SettingsService {
   Future<bool> leanModeEnabled() async => _leanModeEnabled;
   @override
   Future<void> setLeanModeEnabled(bool value) async => _leanModeEnabled = value;
+  Set<String> _leanModePluginIds = const {};
+  @override
+  Future<Set<String>> leanModePluginIds() async => _leanModePluginIds;
+  @override
+  Future<void> setLeanModePluginIds(Set<String> ids) async =>
+      _leanModePluginIds = ids;
+  String? _pendingWorkflowRestore;
+  bool failPendingWorkflowRestore = false;
+  @override
+  Future<String?> pendingWorkflowRestore() async => _pendingWorkflowRestore;
+  @override
+  Future<void> setPendingWorkflowRestore(String? json) async {
+    if (failPendingWorkflowRestore) throw StateError('storage unavailable');
+    _pendingWorkflowRestore = json;
+  }
+
   bool _mcpServerEnabled = false;
   @override
   Future<bool> mcpServerEnabled() async => _mcpServerEnabled;

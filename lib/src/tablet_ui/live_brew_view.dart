@@ -1,21 +1,26 @@
 import 'package:flutter/material.dart';
 import 'package:shadcn_ui/shadcn_ui.dart' show LucideIcons;
+import 'package:reaprime/src/tablet_ui/charts/shot_curves_chart.dart';
 import 'package:reaprime/src/tablet_ui/dial_instrument.dart';
 import 'package:reaprime/src/tablet_ui/dial_theme.dart';
 import 'package:reaprime/src/tablet_ui/dial_widgets.dart';
+import 'package:reaprime/src/tablet_ui/live/live_telemetry.dart';
 import 'package:reaprime/src/tablet_ui/machine_readiness.dart';
+
+const double _gap = 8;
 
 class LiveBrewView extends StatelessWidget {
   final LiveMode mode;
   final String machineName;
   final String title;
   final BrewPhase phase;
-  final double progress;
-  final String valueLabel;
-  final String elapsedLabel;
+  final String stageLabel;
+  final LiveTelemetry telemetry;
+  final bool hasScale;
   final String goalLabel;
   final VoidCallback onStop;
   final VoidCallback? onSkip;
+  final VoidCallback? onExtend;
 
   const LiveBrewView({
     super.key,
@@ -23,15 +28,14 @@ class LiveBrewView extends StatelessWidget {
     required this.machineName,
     required this.title,
     required this.phase,
-    required this.progress,
-    required this.valueLabel,
-    required this.elapsedLabel,
+    required this.stageLabel,
+    required this.telemetry,
+    required this.hasScale,
     required this.goalLabel,
     required this.onStop,
-    required this.onSkip,
+    this.onSkip,
+    this.onExtend,
   });
-
-  bool get _isEspresso => mode == LiveMode.espresso;
 
   @override
   Widget build(BuildContext context) {
@@ -45,11 +49,10 @@ class LiveBrewView extends StatelessWidget {
           left: 19,
           top: 19,
           child: DialInstrument.live(
-            progress: progress,
-            stageLabel: _isEspresso ? phase.label : mode.activeLabel,
-            valueLabel: valueLabel,
-            elapsedLabel: elapsedLabel,
-            largeValue: _isEspresso,
+            progress: telemetry.progress,
+            readout: telemetry.readout,
+            stageLabel: stageLabel,
+            largeValue: mode == LiveMode.espresso,
             onStop: onStop,
           ),
         ),
@@ -60,6 +63,7 @@ class LiveBrewView extends StatelessWidget {
           height: 58,
           child: GlassPane(
             borderRadius: BorderRadius.circular(29),
+            padding: const EdgeInsets.symmetric(horizontal: 24),
             child: Center(
               child: Text(
                 goalLabel,
@@ -85,8 +89,8 @@ class LiveBrewView extends StatelessWidget {
         Positioned(
           left: 558,
           right: 33,
-          top: 28,
-          bottom: 40,
+          top: 27,
+          bottom: 27,
           child: _LiveDetails(view: this),
         ),
       ],
@@ -99,275 +103,290 @@ class _LiveDetails extends StatelessWidget {
 
   const _LiveDetails({required this.view});
 
+  List<CurveStrip> get _strips => switch (view.mode) {
+    LiveMode.espresso => espressoStrips(hasWeight: view.hasScale),
+    LiveMode.steam => const [CurveStrip.pressureFlow, CurveStrip.temperature],
+    LiveMode.hotWater => [
+      CurveStrip.flow,
+      if (view.hasScale) CurveStrip.weight,
+    ],
+    LiveMode.flush => const [CurveStrip.flow],
+  };
+
   @override
   Widget build(BuildContext context) {
     final theme = DialThemeScope.of(context);
-    final story = view._isEspresso ? view.phase.story : view.mode.story;
+    final action = _buildAction();
     return Column(
-      mainAxisAlignment: MainAxisAlignment.center,
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          '${view.machineName}  /  ${view.mode.label}'.toUpperCase(),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            color: theme.mark,
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
-            letterSpacing: 1.5,
+        SizedBox(
+          height: 54,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              DialCaption(
+                '${view.machineName}  /  ${view.mode.label}',
+                maxLines: 1,
+              ),
+              const Spacer(),
+              Text(
+                view.title,
+                key: const Key('live-title'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: theme.foreground,
+                  fontSize: 26,
+                  height: 1.15,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: -0.8,
+                ),
+              ),
+            ],
           ),
         ),
-        const SizedBox(height: 14),
-        Text(
-          view.title,
-          key: const Key('live-title'),
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            color: theme.foreground,
-            fontSize: 35,
-            height: 1.05,
-            fontWeight: FontWeight.w600,
-            letterSpacing: -1.15,
+        const SizedBox(height: _gap),
+        SizedBox(
+          height: 28,
+          child: view.mode == LiveMode.espresso
+              ? _PhaseStepper(current: view.phase)
+              : Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    view.mode.story,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: theme.muted, fontSize: 17),
+                  ),
+                ),
+        ),
+        const SizedBox(height: _gap),
+        SizedBox(height: 56, child: _LiveNumbers(view: view)),
+        const SizedBox(height: _gap),
+        Expanded(
+          child: ShotCurvesChart(
+            key: const Key('live-chart'),
+            samples: view.telemetry.samples,
+            strips: _strips,
+            semanticsLabel: _chartSummary(),
           ),
         ),
-        const SizedBox(height: 14),
-        Text(
-          story,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(color: theme.muted, fontSize: 21, height: 1.3),
-        ),
-        if (view._isEspresso) ...[
-          const SizedBox(height: 22),
-          for (final phase in BrewPhase.values)
-            _PhaseRow(phase: phase, current: view.phase),
-          const SizedBox(height: 20),
-          if (view.onSkip != null)
-            DialPillButton(
-              key: const Key('live-skip'),
-              label: 'Skip step',
-              icon: LucideIcons.skipForward,
-              onPressed: view.onSkip,
-            ),
+        if (view.mode == LiveMode.espresso || view.mode == LiveMode.steam) ...[
+          const SizedBox(height: _gap),
+          SizedBox(
+            height: 52,
+            child: Align(alignment: Alignment.centerLeft, child: action),
+          ),
         ],
       ],
     );
   }
+
+  String _chartSummary() {
+    final readout = view.telemetry.readout.value;
+    return 'Live chart, ${view.stageLabel}. '
+        'Pressure ${readout.pressure} bar, flow ${readout.flow} ml/s, '
+        'temperature ${readout.temperature} degrees.';
+  }
+
+  Widget? _buildAction() {
+    if (view.onSkip != null) {
+      return DialPillButton(
+        key: const Key('live-skip'),
+        label: 'Skip step',
+        icon: LucideIcons.skipForward,
+        onPressed: view.onSkip,
+      );
+    }
+    if (view.onExtend != null) {
+      return DialPillButton(
+        key: const Key('live-extend'),
+        label: '10 s',
+        icon: LucideIcons.plus,
+        onPressed: view.onExtend,
+      );
+    }
+    return null;
+  }
 }
 
-class _PhaseRow extends StatelessWidget {
+class _PhaseStepper extends StatelessWidget {
+  final BrewPhase current;
+
+  const _PhaseStepper({required this.current});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = DialThemeScope.of(context);
+    const phases = [BrewPhase.soaking, BrewPhase.pouring, BrewPhase.finishing];
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.centerLeft,
+      child: Row(
+        children: [
+          for (final phase in phases) ...[
+            if (phase != phases.first)
+              Container(
+                width: 34,
+                height: 1,
+                margin: const EdgeInsets.symmetric(horizontal: 9),
+                color: theme.border,
+              ),
+            _PhaseStep(phase: phase, current: current),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _PhaseStep extends StatelessWidget {
   final BrewPhase phase;
   final BrewPhase current;
 
-  const _PhaseRow({required this.phase, required this.current});
+  const _PhaseStep({required this.phase, required this.current});
 
   @override
   Widget build(BuildContext context) {
     final theme = DialThemeScope.of(context);
     final isCurrent = phase == current;
-    final isPast = phase.index < current.index;
+    final reached = phase.index <= current.index;
     final color = isCurrent
         ? theme.mark
-        : (isPast ? theme.foreground : theme.muted);
-    return SizedBox(
-      height: 42,
-      child: Row(
-        key: Key('live-phase-${phase.name}'),
-        children: [
-          Container(
-            width: isCurrent ? 14 : 10,
-            height: isCurrent ? 14 : 10,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: isCurrent || isPast ? color : Colors.transparent,
-              border: Border.all(color: color, width: 2),
-            ),
+        : (reached ? theme.foreground : theme.muted);
+    return Row(
+      key: Key('live-phase-${phase.name}'),
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 10,
+          height: 10,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: reached ? color : null,
+            border: Border.all(color: color, width: 2),
           ),
-          const SizedBox(width: 16),
-          Text(
-            phase.label,
-            style: TextStyle(
-              color: color,
-              fontSize: 20,
-              fontWeight: isCurrent ? FontWeight.w700 : FontWeight.w500,
-            ),
+        ),
+        const SizedBox(width: 7),
+        Text(
+          phase.label,
+          style: TextStyle(
+            color: color,
+            fontSize: 15,
+            fontWeight: isCurrent ? FontWeight.w700 : FontWeight.w500,
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
 
-class LiveSummary {
-  final LiveMode mode;
-  final String title;
-  final bool stopped;
-  final Duration duration;
-  final String amountLabel;
-  final String amountCaption;
-  final double temperature;
+class _LiveNumbers extends StatelessWidget {
+  final LiveBrewView view;
 
-  const LiveSummary({
-    required this.mode,
-    required this.title,
-    required this.stopped,
-    required this.duration,
-    required this.amountLabel,
-    required this.amountCaption,
-    required this.temperature,
-  });
-
-  String get headline {
-    if (stopped) return 'Stopped';
-    return mode == LiveMode.espresso
-        ? 'Enjoy your coffee'
-        : '${mode.label} complete';
-  }
-}
-
-class ShotSummaryView extends StatelessWidget {
-  final LiveSummary summary;
-  final VoidCallback onDone;
-  final VoidCallback onPhotoFrame;
-  final VoidCallback? onOpenHistory;
-
-  const ShotSummaryView({
-    super.key,
-    required this.summary,
-    required this.onDone,
-    required this.onPhotoFrame,
-    this.onOpenHistory,
-  });
+  const _LiveNumbers({required this.view});
 
   @override
   Widget build(BuildContext context) {
     final theme = DialThemeScope.of(context);
-    final seconds = summary.duration.inMilliseconds / 1000;
-    return DialPanelScaffold(
-      key: const Key('shot-summary-view'),
-      title: 'Decaid',
-      onBack: onDone,
-      trailing: DialRoundButton(
-        icon: LucideIcons.check,
-        tooltip: 'Done',
-        size: 52,
-        onPressed: onDone,
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const SizedBox(height: 18),
-            DialCaption(summary.title),
-            const SizedBox(height: 10),
-            Text(
-              summary.headline,
-              key: const Key('summary-headline'),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: theme.foreground,
-                fontSize: 44,
-                fontWeight: FontWeight.w600,
-                letterSpacing: -1.4,
-              ),
-            ),
-            const SizedBox(height: 34),
-            Row(
-              children: [
-                _Stat(
-                  value: '${seconds.toStringAsFixed(1)} s',
-                  caption: 'Duration',
-                ),
-                _Stat(
-                  value: summary.amountLabel,
-                  caption: summary.amountCaption,
-                ),
-                _Stat(
-                  value: '${summary.temperature.round()}°C',
-                  caption: 'Temperature',
-                ),
+    return RepaintBoundary(
+      child: ValueListenableBuilder<LiveReadout>(
+        valueListenable: view.telemetry.readout,
+        builder: (context, readout, _) {
+          final pressure = _LiveNumber(
+            id: 'pressure',
+            value: readout.pressure,
+            unit: 'bar',
+            color: theme.seriesPressure,
+          );
+          final flow = _LiveNumber(
+            id: 'flow',
+            value: readout.flow,
+            unit: 'ml/s',
+            color: theme.seriesFlow,
+          );
+          final temperature = _LiveNumber(
+            id: 'temperature',
+            value: readout.temperature,
+            unit: '°C',
+            color: theme.seriesTemperature,
+          );
+          final weightFlow = _LiveNumber(
+            id: 'weight-flow',
+            value: readout.weightFlow,
+            unit: 'g/s',
+            color: theme.seriesWeight,
+          );
+          return Row(
+            children: switch (view.mode) {
+              LiveMode.espresso => [
+                pressure,
+                flow,
+                temperature,
+                if (view.hasScale) weightFlow,
               ],
-            ),
-            const Spacer(),
-            Row(
-              children: [
-                DialPillButton(
-                  key: const Key('summary-photo-frame'),
-                  label: 'Photo frame',
-                  icon: LucideIcons.image,
-                  onPressed: onPhotoFrame,
-                ),
-                const SizedBox(width: 14),
-                if (onOpenHistory != null) ...[
-                  DialPillButton(
-                    label: 'Shot history',
-                    icon: LucideIcons.history,
-                    onPressed: onOpenHistory,
-                  ),
-                  const SizedBox(width: 14),
-                ],
-                const Spacer(),
-                DialPillButton(
-                  key: const Key('summary-done'),
-                  label: 'Done',
-                  gradient: [theme.accent, theme.accent],
-                  ink: theme.accentInk,
-                  onPressed: onDone,
-                ),
+              LiveMode.steam => [temperature, pressure, flow],
+              LiveMode.hotWater => [
+                flow,
+                temperature,
+                if (view.hasScale) weightFlow,
               ],
-            ),
-          ],
-        ),
+              LiveMode.flush => [flow, temperature],
+            },
+          );
+        },
       ),
     );
   }
 }
 
-class _Stat extends StatelessWidget {
+class _LiveNumber extends StatelessWidget {
+  final String id;
   final String value;
-  final String caption;
+  final String unit;
+  final Color color;
 
-  const _Stat({required this.value, required this.caption});
+  const _LiveNumber({
+    required this.id,
+    required this.value,
+    required this.unit,
+    required this.color,
+  });
 
   @override
   Widget build(BuildContext context) {
     final theme = DialThemeScope.of(context);
     return Expanded(
-      child: Container(
-        margin: const EdgeInsets.only(right: 14),
-        padding: const EdgeInsets.all(20),
-        decoration: BoxDecoration(
-          color: theme.soft,
-          borderRadius: BorderRadius.circular(22),
-          border: Border.all(color: theme.border),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              value,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: theme.foreground,
-                fontSize: 30,
-                fontWeight: FontWeight.w600,
-                fontFeatures: tabularFigures,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Text(
+            value,
+            key: Key('live-$id'),
+            maxLines: 1,
+            style: TextStyle(
+              color: theme.foreground,
+              fontSize: 24,
+              height: 1.15,
+              fontWeight: FontWeight.w600,
+              fontFeatures: tabularFigures,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Row(
+            children: [
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(color: color, shape: BoxShape.circle),
               ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              caption,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: theme.muted, fontSize: 15),
-            ),
-          ],
-        ),
+              const SizedBox(width: 6),
+              Text(unit, style: TextStyle(color: theme.muted, fontSize: 13)),
+            ],
+          ),
+        ],
       ),
     );
   }

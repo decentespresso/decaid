@@ -117,6 +117,7 @@ class PluginLoaderService {
   static const _loadTimeout = Duration(seconds: 1);
   static const _maxConsecutiveLoadFailures = 3;
   static const _loadingPluginKey = 'plugin.watchdog.loading';
+  static const _loadingSelectedPluginKey = 'plugin.watchdog.loadingSelected';
   static const _stagingSuffix = '.staged';
   static const _backupSuffix = '.previous';
 
@@ -137,6 +138,7 @@ class PluginLoaderService {
   final Map<String, Future<void>> _pluginSettingsLocks = {};
   final Map<String, Future<void>> _pluginMutationLocks = {};
   Future<void>? _initialization;
+  Future<void>? _selectedInitialization;
   Future<void>? _ownershipInitialization;
   Future<void>? _disposeFuture;
   PluginLoaderLifecycle _lifecycle = PluginLoaderLifecycle.active;
@@ -241,7 +243,83 @@ class PluginLoaderService {
       _log.fine('PluginLoaderService already initialized');
       return Future.value();
     }
+    final selected = _selectedInitialization;
+    if (selected != null) return selected;
     return _initialization ??= _initializeWithRetry();
+  }
+
+  /// Loads only [ids], for Lean Mode.
+  ///
+  /// `plugin.autoload.*` is neither read nor written, so turning Lean Mode off
+  /// brings back the previous plugin set. A plugin that fails to load is
+  /// logged and skipped. Does nothing once [initialize] has started.
+  Future<void> initializeSelected(Set<String> ids) async {
+    _ensureActive();
+    if (_initialization != null) return;
+    await (_selectedInitialization ??= _initializeSelectedWithRetry());
+    for (final id in ids) {
+      await _loadSelected(id);
+    }
+  }
+
+  /// Starts or stops [pluginId] now if this session runs selected plugins
+  /// only. Selecting it again gives a plugin the watchdog had stopped a fresh
+  /// attempt.
+  Future<void> applySelection(String pluginId, {required bool selected}) async {
+    _ensureActive();
+    if (_initialization != null) return;
+    if (!selected) {
+      if (isPluginLoaded(pluginId)) await unloadPlugin(pluginId);
+      return;
+    }
+    await _prefs.remove(_selectedLoadFailureKey(pluginId));
+    await initializeSelected({pluginId});
+  }
+
+  Future<void> _initializeSelectedWithRetry() async {
+    try {
+      await initializeOwnership();
+      await _recoverInterruptedSelectedLoad();
+      try {
+        await applyPendingSettings?.call();
+      } catch (e) {
+        _log.warning('applyPendingSettings failed', e);
+      }
+      _initialized = true;
+    } catch (_) {
+      _selectedInitialization = null;
+      rethrow;
+    } finally {
+      pluginManager.bleService.registry.finishInitialLoading();
+    }
+  }
+
+  Future<void> _recoverInterruptedSelectedLoad() async {
+    final pluginId = _prefs.getString(_loadingSelectedPluginKey);
+    if (pluginId == null) return;
+    await _prefs.setInt(
+      _selectedLoadFailureKey(pluginId),
+      _maxConsecutiveLoadFailures,
+    );
+    await _prefs.remove(_loadingSelectedPluginKey);
+  }
+
+  Future<void> _loadSelected(String pluginId) async {
+    final failures = _prefs.getInt(_selectedLoadFailureKey(pluginId)) ?? 0;
+    if (failures >= _maxConsecutiveLoadFailures) {
+      _log.warning('Skipping $pluginId after $failures failed loads');
+      return;
+    }
+    try {
+      await _withLifecycleAdmission(
+        () => _withPluginMutationLock(pluginId, () async {
+          if (isPluginLoaded(pluginId)) return;
+          await _queuedLoad(pluginId, selectedOnly: true);
+        }),
+      );
+    } catch (e, st) {
+      _log.warning('Failed to load selected plugin $pluginId', e, st);
+    }
   }
 
   Future<void> _initializeWithRetry() async {
@@ -1061,6 +1139,7 @@ class PluginLoaderService {
       await _prefs.remove('plugin.autoload.$pluginId');
       await _prefs.remove(_machineControlKey(pluginId));
       await _prefs.remove(_loadFailureKey(pluginId));
+      await _prefs.remove(_selectedLoadFailureKey(pluginId));
       if (_prefs.getString(_loadingPluginKey) == pluginId) {
         await _prefs.remove(_loadingPluginKey);
       }
@@ -1083,6 +1162,7 @@ class PluginLoaderService {
     String pluginId, {
     RestorationLease? restorationLease,
     bool restrictedRestoreGeneration = false,
+    bool selectedOnly = false,
   }) {
     _ensureActive();
     final load = _pluginLoadQueue.then(
@@ -1090,6 +1170,7 @@ class PluginLoaderService {
         pluginId,
         restorationLease: restorationLease,
         restrictedRestoreGeneration: restrictedRestoreGeneration,
+        selectedOnly: selectedOnly,
       ),
     );
     _pluginLoadQueue = load.then<void>((_) {}, onError: (_, _) {});
@@ -1100,6 +1181,7 @@ class PluginLoaderService {
     String pluginId, {
     RestorationLease? restorationLease,
     bool restrictedRestoreGeneration = false,
+    bool selectedOnly = false,
   }) async {
     _ensureActive();
     if (_loadSuppressed.contains(pluginId)) {
@@ -1112,7 +1194,13 @@ class PluginLoaderService {
     final manifest = _availablePluginsCache[pluginId]!;
     final pluginDir = Directory('${_pluginsDir.path}/$pluginId');
 
-    await _prefs.setString(_loadingPluginKey, pluginId);
+    final loadingKey = selectedOnly
+        ? _loadingSelectedPluginKey
+        : _loadingPluginKey;
+    final failureKey = selectedOnly
+        ? _selectedLoadFailureKey(pluginId)
+        : _loadFailureKey(pluginId);
+    await _prefs.setString(loadingKey, pluginId);
     try {
       final pluginFile = File('${pluginDir.path}/plugin.js');
       if (!pluginFile.existsSync()) {
@@ -1133,13 +1221,17 @@ class PluginLoaderService {
           )
           .timeout(_loadTimeout);
     } catch (_) {
-      await _prefs.remove(_loadingPluginKey);
-      await _recordLoadFailure(pluginId);
+      await _prefs.remove(loadingKey);
+      if (selectedOnly) {
+        await _prefs.setInt(failureKey, (_prefs.getInt(failureKey) ?? 0) + 1);
+      } else {
+        await _recordLoadFailure(pluginId);
+      }
       rethrow;
     }
 
-    await _prefs.remove(_loadingPluginKey);
-    await _prefs.remove(_loadFailureKey(pluginId));
+    await _prefs.remove(loadingKey);
+    await _prefs.remove(failureKey);
     _log.info('Plugin loaded: $pluginId');
   }
 
@@ -1563,6 +1655,9 @@ class PluginLoaderService {
 
   String _loadFailureKey(String pluginId) =>
       'plugin.watchdog.loadFailures.$pluginId';
+
+  String _selectedLoadFailureKey(String pluginId) =>
+      'plugin.watchdog.selectedLoadFailures.$pluginId';
 
   String _settingsKey(String pluginId) => 'plugin.settings.$pluginId';
 

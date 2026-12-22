@@ -3,30 +3,38 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shadcn_ui/shadcn_ui.dart' show LucideIcons;
+import 'package:reaprime/src/controllers/battery_controller.dart';
+import 'package:reaprime/src/controllers/maintenance_controller.dart';
+import 'package:reaprime/src/controllers/presence_controller.dart';
 import 'package:reaprime/src/launcher/launcher_scan_page.dart';
-import 'package:reaprime/src/launcher/launcher_view.dart';
+import 'package:reaprime/src/models/device/machine.dart';
+import 'package:reaprime/src/plugins/plugin_loader_service.dart';
 import 'package:reaprime/src/services/mcp/mcp_server_service.dart';
 import 'package:reaprime/src/services/photos/google_photos_picker_service.dart';
 import 'package:reaprime/src/services/weather/weather_service.dart';
-import 'package:reaprime/src/settings/data_management_page.dart';
 import 'package:reaprime/src/settings/device_management_page.dart';
 import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:reaprime/src/settings/settings_service.dart'
     show photoFrameIntervalPresets;
-import 'package:reaprime/src/settings/settings_view.dart';
 import 'package:reaprime/src/tablet_ui/dial_theme.dart';
 import 'package:reaprime/src/tablet_ui/dial_widgets.dart';
 import 'package:reaprime/src/tablet_ui/machine_readiness.dart';
 import 'package:reaprime/src/tablet_ui/photo_frame_transition.dart';
+import 'package:reaprime/src/tablet_ui/panels/machine_tab.dart';
+import 'package:reaprime/src/tablet_ui/panels/power_tab.dart';
 import 'package:reaprime/src/tablet_ui/panels/qr_code_view.dart';
+import 'package:reaprime/src/tablet_ui/panels/settings_widgets.dart';
+import 'package:reaprime/src/tablet_ui/panels/system_tab.dart';
 import 'package:reaprime/src/tablet_ui/panels/weather_panel.dart';
 
 enum SettingsTab {
-  googlePhotos('Google Photos', LucideIcons.images),
+  machine('Machine', LucideIcons.coffee),
+  power('Power & schedule', LucideIcons.batteryCharging),
+  devices('Devices', LucideIcons.bluetooth),
   appearance('Appearance', LucideIcons.palette),
   screensaver('Screensaver', LucideIcons.monitor),
+  googlePhotos('Google Photos', LucideIcons.images),
   weather('Weather', LucideIcons.cloudSun),
-  devices('Devices', LucideIcons.bluetooth),
   aiAgents('AI Agents', LucideIcons.bot),
   system('System', LucideIcons.cpu);
 
@@ -40,6 +48,12 @@ class SettingsPanel extends StatefulWidget {
   final GooglePhotosPickerService? photosService;
   final WeatherService? weatherService;
   final McpServerService? mcpServerService;
+  final MaintenanceController maintenance;
+  final PresenceController? presenceController;
+  final BatteryController? batteryController;
+  final PluginLoaderService? pluginLoaderService;
+  final MachineInfo? machineInfo;
+  final int? refillLevel;
   final MachineReadiness readiness;
   final String? machineName;
   final bool scaleConnected;
@@ -49,7 +63,9 @@ class SettingsPanel extends StatefulWidget {
   final VoidCallback onWakeMachine;
   final VoidCallback onSleepMachine;
   final VoidCallback onShowPhotoFrame;
-  final ValueChanged<String> onOpenRoute;
+  final Future<void> Function(String route) onOpenRoute;
+  final ValueChanged<MaintenanceAction> onPrepareMaintenance;
+  final Future<bool> Function(int millimeters) onRefillLevel;
   final SettingsTab initialTab;
 
   const SettingsPanel({
@@ -58,6 +74,12 @@ class SettingsPanel extends StatefulWidget {
     required this.photosService,
     required this.weatherService,
     required this.mcpServerService,
+    required this.maintenance,
+    required this.presenceController,
+    required this.batteryController,
+    required this.pluginLoaderService,
+    required this.machineInfo,
+    required this.refillLevel,
     required this.readiness,
     required this.machineName,
     required this.scaleConnected,
@@ -68,7 +90,9 @@ class SettingsPanel extends StatefulWidget {
     required this.onSleepMachine,
     required this.onShowPhotoFrame,
     required this.onOpenRoute,
-    this.initialTab = SettingsTab.googlePhotos,
+    required this.onPrepareMaintenance,
+    required this.onRefillLevel,
+    this.initialTab = SettingsTab.machine,
   });
 
   @override
@@ -89,12 +113,13 @@ class _SettingsPanelState extends State<SettingsPanel> {
         children: [
           SizedBox(
             width: 246,
-            child: ListView(
+            child: Column(
               children: [
                 for (final tab in SettingsTab.values)
-                  DialSelectableTile(
+                  SettingsRailTile(
                     key: Key('settings-tab-${tab.name}'),
-                    title: tab.label,
+                    label: tab.label,
+                    icon: tab.icon,
                     selected: tab == _tab,
                     onTap: () => setState(() => _tab = tab),
                   ),
@@ -114,6 +139,19 @@ class _SettingsPanelState extends State<SettingsPanel> {
   }
 
   Widget _buildTab() => switch (_tab) {
+    SettingsTab.machine => MachineTab(
+      maintenance: widget.maintenance,
+      machineName: widget.machineName,
+      machineInfo: widget.machineInfo,
+      refillLevel: widget.refillLevel,
+      onPrepare: widget.onPrepareMaintenance,
+      onRefillLevel: widget.onRefillLevel,
+    ),
+    SettingsTab.power => PowerTab(
+      settings: widget.settingsController,
+      presence: widget.presenceController,
+      battery: widget.batteryController,
+    ),
     SettingsTab.googlePhotos => _GooglePhotosTab(
       service: widget.photosService,
       onShowPhotoFrame: widget.onShowPhotoFrame,
@@ -131,53 +169,12 @@ class _SettingsPanelState extends State<SettingsPanel> {
       settings: widget.settingsController,
       server: widget.mcpServerService,
     ),
-    SettingsTab.system => _SystemTab(
+    SettingsTab.system => SystemTab(
       settings: widget.settingsController,
+      plugins: widget.pluginLoaderService,
       onOpenRoute: widget.onOpenRoute,
     ),
   };
-}
-
-class _TabBody extends StatelessWidget {
-  final String title;
-  final String? subtitle;
-  final Widget? action;
-  final List<Widget> children;
-
-  const _TabBody({
-    required this.title,
-    required this.children,
-    this.subtitle,
-    this.action,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = DialThemeScope.of(context);
-    return SingleChildScrollView(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Expanded(child: DialSectionTitle(title)),
-              ?action,
-            ],
-          ),
-          if (subtitle != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Text(
-                subtitle!,
-                style: TextStyle(color: theme.muted, fontSize: 15),
-              ),
-            ),
-          const SizedBox(height: 10),
-          ...children,
-        ],
-      ),
-    );
-  }
 }
 
 class _GooglePhotosTab extends StatefulWidget {
@@ -209,7 +206,7 @@ class _GooglePhotosTabState extends State<_GooglePhotosTab> {
   Widget build(BuildContext context) {
     final service = widget.service;
     if (service == null) {
-      return const _TabBody(
+      return const SettingsTabBody(
         title: 'Google Photos',
         subtitle: 'Photo frame uses the built-in landscapes on this device.',
         children: [],
@@ -217,7 +214,7 @@ class _GooglePhotosTabState extends State<_GooglePhotosTab> {
     }
     return ListenableBuilder(
       listenable: service,
-      builder: (context, _) => _TabBody(
+      builder: (context, _) => SettingsTabBody(
         title: 'Google Photos',
         subtitle: _status(service),
         action: DialPillButton(
@@ -662,7 +659,7 @@ class _AppearanceTab extends StatelessWidget {
       autoDayNight: settings.dialAutoDayNight,
       now: now,
     );
-    return _TabBody(
+    return SettingsTabBody(
       title: 'Appearance',
       subtitle: settings.dialAutoDayNight
           ? 'Auto Day/Night is on · showing ${resolved.label}'
@@ -715,7 +712,7 @@ class _ScreensaverTab extends StatelessWidget {
         final shuffle = settings.photoFrameShuffle;
         final fillMode = settings.photoFrameFillMode;
         final weatherEnabled = settings.photoFrameWeatherEnabled;
-        return _TabBody(
+        return SettingsTabBody(
           title: 'Screensaver',
           subtitle: 'Photo frame timing, transitions and framing',
           children: [
@@ -726,7 +723,7 @@ class _ScreensaverTab extends StatelessWidget {
               runSpacing: 10,
               children: [
                 for (final seconds in photoFrameIntervalPresets)
-                  _ChoicePill(
+                  DialChoicePill(
                     key: Key('photo-interval-$seconds'),
                     label: _durationLabel(seconds),
                     selected: interval == seconds,
@@ -742,7 +739,7 @@ class _ScreensaverTab extends StatelessWidget {
               runSpacing: 10,
               children: [
                 for (final style in PhotoFrameTransition.values)
-                  _ChoicePill(
+                  DialChoicePill(
                     key: Key('photo-transition-${style.storageKey}'),
                     label: style.label,
                     selected: transition == style.storageKey,
@@ -774,13 +771,13 @@ class _ScreensaverTab extends StatelessWidget {
                         spacing: 10,
                         runSpacing: 10,
                         children: [
-                          _ChoicePill(
+                          DialChoicePill(
                             key: const Key('photo-order-shuffle'),
                             label: 'Shuffle',
                             selected: shuffle,
                             onTap: () => settings.setPhotoFrameShuffle(true),
                           ),
-                          _ChoicePill(
+                          DialChoicePill(
                             key: const Key('photo-order-sequential'),
                             label: 'In order',
                             selected: !shuffle,
@@ -802,13 +799,13 @@ class _ScreensaverTab extends StatelessWidget {
                         spacing: 10,
                         runSpacing: 10,
                         children: [
-                          _ChoicePill(
+                          DialChoicePill(
                             key: const Key('photo-fill-fill'),
                             label: 'Fill frame',
                             selected: fillMode == 'fill',
                             onTap: () => settings.setPhotoFrameFillMode('fill'),
                           ),
-                          _ChoicePill(
+                          DialChoicePill(
                             key: const Key('photo-fill-fit'),
                             label: 'Fit photo',
                             selected: fillMode == 'fit',
@@ -839,62 +836,6 @@ class _ScreensaverTab extends StatelessWidget {
 
   static String _durationLabel(int seconds) =>
       seconds >= 60 ? '${seconds ~/ 60}m' : '${seconds}s';
-}
-
-class _ChoicePill extends StatelessWidget {
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  const _ChoicePill({
-    super.key,
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = DialThemeScope.of(context);
-    return Semantics(
-      button: true,
-      selected: selected,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(24),
-        onTap: onTap,
-        child: Container(
-          constraints: const BoxConstraints(minWidth: 72, minHeight: 48),
-          padding: const EdgeInsets.symmetric(horizontal: 18),
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: selected ? theme.accent.withValues(alpha: 0.16) : theme.soft,
-            borderRadius: BorderRadius.circular(24),
-            border: Border.all(
-              color: selected ? theme.accent : theme.border,
-              width: selected ? 2 : 1,
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (selected) ...[
-                Icon(LucideIcons.check, size: 16, color: theme.accent),
-                const SizedBox(width: 6),
-              ],
-              Text(
-                label,
-                style: TextStyle(
-                  color: theme.foreground,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 class _FinishSwatch extends StatelessWidget {
@@ -989,7 +930,7 @@ class _WeatherTab extends StatelessWidget {
   Widget build(BuildContext context) {
     final weather = service;
     if (weather == null) {
-      return const _TabBody(
+      return const SettingsTabBody(
         title: 'Weather',
         subtitle: 'Weather is not available on this device.',
         children: [],
@@ -1023,7 +964,7 @@ class _DevicesTab extends StatelessWidget {
   Widget build(BuildContext context) {
     final connected = panel.machineName != null;
     final weight = panel.scaleWeight;
-    return _TabBody(
+    return SettingsTabBody(
       title: 'Devices',
       children: [
         DialSettingRow(
@@ -1122,7 +1063,7 @@ class _AiAgentsTabState extends State<_AiAgentsTab> {
     final port = mcp?.boundPort ?? settings.mcpServerPort;
     final activity = mcp?.recentActivity ?? const <McpActivityEntry>[];
     final tools = mcp?.tools ?? const <McpToolDefinition>[];
-    return _TabBody(
+    return SettingsTabBody(
       title: 'AI Agents',
       subtitle: 'Local MCP server for agents on your network',
       children: [
@@ -1269,65 +1210,4 @@ class _AiAgentsTabState extends State<_AiAgentsTab> {
 String maskMcpAuthToken(String token) {
   if (token.length <= 8) return '•' * token.length;
   return '${token.substring(0, 4)}${'•' * 12}${token.substring(token.length - 4)}';
-}
-
-class _SystemTab extends StatelessWidget {
-  final SettingsController settings;
-  final ValueChanged<String> onOpenRoute;
-
-  const _SystemTab({required this.settings, required this.onOpenRoute});
-
-  @override
-  Widget build(BuildContext context) {
-    return _TabBody(
-      title: 'System',
-      children: [
-        DialSettingRow(
-          title: 'Bare-Metal Lean Mode',
-          subtitle:
-              'Skip the skin web server, API docs and idle plugins on boot. '
-              'Changes take effect on next app restart.',
-          trailing: DialSwitch(
-            key: const Key('system-lean-mode'),
-            value: settings.leanModeEnabled,
-            onChanged: settings.setLeanModeEnabled,
-          ),
-        ),
-        DialSettingRow(
-          title: 'Native tablet UI',
-          subtitle: 'Start on Dial instead of the launcher',
-          trailing: DialSwitch(
-            key: const Key('system-native-ui'),
-            value: settings.tabletNativeUiEnabled,
-            onChanged: settings.setTabletNativeUiEnabled,
-          ),
-        ),
-        const SizedBox(height: 16),
-        Wrap(
-          spacing: 12,
-          runSpacing: 12,
-          children: [
-            DialPillButton(
-              key: const Key('system-open-launcher'),
-              label: 'Open Legacy Launcher',
-              icon: LucideIcons.monitor,
-              onPressed: () => onOpenRoute(LauncherView.routeName),
-            ),
-            DialPillButton(
-              key: const Key('system-all-settings'),
-              label: 'All settings',
-              icon: LucideIcons.settings,
-              onPressed: () => onOpenRoute(SettingsView.routeName),
-            ),
-            DialPillButton(
-              key: const Key('system-data'),
-              label: 'Data management',
-              icon: LucideIcons.history,
-              onPressed: () => onOpenRoute(DataManagementPage.routeName),
-            ),
-          ],
-        ),
-      ],
-    );
-  }
 }

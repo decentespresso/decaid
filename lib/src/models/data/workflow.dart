@@ -376,6 +376,14 @@ class RinseData {
     required this.flow,
   });
 
+  RinseData copyWith({int? targetTemperature, int? duration, double? flow}) {
+    return RinseData(
+      targetTemperature: targetTemperature ?? this.targetTemperature,
+      duration: duration ?? this.duration,
+      flow: flow ?? this.flow,
+    );
+  }
+
   Map<String, dynamic> toJson() {
     return {
       'targetTemperature': targetTemperature,
