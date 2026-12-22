@@ -975,6 +975,7 @@ class WebUIStorage {
   final Set<String> _suspendedPublicationInstallations = {};
   void Function()? publicationInstallationsChanged;
   bool _initialized = false;
+  bool _ownershipStateLoaded = false;
   final ValueNotifier<Future<void>?> _updateCheck = ValueNotifier(null);
   Future<RemoteUpdateReport>? _updateCheckReport;
   Future<List<RemoteUpdateItemResult>>? _remoteDownload;
@@ -1043,6 +1044,7 @@ class WebUIStorage {
       _webUIDir.createSync(recursive: true);
     }
     _initialized = true;
+    _ownershipStateLoaded = true;
   }
 
   static List<String> get _bundledAssetPaths =>
@@ -1099,6 +1101,8 @@ class WebUIStorage {
     await _loadInstallationIdReservations();
 
     await _loadDetachedRecoveryFingerprints();
+
+    _ownershipStateLoaded = true;
 
     await _pruneDetachedRecoveryFingerprints();
 
@@ -2393,6 +2397,7 @@ class WebUIStorage {
     String? adoptInstallationId,
     bool isReleaseDownload = false,
     bool manualInstall = false,
+    bool installAsNewCopy = false,
   }) => _serializeDistributionSource(
     _SkinDistributionSource.identityOf(sourceIdentifier ?? url),
     () => _downloadAndInstallFromUrl(
@@ -2403,6 +2408,7 @@ class WebUIStorage {
       adoptInstallationId: adoptInstallationId,
       isReleaseDownload: isReleaseDownload,
       manualInstall: manualInstall,
+      installAsNewCopy: installAsNewCopy,
     ),
   );
 
@@ -2414,6 +2420,7 @@ class WebUIStorage {
     String? adoptInstallationId,
     bool isReleaseDownload = false,
     bool manualInstall = false,
+    bool installAsNewCopy = false,
   }) async {
     _log.info('Downloading WebUI from URL: ${_redactedUrlForLog(url)}');
 
@@ -2452,6 +2459,7 @@ class WebUIStorage {
               adoptInstallationId ?? resolution.adoptInstallationId,
           trackedSource: trackedSource,
           manualInstall: manualInstall,
+          installAsNewCopy: installAsNewCopy,
           publishMetadata: (skinId, manifestId) async {
             await _storePublishedMetadata(
               WebUIReaMetadata(
@@ -2498,6 +2506,7 @@ class WebUIStorage {
     String? expectedSkinId,
     bool manualInstall = false,
     String? adoptInstallationId,
+    bool installAsNewCopy = false,
     _RemoteSourceResolution? resolution,
   }) async {
     final sourceIdentifier =
@@ -2560,6 +2569,7 @@ class WebUIStorage {
             adoptInstallationId ?? resolved.adoptInstallationId,
         trackedSource: sourceIdentifier,
         manualInstall: manualInstall,
+        installAsNewCopy: installAsNewCopy,
         publishMetadata: (skinId, manifestId) async {
           if (markAsRemoteBundled) {
             _remoteBundledSkinIds.add(skinId);
@@ -2602,6 +2612,7 @@ class WebUIStorage {
     String repo, {
     String branch = 'main',
     String? adoptInstallationId,
+    bool installAsNewCopy = false,
   }) async {
     final parts = repo.split('/');
     if (parts.length < 2) {
@@ -2624,6 +2635,7 @@ class WebUIStorage {
       sourceIdentifier: sourceIdentifier,
       adoptInstallationId: adoptInstallationId,
       manualInstall: true,
+      installAsNewCopy: installAsNewCopy,
     );
     return outcome.installation;
   }
@@ -2633,6 +2645,7 @@ class WebUIStorage {
     String? assetName,
     bool includePrerelease = false,
     String? adoptInstallationId,
+    bool installAsNewCopy = false,
   }) async {
     final parts = repo.split('/');
     if (parts.length != 2) {
@@ -2659,6 +2672,7 @@ class WebUIStorage {
             markAsRemoteBundled: false,
             manualInstall: true,
             adoptInstallationId: adoptInstallationId,
+            installAsNewCopy: installAsNewCopy,
           ),
         );
         return outcome.installation;
@@ -2708,6 +2722,7 @@ class WebUIStorage {
         adoptInstallationId: adoptInstallationId,
         isReleaseDownload: true,
         manualInstall: true,
+        installAsNewCopy: installAsNewCopy,
       );
 
       _log.info(
@@ -2725,7 +2740,13 @@ class WebUIStorage {
         () => _downloadRemoteSkinsCheck = null,
       );
 
+  void _assertOwnershipStateLoaded() {
+    if (_ownershipStateLoaded) return;
+    throw StateError('WebUI storage ownership state has not finished loading');
+  }
+
   Future<void> _downloadRemoteSkins() async {
+    _assertOwnershipStateLoaded();
     final results = await checkRemoteBundledSkins();
     final failures = [
       for (final result in results)
@@ -3564,6 +3585,7 @@ class WebUIStorage {
     required String? expectedManifestId,
     required bool mustStillExist,
     required String? adoptInstallationId,
+    required bool installAsNewCopy,
     required bool seedBundledAsset,
     required bool overwriteIfExists,
     required bool manualInstall,
@@ -3678,6 +3700,7 @@ class WebUIStorage {
 
     if (effectiveExistingId == null &&
         manualInstall &&
+        !installAsNewCopy &&
         declaredManifestId != null &&
         _installedSkins.containsKey(declaredManifestId) &&
         _skinMetadata[declaredManifestId] == null &&
@@ -4887,6 +4910,7 @@ class WebUIStorage {
     String? expectedSkinId,
     String? adoptInstallationId,
     bool manualInstall = false,
+    bool installAsNewCopy = false,
   }) => _serializeDistributionSource(
     _SkinDistributionSource.identityOf(sourceIdentifier ?? url),
     () => _downloadAndInstallFromUrlAsRemoteBundled(
@@ -4896,6 +4920,7 @@ class WebUIStorage {
       expectedSkinId: expectedSkinId,
       adoptInstallationId: adoptInstallationId,
       manualInstall: manualInstall,
+      installAsNewCopy: installAsNewCopy,
     ),
   );
 
@@ -4906,6 +4931,7 @@ class WebUIStorage {
     String? expectedSkinId,
     String? adoptInstallationId,
     bool manualInstall = false,
+    bool installAsNewCopy = false,
   }) async {
     try {
       final trackedSource = sourceIdentifier ?? url;
@@ -4988,6 +5014,7 @@ class WebUIStorage {
               adoptInstallationId ?? resolved.adoptInstallationId,
           trackedSource: trackedSource,
           manualInstall: manualInstall,
+          installAsNewCopy: installAsNewCopy,
           publishMetadata: (skinId, manifestId) async {
             if (markAsRemoteBundled) {
               _remoteBundledSkinIds.add(skinId);
@@ -5293,6 +5320,7 @@ class WebUIStorage {
 
   Future<void> _recordAssetSeededSkin(String skinId, String manifestId) =>
       _serializeCommit(() async {
+        _assertOwnershipStateLoaded();
         if (!isManagedSkinIdentifier(skinId)) return;
         if (_assetSeededSkinIds.contains(skinId)) return;
         final next = [..._assetSeededSkinIds, skinId];
@@ -5420,6 +5448,7 @@ class WebUIStorage {
 
   Future<void> _saveDetachedRecoveryFingerprints() =>
       _serializeCommit(() async {
+        _assertOwnershipStateLoaded();
         await _writeDurableMetadataFile(
           _detachedRecoveryFileName,
           _detachedRecoveryFingerprints.isEmpty
@@ -5528,6 +5557,7 @@ class WebUIStorage {
   }
 
   Future<void> _saveRemoteBundledSkinIds() => _serializeCommit(() async {
+    _assertOwnershipStateLoaded();
     await _writeDurableMetadataFile(
       _remoteBundledRegistryFileName,
       jsonEncode(_remoteBundledSkinIds.toList()),
@@ -5567,6 +5597,7 @@ class WebUIStorage {
   }
 
   Future<void> _saveSkinMetadata() => _serializeCommit(() async {
+    _assertOwnershipStateLoaded();
     final json = <String, dynamic>{};
     for (final entry in _skinMetadata.entries) {
       json[entry.key] = entry.value.toStorageJson();
@@ -5598,6 +5629,7 @@ class WebUIStorage {
   }
 
   Future<void> _saveInstallationIdReservations() => _serializeCommit(() async {
+    _assertOwnershipStateLoaded();
     await _writeDurableMetadataFile(
       _installationIdReservationsFileName,
       _encodeInstallationIdReservations(_installationIdReservations),
@@ -5888,6 +5920,7 @@ class WebUIStorage {
     String? adoptInstallationId,
     String? trackedSource,
     bool manualInstall = false,
+    bool installAsNewCopy = false,
     bool seedBundledAsset = false,
     Future<void> Function(String skinId, String manifestId)? publishMetadata,
   }) async {
@@ -5945,6 +5978,7 @@ class WebUIStorage {
         adoptInstallationId: adoptInstallationId,
         trackedSource: trackedSource,
         manualInstall: manualInstall,
+        installAsNewCopy: installAsNewCopy,
         seedBundledAsset: seedBundledAsset,
         publishMetadata: publishMetadata,
       );
@@ -5972,6 +6006,7 @@ class WebUIStorage {
     String? adoptInstallationId,
     String? trackedSource,
     bool manualInstall = false,
+    bool installAsNewCopy = false,
     bool seedBundledAsset = false,
     Future<void> Function(String skinId, String manifestId)? publishMetadata,
   }) async {
@@ -6052,6 +6087,7 @@ class WebUIStorage {
             expectedManifestId: expectedManifestId,
             mustStillExist: mustStillExist,
             adoptInstallationId: adoptInstallationId,
+            installAsNewCopy: installAsNewCopy,
             seedBundledAsset: seedBundledAsset,
             overwriteIfExists: overwriteIfExists,
             manualInstall: manualInstall,

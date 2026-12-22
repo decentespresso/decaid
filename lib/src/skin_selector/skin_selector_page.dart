@@ -400,16 +400,35 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
       _log.info('Set default skin to: ${skin.id}');
     } catch (e) {
       _log.warning('Failed to set default skin: $e');
+      if (mounted) {
+        setState(() => _selectedSkinId = widget.webUIStorage.defaultSkin?.id);
+        ScaffoldMessenger.of(context).showSnackBar(
+          remoteErrorSnackBar(e, action: 'save the selected skin'),
+        );
+      }
+      return;
     }
     if (mounted) setState(() {});
   }
 
   Future<void> _removeSkin(WebUISkin skin) async {
+    final detail = _installationDetail(
+      skin,
+      widget.webUIStorage.installedSkins,
+    );
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Remove skin?'),
-        content: Text('Remove "${skin.name}"? This cannot be undone.'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Remove "${skin.name}"? This cannot be undone.'),
+            const SizedBox(height: 8),
+            Text(detail),
+          ],
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
@@ -430,6 +449,7 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
       final selectedRemoved = _selectedSkinId == skin.id;
       final selectedMissing =
           _selectedSkinId != null &&
+          _selectedSkinId != _liveEditSkinId &&
           widget.webUIStorage.getSkin(_selectedSkinId!) == null;
       if (selectedRemoved || selectedMissing) {
         final fallback = widget.webUIStorage.defaultSkin;
@@ -518,6 +538,40 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
     );
   }
 
+  Future<void> _saveServedSkin(
+    WebUISkin skin, {
+    required String servedMessage,
+  }) async {
+    try {
+      await widget.webUIStorage.setDefaultSkin(skin.id);
+      _log.info('Set default skin to: ${skin.id}');
+    } catch (e) {
+      _log.warning('Failed to set default skin: $e');
+      if (mounted) {
+        final savedDefault = widget.webUIStorage.defaultSkin;
+        final savedState = savedDefault == null
+            ? 'no default skin is saved'
+            : '${savedDefault.name} is still the saved default';
+        setState(() => _selectedSkinId = savedDefault?.id);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '$servedMessage, but saving it as the default skin failed; '
+              '$savedState',
+            ),
+          ),
+        );
+      }
+      return;
+    }
+    if (mounted) {
+      setState(() {});
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(servedMessage), backgroundColor: Colors.green),
+      );
+    }
+  }
+
   Future<void> _restartServerWithSkin(String skinId) async {
     try {
       final skin = widget.webUIStorage.getSkin(skinId);
@@ -528,23 +582,10 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
       await widget.webUIService.stopServing();
       await widget.webUIService.serveFolderAtPath(skin.path);
 
-      try {
-        await widget.webUIStorage.setDefaultSkin(skin.id);
-        _log.info('Set default skin to: ${skin.id}');
-      } catch (e) {
-        _log.warning('Failed to set default skin: $e');
-      }
-
-      setState(() {});
-
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Skin server restarted with ${skin.name}'),
-            backgroundColor: Colors.green,
-          ),
-        );
-      }
+      await _saveServedSkin(
+        skin,
+        servedMessage: 'Skin server restarted with ${skin.name}',
+      );
     } catch (e) {
       _log.severe('Failed to restart WebUI server', e);
       if (mounted) {
@@ -574,23 +615,10 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
 
       await widget.webUIService.serveFolderAtPath(skin.path);
 
-      try {
-        await widget.webUIStorage.setDefaultSkin(skin.id);
-        _log.info('Set default skin to: ${skin.id}');
-      } catch (e) {
-        _log.warning('Failed to set default skin: $e');
-      }
-
-      setState(() {});
-
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Skin server started with ${skin.name}'),
-            backgroundColor: Colors.green,
-          ),
-        );
-      }
+      await _saveServedSkin(
+        skin,
+        servedMessage: 'Skin server started with ${skin.name}',
+      );
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -775,11 +803,13 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
               repo,
               assetName: detail.isEmpty ? null : detail,
               adoptInstallationId: adoptInstallationId,
+              installAsNewCopy: adoptInstallationId == null,
             )
           : widget.webUIStorage.installFromGitHub(
               repo,
               branch: detail.isEmpty ? 'main' : detail,
               adoptInstallationId: adoptInstallationId,
+              installAsNewCopy: adoptInstallationId == null,
             ),
     );
   }

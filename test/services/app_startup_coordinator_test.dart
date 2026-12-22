@@ -1,10 +1,39 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
+import 'package:archive/archive.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:reaprime/src/controllers/device_controller.dart';
 import 'package:reaprime/src/services/app_startup_coordinator.dart';
+import 'package:reaprime/src/settings/settings_controller.dart';
+import 'package:reaprime/src/webui_support/webui_storage.dart';
+
+import '../helpers/mock_settings_service.dart';
+
+const _sourcesAsset = 'skin_sources.json';
+const _bundledManifestAsset = 'assets/bundled_skins/manifest.json';
+const _configuredUrl = 'https://example.com/configured-skin.zip';
+
+Uint8List _skinZip(String id, String version) {
+  final archive = Archive()
+    ..addFile(
+      ArchiveFile.string(
+        '$id/skin-manifest.json',
+        jsonEncode({'id': id, 'name': id, 'version': version}),
+      ),
+    )
+    ..addFile(
+      ArchiveFile.string('$id/index.html', '<html>$id-$version</html>'),
+    );
+  return Uint8List.fromList(ZipEncoder().encode(archive));
+}
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   test(
     'constructor is inert and concurrent initialization is coalesced',
     () async {
@@ -868,5 +897,145 @@ void main() {
     expect(deviceCalls, 2);
     expect(coordinator.state.foregroundRecoveryRequired, isFalse);
     expect(coordinator.status, AppStartupStatus.failed);
+  });
+
+  test('a damaged bundled registry keeps unrelated provenance and selection '
+      'through configured startup refresh and restart', () async {
+    final tmpRoot = Directory.systemTemp.createTempSync(
+      'webui_startup_refresh_guard',
+    );
+    final tempRoot = Directory('${tmpRoot.path}/tmp')..createSync();
+    final root = Directory('${tmpRoot.path}/web-ui')..createSync();
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMessageHandler('flutter/assets', null);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel('plugins.flutter.io/path_provider'),
+            null,
+          );
+      rootBundle.evict(_sourcesAsset);
+      rootBundle.evict(_bundledManifestAsset);
+      if (tmpRoot.existsSync()) tmpRoot.deleteSync(recursive: true);
+    });
+
+    rootBundle.evict(_sourcesAsset);
+    rootBundle.evict(_bundledManifestAsset);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMessageHandler('flutter/assets', (message) async {
+          final key = const StringCodec().decodeMessage(message);
+          final Object? payload;
+          switch (key) {
+            case _sourcesAsset:
+              payload = const [
+                {'type': 'url', 'url': _configuredUrl},
+              ];
+            case _bundledManifestAsset:
+              payload = const <Object>[];
+            default:
+              payload = null;
+          }
+          if (payload == null) return null;
+          return ByteData.sublistView(
+            Uint8List.fromList(utf8.encode(jsonEncode(payload))),
+          );
+        });
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          (_) async => tempRoot.path,
+        );
+
+    final betaDir = Directory('${root.path}/beta')..createSync();
+    File('${betaDir.path}/skin-manifest.json').writeAsStringSync(
+      jsonEncode({'id': 'beta', 'name': 'beta', 'version': '1.0.0'}),
+    );
+    File('${betaDir.path}/index.html')
+        .writeAsStringSync('<html>beta-local</html>');
+    final metadataFile = File('${root.path}/.rea_metadata.json')
+      ..writeAsStringSync(
+        const JsonEncoder.withIndent('  ').convert({
+          'beta': {
+            'skinId': 'beta',
+            'manifestId': 'beta',
+            'sourceUrl': 'github_branch:acme/fork-skin@dist',
+            'etag': 'fork-etag',
+            'installedVersion': '1.0.0',
+            'installedAt': '2026-01-01T00:00:00.000',
+            'lastChecked': '2026-01-02T00:00:00.000',
+          },
+        }),
+      );
+    final metadataBefore = metadataFile.readAsStringSync();
+    File('${root.path}/.remote_bundled_registry.json')
+        .writeAsStringSync('{"truncated":');
+
+    final settingsService = MockSettingsService();
+    final settings = SettingsController(settingsService);
+    await settings.loadSettings();
+    await settings.setDefaultSkinId('beta');
+    final storage = WebUIStorage(settings, webUIDir: root);
+    final coordinator = AppStartupCoordinator(
+      initializeDevices: () async {},
+      initializeWebUI: () => storage.initialize(),
+      refreshRemoteSkins: storage.downloadRemoteSkinsAndRescan,
+      isAndroid: false,
+    );
+    addTearDown(coordinator.dispose);
+
+    final client = MockClient((request) async {
+      if (request.url.toString() != _configuredUrl) {
+        return http.Response('not found', 404);
+      }
+      if (request.method == 'HEAD') {
+        return http.Response('', 200, headers: {'etag': 'refresh-etag'});
+      }
+      return http.Response.bytes(
+        _skinZip('alpha', '2.0.0'),
+        200,
+        headers: {'etag': 'refresh-etag'},
+      );
+    });
+    await http.runWithClient(() async {
+      await coordinator.ensureInitialized();
+      await coordinator.stateStream.firstWhere((state) {
+        final task = state.optionalTasks['remote skins'];
+        return task == AppStartupTaskStatus.completed ||
+            task == AppStartupTaskStatus.failed;
+      });
+    }, () => client);
+
+    expect(
+      metadataFile.readAsStringSync(),
+      metadataBefore,
+      reason:
+          'configured refresh must not publish ownership metadata after a '
+          'failed initialization',
+    );
+    expect(settings.defaultSkinId, 'beta');
+    expect(
+      File('${betaDir.path}/index.html').readAsStringSync(),
+      '<html>beta-local</html>',
+    );
+
+    File('${root.path}/.remote_bundled_registry.json').writeAsStringSync('[]');
+    final restartedSettings = SettingsController(settingsService);
+    await restartedSettings.loadSettings();
+    final restarted = WebUIStorage(restartedSettings, webUIDir: root);
+    await restarted.initialize(downloadRemote: false);
+
+    expect(restartedSettings.defaultSkinId, 'beta');
+    expect(restarted.defaultSkin?.id, 'beta');
+    expect(restarted.installedSkins.map((skin) => skin.id).toList(), ['beta']);
+    expect(
+      restarted.getSkin('beta')!.reaMetadata?.sourceUrl,
+      'github_branch:acme/fork-skin@dist',
+    );
+    expect(restarted.getSkin('beta')!.reaMetadata?.etag, 'fork-etag');
+    expect(metadataFile.readAsStringSync(), metadataBefore);
+    expect(
+      File('${betaDir.path}/index.html').readAsStringSync(),
+      '<html>beta-local</html>',
+    );
   });
 }

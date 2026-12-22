@@ -1,10 +1,15 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:archive/archive.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:file_picker/src/platform/file_picker_platform_interface.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:logging/logging.dart';
 import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:reaprime/src/skin_selector/skin_selector_page.dart';
@@ -15,6 +20,57 @@ import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'helpers/mock_settings_service.dart';
+
+class _RecordingWebUIStorage extends WebUIStorage {
+  _RecordingWebUIStorage(super.settings, {super.webUIDir});
+
+  Future<SkinInstallResult>? _activeInstall;
+
+  Future<SkinInstallResult> get activeInstall {
+    final install = _activeInstall;
+    if (install == null) {
+      throw StateError('No installation has started');
+    }
+    return install;
+  }
+
+  Future<SkinInstallResult> _record(Future<SkinInstallResult> install) {
+    _activeInstall = install;
+    return install;
+  }
+
+  @override
+  Future<SkinInstallResult> installFromGitHubRelease(
+    String repo, {
+    String? assetName,
+    bool includePrerelease = false,
+    String? adoptInstallationId,
+    bool installAsNewCopy = false,
+  }) => _record(
+    super.installFromGitHubRelease(
+      repo,
+      assetName: assetName,
+      includePrerelease: includePrerelease,
+      adoptInstallationId: adoptInstallationId,
+      installAsNewCopy: installAsNewCopy,
+    ),
+  );
+
+  @override
+  Future<SkinInstallResult> installFromGitHub(
+    String repo, {
+    String branch = 'main',
+    String? adoptInstallationId,
+    bool installAsNewCopy = false,
+  }) => _record(
+    super.installFromGitHub(
+      repo,
+      branch: branch,
+      adoptInstallationId: adoptInstallationId,
+      installAsNewCopy: installAsNewCopy,
+    ),
+  );
+}
 
 class _ZipPicker extends FilePickerPlatform {
   @override
@@ -34,6 +90,19 @@ class _ZipPicker extends FilePickerPlatform {
   }) async => FilePickerResult([
     PlatformFile(name: 'skin.zip', size: 0, path: '/private/skin.zip'),
   ]);
+}
+
+class _DirectoryPicker extends FilePickerPlatform {
+  _DirectoryPicker(this.selected);
+
+  final String? selected;
+
+  @override
+  Future<String?> getDirectoryPath({
+    String? dialogTitle,
+    bool lockParentWindow = false,
+    String? initialDirectory,
+  }) async => selected;
 }
 
 class _FakeWebUIService extends Fake implements WebUIService {
@@ -100,6 +169,7 @@ class _FakeWebUIStorage extends Fake implements WebUIStorage {
   String? pathInstallResultId;
   bool pathInstallAddsSkin = false;
   Object? installError;
+  Object? setDefaultSkinError;
   int installCalls = 0;
   Completer<void>? installGate;
   final List<String> defaultSkinSet = [];
@@ -131,6 +201,7 @@ class _FakeWebUIStorage extends Fake implements WebUIStorage {
     if (getSkin(skinId) == null) {
       throw Exception('Skin not found: $skinId');
     }
+    if (setDefaultSkinError != null) throw setDefaultSkinError!;
     _defaultSkinId = skinId;
     defaultSkinSet.add(skinId);
   }
@@ -201,6 +272,7 @@ class _FakeWebUIStorage extends Fake implements WebUIStorage {
     String? assetName,
     bool includePrerelease = false,
     String? adoptInstallationId,
+    bool installAsNewCopy = false,
   }) async {
     installCalls++;
     await installGate?.future;
@@ -235,6 +307,7 @@ class _FakeWebUIStorage extends Fake implements WebUIStorage {
     String repo, {
     String branch = 'main',
     String? adoptInstallationId,
+    bool installAsNewCopy = false,
   }) async {
     installCalls++;
     await installGate?.future;
@@ -263,6 +336,185 @@ class _FakeWebUIStorage extends Fake implements WebUIStorage {
       manifestId: 'custom-skin',
     );
   }
+}
+
+const _realSourcesAsset = 'skin_sources.json';
+const _realBundledManifestAsset = 'assets/bundled_skins/manifest.json';
+
+class _RealStorageSelectorFixture {
+  _RealStorageSelectorFixture({
+    required this.tmpRoot,
+    required this.root,
+    required this.settings,
+    required this.storage,
+  });
+
+  final Directory tmpRoot;
+  final Directory root;
+  final SettingsController settings;
+  final _RecordingWebUIStorage storage;
+
+  void dispose() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMessageHandler('flutter/assets', null);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          null,
+        );
+    rootBundle.evict(_realSourcesAsset);
+    rootBundle.evict(_realBundledManifestAsset);
+    if (tmpRoot.existsSync()) tmpRoot.deleteSync(recursive: true);
+  }
+}
+
+Uint8List _releaseZipBytes({
+  required String id,
+  required String version,
+  required String html,
+}) {
+  final archive = Archive()
+    ..addFile(
+      ArchiveFile.string(
+        '$id/skin-manifest.json',
+        jsonEncode({'id': id, 'name': id, 'version': version}),
+      ),
+    )
+    ..addFile(ArchiveFile.string('$id/index.html', '<html>$html</html>'));
+  return Uint8List.fromList(ZipEncoder().encode(archive));
+}
+
+MockClient _novaReleaseClient() => MockClient((request) async {
+  final url = request.url.toString();
+  if (url == 'https://api.github.com/repos/acme/nova-skin/releases/latest') {
+    return http.Response(
+      jsonEncode({
+        'tag_name': 'v3.0.0',
+        'name': 'Nova v3.0.0',
+        'published_at': '2026-02-01T00:00:00Z',
+        'assets': [
+          {
+            'name': 'skin.zip',
+            'browser_download_url':
+                'https://github.com/acme/nova-skin/releases/download/'
+                'v3.0.0/skin.zip',
+            'size': 1234,
+          },
+        ],
+      }),
+      200,
+    );
+  }
+  if (url ==
+      'https://github.com/acme/nova-skin/releases/download/v3.0.0/skin.zip') {
+    return http.Response.bytes(
+      _releaseZipBytes(id: 'beta', version: '3.0.0', html: 'beta-remote'),
+      200,
+    );
+  }
+  return http.Response('not found: $url', 404);
+});
+
+Future<_RealStorageSelectorFixture> _openDetachedSelectorFixture() async {
+  final tmpRoot = Directory.systemTemp.createTempSync('skin_selector_real');
+  final tempRoot = Directory('${tmpRoot.path}/tmp')..createSync();
+  final root = Directory('${tmpRoot.path}/web-ui')..createSync();
+  rootBundle.evict(_realSourcesAsset);
+  rootBundle.evict(_realBundledManifestAsset);
+  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockMessageHandler('flutter/assets', (message) async {
+        final key = const StringCodec().decodeMessage(message);
+        final Object? payload;
+        switch (key) {
+          case _realSourcesAsset:
+            payload = const [
+              {
+                'type': 'github_release',
+                'repo': 'acme/release-skin',
+                'skinId': 'alpha',
+              },
+            ];
+          case _realBundledManifestAsset:
+            payload = const <Object>[];
+          default:
+            payload = null;
+        }
+        if (payload == null) return null;
+        return ByteData.sublistView(
+          Uint8List.fromList(utf8.encode(jsonEncode(payload))),
+        );
+      });
+  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockMethodCallHandler(
+        const MethodChannel('plugins.flutter.io/path_provider'),
+        (_) async => tempRoot.path,
+      );
+
+  final betaDir = Directory('${root.path}/beta')..createSync();
+  File('${betaDir.path}/skin-manifest.json').writeAsStringSync(
+    jsonEncode({'id': 'beta', 'name': 'beta', 'version': '0.2.2'}),
+  );
+  File('${betaDir.path}/index.html')
+      .writeAsStringSync('<html>beta-local</html>');
+  File('${root.path}/.rea_metadata.json').writeAsStringSync(
+    const JsonEncoder.withIndent('  ').convert({
+      'beta': {
+        'skinId': 'beta',
+        'manifestId': 'beta',
+        'sourceUrl': 'github_release:acme/release-skin@nova-v0.2.2',
+        'installedVersion': '0.2.2',
+        'installedAt': '2026-01-01T00:00:00.000',
+        'lastChecked': '2026-01-02T00:00:00.000',
+      },
+    }),
+  );
+  File('${root.path}/.remote_bundled_registry.json')
+      .writeAsStringSync(jsonEncode(['beta']));
+  final settings = SettingsController(MockSettingsService());
+  await settings.loadSettings();
+  await settings.setDefaultSkinId('beta');
+  final storage = _RecordingWebUIStorage(settings, webUIDir: root);
+  await storage.initialize(downloadRemote: false);
+  return _RealStorageSelectorFixture(
+    tmpRoot: tmpRoot,
+    root: root,
+    settings: settings,
+    storage: storage,
+  );
+}
+
+Future<void> _pumpRealStoragePage(
+  WidgetTester tester,
+  _RealStorageSelectorFixture fixture,
+  _FakeWebUIService service,
+) async {
+  await tester.pumpWidget(
+    ShadApp(
+      home: ScaffoldMessenger(
+        child: SkinSelectorPage(
+          settingsController: fixture.settings,
+          webUIService: service,
+          webUIStorage: fixture.storage,
+        ),
+      ),
+    ),
+  );
+  await tester.pump();
+}
+
+Future<void> _pumpUntil(
+  WidgetTester tester,
+  bool Function() condition, {
+  bool realAsync = false,
+}) async {
+  final maxPumps = realAsync ? 3000 : 300;
+  for (var i = 0; i < maxPumps && !condition(); i++) {
+    if (realAsync) {
+      await Future<void>(() {});
+    }
+    await tester.pump(const Duration(milliseconds: 10));
+  }
+  expect(condition(), isTrue);
 }
 
 Future<void> _pumpPage(
@@ -814,6 +1066,251 @@ void main() {
   });
 
   testWidgets(
+    'selecting a skin while stopped reports a safe failure and restores the '
+    'saved default',
+    (tester) async {
+      final service = _FakeWebUIService();
+      final storage =
+          _FakeWebUIStorage(
+              defaultSkinId: 'streamline.js',
+              skins: [
+                _defaultBundledSkin(),
+                WebUISkin(
+                  id: 'alpha',
+                  manifestId: 'alpha',
+                  name: 'Alpha',
+                  path: '/tmp/alpha',
+                  version: '1.0.0',
+                  isBundled: false,
+                ),
+              ],
+            )
+            ..setDefaultSkinError = const FileSystemException(
+              'private save diagnostics',
+              '/private/preferences',
+            );
+      await _pumpPage(tester, storage, service: service);
+
+      await tester.tap(find.byType(DropdownButton<String>).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Alpha').last);
+      await tester.pumpAndSettle();
+
+      expect(service.servedPaths, isEmpty);
+      expect(storage.defaultSkin!.id, 'streamline.js');
+      expect(storage.defaultSkinSet, isEmpty);
+      expect(
+        tester
+            .widget<DropdownButton<String>>(
+              find.byType(DropdownButton<String>).first,
+            )
+            .value,
+        'streamline.js',
+      );
+      expect(
+        find.text(
+          "Couldn't save the selected skin. Check storage space and file "
+          'permissions, then try again.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('private save diagnostics'), findsNothing);
+      expect(find.textContaining('FileSystemException'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'selecting a skin while serving reports the running skin and restores '
+    'the saved default',
+    (tester) async {
+      final service = _FakeWebUIService(serving: true);
+      final storage =
+          _FakeWebUIStorage(
+              defaultSkinId: 'streamline.js',
+              skins: [
+                _defaultBundledSkin(),
+                WebUISkin(
+                  id: 'alpha',
+                  manifestId: 'alpha',
+                  name: 'Alpha',
+                  path: '/tmp/alpha',
+                  version: '1.0.0',
+                  isBundled: false,
+                ),
+              ],
+            )
+            ..setDefaultSkinError = const FileSystemException(
+              'private save diagnostics',
+              '/private/preferences',
+            );
+      await _pumpPage(tester, storage, service: service);
+
+      await tester.tap(find.byType(DropdownButton<String>).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Alpha').last);
+      await tester.pumpAndSettle();
+
+      expect(service.servedPaths, ['/tmp/alpha']);
+      expect(service.isServing, isTrue);
+      expect(storage.defaultSkin!.id, 'streamline.js');
+      expect(storage.defaultSkinSet, isEmpty);
+      expect(
+        tester
+            .widget<DropdownButton<String>>(
+              find.byType(DropdownButton<String>).first,
+            )
+            .value,
+        'streamline.js',
+      );
+      expect(
+        find.text(
+          'Skin server restarted with Alpha, but saving it as the default '
+          'skin failed; Streamline is still the saved default',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Skin server restarted with Alpha'), findsNothing);
+      expect(find.textContaining('private save diagnostics'), findsNothing);
+      expect(find.textContaining('FileSystemException'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'starting the server reports a safe failure when saving the default '
+    'skin fails',
+    (tester) async {
+      final service = _FakeWebUIService();
+      final storage =
+          _FakeWebUIStorage(
+              defaultSkinId: 'alpha',
+              skins: [
+                _defaultBundledSkin(),
+                WebUISkin(
+                  id: 'alpha',
+                  manifestId: 'alpha',
+                  name: 'Alpha',
+                  path: '/tmp/alpha',
+                  version: '1.0.0',
+                  isBundled: false,
+                ),
+              ],
+            )
+            ..setDefaultSkinError = const FileSystemException(
+              'private save diagnostics',
+              '/private/preferences',
+            );
+      await _pumpPage(tester, storage, service: service);
+
+      await tester.tap(find.text('Start server'));
+      await tester.pumpAndSettle();
+
+      expect(service.servedPaths, ['/tmp/alpha']);
+      expect(service.isServing, isTrue);
+      expect(
+        tester
+            .widget<DropdownButton<String>>(
+              find.byType(DropdownButton<String>).first,
+            )
+            .value,
+        'alpha',
+      );
+      expect(
+        find.text(
+          'Skin server started with Alpha, but saving it as the default skin '
+          'failed; Alpha is still the saved default',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Skin server started with Alpha'), findsNothing);
+      expect(find.textContaining('private save diagnostics'), findsNothing);
+      expect(find.textContaining('FileSystemException'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'removal confirmation shows the exact same-name installation detail '
+    'and cancel is non-destructive',
+    (tester) async {
+      final service = _FakeWebUIService();
+      final storage = _FakeWebUIStorage(
+        defaultSkinId: 'alpha',
+        skins: [
+          WebUISkin(
+            id: 'alpha',
+            manifestId: 'alpha',
+            name: 'Alpha',
+            path: '/tmp/alpha',
+            version: '1.0.0',
+            isBundled: true,
+            reaMetadata: _sourceMetadata(
+              skinId: 'alpha',
+              sourceUrl: 'github_release:acme/release-skin@v1.0.0',
+            ),
+          ),
+          WebUISkin(
+            id: 'alpha-fork',
+            manifestId: 'alpha',
+            name: 'Alpha',
+            path: '/tmp/alpha-fork',
+            version: '1.1.0',
+            isBundled: false,
+            reaMetadata: _sourceMetadata(
+              skinId: 'alpha-fork',
+              manifestId: 'alpha',
+              sourceUrl: 'github_branch:acme/fork-skin@dist',
+            ),
+          ),
+        ],
+      );
+      await _pumpPage(tester, storage, service: service);
+
+      await tester.tap(find.byType(DropdownButton<String>).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Remove Alpha').hitTestable());
+      await tester.pumpAndSettle();
+
+      final dialog = find.byType(AlertDialog);
+      expect(dialog, findsOneWidget);
+      expect(
+        find.descendant(
+          of: dialog,
+          matching: find.text(
+            'GitHub branch acme/fork-skin@dist · User-installed · alpha-fork',
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: dialog,
+          matching: find.textContaining('acme/release-skin'),
+        ),
+        findsNothing,
+      );
+
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      expect(storage.removedSkinIds, isEmpty);
+      expect(storage.installedSkins.map((skin) => skin.id).toList(), [
+        'alpha',
+        'alpha-fork',
+      ]);
+      expect(storage.defaultSkin!.id, 'alpha');
+      expect(storage.defaultSkinSet, isEmpty);
+      expect(service.servedPaths, isEmpty);
+      expect(
+        tester
+            .widget<DropdownButton<String>>(
+              find.byType(DropdownButton<String>).first,
+            )
+            .value,
+        'alpha',
+      );
+    },
+  );
+
+  testWidgets(
     'removing the selected fork serves and selects the persisted fallback',
     (tester) async {
       final service = _FakeWebUIService(serving: true);
@@ -872,4 +1369,190 @@ void main() {
       expect(service.servedPaths.last, '/tmp/alpha');
     },
   );
+
+  testWidgets('installing as a new copy preserves a recovery-eligible detached '
+      'installation and the original selection', (tester) async {
+    final fixture = (await tester.runAsync(_openDetachedSelectorFixture))!;
+    addTearDown(fixture.dispose);
+    expect(fixture.storage.getSkin('beta')!.reaMetadata, isNull);
+    expect(
+      File('${fixture.root.path}/.detached_recovery.json').readAsStringSync(),
+      contains('beta'),
+    );
+    final service = _FakeWebUIService();
+    await tester.runAsync(() async {
+      await http.runWithClient(() async {
+        await _pumpRealStoragePage(tester, fixture, service);
+        await tester.tap(find.byTooltip('Skin actions'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Install skin'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('GitHub Release'));
+        await tester.pumpAndSettle();
+        expect(find.text('Install as a new copy'), findsOneWidget);
+        await tester.enterText(find.byType(TextField).at(0), 'acme/nova-skin');
+        await tester.tap(find.text('Install'));
+        await tester.pump();
+        await fixture.storage.activeInstall;
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+      }, _novaReleaseClient);
+    });
+
+    final preserved = fixture.storage.getSkin('beta')!;
+    expect(preserved.reaMetadata, isNull);
+    expect(
+      File('${fixture.root.path}/beta/index.html').readAsStringSync(),
+      '<html>beta-local</html>',
+    );
+    final copies = fixture.storage.installedSkins
+        .where((skin) => skin.manifestId == 'beta')
+        .toList();
+    expect(copies, hasLength(2));
+    final fork = copies.singleWhere((skin) => skin.id != 'beta');
+    expect(fork.isBundled, isFalse);
+    expect(fork.reaMetadata!.sourceUrl, 'github_release:acme/nova-skin@v3.0.0');
+    expect(
+      File('${fixture.root.path}/${fork.id}/index.html').readAsStringSync(),
+      '<html>beta-remote</html>',
+    );
+    expect(fixture.settings.defaultSkinId, 'beta');
+    expect(fixture.storage.defaultSkin?.id, 'beta');
+    expect(service.servedPaths, isEmpty);
+    expect(
+      File('${fixture.root.path}/.detached_recovery.json').readAsStringSync(),
+      contains('beta'),
+    );
+  });
+
+  testWidgets(
+    'explicit adoption from the selector retains the detached installation '
+    'and selection',
+    (tester) async {
+      final fixture = (await tester.runAsync(_openDetachedSelectorFixture))!;
+      addTearDown(fixture.dispose);
+      final service = _FakeWebUIService();
+      await tester.runAsync(() async {
+        await http.runWithClient(() async {
+          await _pumpRealStoragePage(tester, fixture, service);
+          await tester.tap(find.byTooltip('Skin actions'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Install skin'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('GitHub Release'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Install as a new copy'));
+          await tester.pumpAndSettle();
+          expect(find.text('Adopt beta (beta)'), findsOneWidget);
+          await tester.tap(find.text('Adopt beta (beta)'));
+          await tester.pumpAndSettle();
+          await tester.enterText(
+            find.byType(TextField).at(0),
+            'acme/nova-skin',
+          );
+          await tester.tap(find.text('Install'));
+          await tester.pump();
+          await fixture.storage.activeInstall;
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 300));
+        }, _novaReleaseClient);
+      });
+
+      expect(fixture.storage.installedSkins.map((skin) => skin.id).toList(), [
+        'beta',
+      ]);
+      expect(fixture.storage.getSkin('beta')!.version, '3.0.0');
+      expect(
+        fixture.storage.getSkin('beta')!.reaMetadata!.sourceUrl,
+        'github_release:acme/nova-skin@v3.0.0',
+      );
+      expect(
+        File('${fixture.root.path}/beta/index.html').readAsStringSync(),
+        '<html>beta-remote</html>',
+      );
+      expect(
+        File('${fixture.root.path}/.detached_recovery.json').existsSync(),
+        isFalse,
+      );
+      expect(fixture.settings.defaultSkinId, 'beta');
+      expect(service.servedPaths, isEmpty);
+    },
+  );
+
+  testWidgets('removing an unrelated skin keeps a valid live-edit session', (
+    tester,
+  ) async {
+    final liveDirectory = Directory.systemTemp.createTempSync('live_edit');
+    addTearDown(() {
+      if (liveDirectory.existsSync()) liveDirectory.deleteSync(recursive: true);
+    });
+    File('${liveDirectory.path}/index.html')
+        .writeAsStringSync('<html>live</html>');
+    final picker = FilePickerPlatform.instance;
+    FilePickerPlatform.instance = _DirectoryPicker(liveDirectory.path);
+    addTearDown(() => FilePickerPlatform.instance = picker);
+
+    final service = _FakeWebUIService();
+    final storage = _FakeWebUIStorage(
+      defaultSkinId: 'streamline.js',
+      skins: [
+        _defaultBundledSkin(),
+        WebUISkin(
+          id: 'local-fork',
+          manifestId: 'alpha',
+          name: 'Alpha',
+          path: '/tmp/local-fork',
+          version: '1.0.0',
+          isBundled: false,
+        ),
+      ],
+    );
+    await _pumpPage(tester, storage, service: service);
+
+    await tester.tap(find.byType(DropdownButton<String>).first);
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Live-edit from folder...').last);
+      await _pumpUntil(
+        tester,
+        () => service.servedPaths.isNotEmpty,
+        realAsync: true,
+      );
+      await tester.pump();
+    });
+    expect(service.servedPaths, [liveDirectory.path]);
+    expect(
+      tester
+          .widget<DropdownButton<String>>(
+            find.byType(DropdownButton<String>).first,
+          )
+          .value,
+      '__live_edit__',
+    );
+
+    await tester.tap(find.byType(DropdownButton<String>).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Remove Alpha').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Remove'));
+    await tester.pumpAndSettle();
+
+    expect(storage.removedSkinIds, ['local-fork']);
+    expect(service.isServing, isTrue);
+    expect(
+      service.servedPaths,
+      [liveDirectory.path],
+      reason:
+          'removing an unrelated skin must not restart the live-edit server',
+    );
+    expect(storage.defaultSkinSet, isEmpty);
+    expect(
+      tester
+          .widget<DropdownButton<String>>(
+            find.byType(DropdownButton<String>).first,
+          )
+          .value,
+      '__live_edit__',
+    );
+  });
 }

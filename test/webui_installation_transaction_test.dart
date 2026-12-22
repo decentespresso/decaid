@@ -1229,4 +1229,42 @@ void main() {
     expect(Directory('${root.path}/alpha').existsSync(), isTrue);
     expect(outside.listSync(), hasLength(1));
   });
+
+  test('an install after a failed registry load cannot publish ownership '
+      'metadata', () async {
+    _installSkin(root, 'beta', version: '1.0.0', html: 'beta-local');
+    _writeMetadataFile(root, {
+      'beta': {
+        ..._metadata('beta', 'github_branch:acme/fork-skin@dist'),
+        'manifestId': 'beta',
+        'etag': 'fork-etag',
+        'installedVersion': '1.0.0',
+      },
+    });
+    final metadataFile = File('${root.path}/$_metadataFileName');
+    final metadataBefore = metadataFile.readAsStringSync();
+    File('${root.path}/$_remoteBundledRegistryName')
+        .writeAsStringSync('{"truncated":');
+    final settings = await newSettings();
+    await settings.setDefaultSkinId('beta');
+    final storage = WebUIStorage(settings, webUIDir: root);
+
+    await expectLater(
+      storage.initialize(downloadRemote: false),
+      throwsA(isA<FormatException>()),
+    );
+    await expectLater(
+      _installRemoteSkin(storage, 'alpha', _url),
+      throwsA(isA<StateError>()),
+    );
+
+    expect(metadataFile.readAsStringSync(), metadataBefore);
+    expect(settings.defaultSkinId, 'beta');
+    expect(Directory('${root.path}/beta').existsSync(), isTrue);
+    expect(
+      root.listSync().whereType<Directory>().map((d) => p.basename(d.path)),
+      ['beta'],
+    );
+    expect(_stagingEntries(root), isEmpty);
+  });
 }

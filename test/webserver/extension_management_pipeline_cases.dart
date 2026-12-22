@@ -109,6 +109,7 @@ class _RecordingWebUIStorage extends Fake implements WebUIStorage {
     String? assetName,
     bool includePrerelease = false,
     String? adoptInstallationId,
+    bool installAsNewCopy = false,
   }) async {
     calls.add(
       'installFromGitHubRelease $repo${adoptInstallationId == null ? '' : ' adopt=$adoptInstallationId'}',
@@ -121,6 +122,7 @@ class _RecordingWebUIStorage extends Fake implements WebUIStorage {
     String repo, {
     String branch = 'main',
     String? adoptInstallationId,
+    bool installAsNewCopy = false,
   }) async {
     calls.add(
       'installFromGitHub $repo $branch${adoptInstallationId == null ? '' : ' adopt=$adoptInstallationId'}',

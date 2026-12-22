@@ -32,6 +32,7 @@ class FakeWebUIStorage extends Fake implements WebUIStorage {
     String? assetName,
     bool includePrerelease = false,
     String? adoptInstallationId,
+    bool installAsNewCopy = false,
   }) async {
     installFromGitHubReleaseCalled = true;
     this.adoptInstallationId = adoptInstallationId;
@@ -44,6 +45,7 @@ class FakeWebUIStorage extends Fake implements WebUIStorage {
     String repo, {
     String branch = 'main',
     String? adoptInstallationId,
+    bool installAsNewCopy = false,
   }) async {
     installFromGitHubCalled = true;
     this.adoptInstallationId = adoptInstallationId;

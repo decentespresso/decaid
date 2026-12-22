@@ -72,6 +72,7 @@ class RecordingWebUIStorage extends Fake implements WebUIStorage {
     String? assetName,
     bool includePrerelease = false,
     String? adoptInstallationId,
+    bool installAsNewCopy = false,
   }) async {
     mutations.add('installFromGitHubRelease $repo');
     return const SkinInstallResult(
@@ -85,6 +86,7 @@ class RecordingWebUIStorage extends Fake implements WebUIStorage {
     String repo, {
     String branch = 'main',
     String? adoptInstallationId,
+    bool installAsNewCopy = false,
   }) async {
     mutations.add('installFromGitHub $repo');
     return const SkinInstallResult(
