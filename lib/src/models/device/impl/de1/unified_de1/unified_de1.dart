@@ -17,6 +17,7 @@ import 'package:reaprime/src/models/device/device.dart';
 import 'package:reaprime/src/models/device/device_identity.dart';
 import 'package:reaprime/src/models/device/device_implementation.dart';
 import 'package:reaprime/src/models/device/firmware_update_state.dart';
+import 'package:reaprime/src/models/device/guarded_state_session.dart';
 import 'package:reaprime/src/models/device/impl/de1/de1.models.dart';
 import 'package:reaprime/src/models/device/impl/de1/de1.utils.dart';
 import 'package:reaprime/src/models/device/impl/de1/mmr_address.dart';
@@ -74,7 +75,8 @@ class UnifiedDe1
     implements
         De1Interface,
         CanonicalDeviceIdentity,
-        ManagedFirmwareUploadCapability {
+        ManagedFirmwareUploadCapability,
+        GuardedStateSession {
   static final BleServiceIdentifier advertisingIdentifier =
       BleServiceIdentifier.short('ffff');
   late final UnifiedDe1Transport _transport;
@@ -174,6 +176,7 @@ class UnifiedDe1
     return _snapshot!;
   }
 
+  @override
   MachineState? get latestMachineState {
     final stateInfo = _transport.latestStateInfo;
     if (stateInfo == null || stateInfo.lengthInBytes == 0) return null;
@@ -199,6 +202,7 @@ class UnifiedDe1
   bool get supportsGuardedWorkflowDispatch =>
       _transport.supportsGuardedDispatch;
 
+  @override
   int get transportSessionGeneration => _transport.connectionGeneration;
 
   int get workflowImportRecoveryStartIdentity => _recoveryToken;
@@ -791,7 +795,34 @@ class UnifiedDe1
   );
 
   @override
-  Future<void> requestState(MachineState newState) async {
+  Future<void> requestState(MachineState newState) => _writeState(newState);
+
+  @override
+  Future<void> requestGuardedState(
+    MachineState newState, {
+    required bool Function() stillCurrent,
+  }) {
+    if (!_transport.supportsGuardedDispatch) {
+      throw UnsupportedError(
+        'Transport does not support guarded machine state writes',
+      );
+    }
+    return _writeState(
+      newState,
+      beforeDispatch: () {
+        if (!stillCurrent()) {
+          throw const GuardedStateDispatchRejectedException();
+        }
+      },
+      retryOnTimeout: false,
+    );
+  }
+
+  Future<void> _writeState(
+    MachineState newState, {
+    void Function()? beforeDispatch,
+    bool retryOnTimeout = true,
+  }) async {
     if (newState == MachineState.pistonPurge) {
       throw const PistonPurgeUnsupportedException();
     }
@@ -801,7 +832,12 @@ class UnifiedDe1
     await _prepareColdMaintenanceWorkaround(newState);
     final Uint8List data = Uint8List(1);
     data[0] = De1StateEnum.fromMachineState(newState).hexValue;
-    await _transport.writeWithResponse(Endpoint.requestedState, data);
+    await _transport.writeWithResponse(
+      Endpoint.requestedState,
+      data,
+      beforeDispatch: beforeDispatch,
+      retryOnTimeout: retryOnTimeout,
+    );
   }
 
   Future<void> _prepareColdMaintenanceWorkaround(MachineState state) async {
