@@ -329,10 +329,12 @@ void main() {
   late Directory temp;
   late Directory skins;
   late _Remote remote;
+  late String installedId;
   var catalogued = false;
 
   setUp(() {
     catalogued = false;
+    installedId = _id;
     root = Directory.systemTemp.createTempSync('mirror-skin-test');
     temp = Directory('${root.path}/tmp')..createSync();
     skins = Directory('${root.path}/skins');
@@ -402,31 +404,31 @@ void main() {
 
   Map<String, String> files() => {
     for (final file in Directory(
-      '${skins.path}/$_id',
+      '${skins.path}/$installedId',
     ).listSync(recursive: true).whereType<File>())
       if (file.path.substring(skins.path.length) !=
-          '/$_id/$skinHostInstallationMarkerFileName')
+          '/$installedId/$skinHostInstallationMarkerFileName')
         file.path.substring(skins.path.length): base64Encode(
           file.readAsBytesSync(),
         ),
   };
   String? hostMarkerId() {
     final marker = File(
-      '${skins.path}/$_id/$skinHostInstallationMarkerFileName',
+      '${skins.path}/$installedId/$skinHostInstallationMarkerFileName',
     );
     if (!marker.existsSync()) return null;
     return marker.readAsStringSync().trim();
   }
 
   Map<String, dynamic> metadata(WebUIStorage storage) =>
-      storage.getSkin(_id)!.reaMetadata!.toStorageJson();
+      storage.getSkin(installedId)!.reaMetadata!.toStorageJson();
   void expectClean() {
     expect(temp.listSync(), isEmpty);
     expect(
       skins.listSync().whereType<Directory>().map(
         (d) => d.path.split('/').last,
       ),
-      [_id],
+      [installedId],
     );
   }
 
@@ -434,15 +436,25 @@ void main() {
     WebUIStorage storage, {
     bool beta = false,
     String? asset,
-  }) => remote.run(
-    () => storage.installFromGitHubRelease(
-      _repo,
-      includePrerelease: beta,
-      assetName: asset,
-    ),
-  );
-  Future<RemoteUpdateReport> update(WebUIStorage storage) =>
-      remote.run(storage.checkForSkinUpdates);
+  }) async {
+    await remote.run(
+      () => storage.installFromGitHubRelease(
+        _repo,
+        includePrerelease: beta,
+        assetName: asset,
+      ),
+    );
+    installedId = storage.installedSkins.single.id;
+  }
+
+  Future<RemoteUpdateReport> update(WebUIStorage storage) async {
+    final report = await remote.run(storage.checkForSkinUpdates);
+    if (storage.installedSkins.isNotEmpty) {
+      installedId = storage.installedSkins.single.id;
+    }
+    return report;
+  }
+
   void expectOnlyMirror() => expect(
     remote.requests.map((r) => r.url.host).toSet(),
     {'fast.decentespresso.com'},
@@ -590,7 +602,7 @@ void main() {
         } else {
           await install(storage);
         }
-        expect(storage.getSkin(_id)!.isBundled, fromCatalogue);
+        expect(storage.getSkin(installedId)!.isBundled, fromCatalogue);
         expect(metadata(storage)['sourceUrl'], 'github_release:$_repo@v0.2.38');
         expect(metadata(storage)['releaseAssetName'], isNull);
         remote.advance();
@@ -598,10 +610,10 @@ void main() {
           (await update(storage)).results.single.status,
           RemoteUpdateStatus.updated,
         );
-        expect(storage.getSkin(_id)!.version, '0.2.39');
+        expect(storage.getSkin(installedId)!.version, '0.2.39');
         storage = await open();
         expect(metadata(storage)['releaseAssetName'], isNull);
-        expect(storage.getSkin(_id)!.isBundled, fromCatalogue);
+        expect(storage.getSkin(installedId)!.isBundled, fromCatalogue);
         remote.advance('0.2.40');
         expect(
           (await update(storage)).results.single.status,
@@ -609,7 +621,7 @@ void main() {
         );
         expect(metadata(storage)['sourceUrl'], 'github_release:$_repo@v0.2.40');
         expect(
-          File('${skins.path}/$_id/index.html').readAsStringSync(),
+          File('${skins.path}/$installedId/index.html').readAsStringSync(),
           '<html>0.2.40</html>',
         );
         remote.requests.clear();
@@ -658,7 +670,7 @@ void main() {
       metadata(storage)['sourceUrl'],
       'github_release:$_repo@v0.2.39-beta.1',
     );
-    expect(storage.getSkin(_id)!.version, '0.2.39-beta.1');
+    expect(storage.getSkin(installedId)!.version, '0.2.39-beta.1');
     expectOnlyMirror();
   });
 
@@ -712,7 +724,7 @@ void main() {
             'custom selection must use its exact direct GitHub artifact path',
       );
       expect(metadata(storage)['releaseAssetName'], 'custom.zip');
-      expect(storage.getSkin(_id)!.version, 'custom');
+      expect(storage.getSkin(installedId)!.version, 'custom');
 
       remote.explicitAsset = null;
       remote.customBytes = null;
@@ -720,7 +732,7 @@ void main() {
       storage = await open();
       await install(storage, asset: 'streamline.js-v0.2.38.zip');
       expect(
-        File('${skins.path}/$_id/index.html').readAsStringSync(),
+        File('${skins.path}/$installedId/index.html').readAsStringSync(),
         '<html>0.2.38</html>',
         reason: 'canonical selection must replace custom same-tag bytes',
       );
@@ -759,7 +771,7 @@ void main() {
       RemoteUpdateStatus.updated,
     );
     expect(metadata(storage)['releaseAssetName'], isNull);
-    expect(storage.getSkin(_id)!.version, '0.2.39');
+    expect(storage.getSkin(installedId)!.version, '0.2.39');
     expect(remote.requests.map((request) => request.url), [
       Uri.parse('$mirrorReleaseOrigin/$_repo/channels.json'),
       Uri.parse(remote.mirrorUrl),
@@ -771,7 +783,7 @@ void main() {
     () async {
       var storage = await open();
       await install(storage, asset: 'streamline.js-v0.2.38.zip');
-      expect(storage.getSkin(_id)!.isBundled, isFalse);
+      expect(storage.getSkin(installedId)!.isBundled, isFalse);
       final recorded = metadata(storage);
       final installedAt = recorded['installedAt'];
       expect(recorded['releaseAssetName'], 'streamline.js-v0.2.38.zip');
@@ -790,7 +802,7 @@ void main() {
         Uri.parse('$mirrorReleaseOrigin/$_repo/channels.json'),
       ]);
       storage = await open();
-      expect(storage.getSkin(_id)!.isBundled, isFalse);
+      expect(storage.getSkin(installedId)!.isBundled, isFalse);
       final current = metadata(storage);
       for (final key in [
         'skinId',
@@ -813,7 +825,7 @@ void main() {
       expect(current['releaseAssetName'], 'streamline.js-v0.2.38.zip');
       expect(
         report.results.map((result) => result.item),
-        [_repo, _id],
+        [_repo, installedId],
         reason: 'the shipped catalogue and user path must both retain the existing skin',
       );
     },
@@ -834,19 +846,19 @@ void main() {
       Uri.parse(_cdn),
     ]);
     expect(
-      File('${skins.path}/$_id/index.html').readAsStringSync(),
+      File('${skins.path}/$installedId/index.html').readAsStringSync(),
       '<html>custom</html>',
     );
     expect(metadata(storage)['releaseAssetName'], 'custom.zip');
-    expect(storage.getSkin(_id)!.isBundled, isFalse);
+    expect(storage.getSkin(installedId)!.isBundled, isFalse);
 
     storage = await open();
     expect(
-      File('${skins.path}/$_id/index.html').readAsStringSync(),
+      File('${skins.path}/$installedId/index.html').readAsStringSync(),
       '<html>custom</html>',
     );
     expect(metadata(storage)['releaseAssetName'], 'custom.zip');
-    expect(storage.getSkin(_id)!.isBundled, isFalse);
+    expect(storage.getSkin(installedId)!.isBundled, isFalse);
 
     remote.explicitAsset = null;
     remote.customBytes = null;
@@ -862,7 +874,7 @@ void main() {
     ]);
     expect(files(), customFiles);
     expect(metadata(storage)['releaseAssetName'], 'custom.zip');
-    expect(storage.getSkin(_id)!.isBundled, isFalse);
+    expect(storage.getSkin(installedId)!.isBundled, isFalse);
     expect(
       remote.requests.map((request) => request.url),
       [
@@ -873,10 +885,10 @@ void main() {
     );
     storage = await open();
     expect(
-      File('${skins.path}/$_id/index.html').readAsStringSync(),
+      File('${skins.path}/$installedId/index.html').readAsStringSync(),
       '<html>custom</html>',
     );
-    expect(storage.getSkin(_id)!.isBundled, isFalse);
+    expect(storage.getSkin(installedId)!.isBundled, isFalse);
     expectClean();
   });
 
@@ -900,7 +912,7 @@ void main() {
       expect(report.results.single.status, RemoteUpdateStatus.alreadyCurrent);
       expect(metadata(storage)['sourceUrl'], 'github_release:$_repo@v0.2.39');
       expect(metadata(storage)['releaseAssetName'], isNull);
-      expect(storage.getSkin(_id)!.version, '0.2.39');
+      expect(storage.getSkin(installedId)!.version, '0.2.39');
       expect(
         remote.requests.map((request) => request.url),
         [
@@ -1021,20 +1033,22 @@ void main() {
     ], reason: 'redirect install must retain the exact ordered artifact hops');
     expectSafeRequests(installRequests);
     expect(metadata(storage)['sourceUrl'], 'github_release:$_repo@v0.2.38');
-    expect(storage.getSkin(_id)!.version, '0.2.38');
+    expect(storage.getSkin(installedId)!.version, '0.2.38');
     final firstIdentity = storage.publicationInstallationIdForPath(
-      '${skins.path}/$_id',
+      '${skins.path}/$installedId',
     );
     expect(firstIdentity, isNotNull);
     expect(firstIdentity, matches(RegExp(r'^[A-Za-z0-9_-]+$')));
     expect(hostMarkerId(), firstIdentity);
     expect(
-      File('${skins.path}/$_id/index.html').readAsStringSync(),
+      File('${skins.path}/$installedId/index.html').readAsStringSync(),
       '<html>0.2.38</html>',
     );
     expect(files(), {
-      '/$_id/index.html': base64Encode(utf8.encode('<html>0.2.38</html>')),
-      '/$_id/skin-manifest.json': base64Encode(
+      '/$installedId/index.html': base64Encode(
+        utf8.encode('<html>0.2.38</html>'),
+      ),
+      '/$installedId/skin-manifest.json': base64Encode(
         utf8.encode('{"id":"$_id","name":"$_id","version":"0.2.38"}'),
       ),
     });
@@ -1070,20 +1084,22 @@ void main() {
     );
     expectSafeRequests(updateRequests);
     expect(metadata(storage)['sourceUrl'], 'github_release:$_repo@v0.2.39');
-    expect(storage.getSkin(_id)!.version, '0.2.39');
+    expect(storage.getSkin(installedId)!.version, '0.2.39');
     final secondIdentity = storage.publicationInstallationIdForPath(
-      '${skins.path}/$_id',
+      '${skins.path}/$installedId',
     );
     expect(secondIdentity, isNotNull);
     expect(secondIdentity, isNot(firstIdentity));
     expect(hostMarkerId(), secondIdentity);
     expect(
-      File('${skins.path}/$_id/index.html').readAsStringSync(),
+      File('${skins.path}/$installedId/index.html').readAsStringSync(),
       '<html>0.2.39</html>',
     );
     expect(files(), {
-      '/$_id/index.html': base64Encode(utf8.encode('<html>0.2.39</html>')),
-      '/$_id/skin-manifest.json': base64Encode(
+      '/$installedId/index.html': base64Encode(
+        utf8.encode('<html>0.2.39</html>'),
+      ),
+      '/$installedId/skin-manifest.json': base64Encode(
         utf8.encode('{"id":"$_id","name":"$_id","version":"0.2.39"}'),
       ),
     });
@@ -1108,20 +1124,22 @@ void main() {
     );
     expectSafeRequests(pausedRequests);
     expect(metadata(storage)['sourceUrl'], 'github_release:$_repo@v0.2.40');
-    expect(storage.getSkin(_id)!.version, '0.2.40');
+    expect(storage.getSkin(installedId)!.version, '0.2.40');
     final thirdIdentity = storage.publicationInstallationIdForPath(
-      '${skins.path}/$_id',
+      '${skins.path}/$installedId',
     );
     expect(thirdIdentity, isNotNull);
     expect(thirdIdentity, isNot(secondIdentity));
     expect(hostMarkerId(), thirdIdentity);
     expect(
-      File('${skins.path}/$_id/index.html').readAsStringSync(),
+      File('${skins.path}/$installedId/index.html').readAsStringSync(),
       '<html>0.2.40</html>',
     );
     expect(files(), {
-      '/$_id/index.html': base64Encode(utf8.encode('<html>0.2.40</html>')),
-      '/$_id/skin-manifest.json': base64Encode(
+      '/$installedId/index.html': base64Encode(
+        utf8.encode('<html>0.2.40</html>'),
+      ),
+      '/$installedId/skin-manifest.json': base64Encode(
         utf8.encode('{"id":"$_id","name":"$_id","version":"0.2.40"}'),
       ),
     });
@@ -1141,7 +1159,7 @@ void main() {
     expectSafeRequests(installRequests);
     final before = files();
     final beforeIdentity = storage.publicationInstallationIdForPath(
-      '${skins.path}/$_id',
+      '${skins.path}/$installedId',
     );
     expect(beforeIdentity, isNotNull);
     expect(hostMarkerId(), beforeIdentity);
@@ -1171,7 +1189,7 @@ void main() {
     );
     expect(files(), before);
     expect(
-      storage.publicationInstallationIdForPath('${skins.path}/$_id'),
+      storage.publicationInstallationIdForPath('${skins.path}/$installedId'),
       beforeIdentity,
     );
     expect(hostMarkerId(), beforeIdentity);
@@ -1279,7 +1297,7 @@ void main() {
       install(storage),
       throwsA(isA<MirrorArtifactIntegrityException>()),
     );
-    expect(storage.getSkin(_id), isNull);
+    expect(storage.getSkin(installedId), isNull);
     expectOnlyMirror();
     expect(remote.requests, hasLength(2));
     expect(temp.listSync(), isEmpty);
@@ -1344,7 +1362,7 @@ void main() {
       hasLength(1),
     );
     expect(
-      storage.getSkin(_id)!.isBundled,
+      storage.getSkin(installedId)!.isBundled,
       isFalse,
       reason: 'mirror cache hits must preserve existing manual direct-GitHub classification',
     );

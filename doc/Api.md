@@ -1465,14 +1465,14 @@ For existing clients comparing settings and inventory IDs, `GET /api/v1/settings
 
 | Method | Path | Description | Handler | Token |
 |--------|------|-------------|---------|-------|
-| GET | `/api/v1/webui/skins` | List installed skins | `webui_handler.dart` | |
-| GET | `/api/v1/webui/skins/:id` | Get skin details | | |
+| GET | `/api/v1/webui/skins` | List installed skins (each with actionable `id` and declared `manifestId`) | `webui_handler.dart` | |
+| GET | `/api/v1/webui/skins/:id` | Get skin details by actionable installation `id` | | |
 | GET | `/api/v1/webui/skins/default` | Get default skin | | |
 | PUT | `/api/v1/webui/skins/default` | Set default skin (`{skinId}`) | | required |
-| POST | `/api/v1/webui/skins/install/github-release` | Install from GitHub release | | required |
-| POST | `/api/v1/webui/skins/install/github-branch` | Install from GitHub branch and persist its source for update checks | | required |
-| POST | `/api/v1/webui/skins/install/url` | Install from ZIP URL | | required |
-| DELETE | `/api/v1/webui/skins/:id` | Remove installed skin | | required |
+| POST | `/api/v1/webui/skins/install/github-release` | Install from GitHub release; optional `adoptInstallationId` | | required |
+| POST | `/api/v1/webui/skins/install/github-branch` | Install from GitHub branch, persist its source for update checks; optional `adoptInstallationId` | | required |
+| POST | `/api/v1/webui/skins/install/url` | Install from ZIP URL; optional `adoptInstallationId` | | required |
+| DELETE | `/api/v1/webui/skins/:id` | Remove the exact installed skin `id` | | required |
 | POST | `/api/v1/webui/skins/update` | Check the configured and recorded skin sources for updates; returns per-item `results` | | required |
 | GET | `/api/v1/webui/server/status` | Server status (`{serving, path, port, ip}`) | | |
 | POST | `/api/v1/webui/server/start` | Start serving default skin through the port 3000 entry point | | required |
@@ -1484,10 +1484,37 @@ Rows marked `required` need a bearer token scoped `extensions:manage` while exte
 `POST /api/v1/webui/skins/update` returns `200` with `{message, results}` when the
 check runs to completion, even if some skins fail. Each `results` entry has
 `item`, `status` (`updated`, `alreadyCurrent`, or `failed`), and an `error`
-string only when `status` is `failed`. A `500` now means the check itself could
+string only when `status` is `failed`. Skin entries also return the exact
+actionable installation `id` and declared `manifestId` when the item addresses
+an installed copy; plugin update results keep their existing shape. A `500`
+now means the check itself could
 not run, not that some items failed. A manual call answers regardless of the
 `automaticUpdateCheck` setting, which governs only the app's own scheduled
 checks (app, skin, plugin and firmware metadata checks) and never a manual call.
+
+Skin `id` is the unique actionable installation identifier used by every skin
+route; `manifestId` is the id declared inside the installed package and may be
+shared by independent installations from different distribution sources.
+Historical installations keep their existing `id`. Every new user installation
+receives a distinct source-qualified `id` (or an independent local id for a
+local import) instead of the bare declared manifest id and is never selected
+automatically; asset seeding, configured bundles and the canonical publisher of
+the packaged original keep their canonical id. Reads,
+default selection, removal, update results and `/skin-assets/:id/:filepath`
+address exact installations; a removed or stale `id` returns `404` and never
+falls back to an unrelated fork. Removing the selected installation persists a
+deterministic fallback when another usable installation remains. Cross-skin
+assets resolve the exact `id` for both source-qualified and historical copies.
+
+The individual remote install routes accept an optional `adoptInstallationId`
+body field in addition to their existing fields. It explicitly adopts an
+unprotected local or detached installation with the same declared `manifestId`
+from an unclaimed distribution source, preserving its `id` and selection. A
+normal install never adopts by manifest id alone; invalid, stale, already-bound,
+mismatched or racing adoption targets are rejected without changing files or
+metadata. Every successful install response includes the exact actionable `id`
+and `manifestId`. Install errors and logs never include URL query secrets or
+fragments.
 
 `GET /api/v1/webui/skins` and `GET /api/v1/webui/skins/:id` report installed
 state only. `version` is read from the installed skin's `skin-manifest.json`

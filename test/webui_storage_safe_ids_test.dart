@@ -91,9 +91,10 @@ void main() {
 
         final installedId = await storage.installFromPath(source.path);
 
-        expect(installedId, id);
-        expect(Directory('${webUIDir.path}/$id').existsSync(), isTrue);
-        expect(storage.getSkin(id), isNotNull);
+        expect(installedId, isNot(id));
+        expect(installedId, startsWith('$id--local-'));
+        expect(Directory('${webUIDir.path}/$installedId').existsSync(), isTrue);
+        expect(storage.getSkin(installedId)!.manifestId, id);
       }
     });
 
@@ -101,8 +102,8 @@ void main() {
       'unsafe manifest ids cannot enter the in-memory registry on scan',
       () async {
         final goodSource = makeSource('good.skin');
-        await storage.installFromPath(goodSource.path);
-        expect(storage.getSkin('good.skin'), isNotNull);
+        final goodId = await storage.installFromPath(goodSource.path);
+        expect(storage.getSkin(goodId)!.manifestId, 'good.skin');
 
         final evilDir = Directory('${webUIDir.path}/evil-dir')..createSync();
         File('${evilDir.path}/skin-manifest.json')
@@ -110,7 +111,7 @@ void main() {
         File('${evilDir.path}/index.html').writeAsStringSync('<html></html>');
 
         final anotherSource = makeSource('another.skin');
-        await storage.installFromPath(anotherSource.path);
+        final anotherId = await storage.installFromPath(anotherSource.path);
 
         expect(storage.getSkin('../escape'), isNull);
         expect(
@@ -118,8 +119,8 @@ void main() {
           isFalse,
           reason: 'an unsafe manifest id must not enter the registry',
         );
-        expect(storage.getSkin('good.skin'), isNotNull);
-        expect(storage.getSkin('another.skin'), isNotNull);
+        expect(storage.getSkin(goodId)!.manifestId, 'good.skin');
+        expect(storage.getSkin(anotherId)!.manifestId, 'another.skin');
       },
     );
   });

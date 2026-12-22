@@ -46,6 +46,72 @@ routes additionally require an `extensions:manage` token while the native
 extension management protection setting is ON (OFF by default); see Extension
 Management Authorization.
 
+### Skin installation identity and exact addressing
+
+Skin manifest ids are not globally unique installation ids. `WebUIStorage`
+separates the declared `manifestId`, the normalized distribution `sourceKey`
+and the stable installation id exposed as public `id`. A remote installation's
+logical identity is source plus manifest id; local installations have
+independent local identity. Historical installation ids, directories,
+preferences and remembered origins are preserved, while new same-manifest
+copies get collision-safe source-qualified ids (remote) or random local ids,
+and retired ids stay reserved so another source cannot reuse them.
+`skin_installation_identity.dart` owns the id/reservation/plan model;
+`skin_installation_transaction.dart` owns the journaled commit/rollback.
+
+- One manifest id and one installation per GitHub distribution source is
+  still enforced. GitHub release source identity is case-insensitive
+  `owner/repository`; branch identity adds a case-sensitive branch. Release
+  and branch sources of one repository are distinct, and recognized aliases
+  resolve identically. A same-source package with a mismatched manifest id is
+  rejected without mutating the installation; a different source with the
+  same manifest id installs an independent copy.
+- Each installation owns its files, metadata, version, validators, last-checked
+  state and bundled classification. Installing a fork never overwrites,
+  reassigns, unprotects, deselects or automatically selects another copy. Do
+  not resolve missing or stale public ids through `manifestId`; stale or
+  ambiguous requests fail instead of selecting an arbitrary fork.
+- Every list/read/default/remove/update result and cross-skin asset request
+  addresses the exact installation `id`. Skin payloads also carry `manifestId`.
+  The install routes (`/webui/skins/install/github-release`, `.../github-branch`
+  and `.../url`) accept optional `adoptInstallationId`; it is not a new route.
+  Adoption targets only an exact unprotected local/detached installation with a
+  matching declaration and an unclaimed source, commits the association only
+  after a successful install, preserves the target id and selection, and
+  rejects invalid, stale, mismatched, claimed or racing targets without
+  mutation. Normal installs never adopt silently. Preserve the legacy Nova
+  detached-recovery proof behavior.
+- Removing a selected installation persists a deterministic usable fallback
+  (canonical Streamline, then bundled, then other usable installations, with
+  stable id order within each rank) when one exists. Extension-management
+  authorization is unchanged: all these mutation routes remain in
+  `extensionManagementRoutes` with the existing `[{}, extensionsManage]`
+  contract, and no public skin id substitutes for the separate shot-publication
+  installation credential.
+- The native skin selector (`lib/src/skin_selector/skin_selector_page.dart`)
+  labels each entry by name, source (GitHub release repository, GitHub branch
+  `owner/repository@branch`, redacted URL or Local), Bundled/User-installed
+  status and the installation id when names or manifest ids repeat. URL query,
+  fragment and credentials never reach display text or logs. The GitHub
+  Release/Branch dialogs offer an explicit **Installation target** choice for
+  unprotected local/detached installations, defaulting to a new copy. New remote
+  copies and new local ZIP copies are not auto-selected; selecting an entry
+  persists and serves its exact path, and removing the selected entry switches
+  to the persisted fallback (restarting the server if it was serving).
+- Browser storage and WebView origins are unchanged. Installation ids map to
+  existing stable-origin port assignment; a same-manifest fork is a different
+  installation with a separate origin and never inherits, copies or migrates
+  the original's browser storage. Legacy folder aliases transfer a remembered
+  port only for the same installation.
+
+Focused tests: `test/webui_source_identity_test.dart`,
+`test/webui_coexistence_test.dart`, `test/webui_cross_source_rest_test.dart`,
+`test/webui_installation_transaction_test.dart`,
+`test/webui_service_serving_selection_test.dart`,
+`test/skin_selector_install_test.dart`,
+`test/skin_selector_go_to_skin_test.dart`,
+`test/skin_selector_update_refresh_test.dart`.
+
 ### Patch Nullability
 
 `rejectExplicitNulls()` in `json_patch.dart` is the shared helper for refusing an explicit

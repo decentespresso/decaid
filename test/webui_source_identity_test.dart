@@ -7,7 +7,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:reaprime/src/util/remote_error.dart';
@@ -120,10 +119,6 @@ class _GitHub {
   final Map<String, void Function()> downloadFinishHooks = {};
   final Map<String, int> downloadFailures = {};
   int downloadCount = 0;
-
-  int get downloadRequests => requests
-      .where((request) => request.contains('/releases/download/'))
-      .length;
 
   MockClient get client => MockClient(_handle);
 
@@ -404,6 +399,22 @@ Map<String, Object?> _metadata(String skinId, String sourceUrl) => {
   'lastChecked': '2026-01-02T00:00:00.000',
 };
 
+void _installQualifiedSkin(
+  Directory root,
+  String directory,
+  String manifestId, {
+  String version = '1.0.0',
+  String? html,
+}) {
+  final skinDirectory = Directory('${root.path}/$directory')
+    ..createSync(recursive: true);
+  File('${skinDirectory.path}/skin-manifest.json').writeAsStringSync(
+    jsonEncode({'id': manifestId, 'name': manifestId, 'version': version}),
+  );
+  File('${skinDirectory.path}/index.html')
+      .writeAsStringSync('<html>${html ?? manifestId}</html>');
+}
+
 void _writeMetadata(Directory root, Map<String, Object?> metadata) {
   File('${root.path}/.rea_metadata.json')
       .writeAsStringSync(const JsonEncoder.withIndent('  ').convert(metadata));
@@ -427,26 +438,6 @@ List<String> _readRemoteBundledRegistry(Directory root) => (jsonDecode(
 String _skinFile(Directory root, String skinId, String name) =>
     File('${root.path}/$skinId/$name').readAsStringSync();
 
-String _finalInstallationState(Directory root, String skinId) {
-  String readOrMissing(String path) {
-    final file = File(path);
-    return file.existsSync() ? file.readAsStringSync() : '<missing>';
-  }
-
-  final skinDirectory = '${root.path}/$skinId';
-  final metadataFile = File('${root.path}/.rea_metadata.json');
-  final metadata = metadataFile.existsSync()
-      ? _readMetadata(root)[skinId] as Map<String, dynamic>?
-      : null;
-  final recordedIds = metadataFile.existsSync()
-      ? (_readMetadata(root).keys.toList()..sort()).join(',')
-      : '<missing>';
-  return 'files:${readOrMissing('$skinDirectory/index.html')}'
-      '|manifest:${readOrMissing('$skinDirectory/skin-manifest.json')}'
-      '|provenance:${metadata?['sourceUrl'] ?? '<none>'}'
-      '|records:$recordedIds';
-}
-
 String _assetUrl(String repo, String tag, String asset) =>
     'https://github.com/$repo/releases/download/$tag/$asset';
 
@@ -457,37 +448,8 @@ void _completeOnce(Completer<void> completer) {
   if (!completer.isCompleted) completer.complete();
 }
 
-Matcher _crossSourceConflict({
-  required String skinId,
-  String? existingSource,
-  String? incomingSource,
-}) => isA<UserFacingFormatException>().having(
-  (error) => error.message,
-  'message',
-  allOf([
-    contains(skinId),
-    if (existingSource != null) contains(existingSource),
-    if (incomingSource != null) contains(incomingSource),
-  ]),
-);
-
 Future<Object?> _captureInstallError(Future<void> install) =>
     install.then<Object?>((_) => null, onError: (Object error) => error);
-
-bool _reportsCrossSourceConflict(
-  Object? error, {
-  required String skinId,
-  String? existingSource,
-  String? incomingSource,
-}) {
-  if (error == null) return false;
-  final message = error is UserFacingException
-      ? error.message
-      : error.toString();
-  return message.contains(skinId) &&
-      (existingSource == null || message.contains(existingSource)) &&
-      (incomingSource == null || message.contains(incomingSource));
-}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -632,9 +594,10 @@ void main() {
         () => storage.installFromGitHub('acme/branch-skin', branch: 'dist'),
         () => github.client,
       );
-      expect(storage.getSkin('alpha'), isNotNull);
+      final installed = storage.installedSkins.single;
+      expect(installed.manifestId, 'alpha');
 
-      final alphaFiles = _snapshot(Directory('${root.path}/alpha'));
+      final alphaFiles = _snapshot(Directory(installed.path));
       final metadataBefore = _readMetadataFile(root);
 
       github.branches['acme/branch-skin@dist'] = _Branch(
@@ -660,8 +623,11 @@ void main() {
         '"alpha", but the downloaded package declares a different skin id '
         '("beta"). $_advice',
       );
-      expect(storage.getSkin('beta'), isNull);
-      expect(_snapshot(Directory('${root.path}/alpha')), alphaFiles);
+      expect(
+        storage.installedSkins.where((skin) => skin.manifestId == 'beta'),
+        isEmpty,
+      );
+      expect(_snapshot(Directory(installed.path)), alphaFiles);
       expect(_readMetadataFile(root), metadataBefore);
     },
   );
@@ -679,13 +645,23 @@ void main() {
       await storage.installFromGitHub('acme/multi-skin', branch: 'Dist');
     }, () => github.client);
 
-    expect(storage.installedSkins.map((skin) => skin.id).toList()..sort(), [
-      'alpha',
-      'beta',
-      'gamma',
-    ]);
+    expect(storage.installedSkins, hasLength(3));
+    final distCopy = storage.installedSkins.singleWhere(
+      (skin) =>
+          skin.reaMetadata!.sourceUrl == 'github_branch:Acme/Multi-Skin@dist',
+    );
+    expect(distCopy.manifestId, 'alpha');
+    expect(distCopy.id, isNot('alpha'));
+    final betaCopy = storage.installedSkins.singleWhere(
+      (skin) => skin.manifestId == 'beta',
+    );
+    expect(betaCopy.id, isNot('beta'));
+    final gammaCopy = storage.installedSkins.singleWhere(
+      (skin) => skin.manifestId == 'gamma',
+    );
+    expect(gammaCopy.id, isNot('gamma'));
     expect(
-      storage.getSkin('gamma')!.reaMetadata!.sourceUrl,
+      gammaCopy.reaMetadata!.sourceUrl,
       'github_branch:acme/multi-skin@Dist',
     );
   });
@@ -853,14 +829,17 @@ void main() {
 
       final alphaFiles = _snapshot(Directory('${root.path}/alpha'));
 
+      final goodId = storage.installedSkins
+          .singleWhere((skin) => skin.manifestId == 'good-skin')
+          .id;
       await http.runWithClient(() async {
         final report = await storage.checkForSkinUpdates();
         expect(report.results.map((result) => result.item).toList(), [
-          'good-skin',
+          goodId,
           'alpha',
         ]);
         final good = report.results.firstWhere(
-          (result) => result.item == 'good-skin',
+          (result) => result.item == goodId,
         );
         expect(good.status, RemoteUpdateStatus.updated);
         final failed = report.results.firstWhere(
@@ -878,7 +857,7 @@ void main() {
         );
       }, () => github.client);
 
-      expect(storage.getSkin('good-skin')!.version, '1.1.0');
+      expect(storage.getSkin(goodId)!.version, '1.1.0');
       expect(storage.getSkin('beta'), isNull);
       expect(_snapshot(Directory('${root.path}/alpha')), alphaFiles);
     },
@@ -1253,7 +1232,12 @@ void main() {
     }, () => github.client);
 
     expect(Directory('${root.path}/beta').existsSync(), isFalse);
-    expect(storage.getSkin('alpha'), isNotNull);
+    final installed = storage.installedSkins.single;
+    expect(installed.manifestId, 'alpha');
+    expect(
+      installed.reaMetadata!.sourceUrl,
+      'github_branch:acme/branch-skin@dist',
+    );
   });
 
   test('concurrent installations from different branches of one repository '
@@ -1281,13 +1265,22 @@ void main() {
       await Future.wait([dist, beta]);
     }, () => github.client);
 
+    final distSkin = storage.installedSkins.singleWhere(
+      (skin) =>
+          skin.reaMetadata!.sourceUrl == 'github_branch:acme/multi-skin@dist',
+    );
     expect(
-      File('${root.path}/alpha/index.html').existsSync(),
+      File('${distSkin.path}/index.html').existsSync(),
       isTrue,
       reason: 'the dist branch install completes',
     );
+    expect(distSkin.manifestId, 'alpha');
+    final betaSkin = storage.installedSkins.singleWhere(
+      (skin) => skin.manifestId == 'beta',
+    );
+    expect(betaSkin.id, isNot('beta'));
     expect(
-      File('${root.path}/beta/index.html').existsSync(),
+      File('${betaSkin.path}/index.html').existsSync(),
       isTrue,
       reason: 'the beta branch install completes',
     );
@@ -1345,11 +1338,12 @@ void main() {
     expect(_readMetadataFile(root), metadataBefore);
   });
 
-  test('metadata for a deleted skin does not block another skin id from an '
-      'unconfigured source', () async {
+  test('a recorded source with a deleted directory rejects a changed skin id '
+      'without changing its metadata', () async {
     _writeMetadata(root, {
       'alpha': _metadata('alpha', 'github_release:acme/unmanaged-skin@v1.0.0'),
     });
+    final metadataBefore = _readMetadataFile(root);
     github.releases['acme/unmanaged-skin'] = _Release(
       tag: 'v1.0.0',
       id: 'beta',
@@ -1358,17 +1352,26 @@ void main() {
     final storage = await openStorage();
     expect(storage.getSkin('alpha'), isNull);
 
-    await http.runWithClient(
-      () => storage.installFromGitHubRelease('acme/unmanaged-skin'),
-      () => github.client,
-    );
+    Object? error;
+    await http.runWithClient(() async {
+      try {
+        await storage.installFromGitHubRelease('acme/unmanaged-skin');
+      } catch (e) {
+        error = e;
+      }
+    }, () => github.client);
 
-    expect(storage.getSkin('beta'), isNotNull);
+    final expectedMessage =
+        'GitHub release repository "acme/unmanaged-skin" provides the '
+        'installed skin "alpha", but the downloaded package declares a '
+        'different skin id ("beta"). $_advice';
+    expect(error, isA<UserFacingFormatException>());
+    expect((error! as UserFacingFormatException).message, expectedMessage);
+    expect(storage.getSkin('beta'), isNull);
+    expect(storage.installedSkins, isEmpty);
     expect(Directory('${root.path}/alpha').existsSync(), isFalse);
-    expect(
-      storage.getSkin('beta')!.reaMetadata!.sourceUrl,
-      'github_release:acme/unmanaged-skin@v1.0.0',
-    );
+    expect(Directory('${root.path}/beta').existsSync(), isFalse);
+    expect(_readMetadataFile(root), metadataBefore);
   });
 
   test('reinstalling a branch source whose directory was deleted restores the '
@@ -1380,16 +1383,18 @@ void main() {
       () => storage.installFromGitHub('acme/branch-skin', branch: 'dist'),
       () => github.client,
     );
-    final alphaIndex = File('${root.path}/alpha/index.html').readAsStringSync();
-    final alphaManifest = File('${root.path}/alpha/skin-manifest.json')
+    final installed = storage.installedSkins.single;
+    final installedId = installed.id;
+    final alphaIndex = File('${installed.path}/index.html').readAsStringSync();
+    final alphaManifest = File('${installed.path}/skin-manifest.json')
         .readAsStringSync();
 
-    Directory('${root.path}/alpha').deleteSync(recursive: true);
+    Directory(installed.path).deleteSync(recursive: true);
     final metadataBefore = _readMetadataFile(root);
     expect(metadataBefore, contains('github_branch:acme/branch-skin@dist'));
 
     final restarted = await openStorage();
-    expect(restarted.getSkin('alpha'), isNull);
+    expect(restarted.getSkin(installedId), isNull);
     expect(_readMetadataFile(root), metadataBefore);
 
     await http.runWithClient(
@@ -1398,24 +1403,24 @@ void main() {
     );
 
     expect(
-      File('${root.path}/alpha/index.html').readAsStringSync(),
+      File('${root.path}/$installedId/index.html').readAsStringSync(),
       alphaIndex,
       reason: 'the deleted branch install is restored',
     );
     expect(
-      File('${root.path}/alpha/skin-manifest.json').readAsStringSync(),
+      File('${root.path}/$installedId/skin-manifest.json').readAsStringSync(),
       alphaManifest,
     );
-    expect(restarted.getSkin('alpha'), isNotNull);
+    expect(restarted.getSkin(installedId), isNotNull);
     expect(
-      restarted.getSkin('alpha')!.reaMetadata!.sourceUrl,
+      restarted.getSkin(installedId)!.reaMetadata!.sourceUrl,
       'github_branch:acme/branch-skin@dist',
     );
     expect(tempRoot.listSync(), isEmpty);
   });
 
-  test('a deleted branch install does not block a changed package from '
-      'installing its new skin id', () async {
+  test('a deleted branch install rejects a changed package and keeps its '
+      'source binding', () async {
     final storage = await openStorage();
     github.branches['acme/branch-skin@dist'] = _Branch(id: 'alpha');
 
@@ -1423,8 +1428,10 @@ void main() {
       () => storage.installFromGitHub('acme/branch-skin', branch: 'dist'),
       () => github.client,
     );
-    expect(storage.getSkin('alpha'), isNotNull);
-    Directory('${root.path}/alpha').deleteSync(recursive: true);
+    final installed = storage.installedSkins.single;
+    expect(installed.manifestId, 'alpha');
+    Directory(installed.path).deleteSync(recursive: true);
+    final metadataBefore = _readMetadataFile(root);
 
     github.branches['acme/branch-skin@dist'] = _Branch(
       id: 'beta',
@@ -1432,24 +1439,130 @@ void main() {
     );
 
     final restarted = await openStorage();
-    expect(restarted.getSkin('alpha'), isNull);
+    expect(restarted.getSkin(installed.id), isNull);
 
+    Object? error;
+    await http.runWithClient(() async {
+      try {
+        await restarted.installFromGitHub('acme/branch-skin', branch: 'dist');
+      } catch (e) {
+        error = e;
+      }
+    }, () => github.client);
+
+    final expectedMessage =
+        'GitHub branch "acme/branch-skin@dist" provides the installed skin '
+        '"alpha", but the downloaded package declares a different skin id '
+        '("beta"). $_advice';
+    expect(error, isA<UserFacingFormatException>());
+    expect((error! as UserFacingFormatException).message, expectedMessage);
+    expect(restarted.getSkin('beta'), isNull);
+    expect(restarted.installedSkins, isEmpty);
+    expect(Directory(installed.path).existsSync(), isFalse);
+    expect(_readMetadataFile(root), metadataBefore);
+    expect(tempRoot.listSync(), isEmpty);
+  });
+
+  test('a missing historical installation repairs at its original id and '
+      'keeps reporting later updates', () async {
+    _writeMetadata(root, {
+      'alpha': _metadata('alpha', 'github_release:acme/historical-skin@v0.9.0'),
+    });
+    final metadataBefore = _readMetadataFile(root);
+    final storage = await openStorage();
+
+    github.releases['acme/historical-skin'] = _Release(
+      tag: 'v1.0.0',
+      id: 'beta',
+      version: '1.0.0',
+      html: 'changed-1',
+    );
+    Object? mismatch;
+    await http.runWithClient(() async {
+      try {
+        await storage.installFromGitHubRelease('acme/historical-skin');
+      } catch (e) {
+        mismatch = e;
+      }
+    }, () => github.client);
+    expect(mismatch, isA<UserFacingFormatException>());
+    expect(_readMetadataFile(root), metadataBefore);
+    expect(storage.installedSkins, isEmpty);
+    expect(Directory('${root.path}/alpha').existsSync(), isFalse);
+
+    github.releases['acme/historical-skin'] = _Release(
+      tag: 'v2.0.0',
+      id: 'alpha',
+      version: '2.0.0',
+      html: 'historical-2',
+    );
     await http.runWithClient(
-      () => restarted.installFromGitHub('acme/branch-skin', branch: 'dist'),
+      () => storage.installFromGitHubRelease('acme/historical-skin'),
       () => github.client,
     );
+    expect(
+      storage.getSkin('alpha')?.path,
+      Directory('${root.path}/alpha').path,
+    );
+    expect(storage.getSkin('alpha')!.manifestId, 'alpha');
+    expect(storage.getSkin('alpha')!.version, '2.0.0');
+    expect(
+      _readMetadata(root)['alpha']['sourceUrl'],
+      'github_release:acme/historical-skin@v2.0.0',
+    );
 
-    expect(
-      File('${root.path}/beta/index.html').readAsStringSync(),
-      '<html>skin</html>',
+    github.releases['acme/historical-skin'] = _Release(
+      tag: 'v3.0.0',
+      id: 'alpha',
+      version: '3.0.0',
+      html: 'historical-3',
     );
-    expect(Directory('${root.path}/alpha').existsSync(), isFalse);
-    expect(restarted.getSkin('beta'), isNotNull);
-    expect(
-      restarted.getSkin('beta')!.reaMetadata!.sourceUrl,
-      'github_branch:acme/branch-skin@dist',
+    final report = await http.runWithClient(
+      () => storage.checkForSkinUpdates(),
+      () => github.client,
     );
-    expect(tempRoot.listSync(), isEmpty);
+    final result = report.results.single;
+    expect(result.item, 'alpha');
+    expect(result.id, 'alpha');
+    expect(result.status, RemoteUpdateStatus.updated);
+    expect(storage.getSkin('alpha')!.version, '3.0.0');
+  });
+
+  test('a long tracked URL keeps a bounded reservation across removal and '
+      'restart', () async {
+    final longUrl = 'https://skins.example.com/shared.zip?token=${'a' * 5000}';
+    github.urls[longUrl] = _UrlAsset(id: 'shared', etag: 'long-1');
+    final storage = await openStorage();
+    await http.runWithClient(
+      () => storage.installFromUrl(longUrl),
+      () => github.client,
+    );
+    final installed = storage.installedSkins.single;
+    expect(installed.manifestId, 'shared');
+    expect(installed.id, isNot('shared'));
+    expect(installed.reaMetadata!.sourceUrl, longUrl);
+
+    await storage.removeSkin(installed.id);
+    expect(storage.getSkin(installed.id), isNull);
+
+    final restarted = await openStorage();
+    expect(restarted.getSkin(installed.id), isNull);
+    expect(restarted.getSkin('shared'), isNull);
+    expect(
+      File('${root.path}/.installation_id_reservations.json').lengthSync(),
+      lessThan(4096),
+      reason: 'the durable reservation keeps a bounded source identity',
+    );
+
+    await http.runWithClient(
+      () => restarted.installFromUrl(longUrl),
+      () => github.client,
+    );
+    expect(
+      restarted.installedSkins.single.id,
+      installed.id,
+      reason: 'the same long URL source restores its retired installation id',
+    );
   });
 
   test('a renamed skin directory whose manifest declares the bound id still '
@@ -1564,6 +1677,39 @@ void main() {
     expect(_snapshot(Directory('${root.path}/beta')), isEmpty);
     expect(_snapshot(Directory('${root.path}/alpha')), alphaFiles);
     expect(_readMetadataFile(root), metadataBefore);
+  });
+
+  test('two noncanonical legacy directories declaring one id stay unresolved '
+      'in either discovery order', () async {
+    _installSkin(root, 'alpha', directory: 'alpha-one');
+    _installSkin(root, 'alpha', directory: 'alpha-two');
+    final storage = await openStorage();
+    expect(storage.getSkin('alpha'), isNull);
+    expect(storage.installedSkins, isEmpty);
+
+    Directory('${root.path}/alpha-one').deleteSync(recursive: true);
+    Directory('${root.path}/alpha-two').deleteSync(recursive: true);
+    _installSkin(root, 'alpha', directory: 'alpha-two');
+    _installSkin(root, 'alpha', directory: 'alpha-one');
+    final reversed = await openStorage();
+    expect(reversed.getSkin('alpha'), isNull);
+    expect(reversed.installedSkins, isEmpty);
+
+    Directory('${root.path}/alpha-two').deleteSync(recursive: true);
+    final singleAlias = await openStorage();
+    expect(
+      p.basename(singleAlias.getSkin('alpha')!.path),
+      'alpha-one',
+      reason: 'a single legacy alias still resolves',
+    );
+
+    _installSkin(root, 'alpha', directory: 'alpha');
+    final canonical = await openStorage();
+    expect(
+      canonical.getSkin('alpha')!.path,
+      Directory('${root.path}/alpha').path,
+      reason: 'the canonical directory wins over a legacy alias',
+    );
   });
 
   test(
@@ -1896,8 +2042,8 @@ void main() {
     );
   });
 
-  test('a stale recorded source that startup does not detach still rejects a '
-      'same-id install from another source', () async {
+  test('a stale recorded source that startup does not detach keeps its copy '
+      'while another source coexists', () async {
     _installSkin(root, 'beta', version: '0.2.2');
     _writeMetadata(root, {
       'beta': _metadata('beta', 'github_release:acme/legacy-nova-skin@v1.0.0'),
@@ -1917,28 +2063,31 @@ void main() {
       html: 'beta-3',
     );
     await http.runWithClient(
-      () => expectLater(
-        storage.installFromGitHubRelease('acme/nova-skin'),
-        throwsA(
-          _crossSourceConflict(
-            skinId: 'beta',
-            existingSource: 'acme/legacy-nova-skin',
-            incomingSource: 'acme/nova-skin',
-          ),
-        ),
-        reason:
-            'a recorded source that the startup migration did not detach is '
-            'not replaced because its stale bundled marker is set',
-      ),
+      () => storage.installFromGitHubRelease('acme/nova-skin'),
       () => github.client,
     );
 
     expect(_snapshot(Directory('${root.path}/beta')), betaFiles);
-    expect(_readMetadataFile(root), metadataBefore);
+    final metadataAfter = _readMetadata(root);
+    final betaBefore =
+        (jsonDecode(metadataBefore) as Map<String, dynamic>)['beta']
+            as Map<String, dynamic>;
+    expect(metadataAfter['beta']['sourceUrl'], betaBefore['sourceUrl']);
+    expect(metadataAfter['beta']['installedAt'], betaBefore['installedAt']);
+    expect(metadataAfter['beta']['manifestId'], 'beta');
     expect(_readRemoteBundledRegistry(root), registryBefore);
     expect(storage.getSkin('beta')!.isBundled, isTrue);
     expect(storage.getSkin('beta')!.reaMetadata, isNotNull);
+    final fork = storage.installedSkins.singleWhere(
+      (skin) => skin.manifestId == 'beta' && skin.id != 'beta',
+    );
+    expect(fork.isBundled, isFalse);
+    expect(fork.reaMetadata!.sourceUrl, contains('acme/nova-skin'));
+    expect(metadataAfter[fork.id]['manifestId'], 'beta');
     await expectLater(storage.removeSkin('beta'), throwsA(isA<Exception>()));
+    await storage.removeSkin(fork.id);
+    expect(storage.getSkin(fork.id), isNull);
+    expect(storage.getSkin('beta')!.isBundled, isTrue);
   });
 
   test('the configured skin id wins over the latest release, install order, '
@@ -2549,7 +2698,7 @@ void main() {
     expect(storage.getSkin('passione')!.isBundled, isFalse);
   });
 
-  test('a same-id cross-source fork is rejected while a remotely bundled '
+  test('a same-id cross-source fork coexists while a remotely bundled '
       'original keeps its files, source, selection and protection', () async {
     final settings = SettingsController(MockSettingsService());
     final storage = WebUIStorage(settings, webUIDir: root);
@@ -2586,66 +2735,61 @@ void main() {
     github.branches['acme/release-skin@fork'] = _Branch(id: 'alpha');
 
     await http.runWithClient(() async {
-      await expectLater(
-        storage.installFromGitHubRelease('acme/fork-skin'),
-        throwsA(
-          _crossSourceConflict(
-            skinId: 'alpha',
-            existingSource: 'acme/release-skin',
-            incomingSource: 'acme/fork-skin',
-          ),
-        ),
-        reason:
-            'a same-id fork release from another repository is rejected '
-            'with a conflict naming the manifest id and both sources',
-      );
-      await expectLater(
-        storage.installFromGitHub('acme/release-skin', branch: 'fork'),
-        throwsA(
-          _crossSourceConflict(
-            skinId: 'alpha',
-            existingSource: 'acme/release-skin',
-            incomingSource: 'fork',
-          ),
-        ),
-        reason:
-            'a same-id fork branch of one repository is a different '
-            'distribution source and is rejected with a conflict',
-      );
+      await storage.installFromGitHubRelease('acme/fork-skin');
+      await storage.installFromGitHub('acme/release-skin', branch: 'fork');
     }, () => github.client);
 
     expect(
       _snapshot(Directory('${root.path}/alpha')),
       alphaFiles,
-      reason: 'the rejected fork installs leave the original files intact',
+      reason: 'fork installs leave the original files intact',
     );
+    final metadataAfter = _readMetadata(root);
     expect(
-      _readMetadataFile(root),
-      metadataBefore,
-      reason:
-          'the rejected fork installs leave the original source metadata '
-          'unchanged',
+      metadataAfter['alpha'],
+      (jsonDecode(metadataBefore) as Map<String, dynamic>)['alpha'],
+      reason: 'fork installs leave the original source metadata unchanged',
     );
     expect(
       _readRemoteBundledRegistry(root),
       registryBefore,
-      reason: 'the rejected fork installs leave the bundled registry unchanged',
+      reason: 'fork installs leave the bundled registry unchanged',
     );
     expect(settings.defaultSkinId, 'alpha');
     expect(storage.defaultSkin?.id, 'alpha');
     expect(
       storage.getSkin('alpha')!.isBundled,
       isTrue,
-      reason: 'the original keeps its bundled protection after the rejection',
+      reason: 'the original keeps its bundled protection after fork installs',
     );
+    final forks = storage.installedSkins
+        .where((skin) => skin.manifestId == 'alpha' && skin.id != 'alpha')
+        .toList();
+    expect(forks, hasLength(2));
+    expect(forks.map((skin) => skin.id).toSet(), hasLength(2));
+    for (final fork in forks) {
+      expect(fork.isBundled, isFalse);
+      expect(
+        fork.reaMetadata!.sourceUrl,
+        anyOf(
+          'github_release:acme/fork-skin@v9.0.0',
+          'github_branch:acme/release-skin@fork',
+        ),
+      );
+      expect(metadataAfter[fork.id]['manifestId'], 'alpha');
+    }
     await expectLater(
       storage.removeSkin('alpha'),
       throwsA(isA<Exception>()),
       reason: 'the remotely bundled original stays removal protected',
     );
+    await storage.removeSkin(forks.first.id);
+    expect(storage.getSkin(forks.first.id), isNull);
+    expect(_snapshot(Directory('${root.path}/alpha')), alphaFiles);
+    expect(storage.getSkin('alpha')!.isBundled, isTrue);
   });
 
-  test('a same-id cross-source fork is rejected while a genuinely '
+  test('a same-id cross-source fork coexists while a genuinely '
       'asset-bundled original keeps its files and protection', () async {
     bundledAssetSkinIds = ['asset-skin'];
     bundledAssetArchives['assets/bundled_skins/asset-skin.zip'] = _skinZip(
@@ -2685,25 +2829,14 @@ void main() {
     );
 
     await http.runWithClient(
-      () => expectLater(
-        storage.installFromGitHubRelease('acme/asset-fork'),
-        throwsA(
-          _crossSourceConflict(
-            skinId: 'asset-skin',
-            incomingSource: 'acme/asset-fork',
-          ),
-        ),
-        reason:
-            'a same-id fork is rejected instead of replacing the '
-            'original that startup installed from the bundled asset archive',
-      ),
+      () => storage.installFromGitHubRelease('acme/asset-fork'),
       () => github.client,
     );
 
     expect(
       _snapshot(Directory('${root.path}/asset-skin')),
       assetFiles,
-      reason: 'the rejected fork install leaves the asset-bundled files intact',
+      reason: 'the fork install leaves the asset-bundled files intact',
     );
     expect(
       storage.getSkin('asset-skin')!.reaMetadata,
@@ -2711,6 +2844,16 @@ void main() {
       reason: 'the asset-bundled original is not adopted by the fork source',
     );
     expect(storage.getSkin('asset-skin')!.isBundled, isTrue);
+    final fork = storage.installedSkins.singleWhere(
+      (skin) => skin.manifestId == 'asset-skin' && skin.id != 'asset-skin',
+    );
+    expect(fork.isBundled, isFalse);
+    expect(fork.reaMetadata!.sourceUrl, contains('acme/asset-fork'));
+    expect(fork.reaMetadata!.manifestId, 'asset-skin');
+    expect(
+      File('${root.path}/${fork.id}/index.html').readAsStringSync(),
+      '<html>asset-fork-1</html>',
+    );
   });
 
   test('an older genuine asset-seeded package without a provenance record '
@@ -2760,19 +2903,16 @@ void main() {
       html: 'asset-fork-1',
     );
     await http.runWithClient(
-      () => expectLater(
-        storage.installFromGitHubRelease('acme/asset-fork'),
-        throwsA(
-          _crossSourceConflict(
-            skinId: 'asset-skin',
-            incomingSource: 'acme/asset-fork',
-          ),
-        ),
-        reason: 'the verified asset copy still rejects another source',
-      ),
+      () => storage.installFromGitHubRelease('acme/asset-fork'),
       () => github.client,
     );
     expect(_snapshot(Directory('${root.path}/asset-skin')), assetFiles);
+    final fork = storage.installedSkins.singleWhere(
+      (skin) => skin.manifestId == 'asset-skin' && skin.id != 'asset-skin',
+    );
+    expect(fork.isBundled, isFalse);
+    expect(fork.reaMetadata!.sourceUrl, contains('acme/asset-fork'));
+    expect(storage.getSkin('asset-skin')!.isBundled, isTrue);
   });
 
   test('startup asset seeding keeps a selected local installation that '
@@ -2900,6 +3040,33 @@ void main() {
 
       await storage.removeSkin('asset-skin');
       expect(Directory('${root.path}/asset-skin').existsSync(), isFalse);
+
+      final restarted = await openStorage(settings: settings);
+      expect(
+        restarted.getSkin('asset-skin'),
+        isNull,
+        reason:
+            'bundled seeding does not reuse a skin id retired by another '
+            'source',
+      );
+      expect(Directory('${root.path}/asset-skin').existsSync(), isFalse);
+      github.releases['acme/asset-source'] = _Release(
+        tag: 'v1.0.0',
+        id: 'asset-skin',
+        version: '1.0.0',
+        html: 'publisher-1',
+      );
+      await http.runWithClient(
+        () => restarted.installFromGitHubRelease('acme/asset-source'),
+        () => github.client,
+      );
+      final publisher = restarted.installedSkins.singleWhere(
+        (skin) =>
+            skin.reaMetadata?.sourceUrl?.contains('acme/asset-source') ?? false,
+      );
+      expect(publisher.id, isNot('asset-skin'));
+      expect(publisher.manifestId, 'asset-skin');
+      expect(restarted.getSkin('asset-skin'), isNull);
     },
   );
 
@@ -2946,7 +3113,7 @@ void main() {
   });
 
   test('the configured publisher of a genuine asset-seeded original updates '
-      'and repairs it, and a fork stays rejected', () async {
+      'and repairs it while a fork coexists', () async {
     bundledAssetSkinIds = ['asset-skin'];
     bundledAssetArchives['assets/bundled_skins/asset-skin.zip'] = _skinZip(
       id: 'asset-skin',
@@ -3018,25 +3185,23 @@ void main() {
       html: 'fork-9',
     );
     await http.runWithClient(
-      () => expectLater(
-        storage.installFromGitHubRelease('acme/asset-fork'),
-        throwsA(
-          _crossSourceConflict(
-            skinId: 'asset-skin',
-            existingSource: 'acme/asset-source',
-            incomingSource: 'acme/asset-fork',
-          ),
-        ),
-        reason:
-            'a fork of the same id is still rejected once the canonical '
-            'publisher owns the installation',
-      ),
+      () => storage.installFromGitHubRelease('acme/asset-fork'),
       () => github.client,
     );
     expect(
       _skinFile(root, 'asset-skin', 'index.html'),
       '<html>canonical-1</html>',
     );
+    final fork = storage.installedSkins.singleWhere(
+      (skin) => skin.manifestId == 'asset-skin' && skin.id != 'asset-skin',
+    );
+    expect(fork.isBundled, isFalse);
+    expect(fork.reaMetadata!.sourceUrl, contains('acme/asset-fork'));
+    expect(
+      File('${root.path}/${fork.id}/index.html').readAsStringSync(),
+      '<html>fork-9</html>',
+    );
+    expect(_readMetadata(root)[fork.id]['manifestId'], 'asset-skin');
 
     File('${root.path}/asset-skin/index.html').deleteSync();
     final repaired = await http.runWithClient(
@@ -3108,13 +3273,31 @@ void main() {
             'asset-bundled from the assets manifest alone',
       );
       expect(storage.getSkin('asset-skin')!.reaMetadata, isNull);
-      expect(_readRemoteBundledRegistry(root), isEmpty);
+      final canonical = storage.installedSkins.singleWhere(
+        (skin) => skin.manifestId == 'asset-skin' && skin.id != 'asset-skin',
+      );
+      expect(
+        canonical.isBundled,
+        isTrue,
+        reason: 'the configured bundled source installs a protected copy',
+      );
+      expect(
+        File('${root.path}/${canonical.id}/index.html').readAsStringSync(),
+        '<html>canonical-0.9</html>',
+      );
+      expect(_readRemoteBundledRegistry(root), [canonical.id]);
+      expect(canonical.reaMetadata!.manifestId, 'asset-skin');
       expect(
         File('${root.path}/.bundled_asset_registry.json').existsSync(),
         isFalse,
         reason:
             'no asset provenance is recorded for a package the app did not '
             'install from its bundled assets',
+      );
+      await expectLater(
+        storage.removeSkin(canonical.id),
+        throwsA(isA<Exception>()),
+        reason: 'the configured bundled copy stays removal protected',
       );
 
       await storage.removeSkin('asset-skin');
@@ -3123,6 +3306,7 @@ void main() {
         isFalse,
         reason: 'the local package that occupied the id stays removable',
       );
+      expect(storage.getSkin(canonical.id)!.isBundled, isTrue);
     },
   );
 
@@ -3210,7 +3394,7 @@ void main() {
     expect(storage.getSkin('streamline.js')!.isBundled, isTrue);
 
     final canonicalFiles = _snapshot(Directory('${root.path}/streamline.js'));
-    final metadataBeforeFork = _readMetadataFile(root);
+    final metadataBeforeFork = jsonDecode(_readMetadataFile(root));
     github.releases['acme/streamline-fork'] = _Release(
       tag: 'v9.0.0',
       id: 'streamline.js',
@@ -3218,29 +3402,27 @@ void main() {
       html: 'fork-9',
     );
     await http.runWithClient(
-      () => expectLater(
-        storage.installFromGitHubRelease('acme/streamline-fork'),
-        throwsA(
-          _crossSourceConflict(
-            skinId: 'streamline.js',
-            existingSource: 'acme/streamline-release',
-            incomingSource: 'acme/streamline-fork',
-          ),
-        ),
-        reason:
-            'an independent same-id fork is rejected instead of replacing '
-            'the bundled original',
-      ),
+      () => storage.installFromGitHubRelease('acme/streamline-fork'),
       () => github.client,
     );
     expect(_snapshot(Directory('${root.path}/streamline.js')), canonicalFiles);
-    expect(_readMetadataFile(root), metadataBeforeFork);
+    expect(
+      _readMetadata(root)['streamline.js'],
+      (metadataBeforeFork as Map<String, dynamic>)['streamline.js'],
+    );
+    final fork = storage.installedSkins.singleWhere(
+      (skin) =>
+          skin.manifestId == 'streamline.js' && skin.id != 'streamline.js',
+    );
+    expect(fork.isBundled, isFalse);
+    expect(fork.reaMetadata!.sourceUrl, contains('acme/streamline-fork'));
+    expect(_readMetadata(root)[fork.id]['manifestId'], 'streamline.js');
     expect(settings.defaultSkinId, 'streamline.js');
     expect(storage.getSkin('streamline.js')!.isBundled, isTrue);
     await expectLater(
       storage.removeSkin('streamline.js'),
       throwsA(isA<Exception>()),
-      reason: 'the rejected fork leaves the removal protection in place',
+      reason: 'the fork leaves the original removal protection in place',
     );
 
     final restarted = WebUIStorage(settings, webUIDir: root);
@@ -3275,95 +3457,106 @@ void main() {
     );
   });
 
-  test('a mismatched archive-name asset does not adopt a modified local '
-      'package that declares its id, and the canonical source cannot take it '
-      'over', () async {
-    configuredSources = [
-      {
-        'type': 'github_release',
-        'repo': 'acme/streamline-release',
-        'skinId': 'streamline.js',
-      },
-    ];
-    bundledAssetSkinIds = ['streamline-js'];
-    bundledAssetArchives['assets/bundled_skins/streamline-js.zip'] = _skinZip(
-      id: 'streamline.js',
-      root: 'streamline.js',
-      version: '0.9.0',
-      html: 'asset-0.9',
-    );
-    _installSkin(root, 'streamline.js', version: '0.9.0');
-    final localFiles = _snapshot(Directory('${root.path}/streamline.js'));
-    final settings = SettingsController(MockSettingsService());
-    await settings.setDefaultSkinId('streamline.js');
-    final storage = WebUIStorage(settings, webUIDir: root);
+  test(
+    'a mismatched archive-name asset does not adopt a modified local '
+    'package that declares its id, and the canonical source coexists',
+    () async {
+      configuredSources = [
+        {
+          'type': 'github_release',
+          'repo': 'acme/streamline-release',
+          'skinId': 'streamline.js',
+        },
+      ];
+      bundledAssetSkinIds = ['streamline-js'];
+      bundledAssetArchives['assets/bundled_skins/streamline-js.zip'] = _skinZip(
+        id: 'streamline.js',
+        root: 'streamline.js',
+        version: '0.9.0',
+        html: 'asset-0.9',
+      );
+      _installSkin(root, 'streamline.js', version: '0.9.0');
+      final localFiles = _snapshot(Directory('${root.path}/streamline.js'));
+      final settings = SettingsController(MockSettingsService());
+      await settings.setDefaultSkinId('streamline.js');
+      final storage = WebUIStorage(settings, webUIDir: root);
 
-    await storage.initialize(downloadRemote: false);
+      await storage.initialize(downloadRemote: false);
 
-    expect(
-      storage.getSkin('streamline.js')!.isBundled,
-      isFalse,
-      reason:
-          'a local package whose content differs from the archive is not '
-          'claimed as the bundled original',
-    );
-    expect(
-      _snapshot(Directory('${root.path}/streamline.js')),
-      localFiles,
-      reason: 'the unverifiable local package is left untouched',
-    );
-    expect(storage.getSkin('streamline.js')!.reaMetadata, isNull);
-    expect(settings.defaultSkinId, 'streamline.js');
-    expect(
-      Directory('${root.path}/streamline-js').existsSync(),
-      isFalse,
-      reason: 'no directory named after the repository is created',
-    );
-    final registry = File('${root.path}/.bundled_asset_registry.json');
-    expect(
-      registry.existsSync()
-          ? (jsonDecode(registry.readAsStringSync()) as List)
-          : const [],
-      isNot(contains('streamline.js')),
-      reason: 'no asset provenance is recorded for the unverifiable copy',
-    );
+      expect(
+        storage.getSkin('streamline.js')!.isBundled,
+        isFalse,
+        reason:
+            'a local package whose content differs from the archive is not '
+            'claimed as the bundled original',
+      );
+      expect(
+        _snapshot(Directory('${root.path}/streamline.js')),
+        localFiles,
+        reason: 'the unverifiable local package is left untouched',
+      );
+      expect(storage.getSkin('streamline.js')!.reaMetadata, isNull);
+      expect(settings.defaultSkinId, 'streamline.js');
+      expect(
+        Directory('${root.path}/streamline-js').existsSync(),
+        isFalse,
+        reason: 'no directory named after the repository is created',
+      );
+      final registry = File('${root.path}/.bundled_asset_registry.json');
+      expect(
+        registry.existsSync()
+            ? (jsonDecode(registry.readAsStringSync()) as List)
+            : const [],
+        isNot(contains('streamline.js')),
+        reason: 'no asset provenance is recorded for the unverifiable copy',
+      );
 
-    github.releases['acme/streamline-release'] = _Release(
-      tag: 'v1.0.0',
-      id: 'streamline.js',
-      version: '1.0.0',
-      html: 'canonical-1',
-    );
-    final canonical = await http.runWithClient(
-      () => storage.checkRemoteBundledSkins(),
-      () => github.client,
-    );
+      github.releases['acme/streamline-release'] = _Release(
+        tag: 'v1.0.0',
+        id: 'streamline.js',
+        version: '1.0.0',
+        html: 'canonical-1',
+      );
+      final canonicalResult = await http.runWithClient(
+        () => storage.checkRemoteBundledSkins(),
+        () => github.client,
+      );
 
-    expect(canonical.single.status, RemoteUpdateStatus.failed);
-    expect(
-      _reportsCrossSourceConflict(
-        canonical.single.error,
-        skinId: 'streamline.js',
-        incomingSource: 'acme/streamline-release',
-      ),
-      isTrue,
-      reason:
-          'the canonical source reports a conflict instead of silently '
-          'replacing the local package it cannot verify',
-    );
-    expect(_snapshot(Directory('${root.path}/streamline.js')), localFiles);
-    expect(storage.getSkin('streamline.js')!.reaMetadata, isNull);
+      expect(canonicalResult.single.status, RemoteUpdateStatus.updated);
+      expect(_snapshot(Directory('${root.path}/streamline.js')), localFiles);
+      expect(storage.getSkin('streamline.js')!.reaMetadata, isNull);
+      expect(storage.getSkin('streamline.js')!.isBundled, isFalse);
+      final canonical = storage.installedSkins.singleWhere(
+        (skin) =>
+            skin.manifestId == 'streamline.js' && skin.id != 'streamline.js',
+      );
+      expect(canonical.isBundled, isTrue);
+      expect(
+        File('${root.path}/${canonical.id}/index.html').readAsStringSync(),
+        '<html>canonical-1</html>',
+      );
+      expect(
+        _readMetadata(root)[canonical.id]['sourceUrl'],
+        'github_release:acme/streamline-release@v1.0.0',
+      );
+      await expectLater(
+        storage.removeSkin(canonical.id),
+        throwsA(isA<Exception>()),
+        reason: 'the canonical copy stays removal protected',
+      );
 
-    await storage.removeSkin('streamline.js');
-    expect(
-      Directory('${root.path}/streamline.js').existsSync(),
-      isFalse,
-      reason: 'the local package stays removable',
-    );
-  });
+      await storage.removeSkin('streamline.js');
+      expect(
+        Directory('${root.path}/streamline.js').existsSync(),
+        isFalse,
+        reason: 'the local package stays removable',
+      );
+      expect(storage.getSkin(canonical.id)!.isBundled, isTrue);
+    },
+  );
 
   test('an independently tracked fork with identical archive-name asset '
-      'bytes stays removable while the canonical package conflicts', () async {
+      'bytes stays removable while the canonical package coexists', () async {
     configuredSources = [
       {
         'type': 'github_release',
@@ -3428,28 +3621,16 @@ void main() {
       () => github.client,
     );
 
-    final canonical = report.results.singleWhere(
+    final canonicalResult = report.results.singleWhere(
       (result) => result.item == 'acme/streamline-release',
     );
-    expect(canonical.status, RemoteUpdateStatus.failed);
-    expect(
-      _reportsCrossSourceConflict(
-        canonical.error,
-        skinId: 'streamline.js',
-        existingSource: 'acme/streamline-fork',
-        incomingSource: 'acme/streamline-release',
-      ),
-      isTrue,
-      reason:
-          'the canonical package reports the same-id fork instead of '
-          'taking over its installation',
-    );
+    expect(canonicalResult.status, RemoteUpdateStatus.updated);
     expect(
       report.results
           .singleWhere((result) => result.item == 'streamline.js')
           .status,
       RemoteUpdateStatus.updated,
-      reason: 'the fork still updates from its own source',
+      reason: 'the fork updates from its own source',
     );
     expect(storage.getSkin('streamline.js')!.version, '2.0.0');
     expect(
@@ -3463,6 +3644,20 @@ void main() {
     expect(storage.getSkin('streamline.js')!.isBundled, isFalse);
     expect(settings.defaultSkinId, 'streamline.js');
     expect(p.basename(storage.defaultSkin!.path), 'streamline.js');
+    final canonicalSkin = storage.installedSkins.singleWhere(
+      (skin) =>
+          skin.manifestId == 'streamline.js' && skin.id != 'streamline.js',
+    );
+    expect(canonicalSkin.isBundled, isTrue);
+    expect(canonicalSkin.version, '0.9.0');
+    expect(
+      File('${root.path}/${canonicalSkin.id}/index.html').readAsStringSync(),
+      '<html>canonical-0.9</html>',
+    );
+    await expectLater(
+      storage.removeSkin(canonicalSkin.id),
+      throwsA(isA<Exception>()),
+    );
 
     await storage.removeSkin('streamline.js');
     expect(
@@ -3470,6 +3665,7 @@ void main() {
       isFalse,
       reason: 'the independently tracked fork stays removable',
     );
+    expect(storage.getSkin(canonicalSkin.id)!.isBundled, isTrue);
   });
 
   test('an archive-name asset whose stem differs from its declared id still '
@@ -3786,8 +3982,8 @@ void main() {
   });
 
   test('a cross-source reverse collision keeps the user-installed fork at '
-      'startup and reports it for an explicit update check while unrelated '
-      'bundled skins update', () async {
+      'startup while the canonical package coexists and unrelated bundled '
+      'skins update', () async {
     configuredSources = [
       {
         'type': 'github_release',
@@ -3823,63 +4019,36 @@ void main() {
       html: 'fork-3',
     );
 
-    final records = <LogRecord>[];
-    final logSubscription = Logger.root.onRecord.listen(records.add);
     final storage = WebUIStorage(settings, webUIDir: root);
-    try {
-      await http.runWithClient(
-        () => storage.initialize(downloadRemote: true),
-        () => github.client,
-      );
-    } finally {
-      await logSubscription.cancel();
-    }
+    await http.runWithClient(
+      () => storage.initialize(downloadRemote: true),
+      () => github.client,
+    );
 
-    expect(
-      _snapshot(Directory('${root.path}/alpha')),
-      forkFiles,
-      reason:
-          'startup keeps the fork files instead of replacing them with '
-          'the canonical package',
-    );
+    expect(_snapshot(Directory('${root.path}/alpha')), forkFiles);
     final metadataAfterStartup = _readMetadata(root);
-    expect(
-      metadataAfterStartup.keys,
-      unorderedEquals(['alpha', 'gamma']),
-      reason:
-          'startup adds source tracking only for the unrelated bundled skin, '
-          'never for the canonical package that collided',
-    );
     expect(
       metadataAfterStartup['alpha']['sourceUrl'],
       'github_release:acme/fork-skin@v1.0.0',
-      reason:
-          'startup keeps the fork source metadata instead of adopting the '
-          'canonical source',
-    );
-    expect(
-      records.any(
-        (record) => _reportsCrossSourceConflict(
-          record.error,
-          skinId: 'alpha',
-          existingSource: 'acme/fork-skin',
-          incomingSource: 'acme/release-skin',
-        ),
-      ),
-      isTrue,
-      reason: 'startup reports the canonical cross-source collision',
+      reason: 'startup keeps the fork source metadata',
     );
     expect(
       storage.getSkin('alpha')!.isBundled,
       isFalse,
       reason: 'startup does not mark the user-installed fork as bundled',
     );
+    final canonical = storage.installedSkins.singleWhere(
+      (skin) => skin.manifestId == 'alpha' && skin.id != 'alpha',
+    );
+    expect(canonical.isBundled, isTrue);
+    expect(canonical.version, '2.0.0');
+    expect(
+      metadataAfterStartup[canonical.id]['sourceUrl'],
+      'github_release:acme/release-skin@v2.0.0',
+    );
     expect(
       _readRemoteBundledRegistry(root),
-      ['gamma'],
-      reason:
-          'the fork is not registered as bundled while the unrelated '
-          'bundled skin is',
+      unorderedEquals([canonical.id, 'gamma']),
     );
     expect(settings.defaultSkinId, 'alpha');
     expect(storage.defaultSkin?.id, 'alpha');
@@ -3901,39 +4070,17 @@ void main() {
       () => github.client,
     );
 
-    final canonical = report.results.singleWhere(
-      (result) => result.item == 'acme/release-skin',
-    );
-    expect(
-      canonical.status,
-      RemoteUpdateStatus.failed,
-      reason:
-          'the explicit update check reports the canonical cross-source '
-          'collision in place of an updated status',
-    );
-    expect(
-      _reportsCrossSourceConflict(
-        canonical.error,
-        skinId: 'alpha',
-        existingSource: 'acme/fork-skin',
-        incomingSource: 'acme/release-skin',
-      ),
-      isTrue,
-      reason:
-          'the reported conflict identifies the manifest id and both '
-          'sources',
-    );
     expect(
       report.results
           .singleWhere((result) => result.item == 'acme/other-skin')
           .status,
       RemoteUpdateStatus.updated,
-      reason: 'an unrelated bundled skin still updates during the collision',
+      reason: 'an unrelated bundled skin still updates',
     );
     expect(
       report.results.singleWhere((result) => result.item == 'alpha').status,
       RemoteUpdateStatus.updated,
-      reason: 'the fork still updates from its own source',
+      reason: 'the fork updates from its own source',
     );
     expect(storage.getSkin('alpha')!.version, '3.0.0');
     expect(_skinFile(root, 'alpha', 'index.html'), '<html>fork-3</html>');
@@ -3943,11 +4090,16 @@ void main() {
     );
     expect(storage.getSkin('alpha')!.isBundled, isFalse);
     expect(storage.getSkin('gamma')!.version, '2.0.0');
-    expect(_readRemoteBundledRegistry(root), ['gamma']);
+    expect(storage.getSkin(canonical.id)!.version, '2.0.0');
+    expect(storage.getSkin(canonical.id)!.isBundled, isTrue);
+    expect(
+      _readRemoteBundledRegistry(root),
+      unorderedEquals([canonical.id, 'gamma']),
+    );
     expect(
       settings.defaultSkinId,
       'alpha',
-      reason: 'the fork retains selection after the canonical conflict',
+      reason: 'the fork retains selection',
     );
 
     await storage.removeSkin('alpha');
@@ -3957,10 +4109,12 @@ void main() {
       reason: 'the user-installed fork remains removable',
     );
     expect(storage.getSkin('gamma')!.version, '2.0.0');
+    expect(storage.getSkin(canonical.id)!.isBundled, isTrue);
+    expect(settings.defaultSkinId, canonical.id);
   });
 
   test('a local installation that declares a configured skin id in a renamed '
-      'directory blocks the canonical package from superseding it', () async {
+      'directory coexists with the canonical package', () async {
     _installSkin(root, 'alpha', directory: 'alpha-local', version: '1.0.0');
     final settings = SettingsController(MockSettingsService());
     await settings.setDefaultSkinId('alpha');
@@ -3982,51 +4136,47 @@ void main() {
       Directory('${root.path}/alpha').existsSync(),
       isFalse,
       reason:
-          'the canonical package does not add a second directory for an id '
-          'that a renamed local installation already provides',
+          'the canonical package does not take over the local installation '
+          'directory',
     );
     expect(_snapshot(Directory('${root.path}/alpha-local')), localFiles);
     expect(
-      File('${root.path}/.rea_metadata.json').existsSync(),
+      _readMetadata(root).containsKey('alpha'),
       isFalse,
       reason: 'the local installation stays without a recorded source',
     );
     expect(settings.defaultSkinId, 'alpha');
     expect(p.basename(storage.defaultSkin!.path), 'alpha-local');
     expect(storage.getSkin('alpha')!.isBundled, isFalse);
-
+    expect(storage.getSkin('alpha')!.version, '1.0.0');
+    final canonical = storage.installedSkins.singleWhere(
+      (skin) => skin.manifestId == 'alpha' && skin.id != 'alpha',
+    );
+    expect(canonical.isBundled, isTrue);
+    expect(canonical.version, '2.0.0');
+    expect(
+      _readMetadata(root)[canonical.id]['sourceUrl'],
+      'github_release:acme/release-skin@v2.0.0',
+    );
     final report = await http.runWithClient(
       () => storage.checkRemoteBundledSkins(),
       () => github.client,
     );
-    expect(
-      report.single.status,
-      RemoteUpdateStatus.failed,
-      reason: 'an explicit update check reports the same collision',
-    );
-    expect(
-      _reportsCrossSourceConflict(
-        report.single.error,
-        skinId: 'alpha',
-        incomingSource: 'acme/release-skin',
-      ),
-      isTrue,
-    );
-    expect(Directory('${root.path}/alpha').existsSync(), isFalse);
+    expect(report.single.status, RemoteUpdateStatus.alreadyCurrent);
     expect(_snapshot(Directory('${root.path}/alpha-local')), localFiles);
-    expect(
-      File('${root.path}/.rea_metadata.json').existsSync(),
-      isFalse,
-      reason: 'the rejected canonical install records no source',
-    );
     expect(settings.defaultSkinId, 'alpha');
+    await expectLater(
+      storage.removeSkin(canonical.id),
+      throwsA(isA<Exception>()),
+    );
 
     await storage.removeSkin('alpha');
     expect(Directory('${root.path}/alpha-local').existsSync(), isFalse);
+    expect(storage.getSkin(canonical.id)!.isBundled, isTrue);
   });
 
-  test('a failed cross-source collision leaves files and source state '
-      'unchanged and the fork updates only its own version', () async {
+  test('a same-id canonical package coexists with a tracked fork and the '
+      'fork updates only its own version', () async {
     configuredSources = [
       {
         'type': 'github_release',
@@ -4052,7 +4202,8 @@ void main() {
     final storage = WebUIStorage(settings, webUIDir: root);
     await storage.initialize(downloadRemote: false);
 
-    final rootBefore = _snapshot(root);
+    final forkFilesBefore = _snapshot(Directory('${root.path}/alpha'));
+    final deltaFiles = _snapshot(Directory('${root.path}/delta'));
     final metadataBefore = _readMetadata(root);
     final report = await http.runWithClient(
       () => storage.checkRemoteBundledSkins(),
@@ -4060,43 +4211,39 @@ void main() {
     );
 
     expect(report.single.item, 'acme/release-skin');
+    expect(report.single.status, RemoteUpdateStatus.updated);
+    expect(_snapshot(Directory('${root.path}/alpha')), forkFilesBefore);
+    final canonical = storage.installedSkins.singleWhere(
+      (skin) => skin.manifestId == 'alpha' && skin.id != 'alpha',
+    );
+    expect(canonical.isBundled, isTrue);
+    expect(canonical.version, '2.0.0');
     expect(
-      report.single.status,
-      RemoteUpdateStatus.failed,
-      reason:
-          'the canonical install reports the cross-source conflict instead '
-          'of overwriting the fork',
+      File('${root.path}/${canonical.id}/index.html').readAsStringSync(),
+      '<html>canonical-2</html>',
+    );
+    expect(_readRemoteBundledRegistry(root), [canonical.id]);
+    final metadataAfterCanonical = _readMetadata(root);
+    expect(
+      metadataAfterCanonical['alpha']['sourceUrl'],
+      'github_release:acme/fork-skin@v1.0.0',
     );
     expect(
-      _reportsCrossSourceConflict(
-        report.single.error,
-        skinId: 'alpha',
-        existingSource: 'acme/fork-skin',
-        incomingSource: 'acme/release-skin',
-      ),
-      isTrue,
-      reason:
-          'the reported conflict identifies the manifest id and both '
-          'sources',
+      metadataAfterCanonical[canonical.id]['sourceUrl'],
+      'github_release:acme/release-skin@v2.0.0',
     );
     expect(
-      _snapshot(root),
-      rootBefore,
-      reason:
-          'a failed cross-source collision leaves existing files and '
-          'tracking data unchanged',
+      metadataAfterCanonical['delta']['sourceUrl'],
+      metadataBefore['delta']['sourceUrl'],
     );
     expect(
-      _readMetadata(root),
-      equals(metadataBefore),
-      reason:
-          'a failed cross-source collision leaves source metadata unchanged',
+      metadataAfterCanonical['delta']['installedAt'],
+      metadataBefore['delta']['installedAt'],
     );
+    expect(metadataAfterCanonical['delta']['manifestId'], 'delta');
+    expect(_snapshot(Directory('${root.path}/delta')), deltaFiles);
     expect(settings.defaultSkinId, 'alpha');
     expect(storage.getSkin('alpha')!.isBundled, isFalse);
-    expect(_readRemoteBundledRegistry(root), isEmpty);
-
-    final deltaFiles = _snapshot(Directory('${root.path}/delta'));
     github.releases['acme/fork-skin'] = _Release(
       tag: 'v2.0.0',
       id: 'alpha',
@@ -4139,12 +4286,14 @@ void main() {
       deltaFiles,
       reason: 'the fork update leaves unrelated installed files unchanged',
     );
-    expect(_readRemoteBundledRegistry(root), isEmpty);
+    expect(_readRemoteBundledRegistry(root), [canonical.id]);
     expect(storage.getSkin('alpha')!.isBundled, isFalse);
+    expect(storage.getSkin(canonical.id)!.version, '2.0.0');
+    expect(storage.getSkin(canonical.id)!.isBundled, isTrue);
   });
 
   test('concurrent cross-source installs of one manifest id from two sources '
-      'cannot both succeed', () async {
+      'produce independent copies', () async {
     final storage = await openStorage();
     github.releases['acme/release-skin'] = _Release(
       tag: 'v1.0.0',
@@ -4169,36 +4318,43 @@ void main() {
       final canonical = storage.installFromGitHubRelease('acme/release-skin');
       await canonicalStarted.future;
       await storage.installFromGitHubRelease('acme/fork-skin');
-      final canonicalRejected = expectLater(
-        canonical,
-        throwsA(
-          _crossSourceConflict(
-            skinId: 'alpha',
-            existingSource: 'acme/fork-skin',
-            incomingSource: 'acme/release-skin',
-          ),
-        ),
-        reason:
-            'the install that arrives after a different source completed is '
-            'rejected instead of overwriting it',
-      );
       canonicalGate.complete();
-      await canonicalRejected;
+      await canonical;
     }, () => github.client);
 
-    expect(storage.installedSkins.map((skin) => skin.id), ['alpha']);
-    expect(storage.getSkin('alpha')!.version, '2.0.0');
-    expect(_skinFile(root, 'alpha', 'index.html'), '<html>fork-2</html>');
+    final copies = storage.installedSkins
+        .where((skin) => skin.manifestId == 'alpha')
+        .toList();
+    expect(copies, hasLength(2));
+    expect(copies.map((skin) => skin.id).toSet(), hasLength(2));
+    final canonical = copies.singleWhere(
+      (skin) => skin.reaMetadata!.sourceUrl!.contains('acme/release-skin'),
+    );
+    final fork = copies.singleWhere(
+      (skin) => skin.reaMetadata!.sourceUrl!.contains('acme/fork-skin'),
+    );
+    expect(canonical.id, 'alpha');
+    expect(canonical.version, '1.0.0');
     expect(
-      storage.getSkin('alpha')!.reaMetadata!.sourceUrl,
-      'github_release:acme/fork-skin@v2.0.0',
-      reason: 'the installed files and source metadata belong to one source',
+      canonical.reaMetadata!.sourceUrl,
+      'github_release:acme/release-skin@v1.0.0',
+    );
+    expect(
+      File('${root.path}/${canonical.id}/index.html').readAsStringSync(),
+      '<html>canonical-1</html>',
+    );
+    expect(fork.id, isNot('alpha'));
+    expect(fork.version, '2.0.0');
+    expect(fork.reaMetadata!.sourceUrl, 'github_release:acme/fork-skin@v2.0.0');
+    expect(
+      File('${root.path}/${fork.id}/index.html').readAsStringSync(),
+      '<html>fork-2</html>',
     );
     expect(tempRoot.listSync(), isEmpty);
   });
 
   test('a configured cross-source install waits for a destination commit in '
-      'progress and is then rejected without touching the files', () async {
+      'progress and then installs an independent copy', () async {
     final storage = _GatedCommitStorage(
       SettingsController(MockSettingsService()),
       webUIDir: root,
@@ -4229,121 +4385,113 @@ void main() {
       storage.commitGate.complete();
       await fork;
       final canonicalError = await canonical;
-      expect(
-        _finalInstallationState(root, 'alpha'),
-        'files:<html>fork-2</html>|'
-        'manifest:{"id":"alpha","name":"alpha","version":"2.0.0"}|'
-        'provenance:github_release:acme/fork-skin@v2.0.0|records:alpha',
-        reason:
-            'the queued install leaves the files and the provenance of the '
-            'committing source as the only installation',
-      );
-      expect(
-        canonicalError,
-        _crossSourceConflict(
-          skinId: 'alpha',
-          existingSource: 'acme/fork-skin',
-          incomingSource: 'acme/release-skin',
-        ),
-        reason:
-            'a same-id install from another source is rejected after waiting '
-            'for the destination commit instead of overwriting it',
-      );
+      expect(canonicalError, isNull);
     }, () => github.client);
 
-    expect(_skinFile(root, 'alpha', 'index.html'), '<html>fork-2</html>');
-    expect(storage.getSkin('alpha')!.version, '2.0.0');
-    expect(
-      storage.getSkin('alpha')!.reaMetadata!.sourceUrl,
-      'github_release:acme/fork-skin@v2.0.0',
-      reason: 'the winning source owns both the files and the source metadata',
+    final copies = storage.installedSkins
+        .where((skin) => skin.manifestId == 'alpha')
+        .toList();
+    expect(copies, hasLength(2));
+    final canonical = copies.singleWhere(
+      (skin) => skin.reaMetadata!.sourceUrl!.contains('acme/release-skin'),
     );
-    expect(_readMetadata(root)['alpha']['installedVersion'], '2.0.0');
+    final forkCopy = copies.singleWhere(
+      (skin) => skin.reaMetadata!.sourceUrl!.contains('acme/fork-skin'),
+    );
+    expect(canonical.id, 'alpha');
+    expect(
+      _skinFile(root, canonical.id, 'index.html'),
+      '<html>canonical-1</html>',
+    );
+    expect(canonical.version, '1.0.0');
+    expect(_readMetadata(root)[canonical.id]['installedVersion'], '1.0.0');
+    expect(forkCopy.id, isNot('alpha'));
+    expect(_skinFile(root, forkCopy.id, 'index.html'), '<html>fork-2</html>');
+    expect(forkCopy.version, '2.0.0');
+    expect(_readMetadata(root)[forkCopy.id]['installedVersion'], '2.0.0');
     expect(
       Directory('${root.path}/.webui-install-staging').existsSync(),
       isFalse,
-      reason: 'the rejected install leaves no staging directory behind',
+      reason: 'the completed installs leave no staging directory behind',
     );
   });
 
-  test('a fork update in progress blocks a same-id install from another source '
-      'and only one source owns the installation', () async {
-    _installSkin(root, 'alpha', version: '1.0.0');
-    _writeMetadata(root, {
-      'alpha': _metadata('alpha', 'github_release:acme/fork-skin@v1.0.0'),
-    });
-    _writeRemoteBundledRegistry(root, []);
-    final storage = _GatedCommitStorage(
-      SettingsController(MockSettingsService()),
-      webUIDir: root,
-    );
-    await storage.initialize(downloadRemote: false);
-    expect(
-      storage.getSkin('alpha')!.reaMetadata!.sourceUrl,
-      'github_release:acme/fork-skin@v1.0.0',
-      reason: 'the existing installation is tracked by its own fork source',
-    );
-    github.releases['acme/fork-skin'] = _Release(
-      tag: 'v2.0.0',
-      id: 'alpha',
-      version: '2.0.0',
-      html: 'fork-2',
-    );
-    github.releases['acme/competitor-skin'] = _Release(
-      tag: 'v3.0.0',
-      id: 'alpha',
-      version: '3.0.0',
-      html: 'competitor-3',
-    );
-    storage.gateOnCopyOf('fork-2');
-    storage.observeContenderQueued();
-
-    await http.runWithClient(() async {
-      final fork = storage.installFromGitHubRelease('acme/fork-skin');
-      await storage.commitStarted.future;
-      final competitor = _captureInstallError(
-        storage.installFromGitHubRelease('acme/competitor-skin'),
+  test(
+    'a fork update in progress serializes with a same-id install from '
+    'another source and keeps each installation owned by its source',
+    () async {
+      _installSkin(root, 'alpha', version: '1.0.0');
+      _writeMetadata(root, {
+        'alpha': _metadata('alpha', 'github_release:acme/fork-skin@v1.0.0'),
+      });
+      _writeRemoteBundledRegistry(root, []);
+      final storage = _GatedCommitStorage(
+        SettingsController(MockSettingsService()),
+        webUIDir: root,
       );
-      await storage.contenderQueued.future;
-      storage.commitGate.complete();
-      await fork;
-      final competitorError = await competitor;
+      await storage.initialize(downloadRemote: false);
       expect(
-        _finalInstallationState(root, 'alpha'),
-        'files:<html>fork-2</html>|'
-        'manifest:{"id":"alpha","name":"alpha","version":"2.0.0"}|'
-        'provenance:github_release:acme/fork-skin@v2.0.0|records:alpha',
-        reason:
-            'the competing install leaves the files and the provenance of the '
-            'updating source as the only installation',
+        storage.getSkin('alpha')!.reaMetadata!.sourceUrl,
+        'github_release:acme/fork-skin@v1.0.0',
+        reason: 'the existing installation is tracked by its own fork source',
+      );
+      github.releases['acme/fork-skin'] = _Release(
+        tag: 'v2.0.0',
+        id: 'alpha',
+        version: '2.0.0',
+        html: 'fork-2',
+      );
+      github.releases['acme/competitor-skin'] = _Release(
+        tag: 'v3.0.0',
+        id: 'alpha',
+        version: '3.0.0',
+        html: 'competitor-3',
+      );
+      storage.gateOnCopyOf('fork-2');
+      storage.observeContenderQueued();
+
+      await http.runWithClient(() async {
+        final fork = storage.installFromGitHubRelease('acme/fork-skin');
+        await storage.commitStarted.future;
+        final competitor = _captureInstallError(
+          storage.installFromGitHubRelease('acme/competitor-skin'),
+        );
+        await storage.contenderQueued.future;
+        storage.commitGate.complete();
+        await fork;
+        final competitorError = await competitor;
+        expect(competitorError, isNull);
+      }, () => github.client);
+
+      expect(_skinFile(root, 'alpha', 'index.html'), '<html>fork-2</html>');
+      expect(storage.getSkin('alpha')!.version, '2.0.0');
+      expect(
+        storage.getSkin('alpha')!.reaMetadata!.sourceUrl,
+        'github_release:acme/fork-skin@v2.0.0',
+      );
+      final competitor = storage.installedSkins.singleWhere(
+        (skin) =>
+            skin.manifestId == 'alpha' &&
+            (skin.reaMetadata?.sourceUrl?.contains('acme/competitor-skin') ??
+                false),
+      );
+      expect(competitor.id, isNot('alpha'));
+      expect(competitor.isBundled, isFalse);
+      expect(competitor.version, '3.0.0');
+      expect(
+        _skinFile(root, competitor.id, 'index.html'),
+        '<html>competitor-3</html>',
       );
       expect(
-        competitorError,
-        _crossSourceConflict(
-          skinId: 'alpha',
-          existingSource: 'acme/fork-skin',
-          incomingSource: 'acme/competitor-skin',
-        ),
-        reason:
-            'the competing install runs its guard after the update published '
-            'its files and source',
+        _readMetadata(root).keys,
+        unorderedEquals(['alpha', competitor.id]),
       );
-    }, () => github.client);
-
-    expect(_skinFile(root, 'alpha', 'index.html'), '<html>fork-2</html>');
-    expect(storage.getSkin('alpha')!.version, '2.0.0');
-    expect(
-      storage.getSkin('alpha')!.reaMetadata!.sourceUrl,
-      'github_release:acme/fork-skin@v2.0.0',
-      reason: 'the losing source leaves no tracking data behind',
-    );
-    expect(_readMetadata(root).keys, ['alpha']);
-    expect(tempRoot.listSync(), isEmpty);
-  });
+      expect(tempRoot.listSync(), isEmpty);
+    },
+  );
 
   test('a same-id install that reaches the destination gate while another '
-      'source commits is refused and only the published source owns the '
-      'installation', () async {
+      'source commits installs an independent copy', () async {
     final storage = _GatedCommitStorage(
       SettingsController(MockSettingsService()),
       webUIDir: root,
@@ -4374,41 +4522,44 @@ void main() {
       storage.commitGate.complete();
       await published;
       final contenderError = await contender;
-      expect(
-        _finalInstallationState(root, 'alpha'),
-        'files:<html>fork-2</html>|'
-        'manifest:{"id":"alpha","name":"alpha","version":"2.0.0"}|'
-        'provenance:github_release:acme/fork-skin@v2.0.0|records:alpha',
-        reason:
-            'PROBE-VIOLATION final-owner: the installed files and the '
-            'recorded provenance must belong to the source whose installation '
-            'was published, not to a later contender',
-      );
-      expect(
-        contenderError,
-        _crossSourceConflict(
-          skinId: 'alpha',
-          existingSource: 'acme/fork-skin',
-          incomingSource: 'acme/competitor-skin',
-        ),
-        reason:
-            'PROBE-VIOLATION unpublished-source: a contender that is refused '
-            'while another source has committed the files must be told which '
-            'installed source it collided with',
-      );
+      expect(contenderError, isNull);
     }, () => github.client);
 
-    expect(_readMetadata(root)['alpha']['installedVersion'], '2.0.0');
-    expect(storage.installedSkins.map((skin) => skin.id), ['alpha']);
+    final copies = storage.installedSkins
+        .where((skin) => skin.manifestId == 'alpha')
+        .toList();
+    expect(copies, hasLength(2));
+    expect(copies.map((skin) => skin.id).toSet(), hasLength(2));
+    final publishedCopy = copies.singleWhere(
+      (skin) => skin.reaMetadata!.sourceUrl!.contains('acme/fork-skin'),
+    );
+    final contenderCopy = copies.singleWhere(
+      (skin) => skin.reaMetadata!.sourceUrl!.contains('acme/competitor-skin'),
+    );
+    expect(publishedCopy.version, '2.0.0');
     expect(
-      storage.getSkin('alpha')!.reaMetadata!.sourceUrl,
+      _skinFile(root, publishedCopy.id, 'index.html'),
+      '<html>fork-2</html>',
+    );
+    expect(contenderCopy.version, '3.0.0');
+    expect(
+      _skinFile(root, contenderCopy.id, 'index.html'),
+      '<html>competitor-3</html>',
+    );
+    expect(_readMetadata(root)[publishedCopy.id]['manifestId'], 'alpha');
+    expect(_readMetadata(root)[contenderCopy.id]['manifestId'], 'alpha');
+    expect(
+      _readMetadata(root)[publishedCopy.id]['sourceUrl'],
       'github_release:acme/fork-skin@v2.0.0',
-      reason: 'the published source keeps its own provenance record',
+    );
+    expect(
+      _readMetadata(root)[contenderCopy.id]['sourceUrl'],
+      'github_release:acme/competitor-skin@v3.0.0',
     );
     expect(tempRoot.listSync(), isEmpty);
   });
 
-  test('a same-id skin from a different direct URL is rejected while its own '
+  test('a same-id skin from a different direct URL coexists while its own '
       'URL reinstalls it in place', () async {
     const originalUrl = 'https://skins.example.com/alpha.zip';
     const forkUrl = 'https://mirror.example.com/alpha.zip';
@@ -4418,35 +4569,33 @@ void main() {
       () => storage.installFromUrl(originalUrl),
       () => github.client,
     );
-    expect(storage.getSkin('alpha'), isNotNull);
-    final alphaFiles = _snapshot(Directory('${root.path}/alpha'));
-    final metadataBefore = _readMetadataFile(root);
+    final original = storage.installedSkins.single;
+    expect(original.manifestId, 'alpha');
+    final alphaFiles = _snapshot(Directory(original.path));
+    final originalMetadataBefore = jsonEncode(_readMetadata(root)[original.id]);
 
     github.urls[forkUrl] = _UrlAsset(id: 'alpha', etag: 'fork-1');
     await http.runWithClient(
-      () => expectLater(
-        storage.installFromUrl(forkUrl),
-        throwsA(
-          _crossSourceConflict(
-            skinId: 'alpha',
-            existingSource: originalUrl,
-            incomingSource: forkUrl,
-          ),
-        ),
-        reason:
-            'a direct distribution URL is a distinct source even when the '
-            'package content is otherwise valid',
-      ),
+      () => storage.installFromUrl(forkUrl),
       () => github.client,
     );
 
-    expect(_snapshot(Directory('${root.path}/alpha')), alphaFiles);
-    expect(_readMetadataFile(root), metadataBefore);
-    expect(
-      storage.getSkin('alpha')!.reaMetadata!.sourceUrl,
-      originalUrl,
-      reason: 'the rejected URL does not adopt the installed skin',
+    final copies = storage.installedSkins
+        .where((skin) => skin.manifestId == 'alpha')
+        .toList();
+    expect(copies, hasLength(2));
+    final fork = copies.singleWhere(
+      (skin) => skin.reaMetadata!.sourceUrl == forkUrl,
     );
+    expect(fork.id, isNot(original.id));
+    expect(fork.isBundled, isFalse);
+    expect(_snapshot(Directory(original.path)), alphaFiles);
+    expect(
+      jsonEncode(_readMetadata(root)[original.id]),
+      originalMetadataBefore,
+      reason: 'the other URL does not adopt or rewrite the original',
+    );
+    expect(storage.getSkin(original.id)!.reaMetadata!.sourceUrl, originalUrl);
 
     github.urls[originalUrl] = _UrlAsset(id: 'alpha', etag: 'original-2');
     await http.runWithClient(
@@ -4454,15 +4603,16 @@ void main() {
       () => github.client,
     );
     expect(
-      _readMetadata(root)['alpha']['etag'],
+      _readMetadata(root)[original.id]['etag'],
       'original-2',
       reason: 'the same URL still reinstalls and refreshes its own record',
     );
-    expect(_readMetadata(root)['alpha']['sourceUrl'], originalUrl);
+    expect(_readMetadata(root)[original.id]['sourceUrl'], originalUrl);
+    expect(storage.installedSkins, hasLength(2));
   });
 
   test('an equal validator from a configured branch does not report a fork '
-      'package as already current and does not rewrite its record', () async {
+      'package as already current and keeps each record separate', () async {
     configuredSources = [
       {
         'type': 'github_branch',
@@ -4480,58 +4630,37 @@ void main() {
       () => storage.installFromGitHub('acme/fork-skin', branch: 'dist'),
       () => github.client,
     );
-    expect(
-      storage.getSkin('alpha')!.reaMetadata!.sourceUrl,
-      'github_branch:acme/fork-skin@dist',
-    );
-    final alphaFiles = _snapshot(Directory('${root.path}/alpha'));
-    final metadataBefore = _readMetadataFile(root);
+    final fork = storage.installedSkins.single;
+    expect(fork.id, isNot('alpha'));
+    expect(fork.reaMetadata!.sourceUrl, 'github_branch:acme/fork-skin@dist');
+    final forkFiles = _snapshot(Directory(fork.path));
+    final metadataBefore = _readMetadata(root);
+    final forkBefore = metadataBefore[fork.id] as Map<String, dynamic>;
 
     github.branches['acme/release-skin@main'] = _Branch(
       id: 'alpha',
       etag: 'shared-validator',
     );
-    final records = <LogRecord>[];
-    final logSubscription = Logger.root.onRecord.listen(records.add);
     final restarted = WebUIStorage(
       SettingsController(MockSettingsService()),
       webUIDir: root,
     );
-    try {
-      await http.runWithClient(
-        () => restarted.initialize(downloadRemote: true),
-        () => github.client,
-      );
-    } finally {
-      await logSubscription.cancel();
-    }
+    await http.runWithClient(
+      () => restarted.initialize(downloadRemote: true),
+      () => github.client,
+    );
 
+    expect(_snapshot(Directory(fork.path)), forkFiles);
     expect(
-      _snapshot(Directory('${root.path}/alpha')),
-      alphaFiles,
-      reason:
-          'the matching validator does not let the configured source report '
-          'the fork package as its own current release',
+      _readMetadata(root)[fork.id],
+      forkBefore,
+      reason: 'startup leaves the fork record unchanged',
     );
-    expect(
-      _readMetadataFile(root),
-      metadataBefore,
-      reason:
-          'the cache check is guarded before it rewrites the fork timestamp',
-    );
-    expect(
-      records.any(
-        (record) => _reportsCrossSourceConflict(
-          record.error,
-          skinId: 'alpha',
-          existingSource: 'acme/fork-skin',
-          incomingSource: 'acme/release-skin',
-        ),
-      ),
-      isTrue,
-      reason: 'startup reports the equal-validator conflict',
-    );
-    expect(restarted.getSkin('alpha')!.isBundled, isFalse);
+    expect(restarted.getSkin(fork.id)!.isBundled, isFalse);
+    final canonical = restarted.getSkin('alpha')!;
+    expect(canonical.isBundled, isTrue);
+    expect(canonical.manifestId, 'alpha');
+    expect(canonical.reaMetadata!.sourceUrl, contains('acme/release-skin'));
 
     final report = await http.runWithClient(
       () => restarted.checkForSkinUpdates(),
@@ -4541,12 +4670,13 @@ void main() {
       report.results
           .singleWhere((result) => result.item == 'acme/release-skin')
           .status,
-      RemoteUpdateStatus.failed,
-      reason: 'an explicit update check reports the same conflict',
+      RemoteUpdateStatus.alreadyCurrent,
     );
-    final metadataAfter = _readMetadata(root)['alpha'] as Map<String, dynamic>;
-    final metadataBeforeJson =
-        jsonDecode(metadataBefore)['alpha'] as Map<String, dynamic>;
+    expect(
+      report.results.singleWhere((result) => result.item == fork.id).status,
+      RemoteUpdateStatus.alreadyCurrent,
+    );
+    final metadataAfter = _readMetadata(root)[fork.id] as Map<String, dynamic>;
     expect(
       metadataAfter['sourceUrl'],
       'github_branch:acme/fork-skin@dist',
@@ -4554,11 +4684,13 @@ void main() {
     );
     expect(
       metadataAfter['installedAt'],
-      metadataBeforeJson['installedAt'],
-      reason: 'the conflicting checks never reinstall the fork package',
+      forkBefore['installedAt'],
+      reason: 'the checks never reinstall the fork package',
     );
     expect(metadataAfter['installedVersion'], '1.0.0');
-    expect(_snapshot(Directory('${root.path}/alpha')), alphaFiles);
+    expect(metadataAfter['manifestId'], 'alpha');
+    expect(_snapshot(Directory(fork.path)), forkFiles);
+    expect(restarted.getSkin('alpha')!.isBundled, isTrue);
   });
 
   test('a local package with no recorded source is not adopted by an '
@@ -4574,34 +4706,44 @@ void main() {
     );
 
     await http.runWithClient(
-      () => expectLater(
-        storage.installFromGitHubRelease('acme/unknown-skin'),
-        throwsA(
-          _crossSourceConflict(
-            skinId: 'alpha',
-            existingSource: 'a local package that this app does not track',
-            incomingSource: 'acme/unknown-skin',
-          ),
-        ),
-        reason:
-            'a publisher that does not own the configured skin id still '
-            'cannot adopt an untracked local package',
-      ),
+      () => storage.installFromGitHubRelease('acme/unknown-skin'),
       () => github.client,
     );
 
     expect(_snapshot(Directory('${root.path}/alpha')), alphaFiles);
     expect(storage.getSkin('alpha')!.reaMetadata, isNull);
-    expect(File('${root.path}/.rea_metadata.json').existsSync(), isFalse);
+    expect(storage.getSkin('alpha')!.manifestId, 'alpha');
+    final fork = storage.installedSkins.singleWhere(
+      (skin) => skin.manifestId == 'alpha' && skin.id != 'alpha',
+    );
+    expect(fork.isBundled, isFalse);
+    expect(fork.version, '2.0.0');
+    expect(
+      fork.reaMetadata!.sourceUrl,
+      'github_release:acme/unknown-skin@v2.0.0',
+    );
+    expect(
+      _readMetadata(root)['alpha'],
+      isNull,
+      reason: 'the local installation is not adopted by the publisher',
+    );
+    expect(_readMetadata(root)[fork.id]['manifestId'], 'alpha');
+    expect(
+      File('${root.path}/${fork.id}/index.html').readAsStringSync(),
+      '<html>unknown-2</html>',
+    );
 
     await storage.removeSkin('alpha');
+    expect(Directory('${root.path}/alpha').existsSync(), isFalse);
+    expect(storage.getSkin(fork.id)!.version, '2.0.0');
     await http.runWithClient(
       () => storage.installFromGitHubRelease('acme/unknown-skin'),
       () => github.client,
     );
-    expect(storage.getSkin('alpha')!.version, '2.0.0');
+    expect(storage.installedSkins, hasLength(1));
+    expect(storage.getSkin(fork.id)!.version, '2.0.0');
     expect(
-      storage.getSkin('alpha')!.reaMetadata!.sourceUrl,
+      storage.getSkin(fork.id)!.reaMetadata!.sourceUrl,
       'github_release:acme/unknown-skin@v2.0.0',
     );
   });
@@ -4626,29 +4768,33 @@ void main() {
           _skinZip(id: 'asset-skin', version: '2.0.0', html: 'local-2'),
         );
 
-      await expectLater(
-        storage.installFromPath(localZip.path),
-        throwsA(
-          _crossSourceConflict(
-            skinId: 'asset-skin',
-            existingSource: 'the bundled skins shipped with the app',
-          ),
-        ),
-        reason: 'a local path cannot bypass the protection of a bundled skin',
-      );
+      final installedId = await storage.installFromPath(localZip.path);
 
+      expect(installedId, isNot('asset-skin'));
       expect(_snapshot(Directory('${root.path}/asset-skin')), assetFiles);
       expect(storage.getSkin('asset-skin')!.version, '0.9.0');
       expect(storage.getSkin('asset-skin')!.isBundled, isTrue);
+      final local = storage.getSkin(installedId)!;
+      expect(local.manifestId, 'asset-skin');
+      expect(local.isBundled, isFalse);
+      expect(local.version, '2.0.0');
+      expect(
+        File('${root.path}/$installedId/index.html').readAsStringSync(),
+        '<html>local-2</html>',
+      );
       await expectLater(
         storage.removeSkin('asset-skin'),
         throwsA(isA<Exception>()),
       );
+      await storage.removeSkin(installedId);
+      expect(Directory('${root.path}/$installedId').existsSync(), isFalse);
+      expect(storage.getSkin('asset-skin')!.isBundled, isTrue);
     },
   );
 
   test(
-    'a local file install still replaces an untracked local package',
+    'a local file install creates an independent copy instead of replacing an '
+    'untracked local package',
     () async {
       final storage = await openStorage();
       final firstZip = File('${root.path}/first.zip')
@@ -4660,15 +4806,18 @@ void main() {
           _skinZip(id: 'local-skin', version: '2.0.0', html: 'local-2'),
         );
 
-      await storage.installFromPath(firstZip.path);
-      await storage.installFromPath(secondZip.path);
+      final firstId = await storage.installFromPath(firstZip.path);
+      final secondId = await storage.installFromPath(secondZip.path);
 
-      expect(storage.getSkin('local-skin')!.version, '2.0.0');
-      expect(
-        _skinFile(root, 'local-skin', 'index.html'),
-        '<html>local-2</html>',
-      );
-      expect(storage.getSkin('local-skin')!.isBundled, isFalse);
+      expect(firstId, isNot('local-skin'));
+      expect(secondId, isNot('local-skin'));
+      expect(secondId, isNot(firstId));
+      expect(storage.getSkin(firstId)!.version, '1.0.0');
+      expect(_skinFile(root, firstId, 'index.html'), '<html>local-1</html>');
+      expect(storage.getSkin(secondId)!.version, '2.0.0');
+      expect(_skinFile(root, secondId, 'index.html'), '<html>local-2</html>');
+      expect(storage.getSkin(firstId)!.isBundled, isFalse);
+      expect(storage.getSkin(secondId)!.isBundled, isFalse);
     },
   );
 
@@ -4690,41 +4839,36 @@ void main() {
         () => storage.installFromGitHubRelease('acme/unknown-skin'),
         () => github.client,
       );
-      final remoteFiles = _snapshot(Directory('${root.path}/alpha'));
+      final remote = storage.installedSkins.single;
+      final remoteFiles = _snapshot(Directory(remote.path));
       final metadataBefore = _readMetadataFile(root);
-      expect(
-        storage.getSkin('alpha')!.isBundled,
-        isFalse,
-        reason: 'an unconfigured source installs a removable skin',
-      );
+      expect(remote.manifestId, 'alpha');
+      expect(remote.isBundled, isFalse);
       final localZip = File('${root.path}/local-fork.zip')
         ..writeAsBytesSync(
           _skinZip(id: 'alpha', version: '9.0.0', html: 'local-9'),
         );
 
-      await expectLater(
-        storage.installFromPath(localZip.path),
-        throwsA(
-          _crossSourceConflict(
-            skinId: 'alpha',
-            existingSource: 'acme/unknown-skin',
-          ),
-        ),
-        reason:
-            'a local path that provides no source cannot replace a known '
-            'remote installation and keep its source record',
-      );
+      final localId = await storage.installFromPath(localZip.path);
 
+      expect(localId, isNot(remote.id));
+      expect(localId, isNot('alpha'));
       expect(
-        _snapshot(Directory('${root.path}/alpha')),
+        _snapshot(Directory(remote.path)),
         remoteFiles,
-        reason: 'the rejected local package leaves the remote files intact',
+        reason: 'the local package leaves the remote files intact',
       );
       expect(_readMetadataFile(root), metadataBefore);
       expect(
-        storage.getSkin('alpha')!.reaMetadata!.sourceUrl,
+        storage.getSkin(remote.id)!.reaMetadata!.sourceUrl,
         'github_release:acme/unknown-skin@v1.0.0',
       );
+      final local = storage.getSkin(localId)!;
+      expect(local.manifestId, 'alpha');
+      expect(local.isBundled, isFalse);
+      expect(local.version, '9.0.0');
+      expect(local.reaMetadata, isNull);
+      expect(_skinFile(root, localId, 'index.html'), '<html>local-9</html>');
 
       github.releases['acme/unknown-skin'] = _Release(
         tag: 'v3.0.0',
@@ -4737,13 +4881,15 @@ void main() {
         () => github.client,
       );
       expect(
-        report.results.singleWhere((result) => result.item == 'alpha').status,
+        report.results.singleWhere((result) => result.item == remote.id).status,
         RemoteUpdateStatus.updated,
         reason: 'the remote source still updates its own installation',
       );
-      expect(_skinFile(root, 'alpha', 'index.html'), '<html>remote-3</html>');
-      await storage.removeSkin('alpha');
-      expect(Directory('${root.path}/alpha').existsSync(), isFalse);
+      expect(_skinFile(root, remote.id, 'index.html'), '<html>remote-3</html>');
+      expect(storage.getSkin(localId)!.version, '9.0.0');
+      await storage.removeSkin(remote.id);
+      expect(Directory(remote.path).existsSync(), isFalse);
+      expect(storage.getSkin(localId)!.version, '9.0.0');
     },
   );
 
@@ -4809,8 +4955,8 @@ void main() {
     },
   );
 
-  test('a local package cannot fill the missing directory of a recorded '
-      'canonical asset seed', () async {
+  test('a local package creates an independent copy when a recorded canonical '
+      'asset seed directory is missing', () async {
     bundledAssetSkinIds = ['asset-skin'];
     bundledAssetArchives['assets/bundled_skins/asset-skin.zip'] = _skinZip(
       id: 'asset-skin',
@@ -4855,28 +5001,26 @@ void main() {
         _skinZip(id: 'asset-skin', version: '9.0.0', html: 'local-9'),
       );
 
-    await expectLater(
-      storage.installFromPath(localZip.path, overwriteIfExists: false),
-      throwsA(
-        _crossSourceConflict(
-          skinId: 'asset-skin',
-          existingSource: 'acme/asset-source',
-        ),
-      ),
-      reason:
-          'PROBE-VIOLATION local-seed-fill: the recorded canonical source '
-          'keeps the missing directory instead of accepting local files',
+    final localId = await storage.installFromPath(
+      localZip.path,
+      overwriteIfExists: false,
     );
+    expect(localId, isNot('asset-skin'));
     expect(
       Directory('${root.path}/asset-skin').existsSync(),
       isFalse,
-      reason: 'the refused local install leaves the missing directory alone',
+      reason: 'the local install leaves the missing canonical directory alone',
     );
     expect(_readMetadataFile(root), metadataBefore);
     expect(
       File('${root.path}/.bundled_asset_registry.json').readAsStringSync(),
       registryBefore,
     );
+    final local = storage.getSkin(localId)!;
+    expect(local.manifestId, 'asset-skin');
+    expect(local.version, '9.0.0');
+    expect(local.isBundled, isFalse);
+    expect(_skinFile(root, localId, 'index.html'), '<html>local-9</html>');
 
     github.releases['acme/asset-source'] = _Release(
       tag: 'v2.0.0',
@@ -4902,10 +5046,11 @@ void main() {
       'github_release:acme/asset-source@v2.0.0',
     );
     expect(storage.getSkin('asset-skin')!.isBundled, isTrue);
+    expect(storage.getSkin(localId)!.version, '9.0.0');
   });
 
-  test('a recorded source keeps its skin id while its package is missing so a '
-      'foreign source cannot take the record over', () async {
+  test('a recorded source keeps its skin id while its package is missing and '
+      'a foreign source installs an independent copy', () async {
     _writeMetadata(root, {
       'alpha': _metadata('alpha', 'github_release:acme/release-skin@v1.0.0'),
     });
@@ -4920,24 +5065,32 @@ void main() {
     );
 
     await http.runWithClient(
-      () => expectLater(
-        storage.installFromGitHubRelease('acme/fork-skin'),
-        throwsA(
-          _crossSourceConflict(
-            skinId: 'alpha',
-            existingSource: 'acme/release-skin',
-            incomingSource: 'acme/fork-skin',
-          ),
-        ),
-        reason:
-            'the recorded source reserves the skin id even when no package '
-            'files remain',
-      ),
+      () => storage.installFromGitHubRelease('acme/fork-skin'),
       () => github.client,
     );
 
-    expect(_readMetadataFile(root), metadataBefore);
+    final fork = storage.installedSkins.single;
+    expect(fork.manifestId, 'alpha');
+    expect(fork.id, isNot('alpha'));
+    expect(fork.isBundled, isFalse);
+    expect(fork.reaMetadata!.sourceUrl, contains('acme/fork-skin'));
+    final metadataAfterFork = _readMetadata(root);
+    final alphaBefore =
+        (jsonDecode(metadataBefore) as Map<String, dynamic>)['alpha']
+            as Map<String, dynamic>;
+    expect(
+      metadataAfterFork['alpha']['sourceUrl'],
+      alphaBefore['sourceUrl'],
+      reason: 'the recorded source keeps its id while its package is missing',
+    );
+    expect(
+      metadataAfterFork['alpha']['installedAt'],
+      alphaBefore['installedAt'],
+    );
+    expect(metadataAfterFork['alpha']['manifestId'], 'alpha');
+    expect(metadataAfterFork[fork.id]['manifestId'], 'alpha');
     expect(Directory('${root.path}/alpha').existsSync(), isFalse);
+    expect(_skinFile(root, fork.id, 'index.html'), '<html>fork-2</html>');
 
     github.releases['acme/release-skin'] = _Release(
       tag: 'v2.0.0',
@@ -4955,6 +5108,8 @@ void main() {
       'github_release:acme/release-skin@v2.0.0',
       reason: 'the recorded source still repairs its own installation',
     );
+    expect(storage.getSkin(fork.id)!.version, '2.0.0');
+    expect(_skinFile(root, fork.id, 'index.html'), '<html>fork-2</html>');
   });
 
   test('a recorded foreign source keeps a missing bundled asset id so asset '
@@ -5006,8 +5161,8 @@ void main() {
     );
   });
 
-  test('an incomplete installation keeps its recorded source against another '
-      'publisher and repairs from its own source', () async {
+  test('an incomplete installation keeps its recorded source while another '
+      'publisher coexists and repairs from its own source', () async {
     _installSkin(root, 'alpha', version: '1.0.0');
     _writeMetadata(root, {
       'alpha': _metadata('alpha', 'github_release:acme/release-skin@v1.0.0'),
@@ -5023,23 +5178,29 @@ void main() {
     );
 
     await http.runWithClient(
-      () => expectLater(
-        storage.installFromGitHubRelease('acme/fork-skin'),
-        throwsA(
-          _crossSourceConflict(
-            skinId: 'alpha',
-            existingSource: 'acme/release-skin',
-            incomingSource: 'acme/fork-skin',
-          ),
-        ),
-      ),
+      () => storage.installFromGitHubRelease('acme/fork-skin'),
       () => github.client,
     );
-    expect(_readMetadataFile(root), metadataBefore);
+    final fork = storage.installedSkins.singleWhere(
+      (skin) => skin.manifestId == 'alpha' && skin.id != 'alpha',
+    );
+    expect(fork.isBundled, isFalse);
+    expect(fork.reaMetadata!.sourceUrl, contains('acme/fork-skin'));
+    final metadataAfterFork = _readMetadata(root);
+    final alphaBefore =
+        (jsonDecode(metadataBefore) as Map<String, dynamic>)['alpha']
+            as Map<String, dynamic>;
+    expect(metadataAfterFork['alpha']['sourceUrl'], alphaBefore['sourceUrl']);
+    expect(
+      metadataAfterFork['alpha']['installedAt'],
+      alphaBefore['installedAt'],
+    );
+    expect(metadataAfterFork['alpha']['manifestId'], 'alpha');
+    expect(metadataAfterFork[fork.id]['manifestId'], 'alpha');
     expect(
       File('${root.path}/alpha/index.html').existsSync(),
       isFalse,
-      reason: 'the rejected publisher leaves the incomplete package alone',
+      reason: 'the other publisher leaves the incomplete package alone',
     );
 
     github.releases['acme/release-skin'] = _Release(
@@ -5054,6 +5215,7 @@ void main() {
     );
     expect(_skinFile(root, 'alpha', 'index.html'), '<html>alpha-2</html>');
     expect(storage.getSkin('alpha')!.version, '2.0.0');
+    expect(storage.getSkin(fork.id)!.version, '2.0.0');
   });
 
   test('a migration-detached recovery proof does not transfer to a reused '
@@ -5076,33 +5238,30 @@ void main() {
     );
 
     await http.runWithClient(
-      () => expectLater(
-        storage.installFromGitHubRelease('acme/nova-skin'),
-        throwsA(
-          _crossSourceConflict(
-            skinId: 'beta',
-            existingSource: 'a local package that this app does not track',
-            incomingSource: 'acme/nova-skin',
-          ),
-        ),
-        reason:
-            'reusing the detached skin id with different content does not '
-            'inherit the manual recovery proof',
-      ),
+      () => storage.installFromGitHubRelease('acme/nova-skin'),
       () => github.client,
     );
+    final fork = storage.installedSkins.singleWhere(
+      (skin) => skin.manifestId == 'beta' && skin.id != 'beta',
+    );
+    expect(fork.isBundled, isFalse);
+    expect(fork.reaMetadata!.sourceUrl, contains('acme/nova-skin'));
     expect(_skinFile(root, 'beta', 'index.html'), '<html>reused</html>');
     expect(storage.getSkin('beta')!.reaMetadata, isNull);
+    expect(_readMetadata(root).containsKey('beta'), isFalse);
+    expect(_readMetadata(root)[fork.id]['manifestId'], 'beta');
+    expect(_skinFile(root, fork.id, 'index.html'), '<html>beta-3</html>');
 
     final restarted = await openStorage();
     expect(restarted.getSkin('beta')!.reaMetadata, isNull);
+    expect(restarted.getSkin(fork.id)!.version, '3.0.0');
     await http.runWithClient(
-      () => expectLater(
-        restarted.installFromGitHubRelease('acme/nova-skin'),
-        throwsA(isA<UserFacingFormatException>()),
-      ),
+      () => restarted.installFromGitHubRelease('acme/nova-skin'),
       () => github.client,
     );
+    expect(restarted.installedSkins, hasLength(2));
+    expect(restarted.getSkin('beta')!.reaMetadata, isNull);
+    expect(_skinFile(root, 'beta', 'index.html'), '<html>reused</html>');
     expect(
       File('${root.path}/.detached_recovery.json').existsSync(),
       isFalse,
@@ -5147,28 +5306,21 @@ void main() {
       html: 'beta-3',
     );
     await http.runWithClient(
-      () => expectLater(
-        restarted.installFromGitHubRelease('acme/nova-skin'),
-        throwsA(
-          _crossSourceConflict(
-            skinId: 'beta',
-            existingSource: 'a local package that this app does not track',
-            incomingSource: 'acme/nova-skin',
-          ),
-        ),
-        reason:
-            'a fresh directory with identical bytes is a different '
-            'installation and does not inherit the recovery proof',
-      ),
+      () => restarted.installFromGitHubRelease('acme/nova-skin'),
       () => github.client,
     );
+    final fork = restarted.installedSkins.singleWhere(
+      (skin) => skin.manifestId == 'beta' && skin.id != 'beta',
+    );
+    expect(fork.reaMetadata!.sourceUrl, contains('acme/nova-skin'));
     expect(_contents(Directory('${root.path}/beta')), betaContents);
-    expect(_readMetadata(root), isEmpty);
+    expect(_readMetadata(root).containsKey('beta'), isFalse);
+    expect(_readMetadata(root)[fork.id]['manifestId'], 'beta');
     expect(settings.defaultSkinId, 'beta');
     expect(
       proofFile.existsSync(),
       isTrue,
-      reason: 'the refused recovery keeps the recorded eligibility',
+      reason: 'the fresh directory keeps its stale recorded eligibility',
     );
 
     final third = await openStorage(settings: settings);
@@ -5178,14 +5330,12 @@ void main() {
       reason: 'a restart drops a proof that no longer matches the installation',
     );
     await http.runWithClient(
-      () => expectLater(
-        third.installFromGitHubRelease('acme/nova-skin'),
-        throwsA(isA<UserFacingFormatException>()),
-      ),
+      () => third.installFromGitHubRelease('acme/nova-skin'),
       () => github.client,
     );
     expect(_contents(Directory('${root.path}/beta')), betaContents);
-    expect(_readMetadata(root), isEmpty);
+    expect(_readMetadata(root).containsKey('beta'), isFalse);
+    expect(third.getSkin(fork.id)!.version, '3.0.0');
     expect(settings.defaultSkinId, 'beta');
   });
 
@@ -5289,23 +5439,16 @@ void main() {
 
     final restarted = await openStorage(settings: settings);
     await http.runWithClient(
-      () => expectLater(
-        restarted.installFromGitHubRelease('acme/nova-skin'),
-        throwsA(
-          _crossSourceConflict(
-            skinId: 'beta',
-            existingSource: 'a local package that this app does not track',
-            incomingSource: 'acme/nova-skin',
-          ),
-        ),
-        reason:
-            'a directory recreated after the rollback is a different '
-            'installation and does not inherit the recovery proof',
-      ),
+      () => restarted.installFromGitHubRelease('acme/nova-skin'),
       () => github.client,
     );
+    final fork = restarted.installedSkins.singleWhere(
+      (skin) => skin.manifestId == 'beta' && skin.id != 'beta',
+    );
+    expect(fork.reaMetadata!.sourceUrl, contains('acme/nova-skin'));
     expect(_contents(Directory('${root.path}/beta')), betaContents);
-    expect(_readMetadata(root), isEmpty);
+    expect(_readMetadata(root).containsKey('beta'), isFalse);
+    expect(restarted.getSkin('beta')!.reaMetadata, isNull);
     expect(settings.defaultSkinId, 'beta');
   });
 
@@ -5362,23 +5505,16 @@ void main() {
       html: 'beta-3',
     );
     await http.runWithClient(
-      () => expectLater(
-        storage.installFromGitHubRelease('acme/nova-skin'),
-        throwsA(
-          _crossSourceConflict(
-            skinId: 'beta',
-            existingSource: 'a local package that this app does not track',
-            incomingSource: 'acme/nova-skin',
-          ),
-        ),
-        reason:
-            'the recreated copy does not inherit the manual recovery '
-            'eligibility after the failed local reinstall',
-      ),
+      () => storage.installFromGitHubRelease('acme/nova-skin'),
       () => github.client,
     );
+    final fork = storage.installedSkins.singleWhere(
+      (skin) => skin.manifestId == 'beta' && skin.id != 'beta',
+    );
+    expect(fork.reaMetadata!.sourceUrl, contains('acme/nova-skin'));
     expect(_contents(Directory('${root.path}/beta')), betaContents);
-    expect(_readMetadata(root), isEmpty);
+    expect(_readMetadata(root).containsKey('beta'), isFalse);
+    expect(storage.getSkin('beta')!.reaMetadata, isNull);
     expect(settings.defaultSkinId, 'beta');
     expect(proofFile.existsSync(), isTrue);
   });
@@ -5629,13 +5765,14 @@ void main() {
 
     expect(await check(), RemoteUpdateStatus.updated);
     expect(github.downloadCount, 1);
+    final installedId = storage.installedSkins.single.id;
     expect(await check(), RemoteUpdateStatus.alreadyCurrent);
     expect(github.downloadCount, 1);
 
-    File('${root.path}/branch-skin/index.html').deleteSync();
+    File('${root.path}/$installedId/index.html').deleteSync();
     expect(await check(), RemoteUpdateStatus.updated);
     expect(github.downloadCount, 2);
-    expect(_skinFile(root, 'branch-skin', 'index.html'), '<html>skin</html>');
+    expect(_skinFile(root, installedId, 'index.html'), '<html>skin</html>');
   });
 
   test('a same-ETag branch cache hit repairs an installed manifest that omits '
@@ -5660,15 +5797,16 @@ void main() {
 
     expect(await check(), RemoteUpdateStatus.updated);
     expect(github.downloadCount, 1);
+    final installedId = storage.installedSkins.single.id;
 
-    File('${root.path}/branch-skin/skin-manifest.json').writeAsStringSync(
+    File('${root.path}/$installedId/skin-manifest.json').writeAsStringSync(
       jsonEncode({'name': 'branch-skin', 'version': '1.0.0'}),
     );
 
     expect(await check(), RemoteUpdateStatus.updated);
     expect(github.downloadCount, 2);
     expect(
-      jsonDecode(_skinFile(root, 'branch-skin', 'skin-manifest.json'))['id'],
+      jsonDecode(_skinFile(root, installedId, 'skin-manifest.json'))['id'],
       'branch-skin',
     );
   });
@@ -5696,13 +5834,14 @@ void main() {
 
     expect(await check(), RemoteUpdateStatus.updated);
     expect(github.downloadCount, 1);
+    final installedId = storage.installedSkins.single.id;
     expect(await check(), RemoteUpdateStatus.alreadyCurrent);
     expect(github.downloadCount, 1);
 
-    Directory('${root.path}/etag-skin').deleteSync(recursive: true);
+    Directory('${root.path}/$installedId').deleteSync(recursive: true);
     expect(await check(), RemoteUpdateStatus.updated);
     expect(github.downloadCount, 2);
-    expect(_skinFile(root, 'etag-skin', 'index.html'), '<html>skin</html>');
+    expect(_skinFile(root, installedId, 'index.html'), '<html>skin</html>');
   });
 
   test('a same-Last-Modified url cache hit verifies the installed package '
@@ -5731,13 +5870,14 @@ void main() {
 
     expect(await check(), RemoteUpdateStatus.updated);
     expect(github.downloadCount, 1);
+    final installedId = storage.installedSkins.single.id;
     expect(await check(), RemoteUpdateStatus.alreadyCurrent);
     expect(github.downloadCount, 1);
 
-    Directory('${root.path}/example-skin').deleteSync(recursive: true);
+    Directory('${root.path}/$installedId').deleteSync(recursive: true);
     expect(await check(), RemoteUpdateStatus.updated);
     expect(github.downloadCount, 2);
-    expect(_skinFile(root, 'example-skin', 'index.html'), '<html>skin</html>');
+    expect(_skinFile(root, installedId, 'index.html'), '<html>skin</html>');
   });
 
   test('the public skin JSON omits the recorded installed version while the '
@@ -5868,5 +6008,365 @@ void main() {
     final detail = storage.getSkin('alpha')!.toJson();
     expect(detail, listed);
     expect(jsonEncode(detail), isNot(contains('installedVersion')));
+  });
+
+  test('legacy and qualified source metadata round-trip the manifest id', () {
+    final legacyJson = {
+      'skinId': 'alpha',
+      'sourceUrl': 'github_release:acme/release-skin@v1.0.0',
+      'installedAt': '2026-01-01T00:00:00.000',
+    };
+    final legacy = WebUIReaMetadata.fromStorageJson(legacyJson);
+    expect(legacy.toJson()['skinId'], 'alpha');
+    expect(legacy.toJson()['manifestId'], 'alpha');
+    expect(legacy.toStorageJson()['manifestId'], 'alpha');
+    final storedLegacy =
+        jsonDecode(jsonEncode(legacy.toStorageJson())) as Map<String, dynamic>;
+    expect(
+      WebUIReaMetadata.fromStorageJson(storedLegacy).toJson()['manifestId'],
+      'alpha',
+    );
+
+    final qualifiedJson = {
+      ...legacyJson,
+      'skinId': 'alpha--fork',
+      'manifestId': 'alpha',
+    };
+    final qualified = WebUIReaMetadata.fromStorageJson(qualifiedJson);
+    expect(qualified.skinId, 'alpha--fork');
+    expect(qualified.toJson()['manifestId'], 'alpha');
+    expect(qualified.toStorageJson()['skinId'], 'alpha--fork');
+    expect(qualified.toStorageJson()['manifestId'], 'alpha');
+    final reloaded = WebUIReaMetadata.fromStorageJson(
+      jsonDecode(jsonEncode(qualified.toStorageJson())) as Map<String, dynamic>,
+    );
+    expect(reloaded.toJson()['skinId'], 'alpha--fork');
+    expect(reloaded.toJson()['manifestId'], 'alpha');
+
+    final skin = WebUISkin(
+      id: 'alpha--fork',
+      name: 'alpha',
+      path: '/skins/alpha--fork',
+      reaMetadata: qualified,
+    );
+    expect(skin.toJson()['id'], 'alpha--fork');
+    expect(skin.toJson()['manifestId'], 'alpha');
+    final skinRoundTrip = WebUISkin.fromJson(
+      jsonDecode(jsonEncode(skin.toJson())) as Map<String, dynamic>,
+    );
+    expect(skinRoundTrip.toJson()['manifestId'], 'alpha');
+    final oldSkin = WebUISkin.fromJson({
+      'id': 'beta',
+      'name': 'beta',
+      'path': '/beta',
+    });
+    expect(oldSkin.toJson()['manifestId'], 'beta');
+  });
+
+  test('a scan keeps legacy and source-qualified copies with the same manifest '
+      'id separate across restart', () async {
+    _installSkin(root, 'streamline.js', version: '0.2.28');
+    _installQualifiedSkin(
+      root,
+      'streamline.js--fork-a',
+      'streamline.js',
+      version: '1.0.0',
+      html: 'fork-a',
+    );
+    _installQualifiedSkin(
+      root,
+      'streamline.js--fork-b',
+      'streamline.js',
+      version: '1.1.0',
+      html: 'fork-b',
+    );
+    _writeMetadata(root, {
+      'streamline.js': _metadata(
+        'streamline.js',
+        'github_release:acme/canonical@v0.2.28',
+      ),
+      'streamline.js--fork-a': {
+        ..._metadata(
+          'streamline.js--fork-a',
+          'github_release:acme/fork-a@v1.0.0',
+        ),
+        'manifestId': 'streamline.js',
+        'installedVersion': '1.0.0',
+      },
+      'streamline.js--fork-b': {
+        ..._metadata('streamline.js--fork-b', 'github_branch:acme/fork-b@dist'),
+        'manifestId': 'streamline.js',
+        'installedVersion': '1.1.0',
+      },
+    });
+    final settings = SettingsController(MockSettingsService());
+    await settings.setDefaultSkinId('streamline.js--fork-b');
+
+    final storage = await openStorage(settings: settings);
+
+    expect(storage.installedSkins, hasLength(3));
+    final legacySkin = storage.getSkin('streamline.js')!;
+    expect(legacySkin.path, Directory('${root.path}/streamline.js').path);
+    expect(legacySkin.version, '0.2.28');
+    expect(legacySkin.toJson()['id'], 'streamline.js');
+    expect(legacySkin.toJson()['manifestId'], 'streamline.js');
+    expect(legacySkin.reaMetadata!.toJson()['manifestId'], 'streamline.js');
+    final forkA = storage.getSkin('streamline.js--fork-a')!;
+    expect(forkA.path, Directory('${root.path}/streamline.js--fork-a').path);
+    expect(forkA.version, '1.0.0');
+    expect(forkA.toJson()['id'], 'streamline.js--fork-a');
+    expect(forkA.toJson()['manifestId'], 'streamline.js');
+    expect(forkA.reaMetadata!.sourceUrl, 'github_release:acme/fork-a@v1.0.0');
+    expect(forkA.reaMetadata!.toJson()['manifestId'], 'streamline.js');
+    final forkB = storage.getSkin('streamline.js--fork-b')!;
+    expect(forkB.version, '1.1.0');
+    expect(forkB.toJson()['manifestId'], 'streamline.js');
+    expect(forkB.reaMetadata!.sourceUrl, 'github_branch:acme/fork-b@dist');
+    expect(storage.defaultSkin!.id, 'streamline.js--fork-b');
+    expect(
+      storage.defaultSkin!.path,
+      Directory('${root.path}/streamline.js--fork-b').path,
+    );
+    expect(storage.legacySkinPaths(legacySkin.path), isEmpty);
+    expect(storage.legacySkinPaths(forkA.path), isEmpty);
+
+    final persisted = _readMetadata(root);
+    expect(
+      (persisted['streamline.js--fork-a']
+          as Map<String, dynamic>)['manifestId'],
+      'streamline.js',
+    );
+    expect(
+      (persisted['streamline.js--fork-a'] as Map<String, dynamic>)['skinId'],
+      'streamline.js--fork-a',
+    );
+
+    final restarted = await openStorage(settings: settings);
+    expect(restarted.installedSkins, hasLength(3));
+    expect(restarted.getSkin('streamline.js')!.path, legacySkin.path);
+    expect(
+      restarted.getSkin('streamline.js')!.toJson()['manifestId'],
+      'streamline.js',
+    );
+    expect(restarted.getSkin('streamline.js--fork-a')!.path, forkA.path);
+    expect(restarted.getSkin('streamline.js--fork-a')!.version, '1.0.0');
+    expect(
+      restarted.getSkin('streamline.js--fork-a')!.toJson()['manifestId'],
+      'streamline.js',
+    );
+    expect(restarted.getSkin('streamline.js--fork-b')!.path, forkB.path);
+    expect(restarted.getSkin('streamline.js--fork-b')!.version, '1.1.0');
+    expect(restarted.defaultSkin!.id, 'streamline.js--fork-b');
+    expect(restarted.defaultSkin!.path, forkB.path);
+  });
+
+  test('source-qualified copies are not reachable by their manifest id '
+      'alone', () async {
+    _installQualifiedSkin(
+      root,
+      'alpha--fork-a',
+      'alpha',
+      version: '1.0.0',
+      html: 'fork-a',
+    );
+    _installQualifiedSkin(
+      root,
+      'alpha--fork-b',
+      'alpha',
+      version: '2.0.0',
+      html: 'fork-b',
+    );
+    _writeMetadata(root, {
+      'alpha--fork-a': {
+        ..._metadata('alpha--fork-a', 'github_release:acme/a@v1.0.0'),
+        'manifestId': 'alpha',
+      },
+      'alpha--fork-b': {
+        ..._metadata('alpha--fork-b', 'github_branch:acme/b@dist'),
+        'manifestId': 'alpha',
+      },
+    });
+
+    final storage = await openStorage();
+
+    expect(storage.installedSkins, hasLength(2));
+    expect(storage.getSkin('alpha'), isNull);
+    expect(storage.getSkin('alpha--fork-a')!.version, '1.0.0');
+    expect(storage.getSkin('alpha--fork-b')!.version, '2.0.0');
+
+    final restarted = await openStorage();
+
+    expect(restarted.installedSkins, hasLength(2));
+    expect(restarted.getSkin('alpha'), isNull);
+    expect(restarted.getSkin('alpha--fork-a')!.version, '1.0.0');
+    expect(restarted.getSkin('alpha--fork-b')!.version, '2.0.0');
+  });
+
+  test('a qualified copy keeps its persisted identity when its manifest '
+      'declares another id', () async {
+    _installQualifiedSkin(
+      root,
+      'alpha--fork-a',
+      'beta',
+      version: '1.0.0',
+      html: 'fork-a',
+    );
+    _writeMetadata(root, {
+      'alpha--fork-a': {
+        ..._metadata('alpha--fork-a', 'github_release:acme/a@v1.0.0'),
+        'manifestId': 'alpha',
+      },
+    });
+
+    final storage = await openStorage();
+
+    expect(storage.installedSkins, hasLength(1));
+    expect(storage.getSkin('beta'), isNull);
+    final qualified = storage.getSkin('alpha--fork-a')!;
+    expect(qualified.toJson()['id'], 'alpha--fork-a');
+    expect(qualified.toJson()['manifestId'], 'alpha');
+    expect(qualified.version, '1.0.0');
+
+    final restarted = await openStorage();
+
+    expect(restarted.installedSkins, hasLength(1));
+    expect(restarted.getSkin('beta'), isNull);
+    expect(restarted.getSkin('alpha--fork-a')!.toJson()['id'], 'alpha--fork-a');
+    expect(restarted.getSkin('alpha--fork-a')!.toJson()['manifestId'], 'alpha');
+  });
+
+  test('legacy directory aliases survive alongside qualified copies', () async {
+    _installSkin(
+      root,
+      'streamline.js',
+      version: '0.2.27',
+      directory: 'streamline_project-main',
+    );
+    _installSkin(root, 'streamline.js', version: '0.2.28');
+    _installQualifiedSkin(
+      root,
+      'streamline.js--fork',
+      'streamline.js',
+      version: '1.0.0',
+      html: 'fork',
+    );
+    _writeMetadata(root, {
+      'streamline.js': _metadata(
+        'streamline.js',
+        'github_release:acme/canonical@v0.2.28',
+      ),
+      'streamline.js--fork': {
+        ..._metadata('streamline.js--fork', 'github_release:acme/fork@v1.0.0'),
+        'manifestId': 'streamline.js',
+      },
+    });
+
+    final storage = await openStorage();
+
+    expect(storage.installedSkins, hasLength(2));
+    final canonical = storage.getSkin('streamline.js')!;
+    expect(canonical.path, Directory('${root.path}/streamline.js').path);
+    expect(canonical.version, '0.2.28');
+    expect(canonical.reaMetadata!.toJson()['manifestId'], 'streamline.js');
+    expect(storage.legacySkinPaths(canonical.path), [
+      Directory('${root.path}/streamline_project-main').path,
+    ]);
+    final fork = storage.getSkin('streamline.js--fork')!;
+    expect(fork.version, '1.0.0');
+    expect(storage.legacySkinPaths(fork.path), isEmpty);
+  });
+
+  test('a renamed legacy local copy stays selectable while a qualified copy '
+      'stays exact', () async {
+    _installSkin(root, 'alpha', version: '0.1.0', directory: 'alpha-local');
+    _installQualifiedSkin(
+      root,
+      'alpha--fork',
+      'alpha',
+      version: '2.0.0',
+      html: 'fork',
+    );
+    _writeMetadata(root, {
+      'alpha--fork': {
+        ..._metadata('alpha--fork', 'github_release:acme/fork@v2.0.0'),
+        'manifestId': 'alpha',
+      },
+    });
+    final settings = SettingsController(MockSettingsService());
+    await settings.setDefaultSkinId('alpha');
+
+    final storage = await openStorage(settings: settings);
+
+    expect(storage.installedSkins, hasLength(2));
+    expect(
+      storage.getSkin('alpha')!.path,
+      Directory('${root.path}/alpha-local').path,
+    );
+    expect(storage.getSkin('alpha')!.reaMetadata, isNull);
+    expect(
+      storage.defaultSkin!.path,
+      Directory('${root.path}/alpha-local').path,
+    );
+    expect(storage.getSkin('alpha--fork')!.version, '2.0.0');
+    expect(storage.getSkin('alpha--fork')!.toJson()['manifestId'], 'alpha');
+  });
+
+  test('qualified installation cache validation compares the declared '
+      'manifest id', () async {
+    const url = 'https://skins.example.com/qualified-fork.zip';
+    configuredSources = [];
+    _installQualifiedSkin(
+      root,
+      'alpha--fork',
+      'alpha',
+      version: '1.0.0',
+      html: 'fork',
+    );
+    _writeMetadata(root, {
+      'alpha--fork': {
+        ..._metadata('alpha--fork', url),
+        'manifestId': 'alpha',
+        'installedVersion': '1.0.0',
+        'etag': 'fork-etag-1',
+      },
+    });
+    github.urls[url] = _UrlAsset(id: 'alpha', etag: 'fork-etag-1');
+
+    final storage = await openStorage();
+    final report = await http.runWithClient(
+      () => storage.checkForSkinUpdates(),
+      () => github.client,
+    );
+
+    expect(
+      report.results
+          .singleWhere((result) => result.item == 'alpha--fork')
+          .status,
+      RemoteUpdateStatus.alreadyCurrent,
+    );
+    expect(github.downloadCount, 0);
+    final persisted = _readMetadata(root);
+    expect(
+      (persisted['alpha--fork'] as Map<String, dynamic>)['manifestId'],
+      'alpha',
+    );
+    expect(
+      (persisted['alpha--fork'] as Map<String, dynamic>)['skinId'],
+      'alpha--fork',
+    );
+
+    final restarted = await openStorage();
+    final again = await http.runWithClient(
+      () => restarted.checkForSkinUpdates(),
+      () => github.client,
+    );
+
+    expect(
+      again.results
+          .singleWhere((result) => result.item == 'alpha--fork')
+          .status,
+      RemoteUpdateStatus.alreadyCurrent,
+    );
+    expect(github.downloadCount, 0);
   });
 }

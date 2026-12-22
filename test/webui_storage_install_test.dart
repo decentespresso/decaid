@@ -104,8 +104,12 @@ void main() {
       return dir;
     }
 
-    String installedVersion() {
-      final manifest = File('${webUIDir.path}/test.skin/skin-manifest.json');
+    String installedIdFor(String manifestId) => storage.installedSkins
+        .singleWhere((skin) => skin.manifestId == manifestId)
+        .id;
+
+    String installedVersion(String id) {
+      final manifest = File('${webUIDir.path}/$id/skin-manifest.json');
       final json =
           jsonDecode(manifest.readAsStringSync()) as Map<String, dynamic>;
       return json['version'] as String;
@@ -139,10 +143,11 @@ void main() {
       await http.runWithClient(
         () async {
           await storage.installFromGitHub('tadelv/passione', branch: 'dist');
-          before = storage.getSkin('passione-dist')!.reaMetadata!.lastChecked!;
+          final id = installedIdFor('passione-dist');
+          before = storage.getSkin(id)!.reaMetadata!.lastChecked!;
 
           await storage.updateAllSkins();
-          after = storage.getSkin('passione-dist')!.reaMetadata!.lastChecked!;
+          after = storage.getSkin(id)!.reaMetadata!.lastChecked!;
         },
         () => MockClient((request) async {
           if (request.url.toString() !=
@@ -162,17 +167,15 @@ void main() {
       expect(branchGetRequests, 1);
       expect(after.isAfter(before), isTrue);
 
-      final metadata = storage.getSkin('passione-dist')!.reaMetadata!;
+      final id = installedIdFor('passione-dist');
+      final metadata = storage.getSkin(id)!.reaMetadata!;
       expect(metadata.sourceUrl, 'github_branch:tadelv/passione@dist');
 
       final persisted = jsonDecode(
         File('${webUIDir.path}/.rea_metadata.json').readAsStringSync(),
       ) as Map<String, dynamic>;
-      expect(
-        persisted['passione-dist']['sourceUrl'],
-        'github_branch:tadelv/passione@dist',
-      );
-      expect(DateTime.parse(persisted['passione-dist']['lastChecked']), after);
+      expect(persisted[id]['sourceUrl'], 'github_branch:tadelv/passione@dist');
+      expect(DateTime.parse(persisted[id]['lastChecked']), after);
     });
 
     test('install cleans up temporary directories', () async {
@@ -207,11 +210,12 @@ void main() {
       await http.runWithClient(
         () async {
           await storage.installFromUrl('https://example.com/skin.zip');
+          final id = installedIdFor('passione-dist');
 
-          final metadata = storage.getSkin('passione-dist')!.reaMetadata!;
+          final metadata = storage.getSkin(id)!.reaMetadata!;
           expect(metadata.sourceUrl, 'https://example.com/skin.zip');
           expect(metadata.etag, 'url-etag-v1');
-          expect(storage.getSkin('passione-dist')!.isBundled, isFalse);
+          expect(storage.getSkin(id)!.isBundled, isFalse);
           expect(urlGetRequests, 1);
 
           await storage.updateAllSkins();
@@ -220,10 +224,7 @@ void main() {
           etag = 'url-etag-v2';
           await storage.updateAllSkins();
           expect(urlGetRequests, 2);
-          expect(
-            storage.getSkin('passione-dist')!.reaMetadata!.etag,
-            'url-etag-v2',
-          );
+          expect(storage.getSkin(id)!.reaMetadata!.etag, 'url-etag-v2');
         },
         () => MockClient((request) async {
           final url = request.url.toString();
@@ -243,10 +244,8 @@ void main() {
       final persisted = jsonDecode(
         File('${webUIDir.path}/.rea_metadata.json').readAsStringSync(),
       ) as Map<String, dynamic>;
-      expect(
-        persisted['passione-dist']['sourceUrl'],
-        'https://example.com/skin.zip',
-      );
+      final id = installedIdFor('passione-dist');
+      expect(persisted[id]['sourceUrl'], 'https://example.com/skin.zip');
     });
 
     test('GitHub release install tracks release; updateAllSkins picks up new '
@@ -273,10 +272,11 @@ void main() {
       await http.runWithClient(
         () async {
           await storage.installFromGitHubRelease('acme/custom-skin');
+          final id = installedIdFor('passione-dist');
 
-          var metadata = storage.getSkin('passione-dist')!.reaMetadata!;
+          var metadata = storage.getSkin(id)!.reaMetadata!;
           expect(metadata.sourceUrl, 'github_release:acme/custom-skin@v1.0.0');
-          expect(storage.getSkin('passione-dist')!.isBundled, isFalse);
+          expect(storage.getSkin(id)!.isBundled, isFalse);
           expect(assetGets, 1);
 
           await storage.updateAllSkins();
@@ -285,9 +285,9 @@ void main() {
           releaseTag = 'v1.1.0';
           await storage.updateAllSkins();
           expect(assetGets, 2);
-          metadata = storage.getSkin('passione-dist')!.reaMetadata!;
+          metadata = storage.getSkin(id)!.reaMetadata!;
           expect(metadata.sourceUrl, 'github_release:acme/custom-skin@v1.1.0');
-          expect(storage.getSkin('passione-dist')!.isBundled, isFalse);
+          expect(storage.getSkin(id)!.isBundled, isFalse);
         },
         () => MockClient((request) async {
           final url = request.url.toString();
@@ -466,12 +466,13 @@ void main() {
             'acme/custom-skin',
             assetName: 'second.zip',
           );
+          final id = installedIdFor('passione-dist');
           expect(requestedAssets, [
             'https://github.com/acme/custom-skin/releases/download/'
                 'v1.0.0/second.zip',
           ]);
           expect(
-            storage.getSkin('passione-dist')!.reaMetadata!.releaseAssetName,
+            storage.getSkin(id)!.reaMetadata!.releaseAssetName,
             'second.zip',
           );
 
@@ -484,7 +485,7 @@ void main() {
                 'v1.1.0/second.zip',
           ]);
           expect(
-            storage.getSkin('passione-dist')!.reaMetadata!.releaseAssetName,
+            storage.getSkin(id)!.reaMetadata!.releaseAssetName,
             'second.zip',
           );
         },
@@ -531,10 +532,8 @@ void main() {
             'acme/custom-skin',
             includePrerelease: true,
           );
-          expect(
-            storage.getSkin('passione-dist')!.reaMetadata!.includePrerelease,
-            isTrue,
-          );
+          final id = installedIdFor('passione-dist');
+          expect(storage.getSkin(id)!.reaMetadata!.includePrerelease, isTrue);
 
           releaseTag = 'v1.1.0-rc.1';
           await storage.updateAllSkins();
@@ -544,13 +543,10 @@ void main() {
             reason: 'prerelease updates must use the /releases endpoint',
           );
           expect(
-            storage.getSkin('passione-dist')!.reaMetadata!.sourceUrl,
+            storage.getSkin(id)!.reaMetadata!.sourceUrl,
             'github_release:acme/custom-skin@v1.1.0-rc.1',
           );
-          expect(
-            storage.getSkin('passione-dist')!.reaMetadata!.includePrerelease,
-            isTrue,
-          );
+          expect(storage.getSkin(id)!.reaMetadata!.includePrerelease, isTrue);
         },
         () => MockClient((request) async {
           final url = request.url.toString();
@@ -611,9 +607,10 @@ void main() {
 
       final skinId = await storage.installFromPath(zipPath);
 
-      expect(skinId, 'test.skin');
-      final skin = storage.getSkin('test.skin')!;
-      expect(skin.name, 'test.skin');
+      expect(skinId, isNot('test.skin'));
+      expect(skinId, startsWith('test.skin--local-'));
+      final skin = storage.getSkin(skinId)!;
+      expect(skin.manifestId, 'test.skin');
       expect(skin.description, isNull);
       expect(skin.version, isNull);
     });
@@ -633,8 +630,10 @@ void main() {
 
         final skinId = await storage.installFromPath(zipPath);
 
-        expect(skinId, 'test.skin');
-        final skin = storage.getSkin('test.skin')!;
+        expect(skinId, isNot('test.skin'));
+        expect(skinId, startsWith('test.skin--local-'));
+        final skin = storage.getSkin(skinId)!;
+        expect(skin.manifestId, 'test.skin');
         expect(skin.name, 'Studio');
         expect(skin.description, isNull);
         expect(skin.version, isNull);
@@ -649,8 +648,10 @@ void main() {
 
       final skinId = await storage.installFromPath(zipPath);
 
-      expect(skinId, 'primary.skin');
-      expect(storage.getSkin('fallback.skin'), isNull);
+      expect(skinId, isNot('primary.skin'));
+      expect(skinId, startsWith('primary.skin--local-'));
+      expect(storage.getSkin(skinId)!.manifestId, 'primary.skin');
+      expect(storage.installedSkins.single.manifestId, isNot('fallback.skin'));
     });
 
     test('rejects a manifest that declares a non-string known field', () async {
@@ -670,30 +671,40 @@ void main() {
     });
 
     test('overwriteIfExists:false leaves an existing skin untouched', () async {
-      await storage.installFromPath(makeSkinSource('0.1.33').path);
-      expect(installedVersion(), '0.1.33');
+      final firstId = await storage.installFromPath(
+        makeSkinSource('0.1.33').path,
+      );
+      expect(installedVersion(firstId), '0.1.33');
 
-      await storage.installFromPath(
+      final secondId = await storage.installFromPath(
         makeSkinSource('0.1.31').path,
         overwriteIfExists: false,
       );
-      expect(installedVersion(), '0.1.33');
+      expect(secondId, isNot(firstId));
+      expect(installedVersion(firstId), '0.1.33');
+      expect(installedVersion(secondId), '0.1.31');
     });
 
-    test('overwriteIfExists:true replaces an existing skin', () async {
-      await storage.installFromPath(makeSkinSource('0.1.31').path);
-      expect(installedVersion(), '0.1.31');
+    test('a second local install creates an independent copy', () async {
+      final firstId = await storage.installFromPath(
+        makeSkinSource('0.1.31').path,
+      );
+      expect(installedVersion(firstId), '0.1.31');
 
-      await storage.installFromPath(makeSkinSource('0.1.33').path);
-      expect(installedVersion(), '0.1.33');
+      final secondId = await storage.installFromPath(
+        makeSkinSource('0.1.33').path,
+      );
+      expect(secondId, isNot(firstId));
+      expect(installedVersion(firstId), '0.1.31');
+      expect(installedVersion(secondId), '0.1.33');
     });
 
     test('overwriteIfExists:false still installs when absent', () async {
-      await storage.installFromPath(
+      final id = await storage.installFromPath(
         makeSkinSource('0.1.31').path,
         overwriteIfExists: false,
       );
-      expect(installedVersion(), '0.1.31');
+      expect(installedVersion(id), '0.1.31');
     });
   });
 }

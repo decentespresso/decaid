@@ -13,6 +13,7 @@ import 'package:reaprime/src/models/device/impl/bengle/bengle_virtual_scale.dart
 import 'package:reaprime/src/models/device/remembered_device.dart';
 import 'package:reaprime/src/models/device/transport/data_transport.dart';
 import 'package:reaprime/src/plugins/plugin_scale.dart';
+import 'package:reaprime/src/services/storage/new_owner_reset_journal.dart';
 import 'package:reaprime/src/services/storage/new_owner_retention_preflight.dart';
 import 'package:reaprime/src/services/wifi/bonsoir_wifi_scale_browser.dart';
 import 'package:reaprime/src/services/wifi/wifi_scale_discovery_service.dart';
@@ -523,6 +524,27 @@ void main() {
     expect(treeSnapshot(workspace), before.files, reason: 'files changed');
   }
 
+  Future<WebUIStorage> initializedStorage() async {
+    final storage = WebUIStorage(
+      SettingsController(settings),
+      webUIDir: webUiDir,
+    );
+    await storage.initialize(downloadRemote: false);
+    return storage;
+  }
+
+  void seedLocalReservation(String installationId, String manifestId) {
+    File(p.join(webUiDir.path, '.installation_id_reservations.json'))
+        .writeAsStringSync(
+          jsonEncode({
+            'version': 1,
+            'reservations': {
+              installationId: {'manifestId': manifestId, 'local': true},
+            },
+          }),
+        );
+  }
+
   Future<NewOwnerRetentionPreflightResult> runPreflight({
     SkinOverride declaredOverride = const SkinOverride.registry(),
     SkinServingSelectionSource? runtimeOwner,
@@ -530,12 +552,15 @@ void main() {
     ManagedSkinFileAccess? skinFileAccess,
     WifiManualEndpointLookup? manualEndpoints,
     bool omitRootOverride = false,
+    WebUIStorage? storageOverride,
   }) async {
-    final storage = WebUIStorage(
-      SettingsController(settings),
-      webUIDir: omitRootOverride ? null : webUiDir,
-      skinFileAccess: skinFileAccess,
-    );
+    final storage =
+        storageOverride ??
+        WebUIStorage(
+          SettingsController(settings),
+          webUIDir: omitRootOverride ? null : webUiDir,
+          skinFileAccess: skinFileAccess,
+        );
     final result = await NewOwnerRetentionPreflight(
       settings: settings,
       storage: storage,
@@ -550,11 +575,13 @@ void main() {
       legacySkinSelection: SharedPrefsLegacySelectedSkinLookup(),
       manualEndpoints: manualEndpoints ?? SharedPrefsWifiManualEndpointStore(),
     ).observe();
-    expect(
-      storage.installedSkins,
-      isEmpty,
-      reason: 'preflight populated the owner skin registry',
-    );
+    if (storageOverride == null) {
+      expect(
+        storage.installedSkins,
+        isEmpty,
+        reason: 'preflight populated the owner skin registry',
+      );
+    }
     return result;
   }
 
@@ -2360,6 +2387,213 @@ void main() {
       );
       expectNoStateChange(before);
     });
+  });
+
+  group('source-qualified installation selection', () {
+    const forkId = 'streamline.js--local-fork';
+
+    Future<WebUIStorage> seededStorage({bool seedCanonical = true}) async {
+      if (seedCanonical) seedSkin('streamline.js');
+      seedSkin(forkId, declaredId: 'streamline.js');
+      seedLocalReservation(forkId, 'streamline.js');
+      return initializedStorage();
+    }
+
+    test(
+      'selects the exact fork installation and keeps its manifest',
+      () async {
+        final storage = await seededStorage();
+        platform.values[SettingsKeys.defaultSkinId.name] = forkId;
+        final before = observeState();
+
+        final allowlist = acceptedAllowlist(
+          await runPreflight(storageOverride: storage),
+        );
+
+        expect(allowlist.skin.skinId, forkId);
+        expect(allowlist.skin.manifestId, 'streamline.js');
+        expect(allowlist.skin.directoryName, forkId);
+        expectNoStateChange(before);
+      },
+    );
+
+    test(
+      'selects the canonical original when both installations exist',
+      () async {
+        final storage = await seededStorage();
+        platform.values[SettingsKeys.defaultSkinId.name] = 'streamline.js';
+        final before = observeState();
+
+        final allowlist = acceptedAllowlist(
+          await runPreflight(storageOverride: storage),
+        );
+
+        expect(allowlist.skin.skinId, 'streamline.js');
+        expect(allowlist.skin.manifestId, 'streamline.js');
+        expect(allowlist.skin.directoryName, 'streamline.js');
+        expectNoStateChange(before);
+      },
+    );
+
+    test('never resolves a stale original id to a same-ID fork', () async {
+      final storage = await seededStorage(seedCanonical: false);
+      platform.values[SettingsKeys.defaultSkinId.name] = 'streamline.js';
+      final before = observeState();
+
+      expect(
+        rejectionOf(await runPreflight(storageOverride: storage)),
+        NewOwnerRetentionRejection.skinPackageMissing,
+      );
+      expectNoStateChange(before);
+    });
+
+    test('never resolves a stale fork id to the canonical original', () async {
+      final storage = await seededStorage();
+      platform.values[SettingsKeys.defaultSkinId.name] =
+          'streamline.js--local-removed';
+      final before = observeState();
+
+      expect(
+        rejectionOf(await runPreflight(storageOverride: storage)),
+        NewOwnerRetentionRejection.skinPackageMissing,
+      );
+      expectNoStateChange(before);
+    });
+
+    test(
+      'rejects a runtime id naming the original while the fork is selected',
+      () async {
+        final storage = await seededStorage();
+        platform.values[SettingsKeys.defaultSkinId.name] = forkId;
+        final before = observeState();
+
+        expect(
+          rejectionOf(
+            await runPreflight(
+              storageOverride: storage,
+              declaredOverride: const SkinOverride.id('streamline.js'),
+            ),
+          ),
+          NewOwnerRetentionRejection.runtimeSkinSelectionUnsupported,
+        );
+        expectNoStateChange(before);
+      },
+    );
+
+    test(
+      'rejects a runtime path naming the original while the fork is selected',
+      () async {
+        final storage = await seededStorage();
+        platform.values[SettingsKeys.defaultSkinId.name] = forkId;
+        final before = observeState();
+
+        expect(
+          rejectionOf(
+            await runPreflight(
+              storageOverride: storage,
+              declaredOverride: SkinOverride.path(
+                p.join(webUiDir.path, 'streamline.js'),
+              ),
+            ),
+          ),
+          NewOwnerRetentionRejection.runtimeSkinSelectionUnsupported,
+        );
+        expectNoStateChange(before);
+      },
+    );
+  });
+
+  group('retained configuration identity separation', () {
+    const forkId = 'streamline.js--local-fork';
+    const manifestId = 'streamline.js';
+    const assetKey = 'assets/bundled_skins/streamline.js.zip';
+
+    NewOwnerRetentionPreflightResult forkRetention() =>
+        const NewOwnerRetentionAccepted(
+          NewOwnerRetentionAllowlist(
+            preferredMachineId: null,
+            machineMetadata: null,
+            preferredScaleId: 'usb-hds:any',
+            scaleMetadata: null,
+            skin: RetainedManagedSkinPackage(
+              skinId: forkId,
+              manifestId: manifestId,
+              directoryName: forkId,
+            ),
+          ),
+        );
+
+    test('keeps installation and manifest ids separate through round-trip', () {
+      final converted = NewOwnerResetRetainedConfiguration.fromPreflight(
+        retention: forkRetention(),
+        skinSource: const CleanSkinSourceQualification.qualified(
+          skinId: forkId,
+          manifestId: manifestId,
+          bundledAssetKey: assetKey,
+        ),
+      );
+
+      expect(converted.skin!.skinId, forkId);
+      expect(converted.skin!.manifestId, manifestId);
+      expect(converted.skin!.packageId, assetKey);
+
+      final reparsed = NewOwnerResetRetainedConfiguration.fromJson(
+        jsonDecode(jsonEncode(converted.toJson())),
+        schemaVersion: newOwnerResetJournalSchemaVersion,
+      );
+      expect(reparsed.skin!.skinId, forkId);
+      expect(reparsed.skin!.manifestId, manifestId);
+    });
+
+    test(
+      'rejects a qualification whose manifest differs from the selection',
+      () {
+        expect(
+          () => NewOwnerResetRetainedConfiguration.fromPreflight(
+            retention: forkRetention(),
+            skinSource: const CleanSkinSourceQualification.qualified(
+              skinId: forkId,
+              manifestId: 'other.skin',
+              bundledAssetKey: assetKey,
+            ),
+          ),
+          throwsA(isA<NewOwnerResetRetainedConfigurationException>()),
+        );
+      },
+    );
+
+    test(
+      'rejects a qualification whose installation differs from the selection',
+      () {
+        expect(
+          () => NewOwnerResetRetainedConfiguration.fromPreflight(
+            retention: forkRetention(),
+            skinSource: const CleanSkinSourceQualification.qualified(
+              skinId: 'streamline.js',
+              manifestId: manifestId,
+              bundledAssetKey: assetKey,
+            ),
+          ),
+          throwsA(isA<NewOwnerResetRetainedConfigurationException>()),
+        );
+      },
+    );
+
+    test(
+      'a legacy retained payload defaults its manifest id to its skin id',
+      () {
+        final legacy = NewOwnerResetRetainedConfiguration.fromJson({
+          'preferredMachineId': null,
+          'preferredScaleId': 'usb-hds:any',
+          'skin': {'skinId': manifestId, 'packageId': assetKey},
+          'machineMetadata': null,
+          'scaleMetadata': null,
+        }, schemaVersion: newOwnerResetJournalSchemaVersion);
+
+        expect(legacy.skin!.skinId, manifestId);
+        expect(legacy.skin!.manifestId, manifestId);
+      },
+    );
   });
 
   group('plugin-backed preferred scales', () {

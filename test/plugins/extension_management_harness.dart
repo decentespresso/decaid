@@ -67,27 +67,45 @@ class RecordingWebUIStorage extends Fake implements WebUIStorage {
   }
 
   @override
-  Future<void> installFromGitHubRelease(
+  Future<SkinInstallResult> installFromGitHubRelease(
     String repo, {
     String? assetName,
     bool includePrerelease = false,
+    String? adoptInstallationId,
   }) async {
     mutations.add('installFromGitHubRelease $repo');
+    return const SkinInstallResult(
+      id: recordedSkinId,
+      manifestId: recordedSkinId,
+    );
   }
 
   @override
-  Future<void> installFromGitHub(String repo, {String branch = 'main'}) async {
+  Future<SkinInstallResult> installFromGitHub(
+    String repo, {
+    String branch = 'main',
+    String? adoptInstallationId,
+  }) async {
     mutations.add('installFromGitHub $repo');
+    return const SkinInstallResult(
+      id: recordedSkinId,
+      manifestId: recordedSkinId,
+    );
   }
 
   @override
-  Future<void> installFromUrl(
+  Future<SkinInstallResult> installFromUrl(
     String url, {
     String? sourceIdentifier,
     String? releaseAssetName,
     bool? includePrerelease,
+    String? adoptInstallationId,
   }) async {
     mutations.add('installFromUrl $url');
+    return const SkinInstallResult(
+      id: recordedSkinId,
+      manifestId: recordedSkinId,
+    );
   }
 
   @override

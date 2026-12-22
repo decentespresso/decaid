@@ -89,6 +89,25 @@ void main() {
     expect(service.serverPath(), skinA.path);
   });
 
+  test(
+    'switching between two installed copies serves the selected copy files',
+    () async {
+      await File(p.join(skinA.path, 'index.html'))
+          .writeAsString('<html>original-copy</html>');
+      await File(p.join(skinB.path, 'index.html'))
+          .writeAsString('<html>fork-copy</html>');
+      final service = createService();
+
+      await service.serveFolderAtPath(skinA.path, port: entryPort);
+      expect(service.observeServingSelection().servedPath, skinA.path);
+      expect(await fetchBody(service.port), contains('original-copy'));
+
+      await service.serveFolderAtPath(skinB.path, port: entryPort);
+      expect(service.observeServingSelection().servedPath, skinB.path);
+      expect(await fetchBody(service.port), contains('fork-copy'));
+    },
+  );
+
   test('reports no served package after the owner stops serving', () async {
     final service = createService();
     await service.serveFolderAtPath(skinA.path, port: entryPort);

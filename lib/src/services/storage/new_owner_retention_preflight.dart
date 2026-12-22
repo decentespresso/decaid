@@ -61,10 +61,12 @@ final class RetainedDeviceMetadata {
 final class RetainedManagedSkinPackage {
   const RetainedManagedSkinPackage({
     required this.skinId,
+    String? manifestId,
     required this.directoryName,
-  });
+  }) : manifestId = manifestId ?? skinId;
 
   final String skinId;
+  final String manifestId;
   final String directoryName;
 }
 
@@ -355,6 +357,7 @@ final class NewOwnerRetentionPreflight {
         scaleMetadata: scale.metadata,
         skin: RetainedManagedSkinPackage(
           skinId: skin.skinId!,
+          manifestId: skin.manifestId ?? skin.skinId!,
           directoryName: skin.directoryName!,
         ),
       ),

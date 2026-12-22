@@ -104,27 +104,42 @@ class _RecordingWebUIStorage extends Fake implements WebUIStorage {
   }
 
   @override
-  Future<void> installFromGitHubRelease(
+  Future<SkinInstallResult> installFromGitHubRelease(
     String repo, {
     String? assetName,
     bool includePrerelease = false,
+    String? adoptInstallationId,
   }) async {
-    calls.add('installFromGitHubRelease $repo');
+    calls.add(
+      'installFromGitHubRelease $repo${adoptInstallationId == null ? '' : ' adopt=$adoptInstallationId'}',
+    );
+    return const SkinInstallResult(id: 'alpha', manifestId: 'alpha');
   }
 
   @override
-  Future<void> installFromGitHub(String repo, {String branch = 'main'}) async {
-    calls.add('installFromGitHub $repo $branch');
+  Future<SkinInstallResult> installFromGitHub(
+    String repo, {
+    String branch = 'main',
+    String? adoptInstallationId,
+  }) async {
+    calls.add(
+      'installFromGitHub $repo $branch${adoptInstallationId == null ? '' : ' adopt=$adoptInstallationId'}',
+    );
+    return const SkinInstallResult(id: 'alpha', manifestId: 'alpha');
   }
 
   @override
-  Future<void> installFromUrl(
+  Future<SkinInstallResult> installFromUrl(
     String url, {
     String? sourceIdentifier,
     String? releaseAssetName,
     bool? includePrerelease,
+    String? adoptInstallationId,
   }) async {
-    calls.add('installFromUrl $url');
+    calls.add(
+      'installFromUrl $url${adoptInstallationId == null ? '' : ' adopt=$adoptInstallationId'}',
+    );
+    return const SkinInstallResult(id: 'alpha', manifestId: 'alpha');
   }
 
   @override
@@ -341,7 +356,11 @@ Object? _bodyFor(ExtensionManagementRoute route) {
   if (path.endsWith('/skins/default')) return {'skinId': _otherSkinId};
   if (path.endsWith('/machine-control')) return {'granted': true};
   if (path.contains('/install')) {
-    return {'repo': 'acme/plugin', 'url': 'https://example.test/skin.zip'};
+    return {
+      'repo': 'acme/plugin',
+      'url': 'https://example.test/skin.zip',
+      'adoptInstallationId': 'orphan',
+    };
   }
   return null;
 }
@@ -1140,6 +1159,55 @@ class _PipelineCases {
               storage.calls,
               contains('installFromGitHubRelease acme/skin'),
             );
+
+            storage.calls.clear();
+            for (final (path, expected) in [
+              (
+                '/api/v1/webui/skins/install/github-release',
+                'installFromGitHubRelease acme/skin adopt=orphan',
+              ),
+              (
+                '/api/v1/webui/skins/install/github-branch',
+                'installFromGitHub acme/skin main adopt=orphan',
+              ),
+              (
+                '/api/v1/webui/skins/install/url',
+                'installFromUrl https://example.test/skin.zip adopt=orphan',
+              ),
+            ]) {
+              final adopted = await send(
+                'POST',
+                path,
+                authorization: bearer(),
+                body: {
+                  'repo': 'acme/skin',
+                  'url': 'https://example.test/skin.zip',
+                  'adoptInstallationId': 'orphan',
+                },
+              );
+              expect(adopted.status, 200, reason: '$path: $adopted');
+              expect(storage.calls, contains(expected), reason: path);
+            }
+
+            storage.calls.clear();
+            for (final path in [
+              '/api/v1/webui/skins/install/github-release',
+              '/api/v1/webui/skins/install/github-branch',
+              '/api/v1/webui/skins/install/url',
+            ]) {
+              final invalid = await send(
+                'POST',
+                path,
+                authorization: bearer(),
+                body: {
+                  'repo': 'acme/skin',
+                  'url': 'https://example.test/skin.zip',
+                  'adoptInstallationId': '../escape',
+                },
+              );
+              expect(invalid.status, 400, reason: '$path: $invalid');
+            }
+            expect(storage.calls, isEmpty);
 
             final noRepo = await send(
               'POST',

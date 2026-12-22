@@ -203,11 +203,18 @@ void main() {
       expect(update?.version, '1.1.0');
       expect(seen.first.headers['authorization'], 'Bearer pat-one');
 
-      await http.runWithClient(
+      final installedSkin = await http.runWithClient(
         () => webStorage.installFromGitHubRelease('acme/skin'),
         () => client,
       );
-      expect(webStorage.getSkin('skin'), isNotNull);
+      expect(installedSkin.id, isNot('skin'));
+      expect(installedSkin.id, startsWith('skin--'));
+      expect(installedSkin.manifestId, 'skin');
+      final installedCopy = webStorage.getSkin(installedSkin.id);
+      expect(installedCopy, isNotNull);
+      expect(installedCopy!.id, installedSkin.id);
+      expect(installedCopy.manifestId, 'skin');
+      expect(webStorage.getSkin('skin'), isNull);
 
       await http.runWithClient(
         () => pluginService.installFromGitHubRelease('acme/plugin'),

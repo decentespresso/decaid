@@ -261,5 +261,28 @@ void main() {
       expect(result.imported, 1);
       expect(controller.logLevel, 'FINE');
     });
+
+    test(
+      'round-trips a source-qualified installation selection exactly',
+      () async {
+        const forkInstallationId = 'streamline.js--0123456789abcdef';
+        await controller.setDefaultSkinId(forkInstallationId);
+        final exported = await exportSettings(section);
+        expect(
+          (exported['settings'] as Map<String, dynamic>)['defaultSkinId'],
+          forkInstallationId,
+        );
+
+        await controller.setDefaultSkinId('streamline.js');
+        final result = await section.importJson(
+          StringJsonInput(jsonEncode(exported)),
+          ConflictStrategy.overwrite,
+          extensionsAuthorized: true,
+        );
+
+        expect(result.errors, isEmpty);
+        expect(controller.defaultSkinId, forkInstallationId);
+      },
+    );
   });
 }

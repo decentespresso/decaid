@@ -67,7 +67,12 @@ class _FakeWebUIStorage extends Fake implements WebUIStorage {
   @override
   final ValueNotifier<Future<void>?> updateCheck = ValueNotifier(null);
 
-  final WebUISkin _skin = WebUISkin(
+  _FakeWebUIStorage({List<WebUISkin>? skins, String? defaultSkinId})
+    : _skins = skins ?? [_defaultSkin()] {
+    _defaultSkinId = defaultSkinId ?? (_skins.isEmpty ? null : _skins.first.id);
+  }
+
+  static WebUISkin _defaultSkin() => WebUISkin(
     id: 'streamline.js',
     name: 'Streamline',
     path: '/tmp/streamline.js',
@@ -75,24 +80,86 @@ class _FakeWebUIStorage extends Fake implements WebUIStorage {
     isBundled: true,
   );
 
+  final List<WebUISkin> _skins;
+  String? _defaultSkinId;
+
   String? defaultSkinSet;
+  final List<String> defaultSkinSets = [];
 
   @override
-  List<WebUISkin> get installedSkins => [_skin];
+  List<WebUISkin> get installedSkins => List.unmodifiable(_skins);
 
   @override
-  WebUISkin? get defaultSkin => _skin;
+  WebUISkin? get defaultSkin {
+    final preferredId = _defaultSkinId;
+    if (preferredId != null) {
+      final preferred = getSkin(preferredId);
+      if (preferred != null) return preferred;
+    }
+    return _skins.firstOrNull;
+  }
 
   @override
-  WebUISkin? getSkin(String id) => id == _skin.id ? _skin : null;
+  WebUISkin? getSkin(String id) =>
+      _skins.where((skin) => skin.id == id).firstOrNull;
 
   @override
   Future<void> setDefaultSkin(String skinId) async {
+    if (getSkin(skinId) == null) {
+      throw Exception('Skin not found: $skinId');
+    }
+    _defaultSkinId = skinId;
     defaultSkinSet = skinId;
+    defaultSkinSets.add(skinId);
   }
 }
 
-Future<void> _pumpPage(WidgetTester tester, WebUIService service) async {
+WebUIReaMetadata _sourceMetadata({
+  required String skinId,
+  String? manifestId,
+  required String sourceUrl,
+}) => WebUIReaMetadata(
+  skinId: skinId,
+  manifestId: manifestId ?? skinId,
+  sourceUrl: sourceUrl,
+  installedAt: DateTime.utc(2026, 1, 1),
+);
+
+_FakeWebUIStorage _sameNameSkins() => _FakeWebUIStorage(
+  skins: [
+    WebUISkin(
+      id: 'alpha',
+      manifestId: 'alpha',
+      name: 'Alpha',
+      path: '/tmp/alpha',
+      version: '1.0.0',
+      isBundled: true,
+      reaMetadata: _sourceMetadata(
+        skinId: 'alpha',
+        sourceUrl: 'github_release:acme/release-skin@v1.0.0',
+      ),
+    ),
+    WebUISkin(
+      id: 'alpha-fork',
+      manifestId: 'alpha',
+      name: 'Alpha',
+      path: '/tmp/alpha-fork',
+      version: '1.1.0',
+      isBundled: false,
+      reaMetadata: _sourceMetadata(
+        skinId: 'alpha-fork',
+        manifestId: 'alpha',
+        sourceUrl: 'github_branch:acme/fork-skin@dist',
+      ),
+    ),
+  ],
+);
+
+Future<void> _pumpPage(
+  WidgetTester tester,
+  WebUIService service, {
+  _FakeWebUIStorage? storage,
+}) async {
   await tester.pumpWidget(
     ShadApp(
       onGenerateRoute: (settings) {
@@ -114,7 +181,7 @@ Future<void> _pumpPage(WidgetTester tester, WebUIService service) async {
         child: SkinSelectorPage(
           settingsController: SettingsController(MockSettingsService()),
           webUIService: service,
-          webUIStorage: _FakeWebUIStorage(),
+          webUIStorage: storage ?? _FakeWebUIStorage(),
         ),
       ),
     ),
@@ -281,4 +348,67 @@ void main() {
       }
     },
   );
+
+  testWidgets('selecting a same-name fork serves and persists its exact copy', (
+    tester,
+  ) async {
+    final service = _FakeWebUIService(serving: true);
+    final storage = _sameNameSkins();
+    await _pumpPage(tester, service, storage: storage);
+
+    await tester.tap(find.byType(DropdownButton<String>).first);
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.textContaining(
+        'GitHub branch acme/fork-skin@dist · User-installed · alpha-fork',
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(service.servedPaths, ['/tmp/alpha-fork']);
+    expect(storage.defaultSkinSets, ['alpha-fork']);
+    expect(storage.defaultSkin!.id, 'alpha-fork');
+    expect(
+      tester
+          .widget<DropdownButton<String>>(
+            find.byType(DropdownButton<String>).first,
+          )
+          .value,
+      'alpha-fork',
+    );
+  });
+
+  testWidgets('selecting a skin while stopped persists its exact copy', (
+    tester,
+  ) async {
+    final service = _FakeWebUIService();
+    final storage = _sameNameSkins();
+    await _pumpPage(tester, service, storage: storage);
+
+    await tester.tap(find.byType(DropdownButton<String>).first);
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.textContaining(
+        'GitHub branch acme/fork-skin@dist · User-installed · alpha-fork',
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(service.servedPaths, isEmpty);
+    expect(storage.defaultSkinSets, ['alpha-fork']);
+    expect(
+      tester
+          .widget<DropdownButton<String>>(
+            find.byType(DropdownButton<String>).first,
+          )
+          .value,
+      'alpha-fork',
+    );
+
+    await tester.tap(find.text(_primaryActionLabel));
+    await tester.pumpAndSettle();
+
+    expect(service.servedPaths, ['/tmp/alpha-fork']);
+    expect(storage.defaultSkinSets.last, 'alpha-fork');
+  });
 }

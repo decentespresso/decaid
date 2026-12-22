@@ -844,15 +844,32 @@ void main() {
     return storage;
   }
 
-  Future<void> install(WebUIStorage storage, Uint8List zipBytes) async {
+  Future<String> install(WebUIStorage storage, Uint8List zipBytes) async {
     final source = File(
       p.join(
         workspace.path,
         'source-${DateTime.now().microsecondsSinceEpoch}.zip',
       ),
     )..writeAsBytesSync(zipBytes);
-    await storage.installFromPath(source.path);
-    source.deleteSync();
+    try {
+      return await storage.installFromPath(source.path);
+    } finally {
+      source.deleteSync();
+    }
+  }
+
+  WebUISkin installedSkin(WebUIStorage storage, String manifestId) => storage
+      .installedSkins
+      .singleWhere((skin) => skin.manifestId == manifestId);
+
+  Future<WebUIStorage> initializedStorage({AssetBundle? assets}) async {
+    final storage = WebUIStorage(
+      settings,
+      webUIDir: webUiDir,
+      bundledSkinAssets: assets,
+    );
+    await storage.initialize(downloadRemote: false);
+    return storage;
   }
 
   Map<String, String> treeSnapshot() => {
@@ -892,13 +909,15 @@ void main() {
         );
         await install(storage, zip);
         final installed = storage.installedSkins.map((skin) => skin.id).toSet();
+        final installedId = installedSkin(storage, _flatSkinId).id;
         final before = observeState();
 
-        final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+        final result = await storage.qualifyCleanBundledSkinSource(installedId);
 
         expect(result.status, CleanSkinSourceStatus.qualified);
         expect(result.isQualified, isTrue);
-        expect(result.skinId, _flatSkinId);
+        expect(result.skinId, installedId);
+        expect(result.manifestId, _flatSkinId);
         expect(result.bundledAssetKey, _sourceAssetKey(_flatSkinId));
         expect(result.selectionStatus, isNull);
         expect(
@@ -920,14 +939,14 @@ void main() {
         assets: _bundle(sourceIds: ['wrapped'], sources: {'wrapped': zip}),
       );
       await install(storage, zip);
+      final installedId = installedSkin(storage, 'wrapped.skin').id;
       final before = observeState();
 
-      final result = await storage.qualifyCleanBundledSkinSource(
-        'wrapped.skin',
-      );
+      final result = await storage.qualifyCleanBundledSkinSource(installedId);
 
       expect(result.status, CleanSkinSourceStatus.qualified);
-      expect(result.skinId, 'wrapped.skin');
+      expect(result.skinId, installedId);
+      expect(result.manifestId, 'wrapped.skin');
       expect(result.bundledAssetKey, _sourceAssetKey('wrapped'));
       expectNoStateChange(before);
     });
@@ -955,12 +974,14 @@ void main() {
         });
         final storage = newStorage();
         await install(storage, zip);
+        final installedId = installedSkin(storage, _flatSkinId).id;
         final before = observeState();
 
-        final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+        final result = await storage.qualifyCleanBundledSkinSource(installedId);
 
         expect(result.status, CleanSkinSourceStatus.qualified);
-        expect(result.skinId, _flatSkinId);
+        expect(result.skinId, installedId);
+        expect(result.manifestId, _flatSkinId);
         expect(result.bundledAssetKey, _sourceAssetKey(_flatSkinId));
         expectNoStateChange(before);
       },
@@ -973,13 +994,13 @@ void main() {
             .readAsBytesSync();
         final storage = newStorage();
         await install(storage, zip);
+        final installedId = installedSkin(storage, 'workflow-skin').id;
 
-        final result = await storage.qualifyCleanBundledSkinSource(
-          'workflow-skin',
-        );
+        final result = await storage.qualifyCleanBundledSkinSource(installedId);
 
         expect(result.status, CleanSkinSourceStatus.qualified);
-        expect(result.skinId, 'workflow-skin');
+        expect(result.skinId, installedId);
+        expect(result.manifestId, 'workflow-skin');
         expect(result.bundledAssetKey, _sourceAssetKey('WorkFlow-Skin'));
       },
       skip: _realBundledSkinAvailable
@@ -989,9 +1010,97 @@ void main() {
     );
   });
 
+  group('source-qualified duplicate installations', () {
+    test('qualifies the bundled original beside a same-ID fork without '
+        'substituting the fork', () async {
+      final originalZip = _skinZip(
+        id: _flatSkinId,
+        files: {'assets/app.js': 'console.log("original");'},
+      );
+      final forkZip = _skinZip(
+        id: _flatSkinId,
+        files: {'assets/app.js': 'console.log("fork");'},
+      );
+      final bundle = _bundle(
+        sourceIds: [_flatSkinId],
+        sources: {_flatSkinId: originalZip},
+      );
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMessageHandler(
+        'flutter/assets',
+        _assetChannel({
+          _manifestAssetKey: utf8.encode(jsonEncode([_flatSkinId])),
+          _sourceAssetKey(_flatSkinId): originalZip,
+        }),
+      );
+      addTearDown(() {
+        messenger.setMockMessageHandler('flutter/assets', null);
+        rootBundle.evict(_manifestAssetKey);
+        rootBundle.evict(_sourceAssetKey(_flatSkinId));
+      });
+      final storage = await initializedStorage(assets: bundle);
+
+      expect(storage.getSkin(_flatSkinId)?.isBundled, isTrue);
+      final originalPath = p.join(webUiDir.path, _flatSkinId);
+      expect(
+        File(p.join(originalPath, 'assets', 'app.js')).readAsStringSync(),
+        contains('original'),
+      );
+
+      final forkId = await install(storage, forkZip);
+
+      expect(forkId, isNot(_flatSkinId));
+      expect(storage.getSkin(forkId)!.manifestId, _flatSkinId);
+      expect(storage.getSkin(forkId)!.isBundled, isFalse);
+      expect(
+        File(p.join(originalPath, 'assets', 'app.js')).readAsStringSync(),
+        contains('original'),
+        reason: 'installing the fork leaves the original files untouched',
+      );
+
+      final original = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      expect(original.status, CleanSkinSourceStatus.qualified);
+      expect(original.skinId, _flatSkinId);
+      expect(original.manifestId, _flatSkinId);
+      expect(original.bundledAssetKey, _sourceAssetKey(_flatSkinId));
+
+      final fork = await storage.qualifyCleanBundledSkinSource(forkId);
+      expect(
+        fork.status,
+        CleanSkinSourceStatus.packageContentMismatch,
+        reason: 'a same-ID fork cannot substitute for the original',
+      );
+
+      final restarted = await initializedStorage(assets: bundle);
+      expect(restarted.getSkin(_flatSkinId)!.isBundled, isTrue);
+      expect(restarted.getSkin(forkId)!.manifestId, _flatSkinId);
+      expect(
+        (await restarted.qualifyCleanBundledSkinSource(_flatSkinId)).status,
+        CleanSkinSourceStatus.qualified,
+      );
+      expect(
+        (await restarted.qualifyCleanBundledSkinSource(forkId)).status,
+        CleanSkinSourceStatus.packageContentMismatch,
+      );
+
+      Directory(p.join(webUiDir.path, _flatSkinId)).deleteSync(recursive: true);
+      final stale = await restarted.qualifyCleanBundledSkinSource(_flatSkinId);
+
+      expect(stale.status, CleanSkinSourceStatus.skinSelectionRejected);
+      expect(stale.selectionStatus, ManagedSkinLookupStatus.missing);
+      expect(
+        stale.skinId,
+        isNull,
+        reason: 'the same-ID fork never resolves a stale original id',
+      );
+    });
+  });
+
   group('modified installed packages', () {
     late Uint8List zip;
     late WebUIStorage storage;
+    late String installedId;
 
     setUp(() async {
       zip = _skinZip(
@@ -1001,15 +1110,15 @@ void main() {
       storage = newStorage(
         assets: _bundle(sourceIds: [_flatSkinId], sources: {_flatSkinId: zip}),
       );
-      await install(storage, zip);
+      installedId = await install(storage, zip);
     });
 
     test('rejects a modified installed file', () async {
-      File(p.join(webUiDir.path, _flatSkinId, 'assets', 'app.js'))
+      File(p.join(webUiDir.path, installedId, 'assets', 'app.js'))
           .writeAsStringSync('console.log("skan");');
       final before = observeState();
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(installedId);
 
       expect(result.status, CleanSkinSourceStatus.packageContentMismatch);
       expect(result.skinId, isNull);
@@ -1018,21 +1127,21 @@ void main() {
     });
 
     test('rejects an extra personal file in the installed package', () async {
-      File(p.join(webUiDir.path, _flatSkinId, 'skin-state.json'))
+      File(p.join(webUiDir.path, installedId, 'skin-state.json'))
           .writeAsStringSync('{"factory":"personal-state"}');
       final before = observeState();
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(installedId);
 
       expect(result.status, CleanSkinSourceStatus.packageContentMismatch);
       expectNoStateChange(before);
     });
 
     test('rejects a missing installed file', () async {
-      File(p.join(webUiDir.path, _flatSkinId, 'assets', 'app.js')).deleteSync();
+      File(p.join(webUiDir.path, installedId, 'assets', 'app.js')).deleteSync();
       final before = observeState();
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(installedId);
 
       expect(result.status, CleanSkinSourceStatus.packageContentMismatch);
       expectNoStateChange(before);
@@ -1041,12 +1150,12 @@ void main() {
     test('rejects a linked file inside the installed package', () async {
       final target = File(p.join(workspace.path, 'outside.js'))
         ..writeAsStringSync('console.log("outside");');
-      final appJs = File(p.join(webUiDir.path, _flatSkinId, 'assets', 'app.js'))
+      final appJs = File(p.join(webUiDir.path, installedId, 'assets', 'app.js'))
         ..deleteSync();
       Link(appJs.path).createSync(target.path);
       final before = observeState();
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(installedId);
 
       expect(result.status, CleanSkinSourceStatus.installedPackageUnsafe);
       expectNoStateChange(before);
@@ -1054,7 +1163,7 @@ void main() {
 
     test('rejects an oversized installed file without reading it', () async {
       final target = File(
-        p.join(webUiDir.path, _flatSkinId, 'assets', 'app.js'),
+        p.join(webUiDir.path, installedId, 'assets', 'app.js'),
       );
       final handle = target.openSync(mode: FileMode.write);
       try {
@@ -1065,7 +1174,7 @@ void main() {
       }
       expect(target.lengthSync(), greaterThan(16 * 1024 * 1024));
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(installedId);
 
       expect(result.status, CleanSkinSourceStatus.installedPackageUnsafe);
     });
@@ -1074,12 +1183,12 @@ void main() {
       'rejects an unreadable installed file',
       () async {
         final target = File(
-          p.join(webUiDir.path, _flatSkinId, 'assets', 'app.js'),
+          p.join(webUiDir.path, installedId, 'assets', 'app.js'),
         );
         Process.runSync('chmod', ['000', target.path]);
         try {
           final result = await storage.qualifyCleanBundledSkinSource(
-            _flatSkinId,
+            installedId,
           );
 
           expect(
@@ -1098,6 +1207,7 @@ void main() {
     late Uint8List zip;
     late _RecordingSkinFileAccess access;
     late WebUIStorage storage;
+    late String installedId;
     late String packagePath;
 
     setUp(() async {
@@ -1110,8 +1220,8 @@ void main() {
         assets: _bundle(sourceIds: [_flatSkinId], sources: {_flatSkinId: zip}),
         access: access,
       );
-      await install(storage, zip);
-      packagePath = p.join(webUiDir.path, _flatSkinId);
+      installedId = await install(storage, zip);
+      packagePath = installedSkin(storage, _flatSkinId).path;
     });
 
     test('rejects a skin manifest link without following it', () async {
@@ -1123,7 +1233,7 @@ void main() {
       access.calls.clear();
       final before = observeState();
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(installedId);
 
       expect(result.status, CleanSkinSourceStatus.skinSelectionRejected);
       expect(result.selectionStatus, ManagedSkinLookupStatus.unreadable);
@@ -1144,7 +1254,7 @@ void main() {
       access.calls.clear();
       final before = observeState();
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(installedId);
 
       expect(result.status, CleanSkinSourceStatus.skinSelectionRejected);
       expect(result.selectionStatus, ManagedSkinLookupStatus.unreadable);
@@ -1175,7 +1285,9 @@ void main() {
       await install(storage, custom);
       final before = observeState();
 
-      final result = await storage.qualifyCleanBundledSkinSource('custom.skin');
+      final result = await storage.qualifyCleanBundledSkinSource(
+        installedSkin(storage, 'custom.skin').id,
+      );
 
       expect(result.status, CleanSkinSourceStatus.bundledSourceAbsent);
       expect(result.skinId, isNull);
@@ -1195,7 +1307,9 @@ void main() {
       );
       await install(storage, zip);
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(
+        installedSkin(storage, _flatSkinId).id,
+      );
 
       expect(result.status, CleanSkinSourceStatus.bundledSourceAmbiguous);
     });
@@ -1204,7 +1318,9 @@ void main() {
       final storage = newStorage(assets: _bundle(sourceIds: [_flatSkinId]));
       await install(storage, zip);
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(
+        installedSkin(storage, _flatSkinId).id,
+      );
 
       expect(result.status, CleanSkinSourceStatus.bundledSourceUnreadable);
     });
@@ -1223,7 +1339,9 @@ void main() {
       );
       await install(storage, zip);
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(
+        installedSkin(storage, _flatSkinId).id,
+      );
 
       expect(result.status, CleanSkinSourceStatus.bundledSourceUnsafe);
     });
@@ -1246,20 +1364,22 @@ void main() {
       );
       await install(storage, zip);
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(
+        installedSkin(storage, _flatSkinId).id,
+      );
 
       expect(result.status, CleanSkinSourceStatus.bundledSourceUnreadable);
     });
 
     test('rejects an unavailable bundled manifest', () async {
       final missing = newStorage(assets: _MapAssetBundle(const {}));
-      await install(missing, zip);
+      final installedId = await install(missing, zip);
       expect(
-        (await missing.qualifyCleanBundledSkinSource(_flatSkinId)).status,
+        (await missing.qualifyCleanBundledSkinSource(installedId)).status,
         CleanSkinSourceStatus.bundledManifestUnavailable,
       );
 
-      final malformed = newStorage(
+      final malformed = await initializedStorage(
         assets: _bundle(
           sourceIds: const [],
           sources: {_flatSkinId: zip},
@@ -1267,18 +1387,18 @@ void main() {
         ),
       );
       expect(
-        (await malformed.qualifyCleanBundledSkinSource(_flatSkinId)).status,
+        (await malformed.qualifyCleanBundledSkinSource(installedId)).status,
         CleanSkinSourceStatus.bundledManifestUnavailable,
       );
 
-      final duplicated = newStorage(
+      final duplicated = await initializedStorage(
         assets: _bundle(
           sourceIds: [_flatSkinId, _flatSkinId],
           sources: {_flatSkinId: zip},
         ),
       );
       expect(
-        (await duplicated.qualifyCleanBundledSkinSource(_flatSkinId)).status,
+        (await duplicated.qualifyCleanBundledSkinSource(installedId)).status,
         CleanSkinSourceStatus.bundledManifestUnavailable,
       );
     });
@@ -1291,7 +1411,9 @@ void main() {
       );
       await install(storage, zip);
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(
+        installedSkin(storage, _flatSkinId).id,
+      );
 
       expect(result.status, CleanSkinSourceStatus.bundledManifestUnavailable);
     });
@@ -1300,7 +1422,7 @@ void main() {
   group('unsafe bundled archive layouts', () {
     late WebUIStorage storage;
 
-    Future<void> installFlat(WebUIStorage target) =>
+    Future<String> installFlat(WebUIStorage target) =>
         install(target, _skinZip(id: _flatSkinId));
 
     test('rejects unsafe archive entry paths', () async {
@@ -1318,6 +1440,8 @@ void main() {
         'long/${List.filled(17, 'a' * 64).join('/')}.js',
       };
       for (final unsafeName in unsafeNames) {
+        if (webUiDir.existsSync()) webUiDir.deleteSync(recursive: true);
+        webUiDir.createSync();
         final unsafeZip = _skinZip(
           id: _flatSkinId,
           extraEntries: [ArchiveFile.string(unsafeName, 'content')],
@@ -1330,7 +1454,9 @@ void main() {
         );
         await installFlat(storage);
 
-        final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+        final result = await storage.qualifyCleanBundledSkinSource(
+          installedSkin(storage, _flatSkinId).id,
+        );
 
         expect(
           result.status,
@@ -1354,7 +1480,9 @@ void main() {
       await installFlat(storage);
       final before = observeState();
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(
+        installedSkin(storage, _flatSkinId).id,
+      );
 
       expect(result.status, CleanSkinSourceStatus.bundledSourceUnsafe);
       expect(result.skinId, isNull);
@@ -1391,6 +1519,8 @@ void main() {
           ]),
         };
         for (final collision in collisions.entries) {
+          if (webUiDir.existsSync()) webUiDir.deleteSync(recursive: true);
+          webUiDir.createSync();
           storage = newStorage(
             assets: _bundle(
               sourceIds: [_flatSkinId],
@@ -1400,7 +1530,7 @@ void main() {
           await installFlat(storage);
 
           final result = await storage.qualifyCleanBundledSkinSource(
-            _flatSkinId,
+            installedSkin(storage, _flatSkinId).id,
           );
 
           expect(
@@ -1428,7 +1558,9 @@ void main() {
       );
       await installFlat(storage);
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(
+        installedSkin(storage, _flatSkinId).id,
+      );
 
       expect(result.status, CleanSkinSourceStatus.bundledSourceUnsafe);
     });
@@ -1443,7 +1575,9 @@ void main() {
       );
       await installFlat(storage);
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(
+        installedSkin(storage, _flatSkinId).id,
+      );
 
       expect(result.status, CleanSkinSourceStatus.bundledSourceUnsafe);
     });
@@ -1464,7 +1598,9 @@ void main() {
       );
       await installFlat(storage);
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(
+        installedSkin(storage, _flatSkinId).id,
+      );
 
       expect(result.status, CleanSkinSourceStatus.bundledSourceUnsafe);
     });
@@ -1485,7 +1621,9 @@ void main() {
       );
       await installFlat(storage);
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(
+        installedSkin(storage, _flatSkinId).id,
+      );
 
       expect(result.status, CleanSkinSourceStatus.bundledSourceUnsafe);
     });
@@ -1499,7 +1637,9 @@ void main() {
       );
       await installFlat(storage);
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(
+        installedSkin(storage, _flatSkinId).id,
+      );
 
       expect(result.status, CleanSkinSourceStatus.bundledSourceUnsafe);
     });
@@ -1519,7 +1659,9 @@ void main() {
       );
       await installFlat(storage);
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(
+        installedSkin(storage, _flatSkinId).id,
+      );
 
       expect(result.status, CleanSkinSourceStatus.bundledSourceUnsafe);
     });
@@ -1540,7 +1682,7 @@ void main() {
       final storage = newStorage(
         assets: _bundle(sourceIds: [_flatSkinId], sources: {_flatSkinId: zip}),
       );
-      await install(storage, zip);
+      final installedId = await install(storage, zip);
       final outside = Directory(p.join(workspace.path, 'outside'))
         ..createSync();
       File(p.join(outside.path, 'index.html'))
@@ -1550,7 +1692,7 @@ void main() {
         'absent.skin',
       );
       final escaped = await storage.qualifyCleanBundledSkinSource(
-        _flatSkinId,
+        installedId,
         runtimePath: outside.path,
       );
 
@@ -1574,21 +1716,21 @@ void main() {
         assets: _bundle(sourceIds: [_flatSkinId], sources: {_flatSkinId: zip}),
         access: access,
       );
-      await install(storage, zip);
-      final packagePath = p.join(webUiDir.path, _flatSkinId);
+      final installedId = await install(storage, zip);
+      final packagePath = installedSkin(storage, _flatSkinId).path;
       final aliasPath = p.join(webUiDir.path, 'alias.skin');
-      Link(aliasPath).createSync(_flatSkinId);
+      Link(aliasPath).createSync(installedId);
       access.calls.clear();
       final before = observeState();
 
       final alias = await storage.qualifyCleanBundledSkinSource(
-        _flatSkinId,
+        installedId,
         runtimePath: aliasPath,
       );
       final aliasCalls = List<String>.of(access.calls);
       access.calls.clear();
       final selected = await storage.qualifyCleanBundledSkinSource(
-        _flatSkinId,
+        installedId,
         runtimePath: packagePath,
       );
 
@@ -1611,7 +1753,8 @@ void main() {
         reason: 'the selected package must still be resolved',
       );
       expect(selected.status, CleanSkinSourceStatus.qualified);
-      expect(selected.skinId, _flatSkinId);
+      expect(selected.skinId, installedId);
+      expect(selected.manifestId, _flatSkinId);
       expect(selected.bundledAssetKey, _sourceAssetKey(_flatSkinId));
       expectNoStateChange(before);
     });
@@ -1627,21 +1770,24 @@ void main() {
         assets: _bundle(sourceIds: [_flatSkinId], sources: {_flatSkinId: zip}),
       );
       await install(storage, zip);
-      await install(storage, _skinZip(id: 'other.skin', files: {'a.txt': 'b'}));
-      File(p.join(webUiDir.path, 'other.skin', 'personal.json'))
+      final otherId = await install(
+        storage,
+        _skinZip(id: 'other.skin', files: {'a.txt': 'b'}),
+      );
+      File(p.join(webUiDir.path, otherId, 'personal.json'))
           .writeAsStringSync('{"state":"kept"}');
       final before = observeState();
 
       final qualified = await storage.qualifyCleanBundledSkinSource(
-        _flatSkinId,
+        installedSkin(storage, _flatSkinId).id,
       );
-      final absent = await storage.qualifyCleanBundledSkinSource('other.skin');
+      final absent = await storage.qualifyCleanBundledSkinSource(otherId);
 
       expect(qualified.status, CleanSkinSourceStatus.qualified);
       expect(absent.status, CleanSkinSourceStatus.bundledSourceAbsent);
       expectNoStateChange(before);
       expect(
-        File(p.join(webUiDir.path, 'other.skin', 'personal.json'))
+        File(p.join(webUiDir.path, otherId, 'personal.json'))
             .readAsStringSync(),
         '{"state":"kept"}',
       );
@@ -1675,7 +1821,9 @@ void main() {
       );
       await install(storage, installedZip);
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(
+        installedSkin(storage, _flatSkinId).id,
+      );
 
       expect(result.status, CleanSkinSourceStatus.bundledSourceUnsafe);
       expect(
@@ -1707,7 +1855,9 @@ void main() {
         ),
       );
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(
+        installedSkin(storage, _flatSkinId).id,
+      );
 
       expect(result.status, CleanSkinSourceStatus.bundledSourceUnsafe);
       expect(result.skinId, isNull);
@@ -1741,7 +1891,9 @@ void main() {
         ),
       );
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(
+        installedSkin(storage, _flatSkinId).id,
+      );
 
       expect(result.status, CleanSkinSourceStatus.bundledSourceUnsafe);
     });
@@ -1768,7 +1920,9 @@ void main() {
         _skinZip(id: _flatSkinId, files: {'assets/app.js': 'A' * 4096}),
       );
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(
+        installedSkin(storage, _flatSkinId).id,
+      );
 
       expect(result.status, CleanSkinSourceStatus.bundledSourceUnsafe);
     });
@@ -1788,7 +1942,9 @@ void main() {
       );
       await install(storage, zip);
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(
+        installedSkin(storage, _flatSkinId).id,
+      );
 
       expect(result.status, CleanSkinSourceStatus.bundledSourceUnsafe);
     });
@@ -1804,7 +1960,9 @@ void main() {
       );
       await install(storage, zip);
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(
+        installedSkin(storage, _flatSkinId).id,
+      );
 
       expect(result.status, CleanSkinSourceStatus.qualified);
       expect(result.bundledAssetKey, _sourceAssetKey(_flatSkinId));
@@ -1829,7 +1987,9 @@ void main() {
         ),
       );
       await install(storage, zip);
-      return (await storage.qualifyCleanBundledSkinSource(_flatSkinId)).status;
+      return (await storage.qualifyCleanBundledSkinSource(
+        installedSkin(storage, _flatSkinId).id,
+      )).status;
     }
 
     test('rejects a non-final deflate stream', () async {
@@ -1907,7 +2067,9 @@ void main() {
       await install(storage, zip);
       final before = observeState();
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(
+        installedSkin(storage, _flatSkinId).id,
+      );
 
       expect(result.status, CleanSkinSourceStatus.bundledSourceUnsafe);
       expect(result.skinId, isNull);
@@ -1932,7 +2094,9 @@ void main() {
       await install(storage, zip);
       final before = observeState();
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(
+        installedSkin(storage, _flatSkinId).id,
+      );
 
       expect(result.status, CleanSkinSourceStatus.bundledSourceUnsafe);
       expect(result.skinId, isNull);
@@ -1957,10 +2121,13 @@ void main() {
       await install(storage, zip);
       final before = observeState();
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(
+        installedSkin(storage, _flatSkinId).id,
+      );
 
       expect(result.status, CleanSkinSourceStatus.qualified);
-      expect(result.skinId, _flatSkinId);
+      expect(result.skinId, installedSkin(storage, _flatSkinId).id);
+      expect(result.manifestId, _flatSkinId);
       expect(result.bundledAssetKey, _sourceAssetKey(_flatSkinId));
       expectNoStateChange(before);
     });
@@ -1977,7 +2144,9 @@ void main() {
         await install(storage, zip);
         final before = observeState();
 
-        final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+        final result = await storage.qualifyCleanBundledSkinSource(
+          installedSkin(storage, _flatSkinId).id,
+        );
 
         expect(result.status, CleanSkinSourceStatus.bundledSourceUnsafe);
         expect(result.skinId, isNull);
@@ -2000,7 +2169,9 @@ void main() {
       );
       await install(storage, zip);
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(
+        installedSkin(storage, _flatSkinId).id,
+      );
 
       expect(result.status, CleanSkinSourceStatus.bundledSourceUnsafe);
       expect(
@@ -2026,24 +2197,28 @@ void main() {
           sources: {_flatSkinId: streamed},
         ),
       );
-      await install(storage, streamed);
-      expect(
-        storage.installedSkins.map((skin) => skin.id),
-        contains(_flatSkinId),
-      );
+      final installedId = await install(storage, streamed);
+      expect(installedId, isNot(_flatSkinId));
+      expect(installedId, startsWith('$_flatSkinId--local-'));
+      expect(storage.getSkin(installedId)!.manifestId, _flatSkinId);
       final before = observeState();
 
       final qualification = await storage.qualifyCleanBundledSkinSource(
-        _flatSkinId,
+        installedId,
       );
       final acquisition = await storage.acquireCleanBundledSkinSource(
-        skinId: _flatSkinId,
+        skinId: installedId,
+        manifestId: _flatSkinId,
         bundledAssetKey: _sourceAssetKey(_flatSkinId),
       );
 
       expect(qualification.status, CleanSkinSourceStatus.qualified);
+      expect(qualification.skinId, installedId);
+      expect(qualification.manifestId, _flatSkinId);
       expect(qualification.bundledAssetKey, _sourceAssetKey(_flatSkinId));
       expect(acquisition.status, CleanSkinSourceAcquisitionStatus.acquired);
+      expect(acquisition.skinId, installedId);
+      expect(acquisition.manifestId, _flatSkinId);
       expect(listEquals(acquisition.archiveBytes, streamed), isTrue);
       expectNoStateChange(before);
     });
@@ -2054,7 +2229,9 @@ void main() {
       );
       await install(storage, zip);
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(
+        installedSkin(storage, _flatSkinId).id,
+      );
 
       expect(result.status, CleanSkinSourceStatus.qualified);
       final reads = WebUIStorage.debugCleanSkinParseBytesRead;
@@ -2081,7 +2258,9 @@ void main() {
         ),
       );
       await install(storage, selectedZip);
-      return storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      return storage.qualifyCleanBundledSkinSource(
+        installedSkin(storage, _flatSkinId).id,
+      );
     }
 
     test('an unreadable competing source cannot be ignored', () async {
@@ -2138,14 +2317,16 @@ void main() {
             sources: {_flatSkinId: zip},
           ),
         );
-        await install(storage, zip);
+        final installedId = await install(storage, zip);
         for (var index = 0; index < 4097; index++) {
-          Directory(p.join(webUiDir.path, _flatSkinId, 'empty$index'))
+          Directory(p.join(webUiDir.path, installedId, 'empty$index'))
               .createSync();
         }
         final before = observeState();
 
-        final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+        final result = await storage.qualifyCleanBundledSkinSource(
+          installedSkin(storage, _flatSkinId).id,
+        );
 
         expect(result.status, CleanSkinSourceStatus.installedPackageUnsafe);
         expectNoStateChange(before);
@@ -2167,7 +2348,9 @@ void main() {
       );
       await install(storage, _skinZip(id: _flatSkinId));
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(
+        installedSkin(storage, _flatSkinId).id,
+      );
 
       expect(result.status, CleanSkinSourceStatus.bundledSourceUnsafe);
     });
@@ -2190,7 +2373,9 @@ void main() {
         );
         await install(storage, _skinZip(id: _flatSkinId));
 
-        final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+        final result = await storage.qualifyCleanBundledSkinSource(
+          installedSkin(storage, _flatSkinId).id,
+        );
 
         expect(result.status, CleanSkinSourceStatus.bundledSourceUnsafe);
       },
@@ -2227,7 +2412,9 @@ void main() {
       final storage = storageFor(modeDirectory);
       await install(storage, installable());
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(
+        installedSkin(storage, _flatSkinId).id,
+      );
 
       expect(
         result.status,
@@ -2247,7 +2434,9 @@ void main() {
       final storage = storageFor(mismatched);
       await install(storage, installable());
 
-      final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+      final result = await storage.qualifyCleanBundledSkinSource(
+        installedSkin(storage, _flatSkinId).id,
+      );
 
       expect(
         result.status,
@@ -2268,7 +2457,9 @@ void main() {
         final storage = storageFor(mismatched);
         await install(storage, installable());
 
-        final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+        final result = await storage.qualifyCleanBundledSkinSource(
+          installedSkin(storage, _flatSkinId).id,
+        );
 
         expect(
           result.status,
@@ -2290,7 +2481,9 @@ void main() {
         final storage = storageFor(declared);
         await install(storage, installable());
 
-        final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+        final result = await storage.qualifyCleanBundledSkinSource(
+          installedSkin(storage, _flatSkinId).id,
+        );
 
         expect(
           result.status,
@@ -2312,7 +2505,9 @@ void main() {
         final storage = storageFor(declared);
         await install(storage, installable());
 
-        final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+        final result = await storage.qualifyCleanBundledSkinSource(
+          installedSkin(storage, _flatSkinId).id,
+        );
 
         expect(
           result.status,
@@ -2347,7 +2542,7 @@ void main() {
       await install(storage, cleanZip);
 
       final result = await storage.qualifyCleanBundledSkinSource(
-        'wrapped.skin',
+        installedSkin(storage, 'wrapped.skin').id,
       );
 
       expect(
@@ -2367,7 +2562,7 @@ void main() {
       await install(storage, cleanZip);
 
       final result = await storage.qualifyCleanBundledSkinSource(
-        'wrapped.skin',
+        installedSkin(storage, 'wrapped.skin').id,
       );
 
       expect(
@@ -2395,8 +2590,8 @@ void main() {
       final storage = newStorage(
         assets: _bundle(sourceIds: [_flatSkinId], sources: {_flatSkinId: zip}),
       );
-      await install(storage, zip);
-      final fifoPath = p.join(webUiDir.path, _flatSkinId, 'assets', 'pipe.bin');
+      final installedId = await install(storage, zip);
+      final fifoPath = p.join(webUiDir.path, installedId, 'assets', 'pipe.bin');
       File(fifoPath).deleteSync();
       final mkfifo = Process.runSync('mkfifo', [fifoPath]);
       expect(mkfifo.exitCode, 0, reason: 'mkfifo failed: ${mkfifo.stderr}');
@@ -2405,7 +2600,9 @@ void main() {
       try {
         writer = await startOwnedFifoWriter(fifoPath);
 
-        final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+        final result = await storage.qualifyCleanBundledSkinSource(
+          installedSkin(storage, _flatSkinId).id,
+        );
 
         expect(
           result.status,
@@ -2423,15 +2620,19 @@ void main() {
 
     test('rejects a FIFO that replaces a file after the layout scan', () async {
       final zip = _skinZip(id: _flatSkinId, files: {'assets/late.bin': ''});
-      final fifoPath = p.join(webUiDir.path, _flatSkinId, 'assets', 'late.bin');
+      late String installedId;
+      late String fifoPath;
       Process? writer;
+      var armed = false;
       var replaced = false;
       Object? interceptError;
       final bundle = _InterceptingAssetBundle(
         _bundle(sourceIds: [_flatSkinId], sources: {_flatSkinId: zip}),
         (key) async {
           try {
-            if (replaced || key != _sourceAssetKey(_flatSkinId)) return;
+            if (!armed || replaced || key != _sourceAssetKey(_flatSkinId)) {
+              return;
+            }
             replaced = true;
             File(fifoPath).deleteSync();
             final mkfifo = Process.runSync('mkfifo', [fifoPath]);
@@ -2448,10 +2649,12 @@ void main() {
         },
       );
       final storage = newStorage(assets: bundle);
-      await install(storage, zip);
+      installedId = await install(storage, zip);
+      fifoPath = p.join(webUiDir.path, installedId, 'assets', 'late.bin');
+      armed = true;
 
       try {
-        final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+        final result = await storage.qualifyCleanBundledSkinSource(installedId);
 
         expect(interceptError, isNull);
         expect(replaced, isTrue, reason: 'the layout scan ran too late');
@@ -2518,7 +2721,9 @@ void main() {
         );
         await install(storage, selected);
 
-        final result = await storage.qualifyCleanBundledSkinSource(_flatSkinId);
+        final result = await storage.qualifyCleanBundledSkinSource(
+          installedSkin(storage, _flatSkinId).id,
+        );
 
         expect(
           result.status,

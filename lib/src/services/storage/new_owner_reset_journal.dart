@@ -42,14 +42,24 @@ enum NewOwnerResetState { resetting, ready, handoffArmed }
 enum NewOwnerResetStage { deletion, restoration, verification }
 
 final class RetainedSkinReference {
-  const RetainedSkinReference({required this.skinId, required this.packageId});
+  const RetainedSkinReference({
+    required this.skinId,
+    String? manifestId,
+    required this.packageId,
+  }) : manifestId = manifestId ?? skinId;
 
   static const Set<String> _keys = {'skinId', 'packageId'};
+  static const Set<String> _allowedKeys = {'skinId', 'manifestId', 'packageId'};
 
   final String skinId;
+  final String manifestId;
   final String packageId;
 
-  Map<String, Object?> toJson() => {'skinId': skinId, 'packageId': packageId};
+  Map<String, Object?> toJson() => {
+    'skinId': skinId,
+    if (manifestId != skinId) 'manifestId': manifestId,
+    'packageId': packageId,
+  };
 
   static RetainedSkinReference fromJson(Object? json) {
     if (json is! Map<String, dynamic>) {
@@ -57,10 +67,15 @@ final class RetainedSkinReference {
         'journal retained skin must be a JSON object',
       );
     }
-    _rejectUnknownKeys(json, _keys, 'journal retained skin');
+    _rejectUnknownKeys(json, _allowedKeys, 'journal retained skin');
     _requireKeys(json, _keys, 'journal retained skin');
+    final skinId = _requireNonEmptyString(json['skinId'], 'skinId');
+    final manifestId = json.containsKey('manifestId')
+        ? _requireNonEmptyString(json['manifestId'], 'manifestId')
+        : skinId;
     return RetainedSkinReference(
-      skinId: _requireNonEmptyString(json['skinId'], 'skinId'),
+      skinId: skinId,
+      manifestId: manifestId,
       packageId: _requireNonEmptyString(json['packageId'], 'packageId'),
     );
   }
@@ -105,10 +120,23 @@ final class NewOwnerResetRetainedConfiguration {
         'retained skin "${allowlist.skin.skinId}"',
       );
     }
+    if (skinSource.manifestId != allowlist.skin.manifestId) {
+      throw NewOwnerResetRetainedConfigurationException(
+        'qualified clean skin source declares '
+        '"${skinSource.manifestId}", not the retained manifest '
+        '"${allowlist.skin.manifestId}"',
+      );
+    }
     if (!isManagedSkinIdentifier(allowlist.skin.skinId)) {
       throw NewOwnerResetRetainedConfigurationException(
         'retained skin "${allowlist.skin.skinId}" is not a managed skin '
         'identifier',
+      );
+    }
+    if (!isManagedSkinIdentifier(allowlist.skin.manifestId)) {
+      throw NewOwnerResetRetainedConfigurationException(
+        'retained manifest "${allowlist.skin.manifestId}" is not a managed '
+        'skin identifier',
       );
     }
     final bundledAssetKey = skinSource.bundledAssetKey!;
@@ -124,6 +152,7 @@ final class NewOwnerResetRetainedConfiguration {
         preferredScaleId: allowlist.preferredScaleId,
         skin: RetainedSkinReference(
           skinId: allowlist.skin.skinId,
+          manifestId: allowlist.skin.manifestId,
           packageId: bundledAssetKey,
         ),
         machineMetadata: allowlist.machineMetadata,
@@ -231,6 +260,7 @@ final class NewOwnerResetRetainedConfiguration {
       );
     }
     _requireManagedSkinId(skin.skinId);
+    _requireManagedSkinManifestId(skin.manifestId);
     _requireBundledAssetKey(skin.packageId);
     final machineMetadata = _optionalMetadataFromJson(
       json['machineMetadata'],
@@ -1132,6 +1162,7 @@ final class NewOwnerResetJournalFileStore implements NewOwnerResetJournalStore {
     );
     final skin = retained.skin!;
     if (handle.skinId != skin.skinId ||
+        source.manifestId != skin.manifestId ||
         handle.bundledAssetKey != skin.packageId) {
       throw const NewOwnerPreparedRetentionException(
         NewOwnerPreparedRetentionRejection.invalidSelection,
@@ -1379,10 +1410,12 @@ final class NewOwnerResetJournalFileStore implements NewOwnerResetJournalStore {
     CleanSkinSourceAcquisition acquisition,
   ) {
     final skinId = acquisition.skinId;
+    final manifestId = acquisition.manifestId;
     final bundledAssetKey = acquisition.bundledAssetKey;
     final bytes = acquisition.archiveBytes;
     if (!acquisition.isAcquired ||
         skinId == null ||
+        manifestId == null ||
         bundledAssetKey == null ||
         bytes == null) {
       throw const NewOwnerRetainedSkinPackageException(
@@ -1391,11 +1424,12 @@ final class NewOwnerResetJournalFileStore implements NewOwnerResetJournalStore {
       );
     }
     if (!isManagedSkinIdentifier(skinId) ||
+        !isManagedSkinIdentifier(manifestId) ||
         !_isBundledAssetKey(bundledAssetKey)) {
       throw const NewOwnerRetainedSkinPackageException(
         NewOwnerRetainedSkinPackageRejection.invalidSourceIdentity,
-        'the acquired source does not carry a managed skin identifier and a '
-        'bundled asset key',
+        'the acquired source does not carry a managed skin identifier, '
+        'manifest identifier and a bundled asset key',
       );
     }
     if (bytes.isEmpty || bytes.length > newOwnerRetainedSkinPackageMaxBytes) {
@@ -1407,6 +1441,7 @@ final class NewOwnerResetJournalFileStore implements NewOwnerResetJournalStore {
     }
     return _AcquiredRetainedSkinPackage(
       skinId: skinId,
+      manifestId: manifestId,
       bundledAssetKey: bundledAssetKey,
       bytes: bytes,
     );
@@ -1858,11 +1893,13 @@ final class _RetainedEntryUnresolved extends _RetainedEntryObservation {
 final class _AcquiredRetainedSkinPackage {
   const _AcquiredRetainedSkinPackage({
     required this.skinId,
+    required this.manifestId,
     required this.bundledAssetKey,
     required this.bytes,
   });
 
   final String skinId;
+  final String manifestId;
   final String bundledAssetKey;
   final Uint8List bytes;
 }
@@ -2548,6 +2585,15 @@ void _requireManagedSkinId(String value) {
   if (!isManagedSkinIdentifier(value)) {
     throw FormatException(
       'journal field "skinId" is not a managed skin identifier: "$value"',
+    );
+  }
+}
+
+void _requireManagedSkinManifestId(String value) {
+  if (!isManagedSkinIdentifier(value)) {
+    throw FormatException(
+      'journal field "manifestId" is not a managed skin identifier: '
+      '"$value"',
     );
   }
 }

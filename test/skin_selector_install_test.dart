@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:file_picker/src/platform/file_picker_platform_interface.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:logging/logging.dart';
 import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:reaprime/src/skin_selector/skin_selector_page.dart';
 import 'package:reaprime/src/util/user_facing_exception.dart';
@@ -36,45 +37,142 @@ class _ZipPicker extends FilePickerPlatform {
 }
 
 class _FakeWebUIService extends Fake implements WebUIService {
+  _FakeWebUIService({this.serving = false});
+
+  bool serving;
+  final List<String> servedPaths = [];
+
   @override
-  bool get isServing => false;
+  bool get isServing => serving;
+
+  @override
+  Future<void> serveFolderAtPath(String path, {int port = 3000}) async {
+    servedPaths.add(path);
+    serving = true;
+  }
+
+  @override
+  Future<void> stopServing() async {
+    serving = false;
+  }
 }
+
+WebUISkin _defaultBundledSkin() => WebUISkin(
+  id: 'streamline.js',
+  name: 'Streamline',
+  path: '/tmp/streamline.js',
+  version: '0.2.2',
+  isBundled: true,
+);
+
+WebUIReaMetadata _sourceMetadata({
+  required String skinId,
+  String? manifestId,
+  required String sourceUrl,
+}) => WebUIReaMetadata(
+  skinId: skinId,
+  manifestId: manifestId ?? skinId,
+  sourceUrl: sourceUrl,
+  installedAt: DateTime.utc(2026, 1, 1),
+);
 
 class _FakeWebUIStorage extends Fake implements WebUIStorage {
   @override
   final ValueNotifier<Future<void>?> updateCheck = ValueNotifier(null);
 
-  _FakeWebUIStorage({WebUISkin? skin})
-    : _skins = [
-        skin ??
-            WebUISkin(
-              id: 'streamline.js',
-              name: 'Streamline',
-              path: '/tmp/streamline.js',
-              version: '0.2.2',
-              isBundled: true,
-            ),
-      ];
+  _FakeWebUIStorage({
+    WebUISkin? skin,
+    List<WebUISkin>? skins,
+    String? defaultSkinId,
+  }) : _skins = skins ?? [skin ?? _defaultBundledSkin()] {
+    _defaultSkinId = defaultSkinId ?? (_skins.isEmpty ? null : _skins.first.id);
+  }
 
   final List<WebUISkin> _skins;
+  String? _defaultSkinId;
 
   String? releaseRepo;
   String? releaseAsset;
   String? branchRepo;
   String? branchName;
+  String? releaseAdoptInstallationId;
+  String? branchAdoptInstallationId;
+  String? pathInstallResultId;
+  bool pathInstallAddsSkin = false;
   Object? installError;
   int installCalls = 0;
   Completer<void>? installGate;
+  final List<String> defaultSkinSet = [];
+  final List<String> removedSkinIds = [];
 
   @override
-  List<WebUISkin> get installedSkins => _skins;
+  List<WebUISkin> get installedSkins => List.unmodifiable(_skins);
 
   @override
-  WebUISkin? get defaultSkin => _skins.first;
+  WebUISkin? get defaultSkin {
+    final preferredId = _defaultSkinId;
+    if (preferredId != null) {
+      final preferred = getSkin(preferredId);
+      if (preferred != null) return preferred;
+    }
+    final streamline = getSkin('streamline.js');
+    if (streamline != null) return streamline;
+    final bundled = _skins.where((skin) => skin.isBundled).firstOrNull;
+    if (bundled != null) return bundled;
+    return _skins.firstOrNull;
+  }
 
   @override
   WebUISkin? getSkin(String id) =>
       _skins.where((skin) => skin.id == id).firstOrNull;
+
+  @override
+  Future<void> setDefaultSkin(String skinId) async {
+    if (getSkin(skinId) == null) {
+      throw Exception('Skin not found: $skinId');
+    }
+    _defaultSkinId = skinId;
+    defaultSkinSet.add(skinId);
+  }
+
+  @override
+  Future<void> removeSkin(String skinId) async {
+    final index = _skins.indexWhere((skin) => skin.id == skinId);
+    if (index < 0) throw Exception('Skin not found: $skinId');
+    if (_skins[index].isBundled) {
+      throw Exception('Cannot remove bundled skin: $skinId');
+    }
+    _skins.removeAt(index);
+    removedSkinIds.add(skinId);
+    if (_defaultSkinId == skinId) {
+      final fallback = _deterministicFallback(skinId);
+      if (fallback != null) {
+        _defaultSkinId = fallback.id;
+        defaultSkinSet.add(fallback.id);
+      } else {
+        _defaultSkinId = null;
+      }
+    }
+  }
+
+  WebUISkin? _deterministicFallback(String removedSkinId) {
+    final candidates = _skins
+        .where((skin) => skin.id != removedSkinId)
+        .toList();
+    if (candidates.isEmpty) return null;
+    int rank(WebUISkin skin) {
+      if (skin.id == 'streamline.js') return 0;
+      if (skin.isBundled) return 1;
+      return 2;
+    }
+
+    candidates.sort((left, right) {
+      final byRank = rank(left).compareTo(rank(right));
+      if (byRank != 0) return byRank;
+      return left.id.compareTo(right.id);
+    });
+    return candidates.first;
+  }
 
   @override
   Future<String> installFromPath(
@@ -82,20 +180,41 @@ class _FakeWebUIStorage extends Fake implements WebUIStorage {
     bool overwriteIfExists = true,
   }) async {
     if (installError != null) throw installError!;
-    return _skins.first.id;
+    final id = pathInstallResultId ?? _skins.first.id;
+    if (pathInstallAddsSkin && getSkin(id) == null) {
+      _skins.add(
+        WebUISkin(
+          id: id,
+          name: 'Local Copy',
+          path: '/tmp/$id',
+          version: '1.0.0',
+          isBundled: false,
+        ),
+      );
+    }
+    return id;
   }
 
   @override
-  Future<void> installFromGitHubRelease(
+  Future<SkinInstallResult> installFromGitHubRelease(
     String repo, {
     String? assetName,
     bool includePrerelease = false,
+    String? adoptInstallationId,
   }) async {
     installCalls++;
     await installGate?.future;
     if (installError != null) throw installError!;
     releaseRepo = repo;
     releaseAsset = assetName;
+    releaseAdoptInstallationId = adoptInstallationId;
+    if (adoptInstallationId != null) {
+      final target = getSkin(adoptInstallationId);
+      if (target == null) {
+        throw Exception('Skin not found: $adoptInstallationId');
+      }
+      return SkinInstallResult(id: target.id, manifestId: target.manifestId);
+    }
     _skins.add(
       WebUISkin(
         id: 'custom-skin',
@@ -105,15 +224,31 @@ class _FakeWebUIStorage extends Fake implements WebUIStorage {
         isBundled: false,
       ),
     );
+    return const SkinInstallResult(
+      id: 'custom-skin',
+      manifestId: 'custom-skin',
+    );
   }
 
   @override
-  Future<void> installFromGitHub(String repo, {String branch = 'main'}) async {
+  Future<SkinInstallResult> installFromGitHub(
+    String repo, {
+    String branch = 'main',
+    String? adoptInstallationId,
+  }) async {
     installCalls++;
     await installGate?.future;
     if (installError != null) throw installError!;
     branchRepo = repo;
     branchName = branch;
+    branchAdoptInstallationId = adoptInstallationId;
+    if (adoptInstallationId != null) {
+      final target = getSkin(adoptInstallationId);
+      if (target == null) {
+        throw Exception('Skin not found: $adoptInstallationId');
+      }
+      return SkinInstallResult(id: target.id, manifestId: target.manifestId);
+    }
     _skins.add(
       WebUISkin(
         id: 'custom-skin',
@@ -123,16 +258,24 @@ class _FakeWebUIStorage extends Fake implements WebUIStorage {
         isBundled: false,
       ),
     );
+    return const SkinInstallResult(
+      id: 'custom-skin',
+      manifestId: 'custom-skin',
+    );
   }
 }
 
-Future<void> _pumpPage(WidgetTester tester, _FakeWebUIStorage storage) async {
+Future<void> _pumpPage(
+  WidgetTester tester,
+  _FakeWebUIStorage storage, {
+  _FakeWebUIService? service,
+}) async {
   await tester.pumpWidget(
     ShadApp(
       home: ScaffoldMessenger(
         child: SkinSelectorPage(
           settingsController: SettingsController(MockSettingsService()),
-          webUIService: _FakeWebUIService(),
+          webUIService: service ?? _FakeWebUIService(),
           webUIStorage: storage,
         ),
       ),
@@ -148,6 +291,73 @@ Future<void> _openInstallMenu(WidgetTester tester, String item) async {
   await tester.pumpAndSettle();
   await tester.tap(find.text(item));
   await tester.pumpAndSettle();
+}
+
+Future<_FakeWebUIStorage> _runAdoptionFlow(
+  WidgetTester tester, {
+  required String installMenuItem,
+  required String repo,
+  required String detail,
+}) async {
+  final storage = _FakeWebUIStorage(
+    skins: [
+      WebUISkin(
+        id: 'alpha',
+        manifestId: 'alpha',
+        name: 'Alpha',
+        path: '/tmp/alpha',
+        version: '1.0.0',
+        isBundled: true,
+        reaMetadata: _sourceMetadata(
+          skinId: 'alpha',
+          sourceUrl: 'github_release:acme/release-skin@v1.0.0',
+        ),
+      ),
+      WebUISkin(
+        id: 'local-orphan',
+        manifestId: 'alpha',
+        name: 'Local Skin',
+        path: '/tmp/local-orphan',
+        version: '0.5.0',
+        isBundled: false,
+      ),
+      WebUISkin(
+        id: 'already-sourced',
+        manifestId: 'beta',
+        name: 'Sourced Skin',
+        path: '/tmp/already-sourced',
+        version: '1.0.0',
+        isBundled: false,
+        reaMetadata: _sourceMetadata(
+          skinId: 'already-sourced',
+          sourceUrl: 'github_branch:acme/sourced@main',
+        ),
+      ),
+    ],
+  );
+  await _pumpPage(tester, storage);
+  await _openInstallMenu(tester, installMenuItem);
+
+  expect(find.text('Install as a new copy'), findsOneWidget);
+  await tester.tap(find.text('Install as a new copy'));
+  await tester.pumpAndSettle();
+  expect(find.text('Adopt Local Skin (local-orphan)'), findsOneWidget);
+  expect(find.textContaining('Sourced Skin'), findsNothing);
+  expect(find.textContaining('Adopt Alpha'), findsNothing);
+  await tester.tap(find.text('Adopt Local Skin (local-orphan)'));
+  await tester.pumpAndSettle();
+
+  await tester.enterText(find.byType(TextField).at(0), repo);
+  if (detail.isNotEmpty) {
+    await tester.enterText(find.byType(TextField).at(1), detail);
+  }
+  await tester.tap(find.text('Install'));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 300));
+
+  expect(storage.defaultSkinSet, isEmpty);
+  expect(find.text('Skin installed from GitHub'), findsOneWidget);
+  return storage;
 }
 
 void main() {
@@ -264,6 +474,7 @@ void main() {
 
     expect(storage.releaseRepo, 'tadelv/passione');
     expect(storage.releaseAsset, 'passione.zip');
+    expect(storage.releaseAdoptInstallationId, isNull);
     expect(find.text('Skin installed from GitHub'), findsOneWidget);
 
     // the installed skin is visible after the selector rebuilds
@@ -288,6 +499,7 @@ void main() {
 
     expect(storage.branchRepo, 'tadelv/passione');
     expect(storage.branchName, 'dev');
+    expect(storage.branchAdoptInstallationId, isNull);
     expect(find.text('Skin installed from GitHub'), findsOneWidget);
 
     // the installed skin is visible after the selector rebuilds
@@ -404,6 +616,260 @@ void main() {
       gate.complete();
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'selector distinguishes same-name installations by source, status and id '
+    'without showing URL secrets',
+    (tester) async {
+      final logs = <String>[];
+      final subscription = Logger.root.onRecord.listen(
+        (record) => logs.add('${record.message} ${record.error ?? ''}'),
+      );
+      addTearDown(subscription.cancel);
+      final storage = _FakeWebUIStorage(
+        skins: [
+          WebUISkin(
+            id: 'alpha',
+            manifestId: 'alpha',
+            name: 'Alpha',
+            path: '/tmp/alpha',
+            version: '1.0.0',
+            isBundled: true,
+            reaMetadata: _sourceMetadata(
+              skinId: 'alpha',
+              sourceUrl: 'github_release:acme/release-skin@v1.0.0',
+            ),
+          ),
+          WebUISkin(
+            id: 'alpha-fork',
+            manifestId: 'alpha',
+            name: 'Alpha',
+            path: '/tmp/alpha-fork',
+            version: '1.1.0',
+            isBundled: false,
+            reaMetadata: _sourceMetadata(
+              skinId: 'alpha-fork',
+              manifestId: 'alpha',
+              sourceUrl: 'github_branch:acme/fork-skin@dist',
+            ),
+          ),
+          WebUISkin(
+            id: 'alpha-local',
+            manifestId: 'alpha',
+            name: 'Alpha',
+            path: '/tmp/alpha-local',
+            version: '0.9.0',
+            isBundled: false,
+          ),
+          WebUISkin(
+            id: 'alpha-url',
+            manifestId: 'alpha',
+            name: 'Alpha',
+            path: '/tmp/alpha-url',
+            version: '1.2.0',
+            isBundled: false,
+            reaMetadata: _sourceMetadata(
+              skinId: 'alpha-url',
+              manifestId: 'alpha',
+              sourceUrl:
+                  'https://user:supersecret@downloads.example.test/alpha.zip'
+                  '?token=querysecret#fragment',
+            ),
+          ),
+        ],
+      );
+      await _pumpPage(tester, storage);
+
+      await tester.tap(find.byType(DropdownButton<String>).first);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.textContaining(
+          'GitHub release acme/release-skin · Bundled · alpha',
+        ),
+        findsWidgets,
+      );
+      expect(
+        find.textContaining(
+          'GitHub branch acme/fork-skin@dist · User-installed · alpha-fork',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Local · User-installed · alpha-local'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining(
+          'https://downloads.example.test/alpha.zip · '
+          'User-installed · alpha-url',
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('supersecret'), findsNothing);
+      expect(find.textContaining('querysecret'), findsNothing);
+      expect(find.textContaining('token='), findsNothing);
+
+      await tester.tap(
+        find.textContaining('https://downloads.example.test/alpha.zip'),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        logs.join('\n'),
+        isNot(anyOf(contains('supersecret'), contains('querysecret'))),
+      );
+    },
+  );
+
+  testWidgets('installing a same-id fork does not automatically select it', (
+    tester,
+  ) async {
+    final service = _FakeWebUIService();
+    final storage = _FakeWebUIStorage();
+    await _pumpPage(tester, storage, service: service);
+
+    await _openInstallMenu(tester, 'GitHub Release');
+    await tester.enterText(find.byType(TextField).at(0), 'acme/fork-skin');
+    await tester.tap(find.text('Install'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(storage.getSkin('custom-skin'), isNotNull);
+    expect(
+      tester
+          .widget<DropdownButton<String>>(
+            find.byType(DropdownButton<String>).first,
+          )
+          .value,
+      'streamline.js',
+    );
+    expect(storage.defaultSkinSet, isEmpty);
+    expect(service.servedPaths, isEmpty);
+  });
+
+  testWidgets(
+    'GitHub release install offers explicit adoption of an unprotected local '
+    'installation',
+    (tester) async {
+      final storage = await _runAdoptionFlow(
+        tester,
+        installMenuItem: 'GitHub Release',
+        repo: 'acme/adopt-skin',
+        detail: '',
+      );
+
+      expect(storage.releaseRepo, 'acme/adopt-skin');
+      expect(storage.releaseAdoptInstallationId, 'local-orphan');
+      expect(storage.branchAdoptInstallationId, isNull);
+    },
+  );
+
+  testWidgets(
+    'GitHub branch install offers explicit adoption of an unprotected local '
+    'installation',
+    (tester) async {
+      final storage = await _runAdoptionFlow(
+        tester,
+        installMenuItem: 'GitHub Branch',
+        repo: 'acme/adopt-skin',
+        detail: 'dist',
+      );
+
+      expect(storage.branchRepo, 'acme/adopt-skin');
+      expect(storage.branchName, 'dist');
+      expect(storage.branchAdoptInstallationId, 'local-orphan');
+      expect(storage.releaseAdoptInstallationId, isNull);
+    },
+  );
+
+  testWidgets('installing a local ZIP copy does not automatically select it', (
+    tester,
+  ) async {
+    final picker = FilePickerPlatform.instance;
+    FilePickerPlatform.instance = _ZipPicker();
+    addTearDown(() => FilePickerPlatform.instance = picker);
+    final service = _FakeWebUIService();
+    final storage = _FakeWebUIStorage()
+      ..pathInstallResultId = 'local-copy'
+      ..pathInstallAddsSkin = true;
+    await _pumpPage(tester, storage, service: service);
+
+    await _openInstallMenu(tester, 'ZIP file');
+
+    expect(storage.getSkin('local-copy'), isNotNull);
+    expect(
+      tester
+          .widget<DropdownButton<String>>(
+            find.byType(DropdownButton<String>).first,
+          )
+          .value,
+      'streamline.js',
+    );
+    expect(storage.defaultSkinSet, isEmpty);
+    expect(service.servedPaths, isEmpty);
+    expect(find.text('Custom skin installed'), findsOneWidget);
+  });
+
+  testWidgets(
+    'removing the selected fork serves and selects the persisted fallback',
+    (tester) async {
+      final service = _FakeWebUIService(serving: true);
+      final storage = _FakeWebUIStorage(
+        defaultSkinId: 'alpha-fork',
+        skins: [
+          WebUISkin(
+            id: 'alpha',
+            manifestId: 'alpha',
+            name: 'Alpha',
+            path: '/tmp/alpha',
+            version: '1.0.0',
+            isBundled: true,
+            reaMetadata: _sourceMetadata(
+              skinId: 'alpha',
+              sourceUrl: 'github_release:acme/release-skin@v1.0.0',
+            ),
+          ),
+          WebUISkin(
+            id: 'alpha-fork',
+            manifestId: 'alpha',
+            name: 'Alpha',
+            path: '/tmp/alpha-fork',
+            version: '1.1.0',
+            isBundled: false,
+            reaMetadata: _sourceMetadata(
+              skinId: 'alpha-fork',
+              manifestId: 'alpha',
+              sourceUrl: 'github_branch:acme/fork-skin@dist',
+            ),
+          ),
+        ],
+      );
+      await _pumpPage(tester, storage, service: service);
+
+      await tester.tap(find.byType(DropdownButton<String>).first);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Remove Alpha').hitTestable(), findsOneWidget);
+      await tester.tap(find.byTooltip('Remove Alpha').hitTestable());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Remove'));
+      await tester.pumpAndSettle();
+
+      expect(storage.removedSkinIds, ['alpha-fork']);
+      expect(storage.getSkin('alpha'), isNotNull);
+      expect(storage.getSkin('alpha')!.isBundled, isTrue);
+      expect(storage.defaultSkin!.id, 'alpha');
+      expect(
+        tester
+            .widget<DropdownButton<String>>(
+              find.byType(DropdownButton<String>).first,
+            )
+            .value,
+        'alpha',
+      );
+      expect(service.servedPaths.last, '/tmp/alpha');
     },
   );
 }
