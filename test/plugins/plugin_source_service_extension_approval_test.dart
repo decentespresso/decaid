@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:archive/archive_io.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:reaprime/src/plugins/plugin_compatibility.dart';
 import 'package:reaprime/src/plugins/plugin_loader_service.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
 import 'package:reaprime/src/plugins/plugin_source.dart';
@@ -25,6 +26,7 @@ void main() {
   Map<String, dynamic> manifestJson({
     String version = '1.0.0',
     List<String> permissions = const [],
+    String? minDecaidVersion,
   }) => {
     'id': id,
     'author': 'Test',
@@ -32,6 +34,7 @@ void main() {
     'description': 'Test plugin',
     'version': version,
     'apiVersion': 1,
+    'minDecaidVersion': ?minDecaidVersion,
     'permissions': permissions,
     'settings': <String, dynamic>{},
     'api': <Object>[],
@@ -48,11 +51,18 @@ function createPlugin() {
   String pluginFolder({
     String version = '1.0.0',
     List<String> permissions = const [],
+    String? minDecaidVersion,
   }) {
     final dir = Directory('${tempDir.path}/candidates/${folderCount++}/$id')
       ..createSync(recursive: true);
     File('${dir.path}/manifest.json').writeAsStringSync(
-      jsonEncode(manifestJson(version: version, permissions: permissions)),
+      jsonEncode(
+        manifestJson(
+          version: version,
+          permissions: permissions,
+          minDecaidVersion: minDecaidVersion,
+        ),
+      ),
     );
     File('${dir.path}/plugin.js').writeAsStringSync(pluginJs);
     return dir.path;
@@ -61,12 +71,19 @@ function createPlugin() {
   String pluginZip({
     String version = '1.0.0',
     List<String> permissions = const [],
+    String? minDecaidVersion,
   }) {
     final archive = Archive()
       ..addFile(
         ArchiveFile.string(
           'wrapper/manifest.json',
-          jsonEncode(manifestJson(version: version, permissions: permissions)),
+          jsonEncode(
+            manifestJson(
+              version: version,
+              permissions: permissions,
+              minDecaidVersion: minDecaidVersion,
+            ),
+          ),
         ),
       )
       ..addFile(ArchiveFile.string('wrapper/plugin.js', pluginJs));
@@ -254,4 +271,79 @@ function createPlugin() {
       contains(PluginPermissions.manageExtensions),
     );
   });
+
+  test(
+    'an incompatible candidate is rejected before the approver is asked',
+    () async {
+      await loader.dispose();
+      loader = PluginLoaderService(
+        kvStore: FakeKeyValueStoreService(),
+        hostVersion: '0.9.5',
+      );
+      await loader.initialize();
+      service = PluginSourceService(loader);
+      var asked = 0;
+
+      await expectLater(
+        service.installFromFolder(
+          pluginFolder(
+            permissions: [manageExtensions],
+            minDecaidVersion: '0.9.6',
+          ),
+          approveExtensionManagement: (_) async {
+            asked++;
+            return true;
+          },
+        ),
+        throwsA(isA<PluginIncompatibleException>()),
+      );
+      await expectLater(
+        service.installFromZip(
+          pluginZip(permissions: [manageExtensions], minDecaidVersion: '0.9.6'),
+          approveExtensionManagement: (_) async {
+            asked++;
+            return true;
+          },
+        ),
+        throwsA(isA<PluginIncompatibleException>()),
+      );
+
+      expect(asked, 0);
+      expect(loader.getPluginManifest(id), isNull);
+      expect(service.sourceFor(id), isNull);
+      expect(Directory('${tempDir.path}/plugins/$id').existsSync(), isFalse);
+    },
+  );
+
+  test(
+    'a compatible minimum candidate is still shown to the approver',
+    () async {
+      await loader.dispose();
+      loader = PluginLoaderService(
+        kvStore: FakeKeyValueStoreService(),
+        hostVersion: '0.9.5',
+      );
+      await loader.initialize();
+      service = PluginSourceService(loader);
+      var asked = 0;
+
+      await service.installFromFolder(
+        pluginFolder(
+          permissions: [manageExtensions],
+          minDecaidVersion: '0.9.5',
+        ),
+        approveExtensionManagement: (_) async {
+          asked++;
+          return true;
+        },
+      );
+
+      expect(asked, 1);
+      expect(loader.getPluginManifest(id)?.minDecaidVersion, '0.9.5');
+      expect(
+        loader.getPluginManifest(id)?.permissions,
+        contains(PluginPermissions.manageExtensions),
+      );
+    },
+  );
 }

@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:reaprime/src/plugins/plugin_compatibility.dart';
 import 'package:reaprime/src/plugins/plugin_loader_service.dart';
 import 'package:reaprime/src/plugins/plugin_manager.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
@@ -9,9 +10,45 @@ import 'package:shelf_plus/shelf_plus.dart';
 
 import '../../plugins/plugin_test_helpers.dart';
 
-class _FakePluginLoaderService extends Fake implements PluginLoaderService {}
+class _FakePluginLoaderService extends Fake implements PluginLoaderService {
+  @override
+  String get hostVersion => '0.9.5';
+
+  @override
+  List<PluginBlockedHeader> get blockedPlugins => const [];
+
+  @override
+  PluginBlockedHeader? blockedPluginHeader(String pluginId) => null;
+
+  @override
+  bool isPluginBlocked(String pluginId) => false;
+
+  @override
+  List<PluginBlockedBundleUpdate> get blockedBundleUpdates => const [];
+
+  @override
+  PluginBlockedBundleUpdate? blockedBundleUpdate(String pluginId) => null;
+}
 
 class _SettingsPluginLoaderService extends Fake implements PluginLoaderService {
+  @override
+  String get hostVersion => '0.9.5';
+
+  @override
+  List<PluginBlockedHeader> get blockedPlugins => const [];
+
+  @override
+  PluginBlockedHeader? blockedPluginHeader(String pluginId) => null;
+
+  @override
+  bool isPluginBlocked(String pluginId) => false;
+
+  @override
+  List<PluginBlockedBundleUpdate> get blockedBundleUpdates => const [];
+
+  @override
+  PluginBlockedBundleUpdate? blockedBundleUpdate(String pluginId) => null;
+
   Map<String, dynamic> publicSettings = {
     'Username': 'user',
     'Password': {'isSet': true},

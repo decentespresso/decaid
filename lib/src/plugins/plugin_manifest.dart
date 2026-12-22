@@ -3,6 +3,7 @@ import 'package:reaprime/src/models/device/grinder_device.dart';
 import 'package:reaprime/src/util/safe_path.dart';
 
 import 'plugin_ble_matcher.dart';
+import 'plugin_compatibility.dart';
 
 List<String> parsePluginEnumValues(String key, dynamic schema) {
   if (schema is! Map || schema['type'] != 'enum') return const [];
@@ -280,6 +281,7 @@ class PluginManifest {
   final String author;
   final String description;
   final String version;
+  final String? minDecaidVersion;
   final int apiVersion;
   final Set<PluginPermissions> permissions;
   final List<PluginDriverDeclaration> drivers;
@@ -292,6 +294,7 @@ class PluginManifest {
     required this.author,
     required this.description,
     required this.version,
+    this.minDecaidVersion,
     required this.apiVersion,
     required this.permissions,
     this.drivers = const [],
@@ -300,6 +303,7 @@ class PluginManifest {
   });
 
   factory PluginManifest.fromJson(Map<String, dynamic> json) {
+    final minDecaidVersion = readPluginMinDecaidVersion(json);
     final settings = Map<String, dynamic>.from(json['settings'] ?? {});
     for (final entry in settings.entries) {
       parsePluginEnumValues(entry.key, entry.value);
@@ -328,6 +332,7 @@ class PluginManifest {
       author: json['author'],
       description: json['description'],
       version: json['version'],
+      minDecaidVersion: minDecaidVersion,
       apiVersion: json['apiVersion'],
       permissions: permissions,
       drivers: drivers,
@@ -343,6 +348,7 @@ class PluginManifest {
       'author': author,
       'description': description,
       'version': version,
+      'minDecaidVersion': ?minDecaidVersion,
       'apiVersion': apiVersion,
       'permissions': permissions.map((e) => e.wireName).toList(),
       'drivers': drivers.map((driver) => driver.toJson()).toList(),
