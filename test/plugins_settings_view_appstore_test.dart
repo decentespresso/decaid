@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/account/account_page.dart';
+import 'package:reaprime/src/plugins/plugin_compatibility.dart';
 import 'package:reaprime/src/plugins/plugin_loader_service.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
 import 'package:reaprime/src/services/account/decent_account_service.dart';
@@ -30,7 +31,25 @@ class FakePluginLoaderService extends Fake implements PluginLoaderService {
   }
 
   @override
+  String get hostVersion => '0.9.5';
+
+  @override
   List<PluginManifest> get availablePlugins => plugins;
+
+  @override
+  List<PluginBlockedHeader> get blockedPlugins => const [];
+
+  @override
+  PluginBlockedHeader? blockedPluginHeader(String pluginId) => null;
+
+  @override
+  bool isPluginBlocked(String pluginId) => false;
+
+  @override
+  List<PluginBlockedBundleUpdate> get blockedBundleUpdates => const [];
+
+  @override
+  PluginBlockedBundleUpdate? blockedBundleUpdate(String pluginId) => null;
 
   @override
   bool isPluginLoaded(String pluginId) => false;

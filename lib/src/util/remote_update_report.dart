@@ -1,6 +1,12 @@
 import 'package:reaprime/src/util/remote_error.dart';
 
-enum RemoteUpdateStatus { updated, alreadyCurrent, failed, pendingApproval }
+enum RemoteUpdateStatus {
+  updated,
+  alreadyCurrent,
+  failed,
+  pendingApproval,
+  incompatible,
+}
 
 class RemoteUpdateItemResult {
   const RemoteUpdateItemResult({

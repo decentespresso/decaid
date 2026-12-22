@@ -12,8 +12,10 @@ import 'package:flutter_js/javascriptcore/flutter_jscore.dart' show JSValue;
 import 'package:flutter_js/javascriptcore/jscore_runtime.dart'
     show JavascriptCoreRuntime;
 import 'package:logging/logging.dart';
+import 'package:reaprime/build_info.dart';
 import 'package:shelf/shelf.dart' as shelf;
 
+import 'plugin_compatibility.dart';
 import 'plugin_dispatch_metrics.dart';
 import 'plugin_manifest.dart';
 import 'plugin_notifications.dart';
@@ -217,6 +219,7 @@ class PluginManager {
   final Duration fetchTimeout;
   final int maxFetchResponseBytes;
   final Duration pluginHttpTimeout;
+  final String hostVersion;
 
   /// Port the host's own REST API listens on, the target of the checks on
   /// plugin `fetch` and `host.transport`. Read at every check; the web server
@@ -324,6 +327,7 @@ class PluginManager {
     this.fetchTimeout = const Duration(seconds: 30),
     this.maxFetchResponseBytes = 10 * 1024 * 1024,
     this.pluginHttpTimeout = const Duration(seconds: 30),
+    this.hostVersion = BuildInfo.version,
     this.hostApiPort = _noHostApi,
     this.decentProxyTimeout = const Duration(seconds: 30),
     this.localApiTimeout = const Duration(seconds: 60),
@@ -3290,6 +3294,18 @@ class PluginManager {
     bool restrictedRestoreGeneration = false,
   }) async {
     _ensureActive();
+    final compatibility = evaluatePluginCompatibility(
+      minDecaidVersion: manifest.minDecaidVersion,
+      hostVersion: hostVersion,
+      pluginId: id,
+    );
+    if (!compatibility.compatible) {
+      throw PluginIncompatibleException(
+        pluginId: id,
+        minDecaidVersion: compatibility.minDecaidVersion!,
+        hostVersion: hostVersion,
+      );
+    }
     if (admission.isRestoring &&
         (restorationLease == null ||
             !admission.ownsRestorationLease(restorationLease))) {

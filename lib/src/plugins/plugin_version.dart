@@ -40,6 +40,17 @@ int comparePluginVersions(String a, String b) {
   return versionA.compareTo(versionB);
 }
 
+Version parsePluginSemVer(String value) {
+  if (!_strictSemVer.hasMatch(value)) {
+    throw FormatException('Invalid SemVer: "$value"');
+  }
+  try {
+    return Version.parse(value.split('+').first);
+  } on FormatException {
+    throw FormatException('Invalid SemVer: "$value"');
+  }
+}
+
 class _PluginVersion {
   final List<int> core;
   final List<String> prerelease;

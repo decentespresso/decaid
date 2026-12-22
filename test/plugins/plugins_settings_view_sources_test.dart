@@ -5,6 +5,7 @@ import 'package:file_picker/src/platform/file_picker_platform_interface.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:logging/logging.dart';
+import 'package:reaprime/src/plugins/plugin_compatibility.dart';
 import 'package:reaprime/src/plugins/plugin_loader_service.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
 import 'package:reaprime/src/plugins/plugin_replacement.dart';
@@ -58,7 +59,25 @@ class _FakeLoader extends Fake implements PluginLoaderService {
   }
 
   @override
+  String get hostVersion => '0.9.5';
+
+  @override
   List<PluginManifest> get availablePlugins => plugins;
+
+  @override
+  List<PluginBlockedHeader> get blockedPlugins => const [];
+
+  @override
+  PluginBlockedHeader? blockedPluginHeader(String pluginId) => null;
+
+  @override
+  bool isPluginBlocked(String pluginId) => false;
+
+  @override
+  List<PluginBlockedBundleUpdate> get blockedBundleUpdates => const [];
+
+  @override
+  PluginBlockedBundleUpdate? blockedBundleUpdate(String pluginId) => null;
 
   @override
   bool isPluginLoaded(String pluginId) => false;
@@ -142,6 +161,7 @@ class _FakeSourceService extends PluginSourceService {
     String pluginId, {
     bool? keepSecureSettings,
     void Function(List<String>)? onSecureSettingsCleared,
+    ({PluginSource? source})? authorization,
   }) async {
     approvals++;
     keptSecureSettings.add(keepSecureSettings);
@@ -910,4 +930,45 @@ void main() {
     expect(service.approvals, 0);
     expect(find.textContaining('Review its permissions again'), findsOneWidget);
   });
+
+  testWidgets(
+    'a pending update whose asset changed during review is not approved',
+    (tester) async {
+      PluginPendingUpdate pending({required int assetId}) =>
+          PluginPendingUpdate(
+            version: '1.1.0',
+            releaseTag: 'v1.1.0',
+            assetName: 'plugin.zip',
+            assetId: assetId,
+            assetDigest: assetId == 200 ? 'sha256:a' : 'sha256:b',
+            assetUpdatedAt: DateTime.utc(2026, 12, 21),
+            addedPermissions: const ['network'],
+            handsOverSecureSettings: true,
+            detectedAt: DateTime(2026, 1, 2),
+          );
+      final service = _FakeSourceService(
+        _FakeLoader(const []),
+        source: PluginSource(
+          kind: PluginSourceKind.githubRelease,
+          repo: 'acme/plugin',
+          releaseTag: 'v1.0.0',
+          installedAt: DateTime(2026),
+          pendingUpdate: pending(assetId: 200),
+        ),
+      );
+      await pumpView(tester, sourceService: service, plugins: [manifest()]);
+      await tester.tap(find.text('Review'));
+      await tester.pumpAndSettle();
+      service.source = service.source!.copyWith(
+        pendingUpdate: pending(assetId: 201),
+      );
+      await tester.tap(find.byKey(const Key('keep-secure-settings')));
+      await tester.pumpAndSettle();
+      expect(service.approvals, 0);
+      expect(
+        find.textContaining('Review its permissions again'),
+        findsOneWidget,
+      );
+    },
+  );
 }
