@@ -344,6 +344,20 @@ class UpdateCheckService {
         return ApkInstallOutcome.cancelled;
       }
       if (!cacheValidated) {
+        final currentUpdate = _availableUpdate;
+        if (descriptor != null &&
+            currentUpdate != null &&
+            revision == _installRevision &&
+            !_disposed &&
+            _downloadedPath == apkPath &&
+            _downloadedRelease == _identityFor(currentUpdate)) {
+          try {
+            await File(apkPath).delete();
+          } catch (_) {}
+          if (revision != _installRevision || _disposed) {
+            return ApkInstallOutcome.cancelled;
+          }
+        }
         throw StateError('The downloaded app update is unavailable');
       }
       final outcome = await _updater.installUpdate(

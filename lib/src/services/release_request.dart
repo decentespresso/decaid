@@ -67,6 +67,7 @@ Future<http.StreamedResponse> releaseStreamRequest(
   bool Function(Uri current, Uri next)? redirectValidator,
   bool Function(String location)? rawRedirectValidator,
   Duration? requestTimeout,
+  Duration? bodyIdleTimeout,
   int? maxResponseHeaderBytes,
   int? maxResponseBodyBytes,
   Duration? totalTimeout,
@@ -255,8 +256,17 @@ Future<http.StreamedResponse> releaseStreamRequest(
             statusCode: response.statusCode,
           );
         }
-        if (!isRedirect || hop >= maxRedirects || next == null) {
-          if (!hasDeadline && maxResponseBodyBytes == null) return response;
+        final unsupportedScheme =
+            next != null && next.scheme != 'http' && next.scheme != 'https';
+        if (!isRedirect ||
+            hop >= maxRedirects ||
+            next == null ||
+            unsupportedScheme) {
+          if (!hasDeadline &&
+              maxResponseBodyBytes == null &&
+              bodyIdleTimeout == null) {
+            return response;
+          }
           bodyOwnsDeadline = true;
           return http.StreamedResponse(
             _boundedResponseStream(
@@ -265,6 +275,7 @@ Future<http.StreamedResponse> releaseStreamRequest(
               deadline: hasDeadline ? deadline.future : null,
               deadlineTimer: deadlineTimer,
               maxBytes: maxResponseBodyBytes,
+              idleTimeout: bodyIdleTimeout,
               statusCode: response.statusCode,
               abort: abort,
             ),
@@ -277,7 +288,6 @@ Future<http.StreamedResponse> releaseStreamRequest(
             reasonPhrase: response.reasonPhrase,
           );
         }
-        if (next.scheme != 'http' && next.scheme != 'https') return response;
         final rejected = _rejectResponseStream(
           response.stream,
           cancel: cancelResponseBodyOnRejection,
@@ -317,6 +327,7 @@ Stream<List<int>> _boundedResponseStream(
   required Future<void>? deadline,
   required Timer? deadlineTimer,
   required int? maxBytes,
+  Duration? idleTimeout,
   required int statusCode,
   required void Function() abort,
 }) {
@@ -324,24 +335,41 @@ Stream<List<int>> _boundedResponseStream(
   StreamSubscription<List<int>>? subscription;
   var finished = false;
   var length = 0;
+  Timer? idleTimer;
   Future<void>? cancellation;
   Future<void> cancelBody() => cancellation ??= subscription == null
       ? _cancelResponseStream(stream)
       : _cancelSubscription(subscription!);
 
+  void stopTimers() {
+    deadlineTimer?.cancel();
+    idleTimer?.cancel();
+    idleTimer = null;
+  }
+
   void fail(Object error, [StackTrace? stack]) {
     if (finished) return;
     finished = true;
-    deadlineTimer?.cancel();
+    stopTimers();
     abort();
     unawaited(cancelBody());
     controller.addError(error, stack);
     unawaited(controller.close());
   }
 
+  void resetIdle() {
+    final timeout = idleTimeout;
+    if (timeout == null || finished) return;
+    idleTimer?.cancel();
+    idleTimer = Timer(timeout, () {
+      if (!finished) fail(TimeoutException('release response idle timeout'));
+    });
+  }
+
   controller = StreamController<List<int>>(
     onListen: () {
       if (finished) return;
+      resetIdle();
       subscription = stream.listen(
         (chunk) {
           if (finished) return;
@@ -350,22 +378,30 @@ Stream<List<int>> _boundedResponseStream(
             fail(ReleaseResponseSizeException(target, statusCode: statusCode));
             return;
           }
+          if (chunk.isNotEmpty) resetIdle();
           controller.add(chunk);
         },
         onError: (Object error, StackTrace stack) => fail(error, stack),
         onDone: () {
           if (finished) return;
           finished = true;
-          deadlineTimer?.cancel();
+          stopTimers();
           unawaited(controller.close());
         },
       );
     },
-    onPause: () => subscription?.pause(),
-    onResume: () => subscription?.resume(),
+    onPause: () {
+      idleTimer?.cancel();
+      idleTimer = null;
+      subscription?.pause();
+    },
+    onResume: () {
+      resetIdle();
+      subscription?.resume();
+    },
     onCancel: () {
       finished = true;
-      deadlineTimer?.cancel();
+      stopTimers();
       return cancelBody();
     },
   );
