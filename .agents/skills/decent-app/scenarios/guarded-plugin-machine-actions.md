@@ -48,6 +48,9 @@ Also verify:
 - a guarded start while the machine is sleeping is rejected; the contract has
   no wake path;
 - a machine in `sleeping`, an active GHC, or a missing machine returns `409`;
+- a guarded request that arrives after the machine disconnected returns `409`
+  `guarded_action_rejected`, while a legacy request in the same state keeps
+  its `500`;
 - a machine `connectionGeneration` captured before an in-place transport
   recovery returns `409`; re-read `GET /api/v1/machine/state` and retry with
   the new generation;

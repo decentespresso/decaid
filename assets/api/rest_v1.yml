@@ -640,7 +640,8 @@ paths:
         A guarded action is revalidated against the live machine state and
         source identity immediately before the wire dispatch, and a start is
         never replayed after a transport recovery. A guarded request whose
-        session evidence no longer matches returns 409.
+        session evidence no longer matches returns 409, including one that
+        arrives while no machine is connected.
       tags: [Machine]
       parameters:
         - name: newState
@@ -672,7 +673,8 @@ paths:
           description: >-
             The machine is not idle, a start is pending, or the start was
             cancelled; for a guarded action, a precondition failed and no
-            machine write was attempted.
+            machine write was attempted, including when no machine is connected
+            by the time the guarded request arrives.
           content:
             application/json:
               schema:

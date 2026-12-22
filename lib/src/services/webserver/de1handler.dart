@@ -1116,8 +1116,8 @@ class De1Handler {
     if (newState == MachineState.pistonPurge.name) {
       return _requestPistonPurgeStartHandler();
     }
-    return withDe1((de1) async {
-      var requestState = MachineState.values.byName(newState);
+    return _mapDe1WriteErrors(() async {
+      final requestState = MachineState.values.byName(newState);
       final body = await readBoundedRequestBodyString(
         request,
         maxBytes: smallRequestBodyBytes,
@@ -1129,60 +1129,68 @@ class De1Handler {
       if (guarded is _GuardedActionParseFailure) {
         return jsonBadRequest({'error': guarded.message});
       }
-      final action = guarded is _GuardedActionParseSuccess
-          ? guarded.action
-          : null;
-      if (action != null) {
-        if (requestState == MachineState.espresso &&
-            _settingsController.gatewayMode == GatewayMode.full) {
-          return _guardedActionRejected('full_gateway');
-        }
-        final stoppingActiveShot =
-            requestState == MachineState.idle &&
-            _controller.currentShotState.state != ShotState.idle;
-        final accepted = await _controller.requestGuardedMachineState(
-          action,
-          sourceStillValid: () => _sourceStillValid(action.sourceScale),
-          startStillAllowed: () =>
-              _settingsController.gatewayMode != GatewayMode.full,
-        );
-        if (!accepted) return _guardedActionRejected('stale_precondition');
-        if (stoppingActiveShot) {
-          _controller.recordStopIntent(ShotDecisionReason.apiStop);
-        }
-        return jsonOk(null);
+      if (guarded is _GuardedActionParseSuccess) {
+        return _guardedRequestState(requestState, guarded.action);
       }
-      final blockOnNoScale = _settingsController.blockOnNoScale;
-      final scaleConnected =
-          _scaleController.currentConnectionState ==
-          device.ConnectionState.connected;
-      final isCleaningProfile =
-          _workflowController.currentWorkflow.profile.beverageType ==
-          BeverageType.cleaning;
-      log.fine(
-        "Received request to change state to $requestState while scale connected: $scaleConnected, blockOnNoScale: $blockOnNoScale, cleaningProfile: $isCleaningProfile",
-      );
-      if (requestState == MachineState.espresso &&
-          blockOnNoScale &&
-          !scaleConnected &&
-          !isCleaningProfile) {
-        log.warning(
-          "Blocking espresso request because no scale detected and blockOnNoScale is enabled",
-        );
-        return jsonBadRequest({
-          'details': 'No scale detected, blocking espresso request',
-          'type': 'block_no_scale',
-        });
-      }
-      final stoppingActiveShot =
-          requestState == MachineState.idle &&
-          _controller.currentShotState.state != ShotState.idle;
-      await _controller.requestMachineState(requestState);
-      if (stoppingActiveShot) {
-        _controller.recordStopIntent(ShotDecisionReason.apiStop);
-      }
-      return jsonOk(null);
+      return withDe1((_) => _legacyRequestState(requestState));
     });
+  }
+
+  Future<Response> _guardedRequestState(
+    MachineState requestState,
+    GuardedMachineAction action,
+  ) async {
+    if (requestState == MachineState.espresso &&
+        _settingsController.gatewayMode == GatewayMode.full) {
+      return _guardedActionRejected('full_gateway');
+    }
+    final stoppingActiveShot =
+        requestState == MachineState.idle &&
+        _controller.currentShotState.state != ShotState.idle;
+    final accepted = await _controller.requestGuardedMachineState(
+      action,
+      sourceStillValid: () => _sourceStillValid(action.sourceScale),
+      startStillAllowed: () =>
+          _settingsController.gatewayMode != GatewayMode.full,
+    );
+    if (!accepted) return _guardedActionRejected('stale_precondition');
+    if (stoppingActiveShot) {
+      _controller.recordStopIntent(ShotDecisionReason.apiStop);
+    }
+    return jsonOk(null);
+  }
+
+  Future<Response> _legacyRequestState(MachineState requestState) async {
+    final blockOnNoScale = _settingsController.blockOnNoScale;
+    final scaleConnected =
+        _scaleController.currentConnectionState ==
+        device.ConnectionState.connected;
+    final isCleaningProfile =
+        _workflowController.currentWorkflow.profile.beverageType ==
+        BeverageType.cleaning;
+    log.fine(
+      "Received request to change state to $requestState while scale connected: $scaleConnected, blockOnNoScale: $blockOnNoScale, cleaningProfile: $isCleaningProfile",
+    );
+    if (requestState == MachineState.espresso &&
+        blockOnNoScale &&
+        !scaleConnected &&
+        !isCleaningProfile) {
+      log.warning(
+        "Blocking espresso request because no scale detected and blockOnNoScale is enabled",
+      );
+      return jsonBadRequest({
+        'details': 'No scale detected, blocking espresso request',
+        'type': 'block_no_scale',
+      });
+    }
+    final stoppingActiveShot =
+        requestState == MachineState.idle &&
+        _controller.currentShotState.state != ShotState.idle;
+    await _controller.requestMachineState(requestState);
+    if (stoppingActiveShot) {
+      _controller.recordStopIntent(ShotDecisionReason.apiStop);
+    }
+    return jsonOk(null);
   }
 
   _GuardedActionParseResult? _parseGuardedAction(
