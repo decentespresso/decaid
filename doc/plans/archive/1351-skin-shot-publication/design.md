@@ -1,8 +1,9 @@
 # Skin shot publication API (#1351)
 
-Issue: decentespresso/decaid#1351 (accepted spec, L3, milestone 0.9.5).
-Supersedes PR #1352, which granted skin tokens `account:proxy:write` and was
-rejected in review 6241075609.
+Issue: decentespresso/decaid#1351 (accepted spec, L3, milestone 0.9.6; the
+December 21, 2026 amendment Q1 A/Q2 A/Q3 A applies). Supersedes PR #1352,
+which granted skin tokens `account:proxy:write` and was rejected in review
+6241075609.
 
 ## Goal
 
@@ -34,28 +35,34 @@ Request body (JSON, bounded):
 { "serial": "<machine serial>", "shotId": "<upstream shot id>" }
 ```
 
-Both fields are validated against strict patterns (serial: the existing
-serial format; shot id: digits only). Any other field is rejected. The caller
+Both fields are validated against strict patterns: `serial` is 1–64 ASCII
+alphanumerics or hyphens beginning with an alphanumeric, and `shotId` is
+1–128 ASCII alphanumerics or characters from `_.:-`, with consecutive dots
+forbidden. The body is limited to 1,024 bytes with a 10-second read timeout
+and uses the shared 413/408 responses. Any other field is rejected. The caller
 cannot supply a path, method, action, host or body for the upstream call.
 Decaid builds the request itself.
 
 | Status | Meaning |
 | --- | --- |
-| 200 `{ "shared": true, "url": "https://decentespresso.com/shot/..." }` | Published (url null if the upstream URL is not in the recognized form) |
-| 400 | Invalid body, serial or shot id |
-| 401 | Missing or invalid bearer token |
+| 200 `{ "shared": true, "url": "https://decentespresso.com/shot/..." }` | Published with a validated, non-null public Decent shot URL (HTTPS, trusted host, `/shot/<serial>/<shot id>`, no dot/dot-dot path segments) |
+| 400 `invalid_request` | Invalid body, serial or shot id; malformed UTF-8 body |
+| 401 `unauthorized` | Missing, unknown or revoked bearer token |
 | 403 `not_permitted` | Caller type cannot publish |
 | 403 `denied` | User denied, or the confirmation expired or was dismissed |
 | 404 `shot_not_found` | Upstream has no such uploaded shot for this account (no upload is attempted) |
+| 408 | Shared request-body timeout response |
 | 409 `authorization_changed` | Account, skin session, installation or grant changed before dispatch. Zero upstream calls |
 | 412 `account_not_linked` / `account_auth_invalid` | No usable linked account |
+| 413 | Shared oversized-body response |
 | 429 `busy` | Another publication confirmation is pending, or the caller is in its denial cooldown |
-| 502 `upstream_error` / `outcome_unknown` | Upstream refused, or the network outcome is unknown. Never retried automatically |
+| 500 `error` | Unexpected internal failure |
+| 502 `upstream_error` / `outcome_unknown` | Upstream refused, or the network outcome is unknown, or an upstream 2xx returned a missing, malformed or untrusted URL. The shot may already be public; never retried automatically and no untrusted link is exposed |
 | 503 `confirmation_unavailable` | No native UI to confirm with (headless) |
 
-Older Decaid versions answer `404` for this route. Skins treat `404` or `405`
-as "not supported" and must not fall back to the account proxy. This goes in
-`doc/Skins.md`.
+Older Decaid versions answer plain `404` (without `shot_not_found`) or `405`
+for this route. Skins distinguish a missing shot from an unsupported endpoint
+and must not fall back to the account proxy. This goes in `doc/Skins.md`.
 
 ## Callers
 
@@ -198,14 +205,44 @@ new key, `shot_publication_grants`. It is separate from
   local and bundled asset-seeded packages get no installation id and fail
   closed. No sidecar file is kept.
 - Grants are pruned against the active installation map on install, removal,
-  startup and identity assignment. A skin reinstalled under the same declared
-  id from another source gets a new installation id and therefore needs fresh
-  confirmation. A failed replacement leaves the previous identity and grant
-  unchanged.
+  startup and identity assignment once that map is non-empty; the startup
+  subscription runs before `WebUIStorage` completes its scan, so an empty
+  pre-scan map is skipped rather than pruning persisted grants. A skin
+  reinstalled under the same declared id from another source gets a new
+  installation id and therefore needs fresh confirmation. A failed replacement
+  leaves the previous identity and grant unchanged.
 - Account binding changes (unlink/relink, replacement, return, security
   reset or a rejected session) synchronously bump the store generation and
   clear grants before any await, so a delayed prompt cannot recreate a grant
-  for a previous account. Read consent is untouched.
+  for a previous account. Read consent is untouched. `clear()` confirms both
+  directions: after delete it reads the record back, and a delete that returns
+  normally while leaving bytes falls back to overwriting and confirming an
+  empty record. It returns `confirmed` plus the affected stored grant records
+  (or the pre-clear in-memory snapshot flagged `affectedUnknown` when the
+  record cannot be read), and never reports durable success when delete,
+  overwrite or read-back cannot be confirmed. `bindShotPublicationGrantLifecycle`
+  handles that result without an uncaught async error. A confirmed clear keeps
+  the ordinary `.rea_installation_id` markers. If and only if a durable clear
+  cannot be confirmed and affected grants are known, the binding revokes each
+  affected managed skin's marker (active and inactive) through
+  `WebUIStorage.revokePublicationInstallationIdentity`, under the existing
+  `_serializeSkinDestination` lock, matching the raw on-disk marker against
+  the granted installation id and leaving ungranted or already-replaced
+  markers untouched. The next publication preparation lazily assigns a fresh
+  identity, so stale grant bytes can no longer authorize. An unreadable grant
+  record fails closed for the affected scope without a broad reset. Marker
+  revocation and reconciliation failures are logged; when the grant storage
+  and the independent filesystem both fail, the clear is logged as
+  unconfirmed, never as success, and a later retry re-checks the raw marker.
+  Verified production lifecycle: two granted managed skins (one inactive) and
+  an ungranted control, unlink/restart/normal OAuth return/restart on the same
+  account while the grant key refuses delete and write. The unconfirmed clear
+  revokes both granted markers, keeps the control, leaves stale grant bytes,
+  denies the returned bridge request with a new prompt and zero extra share
+  POSTs, and renewed opt-in plus later restarts publish with the fresh
+  identity while assets, paths and read consent stay unchanged. The adjacent
+  replacement control passes (prompted 403, no new share request). No new
+  tombstone key or identity outside publication is introduced.
 - The account page "Shot publishing" section lists grants for the linked
   account with Revoke buttons. Revoking a grant does not touch read consent.
 
@@ -222,7 +259,11 @@ one attempt with no retry and skips `_requireConsent` (publication
 authorization is the stronger, operation-specific consent: decision D2).
 
 `ShotPublicationService` maps outcomes once for both the HTTP handler and the
-native bridge; nothing is retried automatically.
+native bridge; nothing is retried automatically. A 2xx upstream response is
+success only with a validated public Decent shot URL; otherwise it becomes
+`502 outcome_unknown` with a safe explanation that the shot may already be
+public, no echoed untrusted link and one upstream request. Existing valid
+upstream encodings (`{"url": ...}` JSON and plain-text URL) remain accepted.
 
 ## Files
 
@@ -298,9 +339,30 @@ Automated (written first):
   keeps read consent; account lifecycle clearing has no delayed
   resurrection. Revocation disables the grant in-process before persistence;
   a failed write keeps the visible row and exposes retry status, while a
-  successful retry remains revoked after a fresh store instance.
+  successful retry remains revoked after a fresh store instance. `clear()`
+  confirms delete and overwrite read-backs (a silently ignored delete leaves a
+  confirmed empty overwrite or an unconfirmed result with affected grants);
+  an unreadable record is reported as `affectedUnknown`. Publication identity
+  revocation only removes the exact granted marker, ignores a newer replaced
+  marker, is not confirmed on failure, re-checks the raw marker on retry,
+  serializes with skin replacement on the same destination, and is lazily
+  reassigned only on the next publication preparation. The real
+  managed-installation lifecycle test exercises multiple granted skins, stale
+  bytes, same-account OAuth return, restarts, denial with zero extra POSTs,
+  renewed opt-in, and the unconfirmed double-failure log path.
 - Handler: body allowlist, path/method/action injection rejected, API-client
-  and plugin callers 403, tokens 401, error mapping, no retry.
+  and plugin callers 403, tokens 401, error mapping, shared 408/413 bodies,
+  malformed UTF-8 request body 400, no retry and no untrusted link in results
+  or logs.
+- API contract: `test/api/shot_publication_spec_test.dart` compares the
+  production route, authentication, request fields, identifier patterns, body
+  limits with virtual timeout, status codes and response shapes with
+  `assets/api/rest_v1.yml`, and exercises the emitted skin helper plus the
+  `doc/Skins.md` example offline over HTTP and the bridge.
+- Bridge/HTTP results: valid links (JSON and plain text) succeed with one
+  upstream request; missing, null, malformed or untrusted links return
+  `502 outcome_unknown` once; HTTP still prompts, cannot create a grant and
+  sends nothing on denial; a stale or untrusted frame cannot use a grant.
 - Regression: existing proxy middleware, consent gate, account tokens and
   shot-upload plugin suites unchanged.
 
@@ -310,4 +372,4 @@ in-process fake-account harness covers the production route and
 browser-admission stack without live services. Ownership enforcement is not
 proved by a stub upstream; Android tablet, independent external browser,
 headless Linux and authorized disposable live-backend validation remain
-operator-approved gaps (see `.lane/closeout.md`).
+operator-approved gaps.

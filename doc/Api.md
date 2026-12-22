@@ -141,11 +141,16 @@ accounts that are not signed in do not receive the nudge.
 
 `POST /api/v1/account/shots/share` with `{"serial": "...", "shotId": "..."}`
 makes one shot that is already uploaded to the linked account public on
-decentespresso.com and answers `{"shared": true, "url": ...}`. Decaid builds
-the upstream request itself; the caller cannot choose a path, method, action
-or body, and unsharing and chart images are not exposed. Only the skin token
-injected into served skin pages may call it. API-client and plugin tokens get
-403 `not_permitted`.
+decentespresso.com and answers `{"shared": true, "url": ...}`. A 200 carries
+a validated, non-null public Decent shot URL on `https://decentespresso.com`
+under `/shot/<serial>/<shot id>`; if the upstream 2xx response has a missing,
+malformed or untrusted link, the result is `502 outcome_unknown` explaining
+that the shot may already be public, never a null link and never an automatic
+retry or fallback. Decaid builds the upstream request itself; the caller
+cannot choose a path, method, action or body, and unsharing and chart images
+are not exposed. The body is limited to 1,024 bytes with a 10-second read
+timeout (shared 413/408 responses). Only the skin token injected into served
+skin pages may call it. API-client and plugin tokens get 403 `not_permitted`.
 
 Publication has its own authorization, separate from account access consent:
 remembered consent and `--trust-consent` / `--trust-all-consent` never
@@ -166,8 +171,8 @@ confirmation may be pending at a time (`429 busy`), a denial starts a 10-second
 cooldown, a headless install answers `503 confirmation_unavailable`, and an
 account, token, serving-view, installation or grant change before dispatch
 answers `409 authorization_changed` with no upstream call. A failed upstream
-request is never retried: `502 outcome_unknown` means the shot may or may not
-be public. See `assets/api/rest_v1.yml` for every status.
+request is never retried: `502 outcome_unknown` means the shot may already be
+public. See `assets/api/rest_v1.yml` for every status.
 
 ---
 

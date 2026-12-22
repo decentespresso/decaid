@@ -9,8 +9,16 @@ import 'package:reaprime/src/services/account/decent_proxy_service.dart';
 import 'package:reaprime/src/services/account/shot_publication_authorizer.dart';
 
 final RegExp _publicShotUrl = RegExp(
-  r'^https://decentespresso\.com/shot/[A-Za-z0-9-]+/[A-Za-z0-9_.:-]+$',
+  r'^https://decentespresso\.com/shot/[A-Za-z0-9][A-Za-z0-9-]{0,63}/'
+  r'(?!\.{1,2}$)(?!.*\.\.)[A-Za-z0-9_.:-]{1,128}$',
 );
+
+const _unfinishedMessage =
+    'The request to decentespresso.com did not complete; the shot may already '
+    'be public';
+const _unusableLinkMessage =
+    'decentespresso.com accepted the request but did not return a usable public '
+    'link; the shot may already be public';
 
 @immutable
 class ShotPublicationResult {
@@ -133,12 +141,7 @@ class ShotPublicationService implements SkinPublicationHostEndpoint {
     } on ArgumentError {
       return _error(400, 'invalid_request', 'Invalid serial or shot id');
     } on ShotPublicationOutcomeUnknownException {
-      return _error(
-        502,
-        'outcome_unknown',
-        'The request to decentespresso.com did not complete; the shot may '
-            'or may not be public',
-      );
+      return _outcomeUnknown(_unfinishedMessage);
     } on ShotPublicationException catch (e) {
       return _refusal(e);
     } on DecentAccountNotLinkedException {
@@ -155,12 +158,7 @@ class ShotPublicationService implements SkinPublicationHostEndpoint {
           e is TimeoutException ||
           e is HandshakeException) {
         _log.warning('Shot publication outcome unknown', e, st);
-        return _error(
-          502,
-          'outcome_unknown',
-          'The request to decentespresso.com did not complete; the shot may '
-              'or may not be public',
-        );
+        return _outcomeUnknown(_unfinishedMessage);
       }
       _log.warning('Shot publication failed', e, st);
       return _error(500, 'error', 'Shot publication failed');
@@ -170,10 +168,14 @@ class ShotPublicationService implements SkinPublicationHostEndpoint {
   ShotPublicationResult _published(DecentProxyResponse response) {
     final status = response.statusCode;
     if (status >= 200 && status < 300) {
-      return ShotPublicationResult(200, {
-        'shared': true,
-        'url': _publicUrlFrom(response),
-      });
+      final url = _publicUrlFrom(response);
+      if (url == null) {
+        _log.warning(
+          'Shot publication response $status had no usable public link',
+        );
+        return _outcomeUnknown(_unusableLinkMessage);
+      }
+      return ShotPublicationResult(200, {'shared': true, 'url': url});
     }
     if (status == 404) {
       return _error(404, 'shot_not_found', 'No such uploaded shot');
@@ -218,24 +220,34 @@ class ShotPublicationService implements SkinPublicationHostEndpoint {
       e.code,
       'The account or skin session changed; request again',
     ),
-    ShotPublicationOutcomeUnknownException() => _error(
-      502,
-      e.code,
-      'The request to decentespresso.com did not complete; the shot may '
-      'or may not be public',
+    ShotPublicationOutcomeUnknownException() => _outcomeUnknown(
+      _unfinishedMessage,
     ),
   };
 
   static String? _publicUrlFrom(DecentProxyResponse response) {
+    final String text;
     try {
-      final decoded = jsonDecode(response.body);
-      final url = decoded is Map ? decoded['url'] : null;
-      return url is String && _publicShotUrl.hasMatch(url) ? url : null;
+      text = utf8.decode(response.bodyBytes);
     } on FormatException {
-      final text = response.body.trim();
-      return _publicShotUrl.hasMatch(text) ? text : null;
+      return null;
     }
+    Object? decoded;
+    try {
+      decoded = jsonDecode(text);
+    } on FormatException {
+      decoded = null;
+    }
+    if (decoded is Map) {
+      final url = decoded['url'];
+      return url is String && _publicShotUrl.hasMatch(url) ? url : null;
+    }
+    final trimmed = text.trim();
+    return _publicShotUrl.hasMatch(trimmed) ? trimmed : null;
   }
+
+  static ShotPublicationResult _outcomeUnknown(String error) =>
+      _error(502, 'outcome_unknown', error);
 
   static ShotPublicationResult _error(int status, String code, String error) =>
       ShotPublicationResult(status, {'error': error, 'code': code});

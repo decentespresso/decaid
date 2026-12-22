@@ -208,12 +208,33 @@ void main() {
     expect(authorized, isFalse);
   });
 
+  test('accepts the documented identifier bounds', () async {
+    final service = build((_) async => http.Response('{"ok":true}', 200));
+    final serial = 'A${'b' * 62}-';
+    final shotId = 'A${'0' * 125}.-';
+
+    final response = await publish(service, serial: serial, shotId: shotId);
+
+    expect(response.statusCode, 200);
+    expect(sent.single.url.queryParameters, {
+      'action': 'share',
+      'sn': serial,
+      'id': shotId,
+    });
+  });
+
   for (final (serial, shotId) in [
     ('', '17'),
     ('DE1-123', ''),
     ('DE1/123', '17'),
+    ('-DE1', '17'),
+    ('DE1_123', '17'),
+    ('A' * 65, '17'),
     ('DE1-123', '17&action=unshare'),
     ('DE1-123', '../shot_upload'),
+    ('DE1-123', '..'),
+    ('DE1-123', 'a..b'),
+    ('DE1-123', '1' * 129),
     ('DE1-123', '1' * 200),
     ('DE1 123', '17'),
   ]) {

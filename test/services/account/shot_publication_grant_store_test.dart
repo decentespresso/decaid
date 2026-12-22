@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -12,9 +13,23 @@ class _FailingCredentialStore implements CredentialStore {
   final _inner = FakeCredentialStore();
   String? failingWriteKey;
   int? remainingWriteFailures;
+  String? droppingWriteKey;
+  int? remainingDroppedWrites;
+  String? failingDeleteKey;
+  int? remainingDeleteFailures;
+  String? droppingDeleteKey;
+  int? remainingDroppedDeletes;
+  String? failingReadKey;
+  int? remainingReadFailures;
 
   @override
-  Future<String?> read({required String key}) => _inner.read(key: key);
+  Future<String?> read({required String key}) async {
+    if (key == failingReadKey && (remainingReadFailures ?? 0) > 0) {
+      remainingReadFailures = remainingReadFailures! - 1;
+      throw StateError('read failed');
+    }
+    return _inner.read(key: key);
+  }
 
   @override
   Future<void> write({required String key, required String value}) async {
@@ -22,11 +37,54 @@ class _FailingCredentialStore implements CredentialStore {
       remainingWriteFailures = remainingWriteFailures! - 1;
       throw StateError('write failed');
     }
+    if (key == droppingWriteKey && (remainingDroppedWrites ?? 0) > 0) {
+      remainingDroppedWrites = remainingDroppedWrites! - 1;
+      return;
+    }
     await _inner.write(key: key, value: value);
   }
 
   @override
-  Future<void> delete({required String key}) => _inner.delete(key: key);
+  Future<void> delete({required String key}) async {
+    if (key == failingDeleteKey && (remainingDeleteFailures ?? 0) > 0) {
+      remainingDeleteFailures = remainingDeleteFailures! - 1;
+      throw StateError('delete failed');
+    }
+    if (key == droppingDeleteKey && (remainingDroppedDeletes ?? 0) > 0) {
+      remainingDroppedDeletes = remainingDroppedDeletes! - 1;
+      return;
+    }
+    await _inner.delete(key: key);
+  }
+}
+
+class _GatedCredentialStore extends _FailingCredentialStore {
+  Completer<void>? readGate;
+  Completer<void>? writeGate;
+  final readStarted = Completer<void>();
+  final writeStarted = Completer<void>();
+
+  @override
+  Future<String?> read({required String key}) async {
+    if (key == ShotPublicationGrantStore.storageKey && readGate != null) {
+      final gate = readGate!;
+      readGate = null;
+      if (!readStarted.isCompleted) readStarted.complete();
+      await gate.future;
+    }
+    return super.read(key: key);
+  }
+
+  @override
+  Future<void> write({required String key, required String value}) async {
+    if (key == ShotPublicationGrantStore.storageKey && writeGate != null) {
+      final gate = writeGate!;
+      writeGate = null;
+      if (!writeStarted.isCompleted) writeStarted.complete();
+      await gate.future;
+    }
+    await super.write(key: key, value: value);
+  }
 }
 
 void main() {
@@ -235,13 +293,315 @@ void main() {
 
       final clearing = store.clear();
       expect(store.generation, greaterThan(generation));
-      await clearing;
+      expect((await clearing).confirmed, isTrue);
 
       expect(await store.has('skin:a', 'install-a', 'acct-1'), isFalse);
       expect(await store.has('skin:b', 'install-b', 'acct-2'), isFalse);
       expect(
         await credentials.read(key: ShotPublicationGrantStore.storageKey),
         isNull,
+      );
+    },
+  );
+
+  test(
+    'a silently ignored delete still leaves a confirmed empty record',
+    () async {
+      await store.grant(
+        skinKey: 'skin:a',
+        skinLabel: 'A',
+        accountId: 'acct-1',
+        installationId: 'install-a',
+      );
+      credentials.droppingDeleteKey = ShotPublicationGrantStore.storageKey;
+      credentials.remainingDroppedDeletes = 10;
+
+      expect((await store.clear()).confirmed, isTrue);
+
+      expect(
+        await credentials.read(key: ShotPublicationGrantStore.storageKey),
+        '[]',
+      );
+      expect(
+        await ShotPublicationGrantStore(credentialStore: credentials)
+            .list('acct-1'),
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'failed deletion during clear overwrites the record with an empty list',
+    () async {
+      await store.grant(
+        skinKey: 'skin:a',
+        skinLabel: 'A',
+        accountId: 'acct-1',
+        installationId: 'install-a',
+      );
+      credentials.failingDeleteKey = ShotPublicationGrantStore.storageKey;
+      credentials.remainingDeleteFailures = 10;
+
+      expect((await store.clear()).confirmed, isTrue);
+
+      expect(
+        await credentials.read(key: ShotPublicationGrantStore.storageKey),
+        '[]',
+      );
+      expect(
+        await ShotPublicationGrantStore(credentialStore: credentials)
+            .list('acct-1'),
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'clear reports failed persistence when deletion and overwrite both throw',
+    () async {
+      await store.grant(
+        skinKey: 'skin:a',
+        skinLabel: 'A',
+        accountId: 'acct-1',
+        installationId: 'install-a',
+      );
+      credentials.failingDeleteKey = ShotPublicationGrantStore.storageKey;
+      credentials.remainingDeleteFailures = 10;
+      credentials.failingWriteKey = ShotPublicationGrantStore.storageKey;
+      credentials.remainingWriteFailures = 10;
+
+      final result = await store.clear();
+
+      expect(result.confirmed, isFalse);
+      expect(result.affectedUnknown, isFalse);
+      expect(result.affected.single.skinKey, 'skin:a');
+      expect(result.affected.single.installationId, 'install-a');
+      expect(store.hasCached('skin:a', 'install-a', 'acct-1'), isFalse);
+      expect(await store.has('skin:a', 'install-a', 'acct-1'), isFalse);
+      expect(
+        await credentials.read(key: ShotPublicationGrantStore.storageKey),
+        contains('acct-1'),
+      );
+    },
+  );
+
+  test('clear reports failed persistence when the empty overwrite cannot be '
+      'read back', () async {
+    await store.grant(
+      skinKey: 'skin:a',
+      skinLabel: 'A',
+      accountId: 'acct-1',
+      installationId: 'install-a',
+    );
+    credentials.failingDeleteKey = ShotPublicationGrantStore.storageKey;
+    credentials.remainingDeleteFailures = 10;
+    credentials.droppingWriteKey = ShotPublicationGrantStore.storageKey;
+    credentials.remainingDroppedWrites = 10;
+
+    final result = await store.clear();
+
+    expect(result.confirmed, isFalse);
+    expect(result.affectedUnknown, isFalse);
+    expect(result.affected.single.installationId, 'install-a');
+    expect(store.hasCached('skin:a', 'install-a', 'acct-1'), isFalse);
+    expect(await store.has('skin:a', 'install-a', 'acct-1'), isFalse);
+    expect(
+      await credentials.read(key: ShotPublicationGrantStore.storageKey),
+      contains('acct-1'),
+    );
+  });
+
+  test(
+    'clear reports an unreadable affected record without claiming a clear',
+    () async {
+      await store.grant(
+        skinKey: 'skin:a',
+        skinLabel: 'A',
+        accountId: 'acct-1',
+        installationId: 'install-a',
+      );
+      credentials.failingDeleteKey = ShotPublicationGrantStore.storageKey;
+      credentials.remainingDeleteFailures = 10;
+      credentials.failingWriteKey = ShotPublicationGrantStore.storageKey;
+      credentials.remainingWriteFailures = 10;
+      credentials.failingReadKey = ShotPublicationGrantStore.storageKey;
+      credentials.remainingReadFailures = 10;
+
+      final result = await store.clear();
+
+      expect(result.confirmed, isFalse);
+      expect(result.affectedUnknown, isTrue);
+      expect(result.affected.single.installationId, 'install-a');
+    },
+  );
+
+  test(
+    'a fresh store cannot enumerate an unreadable affected record',
+    () async {
+      await store.grant(
+        skinKey: 'skin:a',
+        skinLabel: 'A',
+        accountId: 'acct-1',
+        installationId: 'install-a',
+      );
+      final reloaded = ShotPublicationGrantStore(credentialStore: credentials);
+      credentials.failingDeleteKey = ShotPublicationGrantStore.storageKey;
+      credentials.remainingDeleteFailures = 10;
+      credentials.failingWriteKey = ShotPublicationGrantStore.storageKey;
+      credentials.remainingWriteFailures = 10;
+      credentials.failingReadKey = ShotPublicationGrantStore.storageKey;
+      credentials.remainingReadFailures = 10;
+
+      final result = await reloaded.clear();
+
+      expect(result.confirmed, isFalse);
+      expect(result.affectedUnknown, isTrue);
+      expect(result.affected, isEmpty);
+    },
+  );
+
+  test('a corrupt record is reported as unreadable affected grants', () async {
+    await credentials.write(
+      key: ShotPublicationGrantStore.storageKey,
+      value: '{nope',
+    );
+    credentials.failingDeleteKey = ShotPublicationGrantStore.storageKey;
+    credentials.remainingDeleteFailures = 10;
+    credentials.failingWriteKey = ShotPublicationGrantStore.storageKey;
+    credentials.remainingWriteFailures = 10;
+
+    final result = await store.clear();
+
+    expect(result.confirmed, isFalse);
+    expect(result.affectedUnknown, isTrue);
+    expect(result.affected, isEmpty);
+  });
+
+  test(
+    'a silently ignored delete with a failed overwrite is not confirmed',
+    () async {
+      await store.grant(
+        skinKey: 'skin:a',
+        skinLabel: 'A',
+        accountId: 'acct-1',
+        installationId: 'install-a',
+      );
+      credentials.droppingDeleteKey = ShotPublicationGrantStore.storageKey;
+      credentials.remainingDroppedDeletes = 10;
+      credentials.failingWriteKey = ShotPublicationGrantStore.storageKey;
+      credentials.remainingWriteFailures = 10;
+
+      final result = await store.clear();
+
+      expect(result.confirmed, isFalse);
+      expect(result.affectedUnknown, isFalse);
+      expect(result.affected.single.skinKey, 'skin:a');
+    },
+  );
+
+  test(
+    'clear keeps the cache empty after an in-flight load drains on a confirmed '
+    'delete',
+    () async {
+      final gated = _GatedCredentialStore();
+      final seeder = ShotPublicationGrantStore(credentialStore: gated);
+      await seeder.grant(
+        skinKey: 'skin:a',
+        skinLabel: 'A',
+        accountId: 'acct-1',
+        installationId: 'install-a',
+      );
+      final fresh = ShotPublicationGrantStore(credentialStore: gated);
+      final gate = Completer<void>();
+      gated.readGate = gate;
+
+      final inFlightHas = fresh.has('skin:a', 'install-a', 'acct-1');
+      await gated.readStarted.future;
+      final clearing = fresh.clear();
+      gate.complete();
+
+      expect(await inFlightHas, isTrue);
+      expect((await clearing).confirmed, isTrue);
+      expect(
+        await gated.read(key: ShotPublicationGrantStore.storageKey),
+        isNull,
+      );
+      expect(fresh.hasCached('skin:a', 'install-a', 'acct-1'), isFalse);
+      expect(await fresh.has('skin:a', 'install-a', 'acct-1'), isFalse);
+      expect(await fresh.list('acct-1'), isEmpty);
+
+      await fresh.grant(
+        skinKey: 'skin:b',
+        skinLabel: 'B',
+        accountId: 'acct-2',
+        installationId: 'install-b',
+      );
+      expect(fresh.hasCached('skin:b', 'install-b', 'acct-2'), isTrue);
+      expect(await fresh.has('skin:b', 'install-b', 'acct-2'), isTrue);
+      expect((await fresh.list('acct-2')).single.skinKey, 'skin:b');
+    },
+  );
+
+  test('clear keeps the cache empty after an in-flight write drains on a '
+      'confirmed delete', () async {
+    final gated = _GatedCredentialStore();
+    final fresh = ShotPublicationGrantStore(credentialStore: gated);
+    final gate = Completer<void>();
+    gated.writeGate = gate;
+
+    final inFlightGrant = fresh.grant(
+      skinKey: 'skin:a',
+      skinLabel: 'A',
+      accountId: 'acct-1',
+      installationId: 'install-a',
+    );
+    await gated.writeStarted.future;
+    final clearing = fresh.clear();
+    gate.complete();
+    await inFlightGrant;
+
+    expect((await clearing).confirmed, isTrue);
+    expect(await gated.read(key: ShotPublicationGrantStore.storageKey), isNull);
+    expect(fresh.hasCached('skin:a', 'install-a', 'acct-1'), isFalse);
+    expect(await fresh.has('skin:a', 'install-a', 'acct-1'), isFalse);
+    expect(await fresh.list('acct-1'), isEmpty);
+  });
+
+  test(
+    'an unconfirmed clear drops the stale cache left by an in-flight load',
+    () async {
+      final gated = _GatedCredentialStore();
+      final seeder = ShotPublicationGrantStore(credentialStore: gated);
+      await seeder.grant(
+        skinKey: 'skin:a',
+        skinLabel: 'A',
+        accountId: 'acct-1',
+        installationId: 'install-a',
+      );
+      gated.failingDeleteKey = ShotPublicationGrantStore.storageKey;
+      gated.remainingDeleteFailures = 10;
+      gated.failingWriteKey = ShotPublicationGrantStore.storageKey;
+      gated.remainingWriteFailures = 10;
+      final fresh = ShotPublicationGrantStore(credentialStore: gated);
+      final gate = Completer<void>();
+      gated.readGate = gate;
+
+      final inFlightHas = fresh.has('skin:a', 'install-a', 'acct-1');
+      await gated.readStarted.future;
+      final clearing = fresh.clear();
+      gate.complete();
+
+      expect(await inFlightHas, isTrue);
+      final result = await clearing;
+
+      expect(result.confirmed, isFalse);
+      expect(result.affected.single.installationId, 'install-a');
+      expect(fresh.hasCached('skin:a', 'install-a', 'acct-1'), isFalse);
+      expect(await fresh.has('skin:a', 'install-a', 'acct-1'), isFalse);
+      expect(await fresh.list('acct-1'), isEmpty);
+      expect(
+        await gated.read(key: ShotPublicationGrantStore.storageKey),
+        contains('acct-1'),
       );
     },
   );

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -521,4 +522,347 @@ void main() {
       );
     },
   );
+
+  test('revoking a publication installation identity only removes the exact '
+      'granted marker', () async {
+    await http.runWithClient(
+      () async {
+        await storage.installFromGitHub('acme/streamline', branch: 'dist');
+        await storage.installFromGitHub('acme/beta', branch: 'dist');
+      },
+      () => githubClient(
+        etags: {'acme/streamline': 'a-v1', 'acme/beta': 'b-v1'},
+        archives: {
+          'acme/streamline': archiveFor('streamline.js', '1.0.0'),
+          'acme/beta': archiveFor('beta', '1.0.0'),
+        },
+      ),
+    );
+    final streamlineId = storage.publicationInstallations['skin:streamline.js'];
+    final betaId = storage.publicationInstallations['skin:beta'];
+    expect(streamlineId, isNotNull);
+    expect(betaId, isNotNull);
+
+    expect(
+      await storage.revokePublicationInstallationIdentity(
+        skinKey: 'skin:streamline.js',
+        installationId: streamlineId!,
+      ),
+      isTrue,
+    );
+    expect(
+      storage.publicationInstallations.containsKey('skin:streamline.js'),
+      isFalse,
+    );
+    expect(
+      File('${webUIDir.path}/streamline.js/.rea_installation_id').existsSync(),
+      isFalse,
+    );
+    expect(storage.publicationInstallations['skin:beta'], betaId);
+    expect(
+      File('${webUIDir.path}/beta/.rea_installation_id').existsSync(),
+      isTrue,
+    );
+
+    expect(
+      await storage.revokePublicationInstallationIdentity(
+        skinKey: 'skin:beta',
+        installationId: 'other-installation',
+      ),
+      isTrue,
+    );
+    expect(
+      File('${webUIDir.path}/beta/.rea_installation_id')
+          .readAsStringSync()
+          .trim(),
+      betaId,
+    );
+  });
+
+  test(
+    'revocation leaves a newer already-replaced installation identity',
+    () async {
+      final etags = {'acme/streamline': 'v1'};
+      final archives = {
+        'acme/streamline': archiveFor('streamline.js', '1.0.0'),
+      };
+      final client = githubClient(etags: etags, archives: archives);
+      await http.runWithClient(
+        () => storage.installFromGitHub('acme/streamline', branch: 'dist'),
+        () => client,
+      );
+      final firstId = storage.publicationInstallations['skin:streamline.js'];
+      expect(firstId, isNotNull);
+
+      etags['acme/streamline'] = 'v2';
+      archives['acme/streamline'] = archiveFor('streamline.js', '1.1.0');
+      await http.runWithClient(() => storage.updateAllSkins(), () => client);
+      final replacedId = storage.publicationInstallations['skin:streamline.js'];
+      expect(replacedId, isNotNull);
+      expect(replacedId, isNot(firstId));
+
+      expect(
+        await storage.revokePublicationInstallationIdentity(
+          skinKey: 'skin:streamline.js',
+          installationId: firstId!,
+        ),
+        isTrue,
+      );
+      expect(
+        File('${webUIDir.path}/streamline.js/.rea_installation_id')
+            .readAsStringSync()
+            .trim(),
+        replacedId,
+      );
+      expect(
+        storage.publicationInstallations['skin:streamline.js'],
+        replacedId,
+      );
+
+      expect(
+        await storage.revokePublicationInstallationIdentity(
+          skinKey: 'skin:streamline.js',
+          installationId: replacedId!,
+        ),
+        isTrue,
+      );
+      expect(
+        File('${webUIDir.path}/streamline.js/.rea_installation_id')
+            .existsSync(),
+        isFalse,
+      );
+    },
+  );
+
+  test('a failed marker revocation is not confirmed and a retry checks the '
+      'raw on-disk marker', () async {
+    await http.runWithClient(
+      () => storage.installFromGitHub('acme/streamline', branch: 'dist'),
+      () => githubClient(
+        etags: {'acme/streamline': 'a-v1'},
+        archives: {'acme/streamline': archiveFor('streamline.js', '1.0.0')},
+      ),
+    );
+    final id = storage.publicationInstallations['skin:streamline.js']!;
+    final marker = File('${webUIDir.path}/streamline.js/.rea_installation_id');
+    var attempts = 0;
+    storage.debugInstallationIdRevoker = (file) async {
+      attempts++;
+      throw FileSystemException('locked', file.path);
+    };
+
+    expect(
+      await storage.revokePublicationInstallationIdentity(
+        skinKey: 'skin:streamline.js',
+        installationId: id,
+      ),
+      isFalse,
+    );
+    expect(attempts, 1);
+    expect(marker.readAsStringSync().trim(), id);
+    expect(
+      storage.publicationInstallationIdForPath(
+        '${webUIDir.path}/streamline.js',
+      ),
+      id,
+    );
+
+    storage.debugInstallationIdRevoker = null;
+    expect(
+      await storage.revokePublicationInstallationIdentity(
+        skinKey: 'skin:streamline.js',
+        installationId: id,
+      ),
+      isTrue,
+    );
+    expect(marker.existsSync(), isFalse);
+  });
+
+  test('an unreadable installation identity is neither removed nor confirmed '
+      'revoked', () async {
+    if (Platform.isWindows) {
+      markTestSkipped('requires POSIX file permissions');
+      return;
+    }
+    if (Process.runSync('/usr/bin/id', ['-u']).stdout.toString().trim() ==
+        '0') {
+      markTestSkipped('root can read a chmod 000 marker');
+      return;
+    }
+    await http.runWithClient(
+      () => storage.installFromGitHub('acme/streamline', branch: 'dist'),
+      () => githubClient(
+        etags: {'acme/streamline': 'a-v1'},
+        archives: {'acme/streamline': archiveFor('streamline.js', '1.0.0')},
+      ),
+    );
+    final id = storage.publicationInstallations['skin:streamline.js']!;
+    final marker = File('${webUIDir.path}/streamline.js/.rea_installation_id');
+    final locked = Process.runSync('chmod', ['000', marker.path]);
+    expect(locked.exitCode, 0);
+    try {
+      expect(
+        await storage.revokePublicationInstallationIdentity(
+          skinKey: 'skin:streamline.js',
+          installationId: id,
+        ),
+        isFalse,
+      );
+      expect(
+        FileSystemEntity.typeSync(marker.path, followLinks: false),
+        FileSystemEntityType.file,
+      );
+    } finally {
+      if (marker.existsSync()) {
+        Process.runSync('chmod', ['600', marker.path]);
+      }
+    }
+    expect(marker.readAsStringSync().trim(), id);
+
+    expect(
+      await storage.revokePublicationInstallationIdentity(
+        skinKey: 'skin:streamline.js',
+        installationId: id,
+      ),
+      isTrue,
+    );
+    expect(marker.existsSync(), isFalse);
+  });
+
+  test(
+    'a malformed installation identity is not removed or confirmed revoked',
+    () async {
+      await http.runWithClient(
+        () => storage.installFromGitHub('acme/streamline', branch: 'dist'),
+        () => githubClient(
+          etags: {'acme/streamline': 'a-v1'},
+          archives: {'acme/streamline': archiveFor('streamline.js', '1.0.0')},
+        ),
+      );
+      final id = storage.publicationInstallations['skin:streamline.js']!;
+      final marker = File(
+        '${webUIDir.path}/streamline.js/.rea_installation_id',
+      );
+      marker.writeAsStringSync('not an installation id');
+
+      expect(
+        await storage.revokePublicationInstallationIdentity(
+          skinKey: 'skin:streamline.js',
+          installationId: id,
+        ),
+        isFalse,
+      );
+      expect(marker.readAsStringSync(), 'not an installation id');
+    },
+  );
+
+  test('an indeterminate marker after a revocation attempt is not confirmed '
+      'revoked', () async {
+    await http.runWithClient(
+      () => storage.installFromGitHub('acme/streamline', branch: 'dist'),
+      () => githubClient(
+        etags: {'acme/streamline': 'a-v1'},
+        archives: {'acme/streamline': archiveFor('streamline.js', '1.0.0')},
+      ),
+    );
+    final id = storage.publicationInstallations['skin:streamline.js']!;
+    final marker = File('${webUIDir.path}/streamline.js/.rea_installation_id');
+    storage.debugInstallationIdRevoker = (file) async {
+      await file.writeAsString('corrupt marker');
+    };
+
+    expect(
+      await storage.revokePublicationInstallationIdentity(
+        skinKey: 'skin:streamline.js',
+        installationId: id,
+      ),
+      isFalse,
+    );
+    storage.debugInstallationIdRevoker = null;
+    expect(marker.readAsStringSync(), 'corrupt marker');
+  });
+
+  test(
+    'revocation and skin removal serialize on the same skin destination',
+    () async {
+      await http.runWithClient(
+        () => storage.installFromGitHub('acme/streamline', branch: 'dist'),
+        () => githubClient(
+          etags: {'acme/streamline': 'a-v1'},
+          archives: {'acme/streamline': archiveFor('streamline.js', '1.0.0')},
+        ),
+      );
+      final id = storage.publicationInstallations['skin:streamline.js']!;
+      final started = Completer<void>();
+      final release = Completer<void>();
+      storage.debugInstallationIdRevoker = (file) async {
+        started.complete();
+        await release.future;
+        await file.delete();
+      };
+      final queueEvents = <(String, bool)>[];
+      storage.skinDestinationQueueObserver = (skinId, queued) =>
+          queueEvents.add((skinId, queued));
+
+      final revocation = storage.revokePublicationInstallationIdentity(
+        skinKey: 'skin:streamline.js',
+        installationId: id,
+      );
+      await started.future;
+      final removal = storage.removeSkin('streamline.js');
+      await pumpEventQueue();
+      expect(queueEvents, contains(('streamline.js', true)));
+
+      storage.debugInstallationIdRevoker = null;
+      storage.skinDestinationQueueObserver = null;
+      release.complete();
+      expect(await revocation, isTrue);
+      await removal;
+      expect(storage.isSkinInstalled('streamline.js'), isFalse);
+    },
+  );
+
+  test('a revoked identity is lazily assigned only on the next publication '
+      'preparation', () async {
+    await http.runWithClient(
+      () async {
+        await storage.installFromGitHub('acme/streamline', branch: 'dist');
+        await storage.installFromGitHub('acme/beta', branch: 'dist');
+      },
+      () => githubClient(
+        etags: {'acme/streamline': 'a-v1', 'acme/beta': 'b-v1'},
+        archives: {
+          'acme/streamline': archiveFor('streamline.js', '1.0.0'),
+          'acme/beta': archiveFor('beta', '1.0.0'),
+        },
+      ),
+    );
+    final firstId = storage.publicationInstallations['skin:streamline.js']!;
+    final betaId = storage.publicationInstallations['skin:beta']!;
+    expect(
+      await storage.revokePublicationInstallationIdentity(
+        skinKey: 'skin:streamline.js',
+        installationId: firstId,
+      ),
+      isTrue,
+    );
+    expect(
+      storage.publicationInstallations.containsKey('skin:streamline.js'),
+      isFalse,
+    );
+    expect(storage.publicationInstallations['skin:beta'], betaId);
+
+    await storage.ensurePublicationInstallationIdentities();
+
+    final secondId = storage.publicationInstallations['skin:streamline.js'];
+    expect(secondId, isNotNull);
+    expect(secondId, isNot(firstId));
+    expect(storage.publicationInstallations['skin:beta'], betaId);
+    expect(
+      File('${webUIDir.path}/streamline.js/.rea_installation_id')
+          .readAsStringSync()
+          .trim(),
+      secondId,
+    );
+  });
 }

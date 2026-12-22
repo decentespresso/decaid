@@ -23,19 +23,19 @@ class ShotPublicationHandler {
       return _reply(401, 'unauthorized', 'Missing or invalid bearer token');
     }
     final (:token, :caller) = authenticated;
-    final body = _parse(
-      await readBoundedRequestBodyString(
+    final String raw;
+    try {
+      raw = await readBoundedRequestBodyString(
         request,
         maxBytes: 1024,
         timeout: smallRequestBodyTimeout,
-      ),
-    );
-    if (body == null) {
-      return _reply(
-        400,
-        'invalid_request',
-        'Body must be {"serial": string, "shotId": string}',
       );
+    } on FormatException {
+      return _invalidBody();
+    }
+    final body = _parse(raw);
+    if (body == null) {
+      return _invalidBody();
     }
 
     final result = await _service.publishFromHttp(
@@ -59,6 +59,12 @@ class ShotPublicationHandler {
       return null;
     }
   }
+
+  static Response _invalidBody() => _reply(
+    400,
+    'invalid_request',
+    'Body must be {"serial": string, "shotId": string}',
+  );
 
   static Response _reply(int status, String code, String error) =>
       _json(status, {'error': error, 'code': code});

@@ -7902,14 +7902,23 @@ paths:
         starts a short cooldown. Authorization is re-checked immediately
         before the upstream send, after any credential or session wait; a
         failure before dispatch is 409 `authorization_changed` with zero
-        upstream calls. A failed upstream request is never retried. Older
-        Decaid versions answer 404 for this route; skins should treat 404 or
-        405 as "not supported" and must not fall back to the account proxy.
+        upstream calls. A failed upstream request is never retried. An
+        upstream 2xx without a usable, trusted public shot URL is reported as
+        502 `outcome_unknown` and the shot may already be public; no untrusted
+        link is echoed and no retry or fallback is attempted. Older Decaid
+        versions answer 404 without a `shot_not_found` code, or 405, for this
+        route; skins should distinguish a missing shot (`404 shot_not_found`)
+        from an unsupported endpoint and must not fall back to the account
+        proxy.
       tags: [Account]
       security:
         - skinToken: []
       requestBody:
         required: true
+        description: >
+          Exactly two string fields. The body is limited to 1,024 bytes and
+          has a 10-second read deadline; exceeding either uses the shared 413
+          or 408 response.
         content:
           application/json:
             schema:
@@ -7923,17 +7932,21 @@ paths:
                   description: Machine serial the shot was uploaded under
                 shotId:
                   type: string
-                  pattern: '^[A-Za-z0-9_.:-]{1,128}$'
-                  description: Upstream shot identifier
+                  pattern: '^(?!.*\.\.)[A-Za-z0-9_.:-]{1,128}$'
+                  description: >
+                    Upstream shot identifier; consecutive dots are forbidden
       responses:
         "200":
           description: >
-            Published. `url` is the public page when decentespresso.com
-            returned one in the recognised form, otherwise null.
+            Published. `url` is a validated public Decent shot page. Never
+            null: an upstream 2xx without a usable, trusted public shot URL is
+            reported as 502 `outcome_unknown`, never as success with a null or
+            untrusted `url`.
           content:
             application/json:
               schema:
                 type: object
+                additionalProperties: false
                 required: [shared, url]
                 properties:
                   shared:
@@ -7941,10 +7954,16 @@ paths:
                     enum: [true]
                   url:
                     type: string
-                    nullable: true
                     format: uri
+                    pattern: '^https://decentespresso\.com/shot/[A-Za-z0-9][A-Za-z0-9-]{0,63}/(?!\.{1,2}$)(?!.*\.\.)[A-Za-z0-9_.:-]{1,128}$'
+                    description: >
+                      Validated HTTPS URL on decentespresso.com under
+                      `/shot/<serial>/<shot id>` with no `.` or `..` path
+                      segments.
         "400":
-          description: "`invalid_request`: body is not exactly `{serial, shotId}` with valid values."
+          description: >
+            `invalid_request`: body is not exactly `{serial, shotId}` with
+            valid string values, or an identifier does not match its pattern.
           content:
             application/json:
               schema:
@@ -7958,17 +7977,45 @@ paths:
         "403":
           description: >
             `not_permitted` (caller is not a skin) or `denied` (declined,
-            dismissed or expired confirmation).
+            dismissed or expired confirmation), which carry a typed `code`.
+            Browser requests from an untrusted Origin or Host are also refused
+            with 403 before the handler, as described in the browser admission
+            policy; those refusals carry `error` and a `remedy` string without
+            a `code`.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ShotPublicationError"
+                oneOf:
+                  - $ref: "#/components/schemas/ShotPublicationError"
+                  - type: object
+                    additionalProperties: false
+                    required: [error, remedy]
+                    properties:
+                      error:
+                        type: string
+                      remedy:
+                        type: string
         "404":
           description: "`shot_not_found`: no such uploaded shot. Nothing is uploaded."
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ShotPublicationError"
+        "408":
+          description: >
+            Shared request-body timeout response: the body was not received
+            within the 10-second read timeout. Body is
+            `{"error":"Request body timed out"}`.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error:
+                    type: string
+                    example: Request body timed out
         "409":
           description: >
             `authorization_changed`: the account, caller token, serving view,
@@ -7984,8 +8031,28 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ShotPublicationError"
+        "413":
+          description: >
+            Shared oversized-body response: the body exceeds 1,024 bytes.
+            Body is `{"error":"Request body is too large"}`.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error:
+                    type: string
+                    example: Request body is too large
         "429":
           description: "`busy`: a confirmation is pending or the caller is in its denial cooldown."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShotPublicationError"
+        "500":
+          description: "`error`: unexpected internal failure. Not retried."
           content:
             application/json:
               schema:
@@ -7994,7 +8061,9 @@ paths:
           description: >
             `upstream_error` (decentespresso.com refused; `upstreamStatus`
             carries its status) or `outcome_unknown` (the request did not
-            complete and the shot may or may not be public). Not retried.
+            complete, or it returned 2xx without a usable, trusted public shot
+            URL; the shot may already be public). Never retried; no untrusted
+            link is echoed.
           content:
             application/json:
               schema:

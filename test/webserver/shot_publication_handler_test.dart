@@ -5,12 +5,15 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart' as http_testing;
+import 'package:logging/logging.dart';
 import 'package:reaprime/src/services/account/decent_proxy_service.dart';
 import 'package:reaprime/src/services/account/proxy_token_service.dart';
 import 'package:reaprime/src/services/account/shot_publication_authorizer.dart';
 import 'package:reaprime/src/services/account/shot_publication_grant_store.dart';
 import 'package:reaprime/src/services/account/shot_publication_service.dart';
 import 'package:reaprime/src/services/webserver/extension_management_auth.dart';
+import 'package:reaprime/src/services/webserver/request_host.dart'
+    show unadmittedHostError;
 import 'package:reaprime/src/services/webserver/shot_publication_handler.dart';
 import 'package:reaprime/src/services/webserver_service.dart';
 import 'package:shelf_plus/shelf_plus.dart';
@@ -20,7 +23,14 @@ import '../services/account/decent_proxy_service_test.dart'
 
 const _path = '/api/v1/account/shots/share';
 const _validBody = '{"serial":"DE1-123","shotId":"1700000000"}';
+const _validUrl = 'https://decentespresso.com/shot/DE1-123/1700000123';
 const _connectionInfoKey = 'shelf.io.connection_info';
+
+const _skinCaller = ProxyCaller(
+  id: 'skin:streamline',
+  scopes: {ProxyTokenService.scopeAccountProxy},
+  label: 'Streamline',
+);
 
 class _SocketPeer implements HttpConnectionInfo {
   _SocketPeer(String address) : remoteAddress = InternetAddress(address);
@@ -37,6 +47,24 @@ class _SocketPeer implements HttpConnectionInfo {
 
 final _loopbackPeer = _SocketPeer('127.0.0.1');
 
+Future<List<String>> _captureLogs(Future<void> Function() action) async {
+  final records = <String>[];
+  final previousLevel = Logger.root.level;
+  Logger.root.level = Level.ALL;
+  final subscription = Logger.root.onRecord.listen((record) {
+    records.add(
+      '${record.message} ${record.error ?? ''} ${record.stackTrace ?? ''}',
+    );
+  });
+  try {
+    await action();
+  } finally {
+    await subscription.cancel();
+    Logger.root.level = previousLevel;
+  }
+  return records;
+}
+
 void main() {
   late FakeCredentialStore store;
   late ProxyTokenService tokens;
@@ -52,13 +80,7 @@ void main() {
     await store.write(key: 'email', value: 'user@example.com');
     await store.write(key: 'password', value: 'secret');
     tokens = ProxyTokenService(skinToken: 'unused');
-    tokens.rotateSkinToken(
-      const ProxyCaller(
-        id: 'skin:streamline',
-        scopes: {ProxyTokenService.scopeAccountProxy},
-        label: 'Streamline',
-      ),
-    );
+    tokens.rotateSkinToken(_skinCaller);
     tokens.registerToken(
       'api-token',
       const ProxyCaller(
@@ -71,10 +93,7 @@ void main() {
     );
     grants = ShotPublicationGrantStore(credentialStore: FakeCredentialStore());
     upstream = [];
-    respond = (_) async => http.Response(
-      '{"url":"https://decentespresso.com/shot/DE1-123/1700000123"}',
-      200,
-    );
+    respond = (_) async => http.Response('{"url":"$_validUrl"}', 200);
     prompts = [];
     answer = () async => ShotPublicationChoice.publishOnce;
 
@@ -109,16 +128,22 @@ void main() {
     );
     final app = Router().plus;
     ShotPublicationHandler(service: service).addRoutes(app);
-    final browserOrigins = ExtensionManagementBrowserOrigins(
-      apiListenerPort: () => 8080,
-      pagePorts: () => const {3001},
-      deviceAddresses: () async => const {'192.168.50.20'},
+    handler = buildWebServerHandler(
+      app.call,
+      proxyTokenService: tokens,
+      browserOrigins: ExtensionManagementBrowserOrigins(
+        apiListenerPort: () => 8080,
+        pagePorts: () => const {3001},
+        deviceAddresses: () async => const {'192.168.50.20'},
+      ),
+      admissionGate: AdmissionGate(
+        globalConcurrent: 512,
+        perClientConcurrent: 512,
+        globalRate: 100000,
+        perClientRate: 100000,
+        maxTrackedClients: 16,
+      ),
     );
-    handler = const Pipeline()
-        .addMiddleware(browserAdmissionMiddleware(browserOrigins))
-        .addMiddleware(shotPublicationAuthMiddleware(tokens))
-        .addMiddleware(extensionManagementAuthMiddleware(tokens))
-        .addHandler(app.call);
   });
 
   Future<Response> post({
@@ -152,25 +177,87 @@ void main() {
     final (status, body) = await decoded(post());
 
     expect(status, 200);
-    expect(body['url'], 'https://decentespresso.com/shot/DE1-123/1700000123');
+    expect(body, {'shared': true, 'url': _validUrl});
     expect(upstream.single.url.queryParameters, {
       'action': 'share',
       'sn': 'DE1-123',
       'id': '1700000000',
     });
     expect(prompts.single.skinLabel, 'Streamline');
+    expect(prompts.single.offerAlwaysAllow, isFalse);
   });
 
-  test('a success without a recognisable URL returns a null url', () async {
-    respond = (_) async =>
-        http.Response('{"url":"https://evil.example/shot/1/2"}', 200);
+  test('preserves a valid plain-text upstream URL', () async {
+    respond = (_) async => http.Response('  $_validUrl\n', 200);
 
     final (status, body) = await decoded(post());
 
     expect(status, 200);
-    expect(body['shared'], isTrue);
-    expect(body['url'], isNull);
+    expect(body, {'shared': true, 'url': _validUrl});
+    expect(upstream, hasLength(1));
+    expect(prompts, hasLength(1));
   });
+
+  for (final (label, response, leaked) in [
+    ('missing', http.Response('{"ok":true}', 200), null),
+    ('null', http.Response('{"url":null}', 200), null),
+    ('malformed', http.Response('{"url":"not a url"}', 200), 'not a url'),
+    (
+      'untrusted host',
+      http.Response(
+        '{"url":"https://evil.example/shot/DE1-123/1700000123"}',
+        200,
+      ),
+      'https://evil.example/shot/DE1-123/1700000123',
+    ),
+    (
+      'insecure scheme',
+      http.Response(
+        '{"url":"http://decentespresso.com/shot/DE1-123/1700000123"}',
+        200,
+      ),
+      'http://decentespresso.com/shot/DE1-123/1700000123',
+    ),
+    (
+      'dot segment',
+      http.Response(
+        '{"url":"https://decentespresso.com/shot/DE1-123/.."}',
+        200,
+      ),
+      'https://decentespresso.com/shot/DE1-123/..',
+    ),
+    (
+      'consecutive dots',
+      http.Response(
+        '{"url":"https://decentespresso.com/shot/DE1-123/a..b"}',
+        200,
+      ),
+      'a..b',
+    ),
+    ('invalid UTF-8', http.Response.bytes([0xff, 0xfe, 0x7b], 200), null),
+  ]) {
+    test('an upstream 2xx with $label link returns outcome_unknown', () async {
+      respond = (_) async => response;
+
+      final logs = await _captureLogs(() async {
+        final (status, body) = await decoded(post());
+
+        expect(status, 502);
+        expect(body['code'], 'outcome_unknown');
+        expect(body['error'], contains('may already be public'));
+        expect(body.containsKey('url'), isFalse);
+        if (leaked != null) expect(jsonEncode(body), isNot(contains(leaked)));
+      });
+
+      expect(upstream, hasLength(1));
+      expect(prompts, hasLength(1));
+      if (leaked != null) {
+        for (final line in logs) {
+          expect(line, isNot(contains(leaked)));
+        }
+      }
+    });
+  }
 
   test('missing and unknown tokens are refused', () async {
     final missing = await handler(
@@ -318,8 +405,42 @@ void main() {
       expect((await post()).statusCode, 200);
       expect(prompts, hasLength(2));
       expect(prompts.last.offerAlwaysAllow, isFalse);
+      expect(await grants.list('user@example.com'), hasLength(1));
     },
   );
+
+  test('HTTP Always allow cannot create a persistent grant', () async {
+    answer = () async => ShotPublicationChoice.alwaysAllow;
+
+    final (status, body) = await decoded(post());
+
+    expect(status, 200);
+    expect(body['shared'], isTrue);
+    expect(prompts.single.offerAlwaysAllow, isFalse);
+    expect(await grants.list('user@example.com'), isEmpty);
+    expect(
+      await grants.has('skin:streamline', 'install-1', 'user@example.com'),
+      isFalse,
+    );
+  });
+
+  test('HTTP denial sends nothing even with an active grant', () async {
+    await grants.grant(
+      skinKey: 'skin:streamline',
+      skinLabel: 'Streamline',
+      accountId: 'user@example.com',
+      installationId: 'install-1',
+    );
+    answer = () async => ShotPublicationChoice.deny;
+
+    final (status, body) = await decoded(post());
+
+    expect(status, 403);
+    expect(body['code'], 'denied');
+    expect(upstream, isEmpty);
+    expect(prompts.single.offerAlwaysAllow, isFalse);
+    expect(await grants.list('user@example.com'), hasLength(1));
+  });
 
   test('an admitted local skin browser origin may publish', () async {
     final (status, body) = await decoded(
@@ -367,7 +488,7 @@ void main() {
     expect(response.statusCode, 403);
     final body =
         jsonDecode(await response.readAsString()) as Map<String, dynamic>;
-    expect(body['error'], untrustedBrowserHostError);
+    expect(body['error'], unadmittedHostError);
     expect(upstream, isEmpty);
     expect(prompts, isEmpty);
   });

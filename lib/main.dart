@@ -318,6 +318,153 @@ ActiveSkinConsent? _activeSkinConsent(String path, WebUIStorage storage) {
   );
 }
 
+class ShotPublicationGrantLifecycleBinding {
+  ShotPublicationGrantLifecycleBinding._(
+    this._grants,
+    this._webUIStorage,
+    this._log,
+  );
+
+  final ShotPublicationGrantStore _grants;
+  final WebUIStorage? _webUIStorage;
+  final Logger _log;
+  Future<void> _pending = Future<void>.value();
+  StreamSubscription<void>? _subscription;
+
+  Future<void> dispose() async {
+    await _subscription?.cancel();
+    _subscription = null;
+  }
+
+  Future<void> settle() async {
+    var current = _pending;
+    while (true) {
+      await current;
+      if (identical(current, _pending)) return;
+      current = _pending;
+    }
+  }
+
+  void _enqueue(Future<void> Function() action) {
+    _pending = _pending
+        .then<void>((_) => action())
+        .then<void>(
+          (_) {},
+          onError: (Object error, StackTrace stackTrace) {
+            _log.warning(
+              'Handling a publication grant lifecycle event failed',
+              error,
+              stackTrace,
+            );
+          },
+        );
+  }
+
+  void _onAccountBindingChanged() {
+    final clearing = _grants.clear();
+    _enqueue(() async {
+      final ShotPublicationGrantClearResult result;
+      try {
+        result = await clearing;
+      } on Object catch (error, stackTrace) {
+        _log.warning('Clearing publication grants failed', error, stackTrace);
+        return;
+      }
+      await _handleClearResult(result);
+    });
+  }
+
+  Future<void> _handleClearResult(
+    ShotPublicationGrantClearResult result,
+  ) async {
+    if (result.confirmed) return;
+    final storage = _webUIStorage;
+    if (storage == null || result.affected.isEmpty) {
+      _log.warning(
+        result.affectedUnknown
+            ? 'Publication grants could not be cleared durably and the stored '
+                  'grant record could not be read; no publication installation '
+                  'identity was revoked and a persisted grant may return after '
+                  'restart'
+            : 'Publication grants could not be cleared durably after an '
+                  'account change; they stay disabled in this process but may '
+                  'return after restart',
+      );
+      return;
+    }
+    var allRevoked = true;
+    for (final grant in result.affected) {
+      var revoked = false;
+      try {
+        revoked = await storage.revokePublicationInstallationIdentity(
+          skinKey: grant.skinKey,
+          installationId: grant.installationId,
+        );
+      } on Object catch (error, stackTrace) {
+        _log.warning(
+          'Revoking the publication installation identity for '
+          '${grant.skinKey} failed',
+          error,
+          stackTrace,
+        );
+      }
+      if (!revoked) allRevoked = false;
+    }
+    if (result.affectedUnknown) {
+      _log.warning(
+        'Publication grants could not be cleared durably and the stored grant '
+        'record could not be read completely; a persisted grant may return '
+        'after restart on a skin whose installation identity was not revoked',
+      );
+    } else if (allRevoked) {
+      _log.info(
+        'Publication grants could not be cleared durably after an account '
+        'change; revoked the publication installation identities of the '
+        'granted skins',
+      );
+    } else {
+      _log.warning(
+        'Publication grants could not be cleared durably after an account '
+        'change and not every publication installation identity could be '
+        'revoked; a persisted grant may return after restart',
+      );
+    }
+  }
+
+  Future<void> _reconcile() async {
+    final storage = _webUIStorage;
+    if (storage == null) return;
+    final installations = storage.publicationInstallations;
+    if (installations.isEmpty) return;
+    try {
+      await _grants.reconcileInstallations(installations);
+    } on Object catch (error, stackTrace) {
+      _log.warning('Reconciling publication grants failed', error, stackTrace);
+    }
+  }
+}
+
+ShotPublicationGrantLifecycleBinding bindShotPublicationGrantLifecycle(
+  ShotPublicationGrantStore grants,
+  Stream<void> accountBindingChanges, {
+  WebUIStorage? webUIStorage,
+}) {
+  final binding = ShotPublicationGrantLifecycleBinding._(
+    grants,
+    webUIStorage,
+    Logger('ShotPublicationGrantLifecycle'),
+  );
+  binding._subscription = accountBindingChanges.listen(
+    (_) => binding._onAccountBindingChanged(),
+  );
+  if (webUIStorage != null) {
+    webUIStorage.publicationInstallationsChanged = () =>
+        binding._enqueue(binding._reconcile);
+    binding._enqueue(binding._reconcile);
+  }
+  return binding;
+}
+
 ShotPublicationHostView? Function() _shotPublicationHostViewResolver(
   WebUIService webUIService,
   WebUIStorage webUIStorage,
@@ -1033,16 +1180,10 @@ Future<void> startDecaidNormalServices({
       beforeHostAuthorization:
           webUIStorage.ensurePublicationInstallationIdentities,
     );
-    accountService.accountBindingChanges.listen((_) {
-      unawaited(grants.clear());
-    });
-    webUIStorage.publicationInstallationsChanged = () {
-      unawaited(
-        grants.reconcileInstallations(webUIStorage.publicationInstallations),
-      );
-    };
-    unawaited(
-      grants.reconcileInstallations(webUIStorage.publicationInstallations),
+    bindShotPublicationGrantLifecycle(
+      grants,
+      accountService.accountBindingChanges,
+      webUIStorage: webUIStorage,
     );
     accountTokensController = AccountTokensController(
       tokenService: proxyTokenService,

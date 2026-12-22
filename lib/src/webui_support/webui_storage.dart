@@ -884,6 +884,8 @@ typedef _ConfiguredSkinSources = ({
 /// The host never copies it from an install source and never serves it.
 const String skinHostInstallationMarkerFileName = '.rea_installation_id';
 
+enum _InstallationIdentityRead { absent, valid, indeterminate }
+
 class WebUIStorage {
   static final _log = Logger('WebUIStorage');
   static const _stagingDirName = '.webui-install-staging';
@@ -914,6 +916,9 @@ class WebUIStorage {
   @visibleForTesting
   Future<void> Function(File target, String contents)?
   debugInstallationIdWriter;
+
+  @visibleForTesting
+  Future<void> Function(File target)? debugInstallationIdRevoker;
   _ConfiguredSkinSources? _configuredSkinSourcesCache;
 
   final GithubRateLimit _rateLimit;
@@ -1118,6 +1123,45 @@ class WebUIStorage {
     if (changed) _notifyPublicationInstallationsChanged();
   }
 
+  Future<bool> revokePublicationInstallationIdentity({
+    required String skinKey,
+    required String installationId,
+  }) async {
+    if (!skinKey.startsWith('skin:') || installationId.isEmpty) return true;
+    final skinId = skinKey.substring('skin:'.length);
+    if (!isManagedSkinIdentifier(skinId)) return true;
+    return _serializeSkinDestination(skinId, () async {
+      final skin = _installedSkins[skinId];
+      if (skin == null || skin.id != skinId) return true;
+      if (!_skinMetadata.containsKey(skinId)) return true;
+      final normalized = p.normalize(skin.path);
+      if (p.basename(normalized) != skinId) return true;
+      if (!Directory(normalized).existsSync()) return true;
+      final before = _readInstallationId(normalized);
+      if (before.state == _InstallationIdentityRead.indeterminate) return false;
+      if (before.id != installationId) return true;
+      final wasSuspended = _suspendedPublicationInstallations.contains(skinId);
+      if (!wasSuspended) _suspendedPublicationInstallations.add(skinId);
+      try {
+        await _revokeInstallationIdentity(Directory(normalized));
+      } catch (error, stackTrace) {
+        _log.warning(
+          'Could not revoke publication installation identity for '
+          '"$skinId"',
+          error,
+          stackTrace,
+        );
+        return false;
+      } finally {
+        if (!wasSuspended) _suspendedPublicationInstallations.remove(skinId);
+        _notifyPublicationInstallationsChanged();
+      }
+      final after = _readInstallationId(normalized);
+      if (after.state == _InstallationIdentityRead.indeterminate) return false;
+      return after.id != installationId;
+    });
+  }
+
   static String _newInstallationId() {
     final random = Random.secure();
     return base64Url.encode(List<int>.generate(18, (_) => random.nextInt(256)));
@@ -1125,21 +1169,33 @@ class WebUIStorage {
 
   static final RegExp _installationIdPattern = RegExp(r'^[A-Za-z0-9_-]+$');
 
-  static String? _readInstallationIdSync(String directoryPath) {
+  static ({_InstallationIdentityRead state, String? id}) _readInstallationId(
+    String directoryPath,
+  ) {
     try {
       final file = File(p.join(directoryPath, _installationIdFileName));
-      if (FileSystemEntity.typeSync(file.path, followLinks: false) !=
-          FileSystemEntityType.file) {
-        return null;
+      final type = FileSystemEntity.typeSync(file.path, followLinks: false);
+      if (type == FileSystemEntityType.notFound) {
+        return (state: _InstallationIdentityRead.absent, id: null);
+      }
+      if (type != FileSystemEntityType.file) {
+        return (state: _InstallationIdentityRead.indeterminate, id: null);
       }
       final value = file.readAsStringSync().trim();
-      if (value.isEmpty || value.length > 128) return null;
-      if (!_installationIdPattern.hasMatch(value)) return null;
-      return value;
+      if (value.isEmpty || value.length > 128) {
+        return (state: _InstallationIdentityRead.indeterminate, id: null);
+      }
+      if (!_installationIdPattern.hasMatch(value)) {
+        return (state: _InstallationIdentityRead.indeterminate, id: null);
+      }
+      return (state: _InstallationIdentityRead.valid, id: value);
     } catch (_) {
-      return null;
+      return (state: _InstallationIdentityRead.indeterminate, id: null);
     }
   }
+
+  static String? _readInstallationIdSync(String directoryPath) =>
+      _readInstallationId(directoryPath).id;
 
   Future<void> _writeInstallationId(Directory directory, String id) async {
     final target = File(p.join(directory.path, _installationIdFileName));
@@ -1172,6 +1228,11 @@ class WebUIStorage {
 
   Future<void> _revokeInstallationIdentity(Directory directory) async {
     final target = File(p.join(directory.path, _installationIdFileName));
+    final revoker = debugInstallationIdRevoker;
+    if (revoker != null) {
+      await revoker(target);
+      return;
+    }
     final type = FileSystemEntity.typeSync(target.path, followLinks: false);
     if (type == FileSystemEntityType.notFound) return;
     if (type == FileSystemEntityType.directory) {

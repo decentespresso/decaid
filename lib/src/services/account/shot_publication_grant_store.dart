@@ -47,6 +47,19 @@ class ShotPublicationGrant {
   }
 }
 
+@immutable
+class ShotPublicationGrantClearResult {
+  final bool confirmed;
+  final List<ShotPublicationGrant> affected;
+  final bool affectedUnknown;
+
+  const ShotPublicationGrantClearResult({
+    required this.confirmed,
+    this.affected = const <ShotPublicationGrant>[],
+    this.affectedUnknown = false,
+  });
+}
+
 class ShotPublicationGrantStore extends ChangeNotifier {
   static const storageKey = 'shot_publication_grants';
 
@@ -194,38 +207,103 @@ class ShotPublicationGrantStore extends ChangeNotifier {
     await pending;
   }
 
-  Future<void> clear() async {
+  Future<ShotPublicationGrantClearResult> clear() async {
     _generation++;
     _disabled.clear();
     _pendingRevokes.clear();
     _persistenceErrors.clear();
+    final cachedBefore = _grants;
     _grants = const [];
     final pending = _serialize(() async {
-      await _credentialStore.delete(key: storageKey);
       _grants = const [];
+      var affected = const <ShotPublicationGrant>[];
+      var affectedUnknown = false;
+
+      Future<void> captureAffected([String? raw]) async {
+        try {
+          final record = raw ?? await _credentialStore.read(key: storageKey);
+          if (record == null || record.isEmpty) return;
+          final decoded = _decodeStoredGrants(record);
+          affected = decoded.grants;
+          if (!decoded.readable) affectedUnknown = true;
+        } on Object {
+          affected = cachedBefore ?? const <ShotPublicationGrant>[];
+          affectedUnknown = true;
+        }
+      }
+
+      String? afterDelete;
+      try {
+        await _credentialStore.delete(key: storageKey);
+        afterDelete = await _credentialStore.read(key: storageKey);
+        if (_isEmptyRecord(afterDelete)) {
+          return const ShotPublicationGrantClearResult(confirmed: true);
+        }
+      } on Object {
+        afterDelete = null;
+      }
+
+      await captureAffected(afterDelete);
+      try {
+        await _persist(const []);
+        if (_isEmptyRecord(await _credentialStore.read(key: storageKey))) {
+          return ShotPublicationGrantClearResult(
+            confirmed: true,
+            affected: affected,
+            affectedUnknown: affectedUnknown,
+          );
+        }
+      } on Object {
+        // The persisted record could not be confirmed empty.
+      }
+      return ShotPublicationGrantClearResult(
+        confirmed: false,
+        affected: affected,
+        affectedUnknown: affectedUnknown,
+      );
     });
     notifyListeners();
-    await pending;
+    return pending;
+  }
+
+  static bool _isEmptyRecord(String? raw) {
+    if (raw == null || raw.isEmpty) return true;
+    try {
+      final decoded = jsonDecode(raw);
+      return decoded is List && decoded.isEmpty;
+    } on FormatException {
+      return false;
+    }
+  }
+
+  static ({List<ShotPublicationGrant> grants, bool readable})
+  _decodeStoredGrants(String raw) {
+    if (raw.isEmpty) {
+      return (grants: const <ShotPublicationGrant>[], readable: true);
+    }
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) {
+        return (grants: const <ShotPublicationGrant>[], readable: false);
+      }
+      return (
+        grants: [
+          for (final item in decoded) ?ShotPublicationGrant.fromJson(item),
+        ],
+        readable: true,
+      );
+    } on FormatException {
+      return (grants: const <ShotPublicationGrant>[], readable: false);
+    }
   }
 
   Future<List<ShotPublicationGrant>> _load() async {
     final cached = _grants;
     if (cached != null) return cached;
     final raw = await _credentialStore.read(key: storageKey);
-    var loaded = const <ShotPublicationGrant>[];
-    if (raw != null && raw.isNotEmpty) {
-      try {
-        final decoded = jsonDecode(raw);
-        if (decoded is List) {
-          loaded = [
-            for (final item in decoded) ?ShotPublicationGrant.fromJson(item),
-          ];
-        }
-      } on FormatException {
-        loaded = const [];
-      }
-    }
-    return _grants = loaded;
+    return _grants = raw == null
+        ? const <ShotPublicationGrant>[]
+        : _decodeStoredGrants(raw).grants;
   }
 
   Future<void> _persist(List<ShotPublicationGrant> grants) async {

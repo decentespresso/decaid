@@ -223,9 +223,28 @@ Decent account. To make it public on decentespresso.com, call
 `window.decentApp.shareShot(serial, shotId)` from `/__decent/skin-api.js`:
 
 ```javascript
+const publicShotUrl =
+  /^https:\/\/decentespresso\.com\/shot\/[A-Za-z0-9][A-Za-z0-9-]{0,63}\/(?!\.{1,2}$)(?!.*\.\.)[A-Za-z0-9_.:-]{1,128}$/;
 if (window.decentApp?.shareShot) {
   const { status, body } = await window.decentApp.shareShot(serial, shotId);
-  if (status === 200) showLink(body.url); // url may be null
+  if (
+    status === 200 &&
+    body?.shared === true &&
+    typeof body.url === 'string' &&
+    publicShotUrl.test(body.url)
+  ) {
+    showLink(body.url);
+  } else if (status === 404 && body?.code === 'shot_not_found') {
+    showMissingShot();
+  } else if (status === 404 || status === 405) {
+    showUnsupportedEndpoint();
+  } else if (status === 502 && body?.code === 'outcome_unknown') {
+    showOutcomeUnknown(); // the shot may already be public; do not retry
+  } else {
+    showError(status, body);
+  }
+} else {
+  showUnsupportedEndpoint(); // older Decaid without shareShot
 }
 ```
 
@@ -250,12 +269,16 @@ let the user retry), `404 shot_not_found` (not uploaded; Decaid does not
 upload it for you), `409 authorization_changed` (account, session,
 installation or grant changed; nothing was published, ask the user to retry),
 `412 account_not_linked`, `503 confirmation_unavailable` (headless), and
-`502 outcome_unknown` (the request may or may not have succeeded; do not
-retry automatically). The full list is in `assets/api/rest_v1.yml`.
+`502 outcome_unknown` (publication may have succeeded; the shot may already
+be public, so explain that and do not retry automatically). A 200 always has
+`shared: true` and a validated public URL; display a link only for that
+success shape. The full list is in `assets/api/rest_v1.yml`.
 
-Decaid versions without this feature have no `shareShot` and answer `404` or
-`405` for the route. Treat that as "not supported". Do not fall back to the
-account proxy: its skin token is read-only and cannot publish.
+Distinguish a missing shot (`404 shot_not_found`) from an unsupported
+endpoint: Decaid versions without this feature have no `shareShot` and answer
+plain `404` without that code, or `405`, for the route. Treat those as "not
+supported". Do not fall back to the account proxy: its skin token is read-only
+and cannot publish.
 
 ### Managing Plugins and Skins from a Skin
 

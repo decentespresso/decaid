@@ -201,7 +201,8 @@ String buildSkinApiJavaScript({int port = 3000}) {
       '+":8080/api/v1/account/shots/share",{method:"POST",headers:headers,'
       'body:JSON.stringify({serial:serial,shotId:shotId})})'
       '.then(function(r){return r.json().then(function(body){'
-      'return{status:r.status,body:body};});});'
+      'return{status:r.status,body:body};},function(){'
+      'return{status:r.status,body:null};});});'
       '};';
 }
 

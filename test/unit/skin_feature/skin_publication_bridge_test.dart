@@ -559,4 +559,210 @@ void main() {
       },
     );
   });
+
+  group('verified bridge publication results', () {
+    const port = 3001;
+    const validUrl = 'https://decentespresso.com/shot/DE1-123/1700000123';
+    const boundView = ShotPublicationHostView(
+      skinKey: 'skin:streamline',
+      skinLabel: 'Streamline',
+      installationId: 'install-1',
+      port: port,
+      servingGeneration: 1,
+    );
+    late FakeCredentialStore accountStore;
+    late ShotPublicationGrantStore grants;
+    late List<http.Request> upstream;
+    late Future<http.Response> Function(http.Request) respond;
+    late int promptCount;
+    late bool live;
+    late ShotPublicationHostView activeView;
+    late SkinPublicationBridge bridge;
+
+    setUp(() async {
+      accountStore = FakeCredentialStore();
+      await accountStore.write(key: 'email', value: 'user@example.com');
+      await accountStore.write(key: 'password', value: 'secret');
+      grants = ShotPublicationGrantStore(
+        credentialStore: FakeCredentialStore(),
+      );
+      upstream = [];
+      respond = (_) async => http.Response('{"url":"$validUrl"}', 200);
+      promptCount = 0;
+      live = true;
+      activeView = boundView;
+      final proxy = DecentProxyService(
+        httpClient: MockClient((request) {
+          upstream.add(request);
+          return respond(request);
+        }),
+        credentialStore: accountStore,
+        requireConsent: (_) async => fail('read consent must not be asked'),
+      );
+      final authorizer = ShotPublicationAuthorizer(
+        grants: grants,
+        prompt: (_) async {
+          promptCount++;
+          return ShotPublicationChoice.publishOnce;
+        },
+        currentAccountId: () async => await accountStore.read(key: 'email'),
+        accountGeneration: () => 1,
+        resolveToken: (_) => null,
+        activeHostView: () => activeView,
+      );
+      final service = ShotPublicationService(
+        authorizer: authorizer,
+        proxy: proxy,
+      );
+      bridge = SkinPublicationBridge(
+        port: port,
+        currentSession: () => ShotPublicationHostSession(
+          port: port,
+          isLive: () => live,
+          boundView: boundView,
+        ),
+        publish: (session, {required serial, required shotId}) => service
+            .publishFromHost(session: session, serial: serial, shotId: shotId),
+      );
+    });
+
+    Future<Map<String, dynamic>> send({
+      Object? data,
+      WebUri? sourceOrigin,
+      bool omitOrigin = false,
+      bool isMainFrame = true,
+    }) async {
+      final replies = <String>[];
+      final origin = omitOrigin
+          ? null
+          : sourceOrigin ?? WebUri('http://localhost:$port');
+      await bridge.handleNativeMessage(
+        data:
+            data ??
+            jsonEncode({'id': 1, 'serial': 'DE1-123', 'shotId': '1700000000'}),
+        sourceOrigin: origin,
+        isMainFrame: isMainFrame,
+        reply: replies.add,
+      );
+      expect(replies, hasLength(1));
+      return jsonDecode(replies.single) as Map<String, dynamic>;
+    }
+
+    for (final entry in {
+      'JSON': '{"url":"$validUrl"}',
+      'plain-text': '  $validUrl\n',
+    }.entries) {
+      test(
+        'delivers a ${entry.key} upstream link once through the bridge',
+        () async {
+          respond = (_) async => http.Response(entry.value, 200);
+
+          final reply = await send();
+
+          expect(reply['status'], 200);
+          expect(reply['body'], {'shared': true, 'url': validUrl});
+          expect(upstream, hasLength(1));
+          expect(promptCount, 1);
+        },
+      );
+    }
+
+    for (final (label, response, leaked) in [
+      ('missing', http.Response('{"ok":true}', 200), null),
+      ('malformed', http.Response('{"url":"not a url"}', 200), 'not a url'),
+      (
+        'untrusted host',
+        http.Response(
+          '{"url":"https://evil.example/shot/DE1-123/1700000123"}',
+          200,
+        ),
+        'https://evil.example/shot/DE1-123/1700000123',
+      ),
+      (
+        'dot segment',
+        http.Response(
+          '{"url":"https://decentespresso.com/shot/DE1-123/.."}',
+          200,
+        ),
+        'https://decentespresso.com/shot/DE1-123/..',
+      ),
+      ('invalid UTF-8', http.Response.bytes([0xff, 0xfe, 0x7b], 200), null),
+    ]) {
+      test(
+        'maps an upstream 2xx with $label link to outcome_unknown',
+        () async {
+          respond = (_) async => response;
+          final reply = await send();
+
+          expect(reply['status'], 502);
+          final body = reply['body'] as Map<String, dynamic>;
+          expect(body['code'], 'outcome_unknown');
+          expect(body['error'], contains('may already be public'));
+          expect(body.containsKey('url'), isFalse);
+          if (leaked != null) {
+            expect(jsonEncode(reply), isNot(contains(leaked)));
+          }
+          expect(upstream, hasLength(1));
+          expect(promptCount, 1);
+        },
+      );
+    }
+
+    test(
+      'an active grant publishes once through the verified bridge',
+      () async {
+        await grants.grant(
+          skinKey: 'skin:streamline',
+          skinLabel: 'Streamline',
+          accountId: 'user@example.com',
+          installationId: 'install-1',
+        );
+
+        final reply = await send();
+
+        expect(reply['status'], 200);
+        expect(reply['body'], {'shared': true, 'url': validUrl});
+        expect(promptCount, 0);
+        expect(upstream, hasLength(1));
+        expect(await grants.list('user@example.com'), hasLength(1));
+      },
+    );
+
+    test('a stale or untrusted frame cannot use the active grant', () async {
+      await grants.grant(
+        skinKey: 'skin:streamline',
+        skinLabel: 'Streamline',
+        accountId: 'user@example.com',
+        installationId: 'install-1',
+      );
+
+      activeView = const ShotPublicationHostView(
+        skinKey: 'skin:streamline',
+        skinLabel: 'Streamline',
+        installationId: 'install-2',
+        port: port,
+        servingGeneration: 1,
+      );
+      final replaced = await send();
+      activeView = boundView;
+      live = false;
+      final stale = await send();
+      final subframe = await send(isMainFrame: false);
+      final wrongOrigin = await send(
+        sourceOrigin: WebUri('http://localhost:3002'),
+      );
+      final missingOrigin = await send(omitOrigin: true);
+
+      for (final reply in [replaced, stale]) {
+        expect(reply['status'], 409);
+        expect((reply['body'] as Map)['code'], 'authorization_changed');
+      }
+      for (final reply in [subframe, wrongOrigin, missingOrigin]) {
+        expect(reply['status'], 403);
+        expect((reply['body'] as Map)['code'], 'not_permitted');
+      }
+      expect(promptCount, 0);
+      expect(upstream, isEmpty);
+    });
+  });
 }

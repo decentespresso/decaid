@@ -872,12 +872,24 @@ not by operation, so widening the skin token would have turned every past
   builds the fixed `support/api/shot_share?action=share&sn=&id=` request and
   sends it through the same linked, auth-valid and generation-fenced path as
   the proxy, skipping `_requireConsent` (publication authorization is the
-  operation-specific consent). One attempt, no retry.
+  operation-specific consent). One attempt, no retry. A 200 requires a
+  validated non-null `https://decentespresso.com/shot/<serial>/<shot id>` URL
+  with no dot or consecutive-dot path segments and valid serial/shot-id
+  bounds; an upstream 2xx with a missing, null, malformed or untrusted link is
+  `502 outcome_unknown` explaining the shot may already be public. Neither the
+  untrusted value nor the link is echoed or logged. The plain-text and
+  `{"url": ...}` upstream encodings remain accepted.
 - The HTTP route is confirmation-only. It never consults or stores a
   persistent grant and trusts no page-supplied header or nonce;
   `X-Decent-Skin-Context` and its CORS entry were removed. The previous
   design's switch nonce was page-readable JavaScript, so it could not prove
-  the request came from the live embedded frame.
+  the request came from the live embedded frame. The handler rejects
+  malformed UTF-8 JSON bodies as `400 invalid_request` while the shared
+  `RequestBodyReadException` paths still escape to the common 408/413
+  middleware. The `shareShot` helper keeps the HTTP status when an old or
+  unsupported endpoint answers without JSON, so the example can distinguish
+  unsupported 404/405 from `404 shot_not_found` without retrying or falling
+  back.
 - Persistent permission is only offered through the native WebView message
   bridge (`SkinPublicationBridge`), which must supply native origin and
   main-frame provenance. Pinned plugin facts: Android uses
@@ -952,6 +964,47 @@ not by operation, so widening the skin token would have turned every past
   awaiting persistence. A failed revoke keeps the row visible with a retry
   warning; until retry succeeds, a restart is not guaranteed to observe the
   revoke, but no current request can use the disabled grant.
+  Account-binding clearing confirms the durable result in both directions:
+  after `delete` the record is read back, and a delete that returns normally
+  while leaving the record is treated as unconfirmed and replaced with an
+  empty list whose read-back is also confirmed. `clear()` returns `confirmed`
+  together with the affected grant records read from the stored record, or
+  the pre-clear in-memory snapshot flagged `affectedUnknown` when the record
+  itself cannot be read. The in-memory cache is emptied synchronously before
+  the await, and no durable success is reported when delete, overwrite or
+  read-back cannot be confirmed. A transient failure is recovered by normal
+  sign-in cleanup.
+  `bindShotPublicationGrantLifecycle` in `lib/main.dart` is the shared
+  account-binding and installation-reconciliation hookup used by production
+  and the lifecycle test; it handles every outcome without an uncaught async
+  error. A confirmed clear leaves the ordinary skin installation markers
+  untouched. If and only if a durable clear cannot be confirmed and affected
+  grant records are known, it revokes the existing host-owned
+  `.rea_installation_id` marker of every affected managed skin (active or
+  inactive) through `WebUIStorage.revokePublicationInstallationIdentity`.
+  That runs under the existing `_serializeSkinDestination` lock, reads the raw
+  on-disk marker rather than the suspended publication map, deletes it only
+  when it still equals the granted installation id, and leaves ungranted or
+  already-replaced markers alone. The next publication preparation lazily
+  assigns a fresh identity, so surviving stale grant bytes no longer match;
+  assets, paths, read consent, login/unlink and ordinary identity are
+  unchanged. The real managed-installation lifecycle test (two granted skins,
+  one inactive, plus an ungranted control; unlink, restart, normal OAuth
+  return and restart on the same account) shows the unconfirmed clear revoking
+  both granted markers while keeping the control, stale grant bytes still
+  present, the returned bridge request denied with a new prompt and zero
+  additional share POSTs, and renewed opt-in plus later restarts publishing
+  with the fresh identity while read consent and assets stay unchanged. An
+  unreadable grant record fails closed for the affected scope without a broad
+  marker reset. Marker revocation failures and grant reconciliation errors
+  are caught and logged; an unconfirmed clear whose marker deletion also fails
+  (both backings unavailable) is logged as unconfirmed, never as success, and
+  leaves the stale marker for a later retry that re-checks the raw marker. The
+  replacement control passes: replacing the account under the same failure
+  prompts and answers 403 with no new share request. Reconciliation runs only
+  when the active installation map is non-empty, so the startup subscription
+  made before `WebUIStorage` finishes scanning cannot prune persisted grants
+  against an empty map.
 - `extensionManagementAuthMiddleware` strips any `Authorization` header that
   carries a host token before handlers run, so the share route resolves its
   bearer in `shotPublicationAuthMiddleware`, which sits before it in
@@ -961,9 +1014,11 @@ not by operation, so widening the skin token would have turned every past
   live with an authorized disposable shot): success is 200 with `url`
   (`https://decentespresso.com/shot/<serial>/<server ts>`), sharing an
   already-shared shot answers 200 with the same URL, and an unknown id
-  answers 404. Decaid relays the upstream URL rather than building one.
+  answers 404. Decaid validates and relays the upstream URL rather than
+  building one.
 
-Focused tests: `test/services/account/shot_publication_*_test.dart`,
+Focused tests: `test/api/shot_publication_spec_test.dart`,
+`test/services/account/shot_publication_*_test.dart`,
 `test/services/account/decent_proxy_publish_shot_test.dart`,
 `test/unit/skin_feature/skin_publication_bridge_test.dart`,
 `test/webserver/shot_publication_handler_test.dart`,
