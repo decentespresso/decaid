@@ -77,7 +77,7 @@ const mirrorReleasePolicies = <MirrorReleasePolicy>[
     sourceKind: 'app release',
     platform: 'android',
     assetTemplate: 'decaid-android-{tag}.apk',
-    enabled: false,
+    enabled: true,
     maxArtifactBytes: mirrorApkArtifactMaxBytes,
     streamOnly: true,
   ),
@@ -175,14 +175,12 @@ final class MirrorReleaseResolver {
     Set<String> disabledRepositories = const {},
     Set<String> disabledPlatforms = const {},
     this.logger,
-    @visibleForTesting bool enableAndroidFixturePolicy = false,
     @visibleForTesting MirrorArtifactFileOperations? artifactFileOperations,
   }) : _injectedClient = client,
        _now = now ?? clock.now,
        _disabledRepositories = Set.unmodifiable(disabledRepositories),
        _disabledPlatforms = Set.unmodifiable(disabledPlatforms),
        // ignore: prefer_initializing_formals — named parameters cannot be private.
-       _enableAndroidFixturePolicy = enableAndroidFixturePolicy,
        _artifactFileOperations =
            artifactFileOperations ?? const IoMirrorArtifactFileOperations();
 
@@ -192,7 +190,6 @@ final class MirrorReleaseResolver {
   final Set<String> _disabledRepositories;
   final Set<String> _disabledPlatforms;
   final void Function(String message)? logger;
-  final bool _enableAndroidFixturePolicy;
   final MirrorArtifactFileOperations _artifactFileOperations;
   final Set<Completer<void>> _activeTransfers = {};
   bool _disposed = false;
@@ -212,7 +209,7 @@ final class MirrorReleaseResolver {
     return _withClient((client) async {
       final policy = _policyFor(repository, sourceKind, platform);
       if (policy == null ||
-          !_policyEnabled(policy) ||
+          !policy.enabled ||
           _disabledRepositories.contains(repository) ||
           _disabledPlatforms.contains(platform) ||
           (channel != 'stable' && channel != 'beta')) {
@@ -780,13 +777,6 @@ final class MirrorReleaseResolver {
     if (!abort.isCompleted) abort.complete();
   }
 
-  bool _policyEnabled(MirrorReleasePolicy policy) =>
-      policy.enabled ||
-      (_enableAndroidFixturePolicy &&
-          policy.repository == 'decentespresso/decaid' &&
-          policy.sourceKind == 'app release' &&
-          policy.platform == 'android');
-
   void _validateDescriptorForTransfer(
     MirrorReleaseDescriptor descriptor, {
     bool streamed = false,
@@ -797,7 +787,7 @@ final class MirrorReleaseResolver {
       descriptor.platform,
     );
     if (policy == null ||
-        !_policyEnabled(policy) ||
+        !policy.enabled ||
         policy.streamOnly != streamed ||
         _disabledRepositories.contains(descriptor.repository) ||
         _disabledPlatforms.contains(descriptor.platform) ||
