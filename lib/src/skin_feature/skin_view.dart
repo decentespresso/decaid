@@ -16,6 +16,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:logging/logging.dart';
 import 'package:reaprime/src/controllers/display_controller.dart';
+import 'package:reaprime/src/services/account/shot_publication_authorizer.dart';
+import 'package:reaprime/src/services/account/shot_publication_service.dart';
 import 'package:reaprime/src/home_feature/widgets/quick_settings_widget.dart';
 import 'package:reaprime/src/launcher/launcher_view.dart';
 import 'package:reaprime/src/services/telemetry/boot_timing.dart';
@@ -27,10 +29,12 @@ import 'package:reaprime/src/skin_feature/skin_camera_permission.dart';
 import 'package:reaprime/src/skin_feature/skin_camera_platform.dart';
 import 'package:reaprime/src/skin_feature/skin_camera_webview_access.dart';
 import 'package:reaprime/src/skin_feature/skin_exit_instructions.dart';
+import 'package:reaprime/src/skin_feature/skin_publication_bridge.dart';
 import 'package:reaprime/src/skin_feature/skin_switch_coordinator.dart';
 import 'package:reaprime/src/skin_feature/skin_user_scripts.dart';
 import 'package:reaprime/src/skin_feature/skin_webview_composition.dart';
 import 'package:reaprime/src/skin_feature/skin_webview_diagnostics.dart';
+import 'package:reaprime/src/skin_feature/skin_webview_settings.dart';
 import 'package:reaprime/src/skin_feature/skin_webview_startup.dart';
 import 'package:reaprime/src/webui_support/webui_service.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -264,6 +268,7 @@ class SkinView extends StatefulWidget {
     this.onResumeListeners,
     this.onRetryListeners,
     this.onSwitchSkin,
+    this.publicationHost,
     this.notificationCenter,
     this.notificationActions,
     this.checkCompatibility = WebViewCompatibilityChecker.checkCompatibility,
@@ -280,6 +285,7 @@ class SkinView extends StatefulWidget {
   final Future<bool> Function()? onResumeListeners;
   final Future<bool> Function()? onRetryListeners;
   final Future<SkinSwitchOutcome> Function(String skinId)? onSwitchSkin;
+  final SkinPublicationHostEndpoint? publicationHost;
   final NotificationCenter? notificationCenter;
   final NotificationActions? notificationActions;
   final Future<CompatibilityResult> Function() checkCompatibility;
@@ -320,11 +326,19 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
   InAppWebViewController? _webViewController;
   Object _webViewAttempt = Object();
   Object? _controllerAttempt;
+  bool _publicationBridgeStartupRequired = false;
+  bool _publicationSupportResolved = false;
+  Future<void>? _publicationSupportResolution;
   bool _retryInProgress = false;
   final String _switchNonce = _generateSwitchNonce();
   final _skinExitCoordinator = SkinExitCoordinator();
   bool _appExitInProgress = false;
   Uri? _mainFrameUri;
+  Object? _documentIdentity;
+  int _documentGeneration = 0;
+  int? _navigationGeneration;
+  ShotPublicationHostView? _navigationHostView;
+  ShotPublicationHostSession? _publicationSession;
   Object? _resumeAttempt;
   late final _camera = SkinCameraWebViewAccess(
     context: () => mounted ? context : null,
@@ -354,6 +368,7 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
   @override
   void dispose() {
     _log.fine("disposing");
+    _invalidatePublicationDocument();
     _resumeAttempt = Object();
     _webViewAttempt = Object();
     _activeViews--;
@@ -441,6 +456,10 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
 
   Future<void> _finishResume(Object attempt, {required bool recovered}) async {
     if (!mounted || !identical(attempt, _resumeAttempt)) return;
+    if (widget.publicationHost != null && !_publicationSupportResolved) {
+      await _resolvePublicationStartupSupport();
+      if (!mounted || !identical(attempt, _resumeAttempt)) return;
+    }
     final controller = _webViewController;
     if (controller == null) {
       if (!_listenersReady) {
@@ -478,6 +497,10 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
   }
 
   Future<void> _checkCompatibilityAndInit() async {
+    if (widget.publicationHost != null && !_publicationSupportResolved) {
+      await _resolvePublicationStartupSupport();
+      if (!mounted) return;
+    }
     if (widget.webView != null) {
       _isCheckingCompatibility = false;
       await _prepareListeners(_webViewAttempt);
@@ -510,13 +533,48 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _prepareListeners(Object attempt) {
+  Future<void> _prepareListeners(Object attempt) async {
+    if (widget.publicationHost != null && !_publicationSupportResolved) {
+      await _resolvePublicationStartupSupport();
+      if (!mounted || !identical(attempt, _webViewAttempt)) return;
+    }
     final recover = widget.onResumeListeners;
     if (recover == null) {
       _markListenersReady(attempt);
-      return Future<void>.value();
+      return;
     }
-    return _awaitListenerPreparation(attempt, recover);
+    await _awaitListenerPreparation(attempt, recover);
+  }
+
+  Future<void> _resolvePublicationStartupSupport() async {
+    if (widget.publicationHost == null || _publicationSupportResolved) return;
+    final pending = _publicationSupportResolution ??=
+        _resolvePublicationSupportOnce();
+    await pending;
+  }
+
+  Future<void> _resolvePublicationSupportOnce() async {
+    try {
+      final supported = await resolveSkinPublicationHostSupport(
+        platform: defaultTargetPlatform,
+        androidWebMessageListenerSupported:
+            defaultAndroidWebMessageListenerSupported,
+      );
+      _publicationBridgeStartupRequired =
+          supported &&
+          InAppWebViewController.isMethodSupported(
+            PlatformInAppWebViewControllerMethod.addWebMessageListener,
+          );
+    } catch (error, stackTrace) {
+      _log.warning(
+        'Publication bridge startup support check failed',
+        error,
+        stackTrace,
+      );
+      _publicationBridgeStartupRequired = false;
+    } finally {
+      _publicationSupportResolved = true;
+    }
   }
 
   Future<void> _awaitListenerPreparation(
@@ -571,6 +629,140 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
     );
   }
 
+  bool _isTrustedSkinMainFrame(Uri? uri) =>
+      uri != null &&
+      uri.scheme == 'http' &&
+      uri.host == 'localhost' &&
+      uri.port == widget.port &&
+      uri.userInfo.isEmpty;
+
+  bool _isCurrentController(InAppWebViewController controller) =>
+      mounted &&
+      identical(_controllerAttempt, _webViewAttempt) &&
+      identical(_webViewController?.platform, controller.platform);
+
+  void _invalidatePublicationDocument() {
+    _documentGeneration++;
+    _navigationGeneration = null;
+    _navigationHostView = null;
+    _documentIdentity = null;
+    _publicationSession = null;
+  }
+
+  bool _sameServedInstallation(
+    ShotPublicationHostView navigationSnapshot,
+    ShotPublicationHostView bound,
+  ) {
+    if (navigationSnapshot.skinKey != bound.skinKey ||
+        navigationSnapshot.port != bound.port ||
+        navigationSnapshot.servingGeneration != bound.servingGeneration) {
+      return false;
+    }
+    final installedAtNavigation = navigationSnapshot.installationId;
+    return installedAtNavigation == null ||
+        installedAtNavigation == bound.installationId;
+  }
+
+  ShotPublicationHostSession? _currentPublicationSession(
+    InAppWebViewController controller,
+  ) {
+    if (!_isCurrentController(controller)) return null;
+    final session = _publicationSession;
+    if (session == null) return null;
+    if (!_isTrustedSkinMainFrame(_mainFrameUri)) return null;
+    return session;
+  }
+
+  Future<void> _commitPublicationDocument(
+    InAppWebViewController controller,
+    WebUri? url,
+  ) async {
+    final host = widget.publicationHost;
+    if (host == null || !_isTrustedSkinMainFrame(url)) return;
+    if (!_isCurrentController(controller)) return;
+    final generation = _navigationGeneration;
+    final snapshot = _navigationHostView;
+    if (generation == null ||
+        generation != _documentGeneration ||
+        snapshot == null ||
+        snapshot.port != widget.port ||
+        url.toString() != _mainFrameUri.toString()) {
+      return;
+    }
+    _navigationGeneration = null;
+    final attempt = _webViewAttempt;
+    final platform = controller.platform;
+    final ShotPublicationHostView? bound;
+    try {
+      bound = await host.bindHostDocument(port: widget.port);
+    } catch (error, stackTrace) {
+      _log.warning('Could not bind publication document', error, stackTrace);
+      return;
+    }
+    if (!mounted ||
+        !identical(attempt, _webViewAttempt) ||
+        !identical(_controllerAttempt, attempt) ||
+        !identical(_webViewController?.platform, platform) ||
+        _documentGeneration != generation ||
+        _navigationGeneration != null ||
+        !identical(_navigationHostView, snapshot) ||
+        !_isTrustedSkinMainFrame(_mainFrameUri) ||
+        bound == null ||
+        bound.port != widget.port ||
+        !_sameServedInstallation(snapshot, bound)) {
+      return;
+    }
+    final document = Object();
+    _documentIdentity = document;
+    _publicationSession = ShotPublicationHostSession(
+      port: widget.port,
+      boundView: snapshot,
+      isLive: () =>
+          mounted &&
+          identical(_controllerAttempt, attempt) &&
+          identical(_webViewController?.platform, platform) &&
+          identical(_documentIdentity, document) &&
+          _documentGeneration == generation &&
+          _navigationGeneration == null &&
+          _isTrustedSkinMainFrame(_mainFrameUri),
+    );
+  }
+
+  Future<void> _attachPublicationBridge(
+    InAppWebViewController controller,
+    Object attempt,
+  ) async {
+    final host = widget.publicationHost;
+    if (host == null || !_publicationBridgeStartupRequired) return;
+    final bridge = SkinPublicationBridge(
+      port: widget.port,
+      publish: (session, {required serial, required shotId}) => host
+          .publishFromHost(session: session, serial: serial, shotId: shotId),
+      currentSession: () => _currentPublicationSession(controller),
+    );
+    await bridge.attach(controller);
+    if (!mounted ||
+        !identical(attempt, _webViewAttempt) ||
+        !identical(_controllerAttempt, attempt) ||
+        !identical(_webViewController?.platform, controller.platform)) {
+      return;
+    }
+    try {
+      await controller.loadUrl(urlRequest: URLRequest(url: WebUri(_skinUrl)));
+    } catch (error, stackTrace) {
+      _log.warning(
+        'Failed to load skin after publication bridge attach',
+        error,
+        stackTrace,
+      );
+      if (!mounted || !identical(attempt, _webViewAttempt)) return;
+      setState(() {
+        _isLoading = false;
+        _errorMessage = 'Failed to load skin: $error';
+      });
+    }
+  }
+
   Future<void> _requestSkinSwitch(String skinId) async {
     final handler = widget.onSwitchSkin;
     if (handler == null) {
@@ -597,6 +789,7 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
   }
 
   void _exitToDashboard() {
+    _invalidatePublicationDocument();
     _resumeAttempt = Object();
     _webViewAttempt = Object();
     Navigator.of(context)
@@ -962,7 +1155,9 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
     bool isCurrentView() => mounted && identical(attempt, _webViewAttempt);
     return InAppWebView(
       key: ValueKey(simulatedDevice?.id ?? 'native-webview'),
-      initialUrlRequest: URLRequest(url: WebUri(_skinUrl)),
+      initialUrlRequest: _publicationBridgeStartupRequired
+          ? null
+          : URLRequest(url: WebUri(_skinUrl)),
       initialSettings: createSkinWebViewSettings(
         platform: defaultTargetPlatform,
         textureComposition: texture,
@@ -987,6 +1182,7 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
         _controllerAttempt = attempt;
         _timerViewAttempt = attempt;
         setState(() => _webViewController = controller);
+        unawaited(_attachPublicationBridge(controller, attempt));
         if (Platform.isAndroid) {
           unawaited(_logRenderingDiagnostics(controller, texture));
         }
@@ -994,9 +1190,17 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
       },
       onLoadStart: (controller, url) {
         if (!isCurrentView()) return;
+        if (!identical(_webViewController?.platform, controller.platform)) {
+          return;
+        }
         if (supportsSkinCamera) _camera.invalidate();
         _log.info('Page started loading: $url');
         _mainFrameUri = url;
+        _invalidatePublicationDocument();
+        _navigationGeneration = _documentGeneration;
+        _navigationHostView = widget.publicationHost?.servedDocumentView(
+          port: widget.port,
+        );
         BootTiming.mark('webview');
         BootTiming.complete();
         setState(() {
@@ -1017,6 +1221,7 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
           _didShowExit = true;
           _showExitInstructions();
         }
+        await _commitPublicationDocument(controller, url);
       },
       onReceivedError: (controller, request, error) {
         if (request.url.host == 'localhost' &&
@@ -1114,12 +1319,22 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
           'WebView Console [$skinId] [${consoleMessage.messageLevel}]: ${consoleMessage.message}',
         );
       },
-      onWebContentProcessDidTerminate: Platform.isIOS || Platform.isMacOS
-          ? (controller) => _camera.invalidate()
+      onWebContentProcessDidTerminate:
+          defaultTargetPlatform == TargetPlatform.iOS ||
+              defaultTargetPlatform == TargetPlatform.macOS
+          ? (controller) {
+              if (!_isCurrentController(controller)) return;
+              _camera.invalidate();
+              _invalidatePublicationDocument();
+            }
           : null,
       onRenderProcessGone: (controller, detail) {
         if (!isCurrentView()) return;
+        if (!identical(_webViewController?.platform, controller.platform)) {
+          return;
+        }
         if (supportsSkinCamera) _camera.invalidate();
+        _invalidatePublicationDocument();
         if (Platform.isAndroid) {
           widget.webViewLogService.log(
             widget.settingsController.defaultSkinId,
@@ -1194,6 +1409,7 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
     _balanceWebViewTimers('reset');
     final attempt = _webViewAttempt = Object();
     _resumeAttempt = Object();
+    _invalidatePublicationDocument();
     setState(() {
       _listenersReady = false;
       _webViewController = null;

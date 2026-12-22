@@ -473,6 +473,31 @@ void main() {
         expect(store.hasCredentials, isFalse);
       });
 
+      test('currentAccountId follows the linked account', () async {
+        expect(await service.currentAccountId(), isNull);
+        await service.login(' Test@Example.com ', 'hunter2');
+        expect(await service.currentAccountId(), 'test@example.com');
+
+        await service.logout();
+        expect(await service.currentAccountId(), isNull);
+      });
+
+      test('account binding changes mark login, relink and unlink', () async {
+        var bindings = 0;
+        final subscription = service.accountBindingChanges.listen(
+          (_) => bindings++,
+        );
+        addTearDown(subscription.cancel);
+
+        await service.login('test@example.com', 'hunter2');
+        expect(bindings, 1);
+        await service.logout();
+        expect(bindings, 2);
+        await service.login('test@example.com', 'hunter2');
+        expect(bindings, 3);
+        expect(service.authenticationGeneration, greaterThanOrEqualTo(3));
+      });
+
       test('isLoggedIn returns false after logout', () async {
         await service.login('test@example.com', 'hunter2');
         await service.logout();

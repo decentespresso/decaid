@@ -137,6 +137,43 @@ notification never starts authentication itself. Reading it preserves read
 status across restarts; migration or unlink removes it. OAuth accounts and
 accounts that are not signed in do not receive the nudge.
 
+### Publishing a shot
+
+`POST /api/v1/account/shots/share` with `{"serial": "...", "shotId": "..."}`
+makes one shot that is already uploaded to the linked account public on
+decentespresso.com and answers `{"shared": true, "url": ...}`. A 200 carries
+a validated, non-null public Decent shot URL on `https://decentespresso.com`
+under `/shot/<serial>/<shot id>`; if the upstream 2xx response has a missing,
+malformed or untrusted link, the result is `502 outcome_unknown` explaining
+that the shot may already be public, never a null link and never an automatic
+retry or fallback. Decaid builds the upstream request itself; the caller
+cannot choose a path, method, action or body, and unsharing and chart images
+are not exposed. The body is limited to 1,024 bytes with a 10-second read
+timeout (shared 413/408 responses). Only the skin token injected into served
+skin pages may call it. API-client and plugin tokens get 403 `not_permitted`.
+
+Publication has its own authorization, separate from account access consent:
+remembered consent and `--trust-consent` / `--trust-all-consent` never
+authorize it. Every request to this HTTP route shows a native confirmation
+that names the skin and the shot and warns that the shot becomes public; the
+route is confirmation-only and never accepts a page-supplied header as host
+authority. Inside the embedded skin view, `window.decentApp.shareShot` posts
+the request through the native WebView message bridge instead; only there can
+the user choose **Always allow**, a persistent grant bound to the host-owned
+skin installation identity and the linked account. Grants are listed and
+revoked on the account page under **Shot publishing**, are cleared on unlink
+and account changes, are pruned when the skin is removed or replaced, and
+never move to another installation, skin or account. Persistent permission is
+unavailable on platforms where the WebView cannot prove native main-frame
+origin (Windows, Linux, Android WebViews without `WEB_MESSAGE_LISTENER`) and
+for local packages without host metadata; those stay confirmation-only. One
+confirmation may be pending at a time (`429 busy`), a denial starts a 10-second
+cooldown, a headless install answers `503 confirmation_unavailable`, and an
+account, token, serving-view, installation or grant change before dispatch
+answers `409 authorization_changed` with no upstream call. A failed upstream
+request is never retried: `502 outcome_unknown` means the shot may already be
+public. See `assets/api/rest_v1.yml` for every status.
+
 ---
 
 ## Extension management authorization
@@ -1770,6 +1807,7 @@ archive is also bounded by the 2 GiB import request limit.
 | Method | Path | Description | Handler |
 |--------|------|-------------|---------|
 | GET | `/api/v1/account/decent` | Decent account auth status: `{loggedIn}` (true only when stored credentials are accepted by the backend) | `account_handler.dart` |
+| POST | `/api/v1/account/shots/share` | Publish an uploaded shot (skin token; HTTP is confirmation-only, the embedded host bridge allows persistent grants) | `shot_publication_handler.dart` |
 | GET | `/api/v1/account/proxy/<path>` | Auth-enriching proxy to `decentespresso.com/<path>` | `account_proxy_handler.dart` |
 | POST | `/api/v1/account/proxy/<path>` | Auth-enriching write proxy (relays body) | `account_proxy_handler.dart` |
 | PUT | `/api/v1/account/proxy/<path>` | Auth-enriching write proxy (relays body) | `account_proxy_handler.dart` |

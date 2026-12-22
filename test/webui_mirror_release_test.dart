@@ -404,10 +404,20 @@ void main() {
     for (final file in Directory(
       '${skins.path}/$_id',
     ).listSync(recursive: true).whereType<File>())
-      file.path.substring(skins.path.length): base64Encode(
-        file.readAsBytesSync(),
-      ),
+      if (file.path.substring(skins.path.length) !=
+          '/$_id/$skinHostInstallationMarkerFileName')
+        file.path.substring(skins.path.length): base64Encode(
+          file.readAsBytesSync(),
+        ),
   };
+  String? hostMarkerId() {
+    final marker = File(
+      '${skins.path}/$_id/$skinHostInstallationMarkerFileName',
+    );
+    if (!marker.existsSync()) return null;
+    return marker.readAsStringSync().trim();
+  }
+
   Map<String, dynamic> metadata(WebUIStorage storage) =>
       storage.getSkin(_id)!.reaMetadata!.toStorageJson();
   void expectClean() {
@@ -1012,6 +1022,12 @@ void main() {
     expectSafeRequests(installRequests);
     expect(metadata(storage)['sourceUrl'], 'github_release:$_repo@v0.2.38');
     expect(storage.getSkin(_id)!.version, '0.2.38');
+    final firstIdentity = storage.publicationInstallationIdForPath(
+      '${skins.path}/$_id',
+    );
+    expect(firstIdentity, isNotNull);
+    expect(firstIdentity, matches(RegExp(r'^[A-Za-z0-9_-]+$')));
+    expect(hostMarkerId(), firstIdentity);
     expect(
       File('${skins.path}/$_id/index.html').readAsStringSync(),
       '<html>0.2.38</html>',
@@ -1055,6 +1071,12 @@ void main() {
     expectSafeRequests(updateRequests);
     expect(metadata(storage)['sourceUrl'], 'github_release:$_repo@v0.2.39');
     expect(storage.getSkin(_id)!.version, '0.2.39');
+    final secondIdentity = storage.publicationInstallationIdForPath(
+      '${skins.path}/$_id',
+    );
+    expect(secondIdentity, isNotNull);
+    expect(secondIdentity, isNot(firstIdentity));
+    expect(hostMarkerId(), secondIdentity);
     expect(
       File('${skins.path}/$_id/index.html').readAsStringSync(),
       '<html>0.2.39</html>',
@@ -1087,6 +1109,12 @@ void main() {
     expectSafeRequests(pausedRequests);
     expect(metadata(storage)['sourceUrl'], 'github_release:$_repo@v0.2.40');
     expect(storage.getSkin(_id)!.version, '0.2.40');
+    final thirdIdentity = storage.publicationInstallationIdForPath(
+      '${skins.path}/$_id',
+    );
+    expect(thirdIdentity, isNotNull);
+    expect(thirdIdentity, isNot(secondIdentity));
+    expect(hostMarkerId(), thirdIdentity);
     expect(
       File('${skins.path}/$_id/index.html').readAsStringSync(),
       '<html>0.2.40</html>',
@@ -1112,6 +1140,11 @@ void main() {
     ], reason: 'rollback setup must use mirror metadata and artifact only');
     expectSafeRequests(installRequests);
     final before = files();
+    final beforeIdentity = storage.publicationInstallationIdForPath(
+      '${skins.path}/$_id',
+    );
+    expect(beforeIdentity, isNotNull);
+    expect(hostMarkerId(), beforeIdentity);
     final recorded = metadata(storage);
     remote.requests.clear();
     remote.metadataMode = 'paused';
@@ -1127,6 +1160,7 @@ void main() {
     ], reason: 'fallback failure must not send an artifact request');
     expectSafeRequests(failureRequests);
     expect(files(), before);
+    expect(hostMarkerId(), beforeIdentity);
     expect(metadata(storage), recorded);
     remote.requests.clear();
     storage = await open(credentials: fixture.github);
@@ -1136,6 +1170,11 @@ void main() {
       reason: 'rollback reopen must not perform HTTP requests',
     );
     expect(files(), before);
+    expect(
+      storage.publicationInstallationIdForPath('${skins.path}/$_id'),
+      beforeIdentity,
+    );
+    expect(hostMarkerId(), beforeIdentity);
     expect(metadata(storage), recorded);
     expectClean();
   });

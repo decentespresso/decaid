@@ -13,6 +13,19 @@ import 'package:reaprime/src/services/app_events_service.dart';
 import 'package:reaprime/src/services/webserver/listener_health.dart';
 import 'package:reaprime/src/util/safe_path.dart';
 import 'package:reaprime/src/services/webserver/request_host.dart';
+import 'package:reaprime/src/skin_feature/skin_publication_bridge.dart'
+    show skinPublicationBridgeObjectName, skinPublicationShareStateName;
+import 'package:reaprime/src/webui_support/webui_storage.dart'
+    show skinHostInstallationMarkerFileName;
+
+/// Whether [path] addresses the host-owned installation identity marker.
+///
+/// The comparison is case-insensitive because some host filesystems resolve
+/// the marker by a differently cased path.
+bool isReservedSkinHostMarkerPath(String path) {
+  final marker = skinHostInstallationMarkerFileName.toLowerCase();
+  return path.split('/').any((segment) => segment.toLowerCase() == marker);
+}
 
 @immutable
 class SkinOverride {
@@ -152,6 +165,44 @@ String buildSkinApiJavaScript({int port = 3000}) {
       'window.location.assign(${jsonEncode(skinExitAppUrlForPort(port))}'
       '+"?nonce="+encodeURIComponent(nonce));'
       'return true;'
+      '};'
+      'window.decentApp.shareShot=function(serial,shotId){'
+      'var bridge=window.$skinPublicationBridgeObjectName;'
+      'if(bridge&&typeof bridge.postMessage==="function"){'
+      'return new Promise(function(resolve){'
+      'try{'
+      'var state=window.$skinPublicationShareStateName;'
+      'if(!state){state={next:1,pending:{}};'
+      'window.$skinPublicationShareStateName=state;'
+      'bridge.onmessage=function(event){'
+      'var m=null;try{m=JSON.parse(event.data);}catch(e){}'
+      'var p=state.pending;'
+      'if(m&&typeof m.id==="number"&&p[m.id]){'
+      'var done=p[m.id];delete p[m.id];'
+      'done({status:m.status,body:m.body});return;}'
+      'var err=(m&&typeof m.status==="number")'
+      '?{status:m.status,body:m.body}'
+      ':{status:502,body:{error:"Shot publication failed",'
+      'code:"outcome_unknown"}};'
+      'Object.keys(p).forEach(function(k){'
+      'var cb=p[k];delete p[k];cb(err);});'
+      '};}'
+      'var id=state.next++;'
+      'state.pending[id]=resolve;'
+      'bridge.postMessage(JSON.stringify('
+      '{id:id,serial:serial,shotId:shotId}));'
+      '}catch(e){resolve({status:502,body:{'
+      'error:"Shot publication failed",code:"outcome_unknown"}});}'
+      '});}'
+      'var headers={"Content-Type":"application/json"};'
+      'var token=window.__REA_PROXY_TOKEN__;'
+      'if(token)headers["Authorization"]="Bearer "+token;'
+      'return fetch(location.protocol+"//"+location.hostname'
+      '+":8080/api/v1/account/shots/share",{method:"POST",headers:headers,'
+      'body:JSON.stringify({serial:serial,shotId:shotId})})'
+      '.then(function(r){return r.json().then(function(body){'
+      'return{status:r.status,body:body};},function(){'
+      'return{status:r.status,body:null};});});'
       '};';
 }
 
@@ -254,6 +305,8 @@ class WebUIService implements SkinServingSelectionSource {
   }
 
   ValueListenable<int> get serveGeneration => _serveGeneration;
+
+  int get servingGeneration => _serveGeneration.value;
 
   SkinOverride skinOverride = const SkinOverride.registry();
 
@@ -362,6 +415,9 @@ class WebUIService implements SkinServingSelectionSource {
     late Handler webUI;
 
     FutureOr<Response> skinHandler(Request request) {
+      if (isReservedSkinHostMarkerPath(request.url.path)) {
+        return Response.notFound('Not found');
+      }
       if (request.url.path == skinApiScriptPath.substring(1)) {
         return Response.ok(
           request.method == 'HEAD'

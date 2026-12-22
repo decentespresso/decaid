@@ -7902,6 +7902,209 @@ paths:
                     type: boolean
                     description: True if the linked Decent account is authenticated
 
+  /api/v1/account/shots/share:
+    post:
+      summary: Publish an uploaded shot on decentespresso.com
+      description: >
+        Makes one shot that is already uploaded to the linked Decent account
+        publicly viewable on decentespresso.com. Decaid builds the upstream
+        request (`support/api/shot_share` with `action=share`) itself; the
+        caller supplies only the machine serial and the upstream shot id and
+        cannot choose a path, method, action or body. Only the skin bearer
+        token injected into served skin pages may call it; API-client and
+        plugin tokens get 403 `not_permitted`. Remembered account access
+        consent and `--trust-consent` / `--trust-all-consent` do not
+        authorize publication.
+
+
+        Each request to this HTTP route needs native confirmation on the
+        Decaid device, which names the skin and the shot and warns that the
+        shot becomes public. The HTTP route is confirmation-only: it never
+        uses or creates a persistent grant and no request header is trusted as
+        host authority. Persistent permission ("Always allow") is offered
+        only to `window.decentApp.shareShot` inside the embedded skin view,
+        which posts the request through the native WebView message bridge.
+        The host verifies native main-frame origin and the live served skin
+        installation there; the grant is bound to the host-owned installation
+        identity and the linked account, revocable on the Account page and
+        invalidated when the skin is removed or replaced or the account is
+        unlinked. One confirmation may be pending at a time and a denial
+        starts a short cooldown. Authorization is re-checked immediately
+        before the upstream send, after any credential or session wait; a
+        failure before dispatch is 409 `authorization_changed` with zero
+        upstream calls. A failed upstream request is never retried. An
+        upstream 2xx without a usable, trusted public shot URL is reported as
+        502 `outcome_unknown` and the shot may already be public; no untrusted
+        link is echoed and no retry or fallback is attempted. Older Decaid
+        versions answer 404 without a `shot_not_found` code, or 405, for this
+        route; skins should distinguish a missing shot (`404 shot_not_found`)
+        from an unsupported endpoint and must not fall back to the account
+        proxy.
+      tags: [Account]
+      security:
+        - skinToken: []
+      requestBody:
+        required: true
+        description: >
+          Exactly two string fields. The body is limited to 1,024 bytes and
+          has a 10-second read deadline; exceeding either uses the shared 413
+          or 408 response.
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [serial, shotId]
+              properties:
+                serial:
+                  type: string
+                  pattern: '^[A-Za-z0-9][A-Za-z0-9-]{0,63}$'
+                  description: Machine serial the shot was uploaded under
+                shotId:
+                  type: string
+                  pattern: '^(?!.*\.\.)[A-Za-z0-9_.:-]{1,128}$'
+                  description: >
+                    Upstream shot identifier; consecutive dots are forbidden
+      responses:
+        "200":
+          description: >
+            Published. `url` is a validated public Decent shot page. Never
+            null: an upstream 2xx without a usable, trusted public shot URL is
+            reported as 502 `outcome_unknown`, never as success with a null or
+            untrusted `url`.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [shared, url]
+                properties:
+                  shared:
+                    type: boolean
+                    enum: [true]
+                  url:
+                    type: string
+                    format: uri
+                    pattern: '^https://decentespresso\.com/shot/[A-Za-z0-9][A-Za-z0-9-]{0,63}/(?!\.{1,2}$)(?!.*\.\.)[A-Za-z0-9_.:-]{1,128}$'
+                    description: >
+                      Validated HTTPS URL on decentespresso.com under
+                      `/shot/<serial>/<shot id>` with no `.` or `..` path
+                      segments.
+        "400":
+          description: >
+            `invalid_request`: body is not exactly `{serial, shotId}` with
+            valid string values, or an identifier does not match its pattern.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShotPublicationError"
+        "401":
+          description: "`unauthorized`: missing, unknown or revoked bearer token."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShotPublicationError"
+        "403":
+          description: >
+            `not_permitted` (caller is not a skin) or `denied` (declined,
+            dismissed or expired confirmation), which carry a typed `code`.
+            Browser requests from an untrusted Origin or Host are also refused
+            with 403 before the handler, as described in the browser admission
+            policy; those refusals carry `error` and a `remedy` string without
+            a `code`.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/ShotPublicationError"
+                  - type: object
+                    additionalProperties: false
+                    required: [error, remedy]
+                    properties:
+                      error:
+                        type: string
+                      remedy:
+                        type: string
+        "404":
+          description: "`shot_not_found`: no such uploaded shot. Nothing is uploaded."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShotPublicationError"
+        "408":
+          description: >
+            Shared request-body timeout response: the body was not received
+            within the 10-second read timeout. Body is
+            `{"error":"Request body timed out"}`.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error:
+                    type: string
+                    example: Request body timed out
+        "409":
+          description: >
+            `authorization_changed`: the account, caller token, serving view,
+            installation or grant changed before dispatch. Nothing was sent
+            upstream; the caller may request again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShotPublicationError"
+        "412":
+          description: "`account_not_linked` or `account_auth_invalid`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShotPublicationError"
+        "413":
+          description: >
+            Shared oversized-body response: the body exceeds 1,024 bytes.
+            Body is `{"error":"Request body is too large"}`.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error:
+                    type: string
+                    example: Request body is too large
+        "429":
+          description: "`busy`: a confirmation is pending or the caller is in its denial cooldown."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShotPublicationError"
+        "500":
+          description: "`error`: unexpected internal failure. Not retried."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShotPublicationError"
+        "502":
+          description: >
+            `upstream_error` (decentespresso.com refused; `upstreamStatus`
+            carries its status) or `outcome_unknown` (the request did not
+            complete, or it returned 2xx without a usable, trusted public shot
+            URL; the shot may already be public). Never retried; no untrusted
+            link is echoed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShotPublicationError"
+        "503":
+          description: "`confirmation_unavailable`: no native UI to confirm on (headless)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShotPublicationError"
+
   /api/v1/account/proxy/support/api/{endpoint}:
     get:
       summary: Auth-enriching proxy to the Decent backend
@@ -8152,7 +8355,39 @@ components:
         `Origin` header that this check leaves alone. Over plain HTTP the
         token is not confidential on the local network: HTTPS is proposed in
         #925 and separate full API authentication in #1135.
+    skinToken:
+      type: http
+      scheme: bearer
+      description: >
+        The skin bearer token Decaid injects into served skin pages as
+        `<meta name="reaprime-proxy-token">`. It is rotated for every served
+        skin generation and revoked when the skin is switched or stopped.
   schemas:
+    ShotPublicationError:
+      type: object
+      required: [error, code]
+      properties:
+        error:
+          type: string
+        code:
+          type: string
+          enum:
+            - invalid_request
+            - unauthorized
+            - not_permitted
+            - denied
+            - shot_not_found
+            - authorization_changed
+            - account_not_linked
+            - account_auth_invalid
+            - busy
+            - upstream_error
+            - outcome_unknown
+            - confirmation_unavailable
+            - error
+        upstreamStatus:
+          type: integer
+          description: Present with `upstream_error`
     StoreError:
       type: object
       description: >-

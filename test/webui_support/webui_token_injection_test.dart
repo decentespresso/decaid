@@ -184,6 +184,44 @@ const bodyExample = "</body>";
       );
     }
 
+    test('never serves the host installation identity file', () async {
+      File('${tempDir.path}/.rea_installation_id')
+          .writeAsStringSync('host-only-id');
+      final nested = Directory('${tempDir.path}/assets')..createSync();
+      File('${nested.path}/.rea_installation_id')
+          .writeAsStringSync('host-only-nested-id');
+      await service.serveFolderAtPath(tempDir.path, port: entryPort);
+
+      Future<({int statusCode, String body})> getPath(String path) async {
+        final client = HttpClient();
+        addTearDown(client.close);
+        final request = await client.getUrl(
+          Uri.parse('http://localhost:${service.port}$path'),
+        );
+        final response = await request.close();
+        return (
+          statusCode: response.statusCode,
+          body: await response.transform(utf8.decoder).join(),
+        );
+      }
+
+      final index = await getPath('/index.html');
+      expect(index.statusCode, HttpStatus.ok);
+      expect(index.body, contains('<html><body>test'));
+      expect(index.body, isNot(contains('host-only')));
+      for (final path in [
+        '/.rea_installation_id',
+        '/%2Erea_installation_id',
+        '/.REA_INSTALLATION_ID',
+        '/assets/.rea_installation_id',
+        '/./.rea_installation_id',
+      ]) {
+        final response = await getPath(path);
+        expect(response.statusCode, HttpStatus.notFound, reason: path);
+        expect(response.body, isNot(contains('host-only')), reason: path);
+      }
+    });
+
     test('protects the skin API across origins', () async {
       const lanIp = '192.168.50.20';
       WebUIService.resolveWifiIP = () async => lanIp;

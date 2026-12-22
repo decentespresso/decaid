@@ -154,6 +154,8 @@ class DecentAccountService {
   Completer<void> _refreshChanged = Completer<void>();
   final StreamController<void> _identityAuthorityChanges =
       StreamController<void>.broadcast(sync: true);
+  final StreamController<void> _accountBindingChanges =
+      StreamController<void>.broadcast(sync: true);
 
   DecentAccountService({
     required this._httpClient,
@@ -217,10 +219,21 @@ class DecentAccountService {
 
   Stream<void> get identityAuthorityChanges => _identityAuthorityChanges.stream;
 
+  /// Emits synchronously when the linked account identity changes: unlink,
+  /// replacement, return after unlink, or a security reset of the account
+  /// session. Unlike [identityAuthorityChanges], routine machine-cache
+  /// refreshes do not emit here. Listeners must invalidate synchronously
+  /// before awaiting anything.
+  Stream<void> get accountBindingChanges => _accountBindingChanges.stream;
+
   int get authenticationGeneration => _authGeneration;
 
   void _notifyIdentityAuthorityChanged() {
     _identityAuthorityChanges.add(null);
+  }
+
+  void _notifyAccountBindingChanged() {
+    if (!_accountBindingChanges.isClosed) _accountBindingChanges.add(null);
   }
 
   Future<void> initialize() async {
@@ -677,6 +690,9 @@ class DecentAccountService {
     }
   }
 
+  Future<String?> currentAccountId() async =>
+      (await _currentCacheScope(mappings: false))?.account;
+
   Future<bool> _cacheMatchesCurrentAccount(
     Map<String, dynamic> decoded, {
     required bool mappings,
@@ -764,6 +780,7 @@ class DecentAccountService {
       _authenticated = false;
       _hasLinkedAccount = false;
       _linkedAccountKnown = true;
+      _notifyAccountBindingChanged();
       _notifyIdentityAuthorityChanged();
       final committed = await _withAccountWriteLock(() async {
         if (committedGeneration != _authGeneration) return false;
@@ -804,6 +821,7 @@ class DecentAccountService {
 
   Future<void> logout() async {
     _authGeneration++;
+    _notifyAccountBindingChanged();
     _authenticated = false;
     _hasLinkedAccount = false;
     _linkedAccountKnown = true;
@@ -1247,6 +1265,7 @@ class DecentAccountService {
       expectAccountId: enrolled,
     );
     _authGeneration++;
+    _notifyAccountBindingChanged();
     _dropAccountCaches();
     _replaceRefresh(null);
     _applyOAuthState();
@@ -1358,6 +1377,7 @@ class DecentAccountService {
 
   void reportAuthenticationFailure() {
     _authGeneration++;
+    _notifyAccountBindingChanged();
     final changed = _authenticated != false;
     _authenticated = false;
     if (changed) _notifyIdentityAuthorityChanged();
@@ -1744,6 +1764,7 @@ class DecentAccountService {
     final cleanupComplete = await _retireLegacyState();
     final current = attempt == _signInAttempt && generation == _authGeneration;
     if (current) {
+      _notifyAccountBindingChanged();
       _legacyCleanupPending = !cleanupComplete;
       _applyOAuthState();
       _machinesRefreshed = false;
@@ -1964,6 +1985,7 @@ class DecentAccountService {
     http.BaseRequest Function() build, {
     bool replaySafe = false,
     bool Function()? stillAllowed,
+    void Function()? beforeDispatch,
   }) async {
     final generation = _authGeneration;
     await _ensureLegacyRetirementKnown();
@@ -1984,6 +2006,7 @@ class DecentAccountService {
         generation: generation,
         replaySafe: replaySafe,
         allowed: stillAllowed,
+        beforeDispatch: beforeDispatch,
       );
     }
     if (await isAuthKnownInvalid()) {
@@ -2007,6 +2030,7 @@ class DecentAccountService {
     if (!allowed()) {
       throw StateError('account request cancelled');
     }
+    beforeDispatch?.call();
     final response = await http.Response.fromStream(
       await _httpClient.send(request),
     );
@@ -2054,6 +2078,7 @@ class DecentAccountService {
     required int generation,
     bool replaySafe = false,
     bool Function()? allowed,
+    void Function()? beforeDispatch,
   }) async {
     final session = _oauth;
     if (session == null) throw StateError('not logged in');
@@ -2067,6 +2092,7 @@ class DecentAccountService {
         build,
         replaySafe: replaySafe,
         stillAllowed: stillAllowed,
+        onDispatch: beforeDispatch,
       );
       _reconcileOAuthTerminal(generation);
       return response;
@@ -2090,6 +2116,7 @@ class DecentAccountService {
     }
     _oauthTerminalGeneration = generation;
     _authGeneration++;
+    _notifyAccountBindingChanged();
     _dropAccountCaches();
     _replaceRefresh(null);
     _hasLinkedAccount = false;

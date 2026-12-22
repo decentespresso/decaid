@@ -79,6 +79,10 @@ import 'package:reaprime/src/services/account/account_consent_store.dart';
 import 'package:reaprime/src/services/account/decent_account_service.dart';
 import 'package:reaprime/src/services/account/decent_proxy_service.dart';
 import 'package:reaprime/src/services/account/proxy_token_service.dart';
+import 'package:reaprime/src/services/account/shot_publication_authorizer.dart';
+import 'package:reaprime/src/services/account/shot_publication_grant_store.dart';
+import 'package:reaprime/src/services/account/shot_publication_service.dart';
+import 'package:reaprime/src/account/shot_publication_prompter.dart';
 import 'package:reaprime/src/services/account/proxy_token_store.dart';
 import 'package:reaprime/src/controllers/account_tokens_controller.dart';
 import 'package:reaprime/src/services/account/credential_store_factory.dart';
@@ -313,6 +317,171 @@ ActiveSkinConsent? _activeSkinConsent(String path, WebUIStorage storage) {
     path: value,
   );
 }
+
+class ShotPublicationGrantLifecycleBinding {
+  ShotPublicationGrantLifecycleBinding._(
+    this._grants,
+    this._webUIStorage,
+    this._log,
+  );
+
+  final ShotPublicationGrantStore _grants;
+  final WebUIStorage? _webUIStorage;
+  final Logger _log;
+  Future<void> _pending = Future<void>.value();
+  StreamSubscription<void>? _subscription;
+
+  Future<void> dispose() async {
+    await _subscription?.cancel();
+    _subscription = null;
+  }
+
+  Future<void> settle() async {
+    var current = _pending;
+    while (true) {
+      await current;
+      if (identical(current, _pending)) return;
+      current = _pending;
+    }
+  }
+
+  void _enqueue(Future<void> Function() action) {
+    _pending = _pending
+        .then<void>((_) => action())
+        .then<void>(
+          (_) {},
+          onError: (Object error, StackTrace stackTrace) {
+            _log.warning(
+              'Handling a publication grant lifecycle event failed',
+              error,
+              stackTrace,
+            );
+          },
+        );
+  }
+
+  void _onAccountBindingChanged() {
+    final clearing = _grants.clear();
+    _enqueue(() async {
+      final ShotPublicationGrantClearResult result;
+      try {
+        result = await clearing;
+      } on Object catch (error, stackTrace) {
+        _log.warning('Clearing publication grants failed', error, stackTrace);
+        return;
+      }
+      await _handleClearResult(result);
+    });
+  }
+
+  Future<void> _handleClearResult(
+    ShotPublicationGrantClearResult result,
+  ) async {
+    if (result.confirmed) return;
+    final storage = _webUIStorage;
+    if (storage == null || result.affected.isEmpty) {
+      _log.warning(
+        result.affectedUnknown
+            ? 'Publication grants could not be cleared durably and the stored '
+                  'grant record could not be read; no publication installation '
+                  'identity was revoked and a persisted grant may return after '
+                  'restart'
+            : 'Publication grants could not be cleared durably after an '
+                  'account change; they stay disabled in this process but may '
+                  'return after restart',
+      );
+      return;
+    }
+    var allRevoked = true;
+    for (final grant in result.affected) {
+      var revoked = false;
+      try {
+        revoked = await storage.revokePublicationInstallationIdentity(
+          skinKey: grant.skinKey,
+          installationId: grant.installationId,
+        );
+      } on Object catch (error, stackTrace) {
+        _log.warning(
+          'Revoking the publication installation identity for '
+          '${grant.skinKey} failed',
+          error,
+          stackTrace,
+        );
+      }
+      if (!revoked) allRevoked = false;
+    }
+    if (result.affectedUnknown) {
+      _log.warning(
+        'Publication grants could not be cleared durably and the stored grant '
+        'record could not be read completely; a persisted grant may return '
+        'after restart on a skin whose installation identity was not revoked',
+      );
+    } else if (allRevoked) {
+      _log.info(
+        'Publication grants could not be cleared durably after an account '
+        'change; revoked the publication installation identities of the '
+        'granted skins',
+      );
+    } else {
+      _log.warning(
+        'Publication grants could not be cleared durably after an account '
+        'change and not every publication installation identity could be '
+        'revoked; a persisted grant may return after restart',
+      );
+    }
+  }
+
+  Future<void> _reconcile() async {
+    final storage = _webUIStorage;
+    if (storage == null) return;
+    final installations = storage.publicationInstallations;
+    if (installations.isEmpty) return;
+    try {
+      await _grants.reconcileInstallations(installations);
+    } on Object catch (error, stackTrace) {
+      _log.warning('Reconciling publication grants failed', error, stackTrace);
+    }
+  }
+}
+
+ShotPublicationGrantLifecycleBinding bindShotPublicationGrantLifecycle(
+  ShotPublicationGrantStore grants,
+  Stream<void> accountBindingChanges, {
+  WebUIStorage? webUIStorage,
+}) {
+  final binding = ShotPublicationGrantLifecycleBinding._(
+    grants,
+    webUIStorage,
+    Logger('ShotPublicationGrantLifecycle'),
+  );
+  binding._subscription = accountBindingChanges.listen(
+    (_) => binding._onAccountBindingChanged(),
+  );
+  if (webUIStorage != null) {
+    webUIStorage.publicationInstallationsChanged = () =>
+        binding._enqueue(binding._reconcile);
+    binding._enqueue(binding._reconcile);
+  }
+  return binding;
+}
+
+ShotPublicationHostView? Function() _shotPublicationHostViewResolver(
+  WebUIService webUIService,
+  WebUIStorage webUIStorage,
+) => () {
+  if (!webUIService.isServing) return null;
+  final servedPath = webUIService.observeServingSelection().servedPath;
+  if (servedPath == null) return null;
+  final skin = _activeSkinConsent(servedPath, webUIStorage);
+  if (skin == null) return null;
+  return ShotPublicationHostView(
+    skinKey: skin.key,
+    skinLabel: skin.name,
+    installationId: webUIStorage.publicationInstallationIdForPath(servedPath),
+    port: webUIService.port,
+    servingGeneration: webUIService.servingGeneration,
+  );
+};
 
 const skinPortAssignmentsPreferenceKey = 'webUISkinPorts';
 
@@ -913,6 +1082,8 @@ Future<void> startDecaidNormalServices({
   AccountConsentGate? consentGate;
   AccountConsentStore? accountConsentStore;
   final proxyTokenService = ProxyTokenService();
+  ShotPublicationGrantStore? shotPublicationGrants;
+  ShotPublicationService? shotPublicationService;
   final extensionsToken = cliArgs.extensionsToken;
   if (extensionsToken != null &&
       !proxyTokenService.registerProcessToken(
@@ -962,6 +1133,8 @@ Future<void> startDecaidNormalServices({
       trustAllConsent: cliArgs.trustAllConsent,
     );
     consentGate = gate;
+    final grants = ShotPublicationGrantStore(credentialStore: credentialStore);
+    shotPublicationGrants = grants;
     final accountHttpClient = useDevelopmentIdentity
         ? DevelopmentIdentityHttpClient()
         : IOClient(
@@ -987,6 +1160,31 @@ Future<void> startDecaidNormalServices({
       accountService: decentAccountService,
       requireConsent: gate.requireConsent,
       baseUrl: decentBaseUrl,
+    );
+    final accountService = decentAccountService;
+    final authorizer = ShotPublicationAuthorizer(
+      grants: grants,
+      prompt: ShotPublicationPrompter(
+        navigatorKey: NavigationService.navigatorKey,
+      ).prompt,
+      currentAccountId: accountService.currentAccountId,
+      accountGeneration: () => accountService.authenticationGeneration,
+      resolveToken: proxyTokenService.validate,
+      activeHostView: _shotPublicationHostViewResolver(
+        webUIService,
+        webUIStorage,
+      ),
+    );
+    shotPublicationService = ShotPublicationService(
+      authorizer: authorizer,
+      proxy: decentProxyService,
+      beforeHostAuthorization:
+          webUIStorage.ensurePublicationInstallationIdentities,
+    );
+    bindShotPublicationGrantLifecycle(
+      grants,
+      accountService.accountBindingChanges,
+      webUIStorage: webUIStorage,
     );
     accountTokensController = AccountTokensController(
       tokenService: proxyTokenService,
@@ -1026,6 +1224,7 @@ Future<void> startDecaidNormalServices({
       ProxyCaller(
         id: skin.key,
         scopes: const {ProxyTokenService.scopeAccountProxy},
+        label: skin.name,
       ),
     );
   };
@@ -1222,6 +1421,7 @@ Future<void> startDecaidNormalServices({
             decentAccountService: decentAccountService,
             decentProxyService: decentProxyService,
             proxyTokenService: proxyTokenService,
+            shotPublicationService: shotPublicationService,
             updateCheckService: updateCheckService,
             firmwareReleaseDiscovery: firmwareReleaseDiscovery,
             credentials: githubCredentials,
@@ -1369,6 +1569,8 @@ Future<void> startDecaidNormalServices({
         batteryController: batteryController,
         displayController: displayController,
         accountConsentStore: accountConsentStore,
+        shotPublicationGrants: shotPublicationGrants,
+        shotPublicationHost: shotPublicationService,
         credentials: githubCredentials,
         firmwareInstallBinding: firmwareInstaller?.bind,
         firmwareReleaseCheck: firmwareReleaseDiscovery == null
@@ -1531,6 +1733,8 @@ class AppRoot extends StatefulWidget {
   final BatteryController? batteryController;
   final DisplayController displayController;
   final AccountConsentStore? accountConsentStore;
+  final ShotPublicationGrantStore? shotPublicationGrants;
+  final SkinPublicationHostEndpoint? shotPublicationHost;
   final GithubCredentialProvider credentials;
   final FirmwareReleaseCheckRequest? firmwareReleaseCheck;
   final FirmwareManagedInstallBindingBuilder? firmwareInstallBinding;
@@ -1564,6 +1768,8 @@ class AppRoot extends StatefulWidget {
     this.batteryController,
     required this.displayController,
     this.accountConsentStore,
+    this.shotPublicationGrants,
+    this.shotPublicationHost,
     required this.credentials,
     this.firmwareReleaseCheck,
     this.firmwareInstallBinding,
@@ -1671,6 +1877,8 @@ class _AppRootState extends State<AppRoot> {
         batteryController: widget.batteryController,
         displayController: widget.displayController,
         accountConsentStore: widget.accountConsentStore,
+        shotPublicationGrants: widget.shotPublicationGrants,
+        shotPublicationHost: widget.shotPublicationHost,
         credentials: widget.credentials,
         firmwareReleaseCheck: widget.firmwareReleaseCheck,
         firmwareInstallBinding: widget.firmwareInstallBinding,

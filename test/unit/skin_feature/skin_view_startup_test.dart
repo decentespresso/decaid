@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -10,6 +11,8 @@ import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 import 'package:reaprime/src/controllers/device_controller.dart';
 import 'package:reaprime/src/controllers/display_controller.dart';
 import 'package:reaprime/src/launcher/launcher_view.dart';
+import 'package:reaprime/src/services/account/shot_publication_authorizer.dart';
+import 'package:reaprime/src/services/account/shot_publication_service.dart';
 import 'package:reaprime/src/services/listener_recovery_coordinator.dart';
 import 'package:reaprime/src/services/webserver/api_listener.dart';
 import 'package:reaprime/src/services/webview_compatibility_checker.dart';
@@ -37,12 +40,117 @@ Future<HttpServer> _bindUnhealthyListener(int port) async {
   return server;
 }
 
+class _UnavailablePublicationHost implements SkinPublicationHostEndpoint {
+  int calls = 0;
+
+  @override
+  ShotPublicationHostView? servedDocumentView({required int port}) => null;
+
+  @override
+  Future<ShotPublicationHostView?> bindHostDocument({required int port}) async {
+    return null;
+  }
+
+  @override
+  Future<ShotPublicationResult> publishFromHost({
+    required ShotPublicationHostSession session,
+    required String serial,
+    required String shotId,
+  }) async {
+    calls++;
+    return const ShotPublicationResult(503, {
+      'error': 'Publication needs confirmation on the Decaid device',
+      'code': 'confirmation_unavailable',
+    });
+  }
+}
+
+class _RecordingPublicationHost implements SkinPublicationHostEndpoint {
+  final List<ShotPublicationHostSession> sessions = [];
+  final List<(String, String)> calls = [];
+  ShotPublicationHostView? documentView;
+  int bindCalls = 0;
+  int snapshotCalls = 0;
+  Completer<void>? bindGate;
+
+  @override
+  ShotPublicationHostView? servedDocumentView({required int port}) {
+    snapshotCalls++;
+    final view = documentView;
+    if (view == null || view.port != port) return null;
+    return view;
+  }
+
+  @override
+  Future<ShotPublicationHostView?> bindHostDocument({required int port}) async {
+    bindCalls++;
+    final gate = bindGate;
+    if (gate != null) await gate.future;
+    return servedDocumentView(port: port);
+  }
+
+  @override
+  Future<ShotPublicationResult> publishFromHost({
+    required ShotPublicationHostSession session,
+    required String serial,
+    required String shotId,
+  }) async {
+    sessions.add(session);
+    calls.add((serial, shotId));
+    return const ShotPublicationResult(200, {
+      'shared': true,
+      'url': 'https://decentespresso.com/shot/DE1-123/1700000000',
+    });
+  }
+}
+
+class _Feature extends PlatformWebViewFeature {
+  _Feature({this.supported = true})
+    : super.implementation(const PlatformWebViewFeatureCreationParams());
+
+  final bool supported;
+
+  @override
+  Future<bool> isFeatureSupported(WebViewFeature feature) async => supported;
+}
+
+class _MessageListener extends PlatformWebMessageListener {
+  _MessageListener(super.params) : super.implementation();
+}
+
+class _ReplyProxy extends PlatformJavaScriptReplyProxy {
+  _ReplyProxy(this.replies, PlatformJavaScriptReplyProxyCreationParams params)
+    : super.implementation(params);
+
+  final List<String?> replies;
+
+  @override
+  Future<void> postMessage(WebMessage message) async {
+    replies.add(message.data);
+  }
+}
+
+PlatformJavaScriptReplyProxy _replyProxy(List<String?> replies) {
+  final listener = _MessageListener(
+    const PlatformWebMessageListenerCreationParams(jsObjectName: 'reply'),
+  );
+  return _ReplyProxy(
+    replies,
+    PlatformJavaScriptReplyProxyCreationParams(webMessageListener: listener),
+  );
+}
+
 class _WebViewPlatform extends InAppWebViewPlatform {
   final Future<String?> version;
 
-  _WebViewPlatform(this.version, {this.unsupported = const {}});
+  _WebViewPlatform(
+    this.version, {
+    this.unsupported = const {},
+    this.webMessageListenerSupported = true,
+  });
 
   final Set<PlatformInAppWebViewControllerMethod> unsupported;
+  final bool webMessageListenerSupported;
 
   @override
   PlatformInAppWebViewController createPlatformInAppWebViewControllerStatic() =>
@@ -56,6 +164,15 @@ class _WebViewPlatform extends InAppWebViewPlatform {
   @override
   PlatformWebViewEnvironment createPlatformWebViewEnvironmentStatic() =>
       _Environment(version);
+
+  @override
+  PlatformWebViewFeature createPlatformWebViewFeatureStatic() =>
+      _Feature(supported: webMessageListenerSupported);
+
+  @override
+  PlatformWebMessageListener createPlatformWebMessageListener(
+    PlatformWebMessageListenerCreationParams params,
+  ) => _MessageListener(params);
 }
 
 class _Environment extends PlatformWebViewEnvironment {
@@ -170,6 +287,26 @@ class _TimerController extends _Controller {
     await onResumeTimers?.call();
   }
 
+  final webMessageListeners = <PlatformWebMessageListener>[];
+  final events = <String>[];
+  Completer<void>? listenerGate;
+  Completer<void>? listenerStarted;
+  Object? listenerError;
+
+  @override
+  Future<void> addWebMessageListener(
+    PlatformWebMessageListener webMessageListener,
+  ) async {
+    events.add('listener');
+    final started = listenerStarted;
+    if (started != null && !started.isCompleted) started.complete();
+    final gate = listenerGate;
+    if (gate != null) await gate.future;
+    final error = listenerError;
+    if (error != null) throw error;
+    webMessageListeners.add(webMessageListener);
+  }
+
   @override
   Future<void> loadUrl({
     required URLRequest urlRequest,
@@ -178,6 +315,7 @@ class _TimerController extends _Controller {
   }) async {
     if (disposed) throw StateError('load on removed native view');
     calls.add('load:${urlRequest.url}');
+    events.add('load:${urlRequest.url}');
     await onLoad?.call();
   }
 }
@@ -225,12 +363,15 @@ Future<void> _pumpSkin(
   Future<bool> Function()? onRetryListeners,
   Future<SkinSwitchOutcome> Function(String)? onSwitchSkin,
   Set<PlatformInAppWebViewControllerMethod> unsupported = const {},
+  bool webMessageListenerSupported = true,
   Widget Function(SkinView)? wrap,
+  SkinPublicationHostEndpoint? publicationHost,
 }) async {
   final previous = InAppWebViewPlatform.instance;
   InAppWebViewPlatform.instance = _WebViewPlatform(
     Future.value('test'),
     unsupported: unsupported,
+    webMessageListenerSupported: webMessageListenerSupported,
   );
   WebViewCompatibilityChecker.clearCache();
   final settings = SettingsController(MockSettingsService());
@@ -263,6 +404,7 @@ Future<void> _pumpSkin(
     onResumeListeners: onResumeListeners,
     onRetryListeners: onRetryListeners,
     onSwitchSkin: onSwitchSkin,
+    publicationHost: publicationHost,
     checkCompatibility:
         checkCompatibility ?? WebViewCompatibilityChecker.checkCompatibility,
   );
@@ -314,6 +456,27 @@ Future<_TimerController> _createTimerView(WidgetTester tester) async {
   await tester.pump();
   controller.calls.clear();
   return controller;
+}
+
+Future<Map<String, dynamic>> _nativeMessage(
+  WidgetTester tester,
+  PlatformWebMessageListener listener, {
+  bool isMainFrame = true,
+  WebUri? sourceOrigin,
+}) async {
+  final replies = <String?>[];
+  listener.onPostMessage!(
+    WebMessage(
+      data: jsonEncode({'id': 1, 'serial': 'DE1-123', 'shotId': '1700000000'}),
+    ),
+    sourceOrigin ?? WebUri('http://localhost:24800'),
+    isMainFrame,
+    _replyProxy(replies),
+  );
+  await tester.pump();
+  await tester.pump();
+  expect(replies, hasLength(1));
+  return jsonDecode(replies.single!) as Map<String, dynamic>;
 }
 
 Object _bridgeError(String failure) => switch (failure) {
@@ -480,6 +643,589 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
     variant: windows,
+  );
+
+  testWidgets(
+    'publication host does not force plugin scripts main-frame only',
+    (tester) async {
+      await _pumpSkin(
+        tester,
+        checkCompatibility: () async => const CompatibilityResult.compatible(),
+      );
+
+      expect(
+        _params(tester).initialSettings!.pluginScriptsForMainFrameOnly,
+        isFalse,
+      );
+    },
+  );
+
+  testWidgets('publication authority binds to the committed document and '
+      'invalidates on navigation and renderer failure', (tester) async {
+    const url = 'http://localhost:24800/';
+    final host = _RecordingPublicationHost()
+      ..documentView = const ShotPublicationHostView(
+        skinKey: 'skin:streamline',
+        skinLabel: 'Streamline',
+        installationId: 'install-1',
+        port: 24800,
+        servingGeneration: 1,
+      );
+    await _pumpSkin(
+      tester,
+      checkCompatibility: () async => const CompatibilityResult.compatible(),
+      publicationHost: host,
+    );
+    final params = _params(tester);
+    final controller = _TimerController();
+    final native = InAppWebViewController.fromPlatform(platform: controller);
+    params.onWebViewCreated!(native);
+    await tester.pump();
+    await tester.pump();
+    expect(controller.webMessageListeners, hasLength(1));
+    final listener = controller.webMessageListeners.single;
+
+    params.onLoadStart!(native, WebUri(url));
+    final beforeCommit = await _nativeMessage(tester, listener);
+    expect(beforeCommit['status'], 409);
+    expect((beforeCommit['body'] as Map)['code'], 'authorization_changed');
+    expect(host.calls, isEmpty);
+
+    params.onLoadStop!(native, WebUri(url));
+    await tester.pump();
+    await tester.pump();
+    expect(host.bindCalls, 1);
+    final accepted = await _nativeMessage(tester, listener);
+    expect(accepted['status'], 200);
+    expect(host.calls, hasLength(1));
+    expect(host.sessions.single.boundView?.installationId, 'install-1');
+    expect(host.sessions.single.boundView?.servingGeneration, 1);
+
+    params.onLoadStart!(native, WebUri(url));
+    final navigating = await _nativeMessage(tester, listener);
+    expect(navigating['status'], 409);
+    expect(host.calls, hasLength(1));
+
+    params.onLoadStop!(native, WebUri(url));
+    await tester.pump();
+    await tester.pump();
+    expect(host.bindCalls, 2);
+    expect((await _nativeMessage(tester, listener))['status'], 200);
+    expect(host.calls, hasLength(2));
+
+    params.onRenderProcessGone!(
+      native,
+      RenderProcessGoneDetail(didCrash: true),
+    );
+    await tester.pump();
+    final crashed = await _nativeMessage(tester, listener);
+    expect(crashed['status'], 409);
+    expect(host.calls, hasLength(2));
+
+    await tester.pump(const Duration(milliseconds: 500));
+    final subframe = await _nativeMessage(tester, listener, isMainFrame: false);
+    expect(subframe['status'], 403);
+    expect(host.calls, hasLength(2));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('iOS and macOS content process termination invalidates the '
+      'publication document', (tester) async {
+    const url = 'http://localhost:24800/';
+    final host = _RecordingPublicationHost()
+      ..documentView = const ShotPublicationHostView(
+        skinKey: 'skin:streamline',
+        skinLabel: 'Streamline',
+        installationId: 'install-1',
+        port: 24800,
+        servingGeneration: 1,
+      );
+    await _pumpSkin(
+      tester,
+      checkCompatibility: () async => const CompatibilityResult.compatible(),
+      publicationHost: host,
+    );
+    final params = _params(tester);
+    final controller = _TimerController();
+    final native = InAppWebViewController.fromPlatform(platform: controller);
+    params.onWebViewCreated!(native);
+    await tester.pump();
+    await tester.pump();
+    final listener = controller.webMessageListeners.single;
+    params.onLoadStart!(native, WebUri(url));
+    params.onLoadStop!(native, WebUri(url));
+    await tester.pump();
+    await tester.pump();
+    expect((await _nativeMessage(tester, listener))['status'], 200);
+    expect(host.calls, hasLength(1));
+
+    expect(params.onWebContentProcessDidTerminate, isNotNull);
+    params.onWebContentProcessDidTerminate!(native);
+    await tester.pump();
+    final terminated = await _nativeMessage(tester, listener);
+    expect(terminated['status'], 409);
+    expect(host.calls, hasLength(1));
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets(
+    'a same-URL reload during a pending publication commit cannot bind the '
+    'old document',
+    (tester) async {
+      const url = 'http://localhost:24800/';
+      final gate = Completer<void>();
+      final host = _RecordingPublicationHost()
+        ..documentView = const ShotPublicationHostView(
+          skinKey: 'skin:streamline',
+          skinLabel: 'Streamline',
+          installationId: 'install-1',
+          port: 24800,
+          servingGeneration: 1,
+        )
+        ..bindGate = gate;
+      await _pumpSkin(
+        tester,
+        checkCompatibility: () async => const CompatibilityResult.compatible(),
+        publicationHost: host,
+      );
+      final params = _params(tester);
+      final controller = _TimerController();
+      final native = InAppWebViewController.fromPlatform(platform: controller);
+      params.onWebViewCreated!(native);
+      await tester.pump();
+      await tester.pump();
+      final listener = controller.webMessageListeners.single;
+
+      params.onLoadStart!(native, WebUri(url));
+      params.onLoadStop!(native, WebUri(url));
+      await tester.pump();
+      expect(host.bindCalls, 1);
+
+      params.onLoadStart!(native, WebUri(url));
+      await tester.pump();
+      gate.complete();
+      await tester.pump();
+      await tester.pump();
+
+      final stale = await _nativeMessage(tester, listener);
+      expect(stale['status'], 409);
+      expect((stale['body'] as Map)['code'], 'authorization_changed');
+      expect(host.calls, isEmpty);
+      expect(host.sessions, isEmpty);
+
+      host.bindGate = null;
+      params.onLoadStop!(native, WebUri(url));
+      await tester.pump();
+      await tester.pump();
+      expect(host.bindCalls, 2);
+      expect((await _nativeMessage(tester, listener))['status'], 200);
+      expect(host.calls, hasLength(1));
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'a null installation snapshot stays confirmation-only after async bind',
+    (tester) async {
+      const url = 'http://localhost:24800/';
+      final gate = Completer<void>();
+      final host = _RecordingPublicationHost()
+        ..documentView = const ShotPublicationHostView(
+          skinKey: 'skin:streamline',
+          skinLabel: 'Streamline',
+          installationId: null,
+          port: 24800,
+          servingGeneration: 1,
+        )
+        ..bindGate = gate;
+      await _pumpSkin(
+        tester,
+        checkCompatibility: () async => const CompatibilityResult.compatible(),
+        publicationHost: host,
+      );
+      final params = _params(tester);
+      final controller = _TimerController();
+      final native = InAppWebViewController.fromPlatform(platform: controller);
+      params.onWebViewCreated!(native);
+      await tester.pump();
+      await tester.pump();
+      final listener = controller.webMessageListeners.single;
+
+      params.onLoadStart!(native, WebUri(url));
+      params.onLoadStop!(native, WebUri(url));
+      await tester.pump();
+      expect(host.bindCalls, 1);
+      host.documentView = const ShotPublicationHostView(
+        skinKey: 'skin:streamline',
+        skinLabel: 'Streamline',
+        installationId: 'install-2',
+        port: 24800,
+        servingGeneration: 1,
+      );
+      gate.complete();
+      await tester.pump();
+      await tester.pump();
+
+      await _nativeMessage(tester, listener);
+      expect(host.sessions.single.boundView?.installationId, isNull);
+
+      params.onLoadStart!(native, WebUri(url));
+      params.onLoadStop!(native, WebUri(url));
+      await tester.pump();
+      await tester.pump();
+      await _nativeMessage(tester, listener);
+      expect(host.sessions.last.boundView?.installationId, 'install-2');
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'iOS content process termination during a pending publication commit '
+    'cannot reauthorize',
+    (tester) async {
+      const url = 'http://localhost:24800/';
+      final gate = Completer<void>();
+      final host = _RecordingPublicationHost()
+        ..documentView = const ShotPublicationHostView(
+          skinKey: 'skin:streamline',
+          skinLabel: 'Streamline',
+          installationId: 'install-1',
+          port: 24800,
+          servingGeneration: 1,
+        )
+        ..bindGate = gate;
+      await _pumpSkin(
+        tester,
+        checkCompatibility: () async => const CompatibilityResult.compatible(),
+        publicationHost: host,
+      );
+      final params = _params(tester);
+      final controller = _TimerController();
+      final native = InAppWebViewController.fromPlatform(platform: controller);
+      params.onWebViewCreated!(native);
+      await tester.pump();
+      await tester.pump();
+      final listener = controller.webMessageListeners.single;
+
+      params.onLoadStart!(native, WebUri(url));
+      params.onLoadStop!(native, WebUri(url));
+      await tester.pump();
+      expect(host.bindCalls, 1);
+
+      expect(params.onWebContentProcessDidTerminate, isNotNull);
+      params.onWebContentProcessDidTerminate!(native);
+      await tester.pump();
+      gate.complete();
+      await tester.pump();
+      await tester.pump();
+
+      final terminated = await _nativeMessage(tester, listener);
+      expect(terminated['status'], 409);
+      expect((terminated['body'] as Map)['code'], 'authorization_changed');
+      expect(host.calls, isEmpty);
+      expect(host.sessions, isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  for (final changed in [
+    const ShotPublicationHostView(
+      skinKey: 'skin:streamline',
+      skinLabel: 'Streamline',
+      installationId: 'install-2',
+      port: 24800,
+      servingGeneration: 1,
+    ),
+    const ShotPublicationHostView(
+      skinKey: 'skin:streamline',
+      skinLabel: 'Streamline',
+      installationId: 'install-1',
+      port: 24800,
+      servingGeneration: 2,
+    ),
+  ]) {
+    testWidgets(
+      'a host serving change during load refuses to bind the old document: '
+      '${changed.installationId}/${changed.servingGeneration}',
+      (tester) async {
+        const url = 'http://localhost:24800/';
+        final host = _RecordingPublicationHost()
+          ..documentView = const ShotPublicationHostView(
+            skinKey: 'skin:streamline',
+            skinLabel: 'Streamline',
+            installationId: 'install-1',
+            port: 24800,
+            servingGeneration: 1,
+          );
+        await _pumpSkin(
+          tester,
+          checkCompatibility: () async =>
+              const CompatibilityResult.compatible(),
+          publicationHost: host,
+        );
+        final params = _params(tester);
+        final controller = _TimerController();
+        final native = InAppWebViewController.fromPlatform(
+          platform: controller,
+        );
+        params.onWebViewCreated!(native);
+        await tester.pump();
+        await tester.pump();
+        final listener = controller.webMessageListeners.single;
+
+        params.onLoadStart!(native, WebUri(url));
+        expect(host.snapshotCalls, 1);
+        host.documentView = changed;
+        params.onLoadStop!(native, WebUri(url));
+        await tester.pump();
+        await tester.pump();
+
+        final refused = await _nativeMessage(tester, listener);
+        expect(refused['status'], 409);
+        expect((refused['body'] as Map)['code'], 'authorization_changed');
+        expect(host.calls, isEmpty);
+        expect(host.sessions, isEmpty);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+
+  testWidgets(
+    'a retired controller listener cannot mint for a replacement view',
+    (tester) async {
+      const url = 'http://localhost:24800/';
+      final previous = simulatedWebViewDevice.value;
+      addTearDown(() => simulatedWebViewDevice.value = previous);
+      final host = _RecordingPublicationHost()
+        ..documentView = const ShotPublicationHostView(
+          skinKey: 'skin:streamline',
+          skinLabel: 'Streamline',
+          installationId: 'install-1',
+          port: 24800,
+          servingGeneration: 1,
+        );
+      await _pumpSkin(
+        tester,
+        checkCompatibility: () async => const CompatibilityResult.compatible(),
+        publicationHost: host,
+      );
+      final oldParams = _params(tester);
+      final oldController = _TimerController();
+      final oldNative = InAppWebViewController.fromPlatform(
+        platform: oldController,
+      );
+      oldParams.onWebViewCreated!(oldNative);
+      await tester.pump();
+      await tester.pump();
+      final oldListener = oldController.webMessageListeners.single;
+      oldParams.onLoadStart!(oldNative, WebUri(url));
+      oldParams.onLoadStop!(oldNative, WebUri(url));
+      await tester.pump();
+      await tester.pump();
+
+      simulatedWebViewDevice.value = SimulatedWebViewDevice.teclastP80X;
+      await tester.pump();
+      final newParams = _params(tester);
+      final newController = _TimerController();
+      final newNative = InAppWebViewController.fromPlatform(
+        platform: newController,
+      );
+      newParams.onWebViewCreated!(newNative);
+      await tester.pump();
+      await tester.pump();
+      final newListener = newController.webMessageListeners.single;
+      newParams.onLoadStart!(newNative, WebUri(url));
+      newParams.onLoadStop!(newNative, WebUri(url));
+      await tester.pump();
+      await tester.pump();
+
+      final stale = await _nativeMessage(tester, oldListener);
+      expect(stale['status'], 409);
+      expect((stale['body'] as Map)['code'], 'authorization_changed');
+      expect(host.calls, isEmpty);
+      expect((await _nativeMessage(tester, newListener))['status'], 200);
+      expect(host.calls, hasLength(1));
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('keeps working when the publication host is unavailable', (
+    tester,
+  ) async {
+    final host = _UnavailablePublicationHost();
+    await _pumpSkin(
+      tester,
+      checkCompatibility: () async => const CompatibilityResult.compatible(),
+      publicationHost: host,
+    );
+    await _createTimerView(tester);
+    await tester.pumpWidget(const SizedBox.shrink());
+
+    expect(host.calls, 0);
+  });
+
+  testWidgets(
+    'publication listener registers before the initial skin navigation',
+    (tester) async {
+      await _pumpSkin(
+        tester,
+        checkCompatibility: () async => const CompatibilityResult.compatible(),
+        publicationHost: _UnavailablePublicationHost(),
+      );
+      final params = _params(tester);
+      expect(
+        params.initialUrlRequest,
+        isNull,
+        reason: 'the initial document waits for listener registration',
+      );
+      final controller = _TimerController();
+      final gate = Completer<void>();
+      final started = Completer<void>();
+      controller.listenerGate = gate;
+      controller.listenerStarted = started;
+      final native = InAppWebViewController.fromPlatform(platform: controller);
+      params.onWebViewCreated!(native);
+      await tester.pump();
+      await started.future;
+
+      expect(controller.events, ['listener']);
+      expect(controller.webMessageListeners, isEmpty);
+      expect(controller.calls.where((c) => c.startsWith('load:')), isEmpty);
+
+      gate.complete();
+      await tester.pump();
+      await tester.pump();
+
+      expect(controller.webMessageListeners, hasLength(1));
+      expect(controller.events, hasLength(2));
+      expect(controller.events.first, 'listener');
+      expect(controller.events.last, startsWith('load:'));
+      _expectSkinUri(Uri.parse(controller.events.last.substring(5)));
+      expect(
+        controller.calls.where((c) => c.startsWith('load:')),
+        hasLength(1),
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'disposed view does not load after pending listener registration',
+    (tester) async {
+      await _pumpSkin(
+        tester,
+        checkCompatibility: () async => const CompatibilityResult.compatible(),
+        publicationHost: _UnavailablePublicationHost(),
+      );
+      final params = _params(tester);
+      expect(params.initialUrlRequest, isNull);
+      final controller = _TimerController();
+      final gate = Completer<void>();
+      final started = Completer<void>();
+      controller.listenerGate = gate;
+      controller.listenerStarted = started;
+      final native = InAppWebViewController.fromPlatform(platform: controller);
+      params.onWebViewCreated!(native);
+      await tester.pump();
+      await started.future;
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      gate.complete();
+      await tester.pump();
+      await tester.pump();
+
+      expect(controller.calls.where((c) => c.startsWith('load:')), isEmpty);
+      expect(
+        controller.events.where((event) => event.startsWith('load:')),
+        isEmpty,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('listener registration failure still loads the skin once', (
+    tester,
+  ) async {
+    await _pumpSkin(
+      tester,
+      checkCompatibility: () async => const CompatibilityResult.compatible(),
+      publicationHost: _UnavailablePublicationHost(),
+    );
+    final params = _params(tester);
+    expect(params.initialUrlRequest, isNull);
+    final controller = _TimerController()
+      ..listenerError = PlatformException(code: 'bridge-failed');
+    final native = InAppWebViewController.fromPlatform(platform: controller);
+    params.onWebViewCreated!(native);
+    await tester.pump();
+    await tester.pump();
+
+    expect(controller.webMessageListeners, isEmpty);
+    final loads = controller.events
+        .where((event) => event.startsWith('load:'))
+        .toList();
+    expect(loads, hasLength(1));
+    _expectSkinUri(Uri.parse(loads.single.substring(5)));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('no publication host keeps the plugin initial request', (
+    tester,
+  ) async {
+    await _pumpSkin(
+      tester,
+      checkCompatibility: () async => const CompatibilityResult.compatible(),
+    );
+    expect(_params(tester).initialUrlRequest, isNotNull);
+    final controller = await _createTimerView(tester);
+    await tester.pump();
+    expect(controller.webMessageListeners, isEmpty);
+    expect(controller.events, isEmpty);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+    'unsupported publication listener keeps the plugin initial request',
+    (tester) async {
+      await _pumpSkin(
+        tester,
+        checkCompatibility: () async => const CompatibilityResult.compatible(),
+        publicationHost: _UnavailablePublicationHost(),
+        unsupported: const {
+          PlatformInAppWebViewControllerMethod.addWebMessageListener,
+        },
+      );
+      expect(_params(tester).initialUrlRequest, isNotNull);
+      final controller = await _createTimerView(tester);
+      await tester.pump();
+      expect(controller.webMessageListeners, isEmpty);
+      expect(controller.events, isEmpty);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'Android without WebMessageListener keeps the plugin initial request',
+    (tester) async {
+      await _pumpSkin(
+        tester,
+        checkCompatibility: () async => const CompatibilityResult.compatible(),
+        publicationHost: _UnavailablePublicationHost(),
+        webMessageListenerSupported: false,
+      );
+      expect(_params(tester).initialUrlRequest, isNotNull);
+      final controller = await _createTimerView(tester);
+      await tester.pump();
+      expect(controller.webMessageListeners, isEmpty);
+      expect(controller.events, isEmpty);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
   );
 
   testWidgets('successful Windows load cancels the timeout', (tester) async {

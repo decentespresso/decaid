@@ -14,6 +14,13 @@ class FakeWebUIStorage extends Fake implements WebUIStorage {
   bool installFromGitHubCalled = false;
   bool installFromUrlCalled = false;
   List<RemoteUpdateItemResult> updateResults = const [];
+  final Map<String, String> skinPaths = {};
+
+  @override
+  bool isSkinInstalled(String skinId) => skinPaths.containsKey(skinId);
+
+  @override
+  String getSkinPath(String skinId) => skinPaths[skinId]!;
 
   @override
   Future<void> installFromGitHubRelease(
@@ -221,6 +228,53 @@ void main() {
           );
         },
       );
+    });
+  });
+
+  group('WebUIHandler skin assets', () {
+    test('serves skin assets but never the host installation marker', () async {
+      final root = Directory.systemTemp.createTempSync('skin_assets_handler');
+      addTearDown(() {
+        if (root.existsSync()) root.deleteSync(recursive: true);
+      });
+      final skinRoot = Directory('${root.path}/alpha')..createSync();
+      fakeStorage.skinPaths['alpha'] = skinRoot.path;
+      File('${skinRoot.path}/index.html')
+          .writeAsStringSync('<html>alpha</html>');
+      File('${skinRoot.path}/.rea_installation_id')
+          .writeAsStringSync('host-secret');
+      final nested = Directory('${skinRoot.path}/assets')..createSync();
+      File('${nested.path}/.rea_installation_id')
+          .writeAsStringSync('nested-secret');
+      final handler = buildHandler();
+
+      final ok = await handler(
+        Request(
+          'GET',
+          Uri.parse(
+            'http://localhost/api/v1/webui/skin-assets/alpha/index.html',
+          ),
+        ),
+      );
+      expect(ok.statusCode, 200);
+      expect(await ok.readAsString(), '<html>alpha</html>');
+
+      for (final path in [
+        '/.rea_installation_id',
+        '/%2Erea_installation_id',
+        '/.REA_INSTALLATION_ID',
+        '/assets/.rea_installation_id',
+        '/./.rea_installation_id',
+      ]) {
+        final response = await handler(
+          Request(
+            'GET',
+            Uri.parse('http://localhost/api/v1/webui/skin-assets/alpha$path'),
+          ),
+        );
+        expect(response.statusCode, 404, reason: path);
+        expect(await response.readAsString(), isNot(contains('secret')));
+      }
     });
   });
 }
