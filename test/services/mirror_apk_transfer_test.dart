@@ -100,7 +100,6 @@ MirrorReleaseResolver _resolver(
 }) => MirrorReleaseResolver(
   client: client,
   now: () => _now,
-  enableAndroidFixturePolicy: true,
   artifactFileOperations: fileOperations,
 );
 

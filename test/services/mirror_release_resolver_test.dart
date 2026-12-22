@@ -161,7 +161,6 @@ String _androidMetadata({
 MirrorReleaseResolver _androidResolver(
   List<http.Request> requests,
   String metadata, {
-  bool fixture = true,
   Set<String> disabledRepositories = const {},
   Set<String> disabledPlatforms = const {},
 }) => MirrorReleaseResolver(
@@ -173,7 +172,6 @@ MirrorReleaseResolver _androidResolver(
     return http.Response.bytes(_bytes, 200);
   }),
   now: () => _now,
-  enableAndroidFixturePolicy: fixture,
   disabledRepositories: disabledRepositories,
   disabledPlatforms: disabledPlatforms,
 );
@@ -974,8 +972,8 @@ void main() {
       (
         repository: 'decentespresso/decaid',
         sourceKind: 'app release',
-        platform: 'android',
-        asset: 'decaid-android-v1.0.0.apk',
+        platform: 'windows-x64',
+        asset: 'decaid-windows-x64-v1.0.0.zip',
       ),
       (
         repository: 'Decentespresso/streamline-js',
@@ -1810,7 +1808,7 @@ void main() {
     );
   });
 
-  group('Android fixture mirror policy', () {
+  group('Android mirror policy', () {
     test(
       'Android is 256 MiB stream-only and ZIP stays enabled at 64 MiB buffered',
       () {
@@ -1826,20 +1824,20 @@ void main() {
           (policy) =>
               policy.repository == _androidRepo && policy.platform == 'android',
         );
-        expect(android.enabled, isFalse);
+        expect(android.enabled, isTrue);
         expect(android.maxArtifactBytes, mirrorApkArtifactMaxBytes);
         expect(android.streamOnly, isTrue);
       },
     );
 
-    test('production Android policy stays disabled for stable and beta without mirror requests', () async {
+    test('disabled repository skips both Android channels', () async {
       for (final channel in ['stable', 'beta']) {
         final tag = channel == 'beta' ? 'v0.9.5-beta.2' : 'v0.9.5';
         final requests = <http.Request>[];
         final resolver = _androidResolver(
           requests,
           _androidMetadata(channel: channel, tag: tag),
-          fixture: false,
+          disabledRepositories: {_androidRepo},
         );
         expect(
           await resolver.resolve(
@@ -1855,7 +1853,7 @@ void main() {
       }
     });
 
-    test('fixture opt-in resolves exact stable and beta APK candidates', () async {
+    test('default policy resolves exact stable and beta APK candidates', () async {
       final cases = <(String, String, bool)>[
         ('stable', 'v0.9.5', false),
         ('beta', 'v0.9.5-beta.2', true),
@@ -1909,9 +1907,9 @@ void main() {
       }
     });
 
-    test('fixture opt-in does not widen disabled, other-platform or arbitrary policies', () async {
+    test('Android routing does not widen disabled, other-platform or arbitrary policies', () async {
       final requests = <http.Request>[];
-      final resolver = _androidResolver(requests, _metadata(), fixture: true);
+      final resolver = _androidResolver(requests, _metadata());
       for (final request in [
         (
           repository: _androidRepo,
@@ -1948,7 +1946,6 @@ void main() {
       final disabled = _androidResolver(
         disabledRequests,
         _androidMetadata(),
-        fixture: true,
         disabledPlatforms: {'android'},
       );
       expect(
@@ -2085,7 +2082,6 @@ void main() {
           final resolver = MirrorReleaseResolver(
             client: client,
             now: () => _now,
-            enableAndroidFixturePolicy: true,
           );
           final pending = resolver.resolve(
             repository: _androidRepo,

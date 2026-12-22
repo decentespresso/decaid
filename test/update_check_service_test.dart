@@ -1233,7 +1233,7 @@ void main() {
     });
   });
 
-  test('default updater checks the decentespresso/decaid releases', () async {
+  test('Android checks the mirror before GitHub fallback', () async {
     final seen = <Uri>[];
     await http.runWithClient(
       () async {
@@ -1253,9 +1253,11 @@ void main() {
         return http.Response('[]', 200);
       }),
     );
-    expect(
-      seen.first.toString(),
-      'https://api.github.com/repos/decentespresso/decaid/releases',
-    );
+    expect(seen, [
+      Uri.parse(
+        'https://fast.decentespresso.com/decentespresso/decaid/channels.json',
+      ),
+      Uri.parse('https://api.github.com/repos/decentespresso/decaid/releases'),
+    ]);
   });
 }

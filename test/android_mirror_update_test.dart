@@ -160,11 +160,7 @@ http.StreamedResponse _textResponse(
 }
 
 MirrorReleaseResolver _fixtureResolver(http.Client client) =>
-    MirrorReleaseResolver(
-      client: client,
-      now: () => _now,
-      enableAndroidFixturePolicy: true,
-    );
+    MirrorReleaseResolver(client: client, now: () => _now);
 
 AndroidUpdater _updater(
   http.Client client,
@@ -382,7 +378,7 @@ void main() {
   });
 
   group('AndroidUpdater mirror discovery', () {
-    test('disabled production routing makes no mirror request and keeps GitHub behavior', () async {
+    test('disabling Android routing makes no mirror request and keeps GitHub behavior', () async {
       final requests = <http.BaseRequest>[];
       final client = MockClient.streaming((request, body) async {
         requests.add(request);
@@ -396,6 +392,10 @@ void main() {
         repo: 'decaid',
         httpClient: client,
         platformIsAndroid: true,
+        mirrorResolver: MirrorReleaseResolver(
+          client: client,
+          disabledPlatforms: {_platform},
+        ),
       );
       addTearDown(updater.dispose);
 
@@ -413,7 +413,7 @@ void main() {
       ]);
     });
 
-    test('fixture policy resolves stable and beta APK candidates without GitHub calls', () async {
+    test('default policy resolves stable and beta APK candidates without GitHub calls', () async {
       final stable = _entry(
         channel: 'stable',
         tag: 'v0.9.5',
@@ -698,11 +698,11 @@ void main() {
       ]);
     });
 
-    test('production Android policy remains disabled', () {
+    test('production Android policy enables streaming APKs', () {
       final policy = mirrorReleasePolicies.singleWhere(
         (policy) => policy.repository == _repo && policy.platform == _platform,
       );
-      expect(policy.enabled, isFalse);
+      expect(policy.enabled, isTrue);
       expect(policy.maxArtifactBytes, mirrorApkArtifactMaxBytes);
       expect(policy.streamOnly, isTrue);
     });
@@ -907,7 +907,7 @@ void main() {
       },
     );
 
-    test('disabled production routing keeps the legacy unbounded GitHub discovery path', () async {
+    test('disabling Android routing keeps the legacy unbounded GitHub discovery path', () async {
       final requests = <http.BaseRequest>[];
       final padding = ' ' * (githubReleaseDiscoveryLimits.maxBytes + 1);
       final client = MockClient.streaming((request, _) async {
@@ -919,7 +919,11 @@ void main() {
       });
       final updater = _updater(
         client,
-        MirrorReleaseResolver(client: client, now: () => _now),
+        MirrorReleaseResolver(
+          client: client,
+          now: () => _now,
+          disabledPlatforms: {_platform},
+        ),
       );
       addTearDown(updater.dispose);
 
@@ -1301,7 +1305,6 @@ void main() {
         final resolver = MirrorReleaseResolver(
           client: client,
           now: () => _now,
-          enableAndroidFixturePolicy: true,
           artifactFileOperations: _RenameHookFileOperations(() {
             updater.dispose();
           }),
@@ -1323,7 +1326,7 @@ void main() {
     );
 
     test(
-      'disabled routing direct download cancels a malformed redirect body',
+      'direct APK downloads cancel the response body on a malformed redirect',
       () async {
         final requests = <http.BaseRequest>[];
         var canceled = false;
