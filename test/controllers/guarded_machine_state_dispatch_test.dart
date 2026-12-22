@@ -8,6 +8,7 @@ import 'package:reaprime/src/models/device/impl/de1/de1.models.dart';
 import 'package:reaprime/src/models/device/impl/de1/unified_de1/unified_de1.dart';
 import 'package:reaprime/src/models/device/machine.dart';
 import 'package:reaprime/src/models/device/transport/ble_timeout_exception.dart';
+import 'package:reaprime/src/models/device/transport/ble_transport.dart';
 
 import '../helpers/fake_ble_transport.dart';
 import '../helpers/mock_device_discovery_service.dart';
@@ -15,6 +16,7 @@ import '../helpers/mock_device_discovery_service.dart';
 final class _FaultTransport extends FakeBleTransport {
   MachineState? timeoutAfterDispatch;
   void Function()? onGuardedWrite;
+  Object? cancelGuardedWrites;
 
   @override
   Future<void> writeGuarded(
@@ -24,6 +26,8 @@ final class _FaultTransport extends FakeBleTransport {
     Duration? timeout,
     required void Function() beforeDispatch,
   }) async {
+    final cancel = cancelGuardedWrites;
+    if (cancel != null) throw cancel;
     if (characteristicUUID == Endpoint.requestedState.uuid) {
       onGuardedWrite?.call();
     }
@@ -141,6 +145,21 @@ void main() {
     final accepted = await controller.requestGuardedMachineState(
       action(),
       sourceStillValid: () => sourceValid,
+      startStillAllowed: () => true,
+    );
+
+    expect(accepted, isFalse);
+    expect(requestedStateWrites(), 0);
+  });
+
+  test('a transport guard cancellation is rejected, not raised', () async {
+    transport.cancelGuardedWrites = const BleGuardedWriteCancelledException(
+      'GATT write cancelled at transport dispatch',
+    );
+
+    final accepted = await controller.requestGuardedMachineState(
+      action(),
+      sourceStillValid: () => true,
       startStillAllowed: () => true,
     );
 

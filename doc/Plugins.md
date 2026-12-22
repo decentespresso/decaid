@@ -250,7 +250,8 @@ exposed `connectionGeneration` advances when the machine's transport session
 recovers in place, so re-read `/api/v1/machine/state` before retrying after a
 rejection. A guarded start is never replayed after a transport recovery. A
 stale or non-primary source is rejected with 409, including a guarded request
-that arrives after the machine disconnected. Malformed nonempty JSON and a
+that arrives after the machine disconnected or one that the machine transport
+cancels at its dispatch boundary. Malformed nonempty JSON and a
 non-boolean `guarded` key are rejected with 400; bodyless, ordinary legacy
 JSON, and `guarded: false` requests keep legacy behavior.
 

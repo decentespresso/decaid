@@ -35,6 +35,7 @@ import 'package:reaprime/src/models/device/piston_purge.dart';
 import 'package:reaprime/src/models/device/scale.dart';
 import 'package:reaprime/src/models/device/ble_service_identifier.dart';
 import 'package:reaprime/src/models/device/transport/ble_timeout_exception.dart';
+import 'package:reaprime/src/models/device/transport/ble_transport.dart';
 import 'package:reaprime/src/models/device/transport/data_transport.dart';
 import 'package:reaprime/src/models/device/transport/logical_endpoint.dart';
 import 'package:reaprime/src/models/device/transport/serial_port.dart';
@@ -801,21 +802,36 @@ class UnifiedDe1
   Future<void> requestGuardedState(
     MachineState newState, {
     required bool Function() stillCurrent,
-  }) {
+  }) async {
     if (!_transport.supportsGuardedDispatch) {
       throw UnsupportedError(
         'Transport does not support guarded machine state writes',
       );
     }
-    return _writeState(
-      newState,
-      beforeDispatch: () {
-        if (!stillCurrent()) {
-          throw const GuardedStateDispatchRejectedException();
-        }
-      },
-      retryOnTimeout: false,
+    try {
+      await _writeState(
+        newState,
+        beforeDispatch: () {
+          if (!stillCurrent()) {
+            throw const GuardedStateDispatchRejectedException();
+          }
+        },
+        retryOnTimeout: false,
+      );
+    } on BleGuardedWriteCancelledException catch (error) {
+      throw _guardedTransportCancelled(error);
+    } on SerialGuardedWriteCancelledException catch (error) {
+      throw _guardedTransportCancelled(error);
+    }
+  }
+
+  GuardedStateDispatchRejectedException _guardedTransportCancelled(
+    Object error,
+  ) {
+    _log.info(
+      'Guarded state write cancelled at the transport dispatch: $error',
     );
+    return GuardedStateDispatchRejectedException(error.toString());
   }
 
   Future<void> _writeState(

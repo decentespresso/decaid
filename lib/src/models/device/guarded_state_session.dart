@@ -15,7 +15,9 @@ abstract interface class GuardedStateSession implements De1Interface {
 
   /// Writes [newState] only while [stillCurrent] holds, rechecking it
   /// immediately before the wire dispatch. The write is never replayed after a
-  /// transport recovery.
+  /// transport recovery, and a cancellation the machine transport reports at
+  /// its dispatch boundary is raised as
+  /// [GuardedStateDispatchRejectedException] rather than as a transport error.
   Future<void> requestGuardedState(
     MachineState newState, {
     required bool Function() stillCurrent,
@@ -23,10 +25,16 @@ abstract interface class GuardedStateSession implements De1Interface {
 }
 
 /// A guarded machine state write was cancelled because its session evidence no
-/// longer held at the wire dispatch boundary.
+/// longer held at the wire dispatch boundary, including a cancellation the
+/// machine transport reported before it dispatched the write.
 class GuardedStateDispatchRejectedException implements Exception {
-  const GuardedStateDispatchRejectedException();
+  const GuardedStateDispatchRejectedException([this.reason]);
+
+  /// Why the write was rejected. Diagnostics only; never sent to API clients.
+  final String? reason;
 
   @override
-  String toString() => 'GuardedStateDispatchRejectedException';
+  String toString() => reason == null
+      ? 'GuardedStateDispatchRejectedException'
+      : 'GuardedStateDispatchRejectedException: $reason';
 }
