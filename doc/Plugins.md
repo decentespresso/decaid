@@ -2284,7 +2284,9 @@ compatible update installs normally. An installed release or branch still
 short-circuits the check when its recorded tag or commit is the latest, even
 when the release asset was re-cut or its asset metadata is absent. Pending
 approval stays tied to the exact candidate artifact and its permission delta;
-a changed candidate must be reviewed again.
+a changed candidate must be reviewed again. Pending reviews recorded before the
+staged digest and release asset identity were stored keep their previous tag or
+commit, version, permission and compatibility checks.
 
 On an application downgrade, an incompatible installed plugin keeps its files,
 settings and auto-load preference but is not loaded and its drivers are not
@@ -2389,17 +2391,23 @@ Approval is bound to the exact candidate that was reviewed. The pending release
 tag or commit is the fetch target, not "whatever is latest now", and the fetched
 candidate is revalidated - same plugin id, same version, no permission beyond
 the approved ones - before anything is installed. The pending record also stores
-a SHA-256 digest of the staged package contents: sorted relative paths and exact
-file bytes, excluding only the root provenance file the installer overwrites. A
-re-cut release or branch archive that keeps the same tag or commit, version,
-permissions and published asset metadata but changes `plugin.js` or a nested
-file therefore has a different digest and is refused the same way as a moved
-source. Repacking the same files in a different ZIP order keeps the same digest
-and is accepted. A pending update recorded by an older Decaid version has no
-staged digest; approving it is refused with a 409, records a fresh pending review
-with the digest, and requires approval again. A source that moved between
-detection and approval is refused with a 409, the new candidate is recorded as
-the pending update, and its delta has to be approved in turn.
+the selected release asset identity and a SHA-256 digest of the staged package
+contents: sorted relative paths and exact file bytes, excluding only the root
+provenance file the installer overwrites. A re-cut release or branch archive
+that keeps the same tag or commit, version, permissions and published asset
+metadata but changes `plugin.js` or a nested file therefore has a different
+digest and is refused the same way as a moved source. Repacking the same files
+in a different ZIP order keeps the same digest and is accepted. A pending update
+recorded by an older Decaid version has neither the asset identity nor the
+staged digest; approving it revalidates the recorded tag or commit, plugin id,
+version, added permissions and compatibility. That keeps the older behaviour: an
+unchanged candidate is accepted as before, and a candidate at the same version
+is also accepted when it requests only a subset of the approved added
+permissions, while a changed version or any permission beyond the approved ones
+is refused with a 409 and recorded as a fresh pending review with the new
+binding. A source that moved between detection and approval is refused with a
+409, the new candidate is recorded as the pending update, and its delta has to
+be approved in turn.
 
 A pending update the app has already overtaken is cleared: when a newer bundled
 copy lands at or above the pending version, the stale approval prompt goes away.

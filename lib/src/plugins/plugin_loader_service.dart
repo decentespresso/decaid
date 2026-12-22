@@ -107,6 +107,7 @@ typedef _SecureSettingsPlan = ({
 
 typedef _PersistedSettings = ({
   bool machineControl,
+  bool rollbackMachineControl,
   List<String> removed,
   Map<String, dynamic> ordinary,
   Map<String, dynamic> secure,
@@ -448,6 +449,8 @@ class PluginLoaderService {
       }
 
       final hadPrevious = pluginDir.existsSync();
+      final blockedInstallation =
+          hadPrevious && _isBlockedInstallationOnDisk(pluginDir);
       if (hadPrevious) pluginDir.renameSync(backupDir.path);
 
       _PersistedSettings? settingsSnapshot;
@@ -457,6 +460,7 @@ class PluginLoaderService {
           secureSettings: secureSettings,
           capture: (snapshot) => settingsSnapshot = snapshot,
           changesPrincipal: changesSource || installed == null,
+          blockedInstallation: blockedInstallation,
           install: () async {
             pluginDir.createSync(recursive: true);
             await _copyDirectory(package.root, pluginDir);
@@ -634,6 +638,9 @@ class PluginLoaderService {
         await _unloadPlugin(pluginId, preserveNotifications: true);
       }
 
+      final blockedInstallation =
+          directoryExisted && _isBlockedInstallationOnDisk(pluginDir);
+
       _PersistedSettings? settingsSnapshot;
       try {
         await _cutOver(
@@ -641,6 +648,7 @@ class PluginLoaderService {
           secureSettings: secureSettings,
           capture: (snapshot) => settingsSnapshot = snapshot,
           changesPrincipal: true,
+          blockedInstallation: blockedInstallation,
           install: () async {
             _writeProvenance(
               provenanceFile,
@@ -1065,6 +1073,22 @@ class PluginLoaderService {
     }
   }
 
+  bool _isBlockedInstallationOnDisk(Directory pluginDir) {
+    try {
+      final text = _readText(File('${pluginDir.path}/manifest.json'));
+      if (text == null) return false;
+      final manifestJson = jsonDecode(text) as Map<String, dynamic>;
+      final header = readPluginManifestHeader(manifestJson);
+      return !evaluatePluginCompatibility(
+        minDecaidVersion: header.minDecaidVersion,
+        hostVersion: hostVersion,
+        pluginId: header.id,
+      ).compatible;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Swaps in [manifest] under the settings lock and captures the settings it
   /// found there, for a rollback if the new code then fails to load. A
   /// replacement that [changesPrincipal] - new code from another source -
@@ -1080,6 +1104,7 @@ class PluginLoaderService {
     required void Function(_PersistedSettings) capture,
     required _SecureSettingsPlan secureSettings,
     required bool changesPrincipal,
+    required bool blockedInstallation,
     required Future<void> Function() install,
   }) => _withPluginSettingsLock(manifest.id, () async {
     final id = manifest.id;
@@ -1110,12 +1135,15 @@ class PluginLoaderService {
     if (changesPrincipal) await _accountConsentStore?.forget('plugin:$id');
     final replacement = secureSettings.replacement;
     final granted = machineControlGranted(id);
+    final knownInstallation =
+        replacement != null && !replacement.requiresSettingsReset;
     capture((
       ordinary: ordinary,
       secure: secure,
       removed: removed,
-      machineControl:
-          granted && replacement != null && !replacement.requiresSettingsReset,
+      machineControl: granted && knownInstallation,
+      rollbackMachineControl:
+          granted && (knownInstallation || blockedInstallation),
     ));
     if (granted &&
         (replacement == null ||
@@ -2033,7 +2061,7 @@ class PluginLoaderService {
     if (settings == null) return;
     await _writeOrdinarySettings(pluginId, settings.ordinary);
     await _writeSecureSettings(pluginId, settings.secure);
-    if (settings.machineControl) {
+    if (settings.rollbackMachineControl) {
       await _prefs.setBool(_machineControlKey(pluginId), true);
     }
   });

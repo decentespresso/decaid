@@ -273,6 +273,37 @@ function createPlugin() {
     () => github.client,
   );
 
+  void writeHistoricalPending(
+    String pluginId, {
+    required String version,
+    String? releaseTag,
+    String? commit,
+    required List<String> addedPermissions,
+  }) {
+    final sourceJson = jsonDecode(
+      sourceFile(pluginId).readAsStringSync(),
+    ) as Map<String, dynamic>;
+    final existing = sourceJson['pendingUpdate'] as Map<String, dynamic>;
+    sourceJson['pendingUpdate'] = <String, dynamic>{
+      'version': version,
+      'releaseTag': releaseTag,
+      'commit': commit,
+      'addedPermissions': addedPermissions,
+      'handsOverSecureSettings': false,
+      'detectedAt': existing['detectedAt'],
+    };
+    sourceFile(pluginId).writeAsStringSync(jsonEncode(sourceJson));
+  }
+
+  Future<Map<String, dynamic>> pendingJson(String pluginId) async {
+    final decoded = jsonDecode(
+      sourceFile(pluginId).readAsStringSync(),
+    ) as Map<String, dynamic>;
+    return Map<String, dynamic>.from(
+      decoded['pendingUpdate'] as Map<String, dynamic>,
+    );
+  }
+
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     tempDir = Directory.systemTemp.createTempSync('plugin_source_compat');
@@ -1947,7 +1978,128 @@ function createPlugin() {
     expect(service!.sourceFor(id)?.pendingUpdate, isNull);
   });
 
-  test('legacy pending update without staged digest requires fresh review then approves', () async {
+  test('historical branch pending update rejects a changed version at the same commit', () async {
+    final github = _GitHubFixture(
+      commit: 'first',
+      branchArchive: pluginArchive(version: '1.0.0'),
+    );
+    await http.runWithClient(
+      () => service!.installFromGitHubBranch('acme/plugin'),
+      () => github.client,
+    );
+    github.commit = 'second';
+    github.branchArchive = pluginArchive(
+      version: '1.1.0',
+      permissions: const ['log', 'api'],
+      marker: 'reviewed',
+    );
+    expect(
+      (await check(automatic: false, github: github)).results.single.status,
+      RemoteUpdateStatus.pendingApproval,
+    );
+    writeHistoricalPending(
+      id,
+      version: '1.1.0',
+      commit: 'second',
+      addedPermissions: const ['api'],
+    );
+    github.branchArchive = pluginArchive(
+      version: '1.2.0',
+      permissions: const ['log', 'api'],
+      marker: 'changed-version',
+    );
+
+    await expectLater(
+      http.runWithClient(
+        () => service!.approvePendingUpdate(id),
+        () => github.client,
+      ),
+      throwsA(isA<PluginApprovalRequiredException>()),
+    );
+    expect(loader!.getPluginManifest(id)?.version, '1.0.0');
+    final refreshed = await pendingJson(id);
+    expect(refreshed['version'], '1.2.0');
+    expect(refreshed['commit'], 'second');
+    expect(refreshed['stagedDigest'], isA<String>());
+
+    await http.runWithClient(
+      () => service!.approvePendingUpdate(id),
+      () => github.client,
+    );
+    expect(loader!.getPluginManifest(id)?.version, '1.2.0');
+    expect(installedCode(id), contains('changed-version'));
+  });
+
+  test(
+    'historical pending updates still require a recorded release tag or commit',
+    () async {
+      final github = _GitHubFixture(
+        assetId: 100,
+        releaseArchive: pluginArchive(permissions: const ['log']),
+      );
+      await installRelease(github);
+      github.tag = 'v1.1.0';
+      github.assetId = 200;
+      github.releaseArchive = pluginArchive(
+        version: '1.1.0',
+        permissions: const ['log', 'api'],
+        marker: 'reviewed',
+      );
+      expect(
+        (await check(github: github)).results.single.status,
+        RemoteUpdateStatus.pendingApproval,
+      );
+      writeHistoricalPending(
+        id,
+        version: '1.1.0',
+        addedPermissions: const ['api'],
+      );
+      await expectLater(
+        http.runWithClient(
+          () => service!.approvePendingUpdate(id),
+          () => github.client,
+        ),
+        throwsA(isA<PluginApprovalRequiredException>()),
+      );
+      expect(loader!.getPluginManifest(id)?.version, '1.0.0');
+
+      await loader!.removePlugin(id);
+      github.commit = 'second';
+      github.branchArchive = pluginArchive(
+        version: '1.1.0',
+        permissions: const ['log'],
+      );
+      await http.runWithClient(
+        () => service!.installFromGitHubBranch('acme/plugin'),
+        () => github.client,
+      );
+      github.commit = 'third';
+      github.branchArchive = pluginArchive(
+        version: '1.2.0',
+        permissions: const ['log', 'api'],
+        marker: 'reviewed',
+      );
+      expect(
+        (await check(automatic: false, github: github)).results.single.status,
+        RemoteUpdateStatus.pendingApproval,
+      );
+      writeHistoricalPending(
+        id,
+        version: '1.2.0',
+        addedPermissions: const ['api'],
+      );
+      await expectLater(
+        http.runWithClient(
+          () => service!.approvePendingUpdate(id),
+          () => github.client,
+        ),
+        throwsA(isA<PluginApprovalRequiredException>()),
+      );
+      expect(loader!.getPluginManifest(id)?.version, '1.1.0');
+    },
+  );
+
+  test('partially bound pending update without staged digest still requires fresh review', () async {
     final github = _GitHubFixture(
       assetId: 100,
       releaseArchive: pluginArchive(permissions: const ['log']),
@@ -1968,10 +2120,10 @@ function createPlugin() {
     );
     final sourceJson =
         jsonDecode(sourceFile(id).readAsStringSync()) as Map<String, dynamic>;
-    final pendingJson = Map<String, dynamic>.from(
+    final pending = Map<String, dynamic>.from(
       sourceJson['pendingUpdate'] as Map,
     )..remove('stagedDigest');
-    sourceJson['pendingUpdate'] = pendingJson;
+    sourceJson['pendingUpdate'] = pending;
     sourceFile(id).writeAsStringSync(jsonEncode(sourceJson));
 
     await expectLater(
@@ -1982,10 +2134,7 @@ function createPlugin() {
       throwsA(isA<PluginApprovalRequiredException>()),
     );
     expect(loader!.getPluginManifest(id)?.version, '1.0.0');
-    final refreshed =
-        (jsonDecode(sourceFile(id).readAsStringSync())
-                as Map<String, dynamic>)['pendingUpdate']
-            as Map<String, dynamic>;
+    final refreshed = await pendingJson(id);
     expect(refreshed['version'], '1.1.0');
     expect(refreshed['stagedDigest'], isA<String>());
 
@@ -1996,6 +2145,249 @@ function createPlugin() {
     expect(loader!.getPluginManifest(id)?.version, '1.1.0');
     expect(installedCode(id), contains('reviewed'));
     expect(service!.sourceFor(id)?.pendingUpdate, isNull);
+  });
+
+  test('historical release pending update approves an unchanged candidate without fresh review', () async {
+    final github = _GitHubFixture(
+      assetId: 100,
+      releaseArchive: pluginArchive(permissions: const ['log']),
+    );
+    await installRelease(github);
+    github.tag = 'v1.1.0';
+    github.assetId = 200;
+    github.assetDigest = 'sha256:a';
+    github.assetUpdatedAt = '2026-12-21T10:00:00Z';
+    github.releaseArchive = pluginArchive(
+      version: '1.1.0',
+      permissions: const ['log', 'api'],
+      marker: 'reviewed',
+    );
+    expect(
+      (await check(github: github)).results.single.status,
+      RemoteUpdateStatus.pendingApproval,
+    );
+    writeHistoricalPending(
+      id,
+      version: '1.1.0',
+      releaseTag: 'v1.1.0',
+      addedPermissions: const ['api'],
+    );
+    expect(
+      (await pendingJson(id)).keys,
+      unorderedEquals([
+        'version',
+        'releaseTag',
+        'commit',
+        'addedPermissions',
+        'handsOverSecureSettings',
+        'detectedAt',
+      ]),
+    );
+
+    github.assetId = 201;
+    github.assetDigest = 'sha256:b';
+    github.assetUpdatedAt = '2026-12-22T10:00:00Z';
+    await http.runWithClient(
+      () => service!.approvePendingUpdate(id),
+      () => github.client,
+    );
+
+    expect(loader!.getPluginManifest(id)?.version, '1.1.0');
+    expect(installedCode(id), contains('reviewed'));
+    expect(installedPermissions(id), unorderedEquals(['log', 'api']));
+    expect(service!.sourceFor(id)?.pendingUpdate, isNull);
+  });
+
+  test('historical branch pending update approves an unchanged commit without fresh review', () async {
+    final github = _GitHubFixture(
+      commit: 'first',
+      branchArchive: pluginArchive(version: '1.0.0'),
+    );
+    await http.runWithClient(
+      () => service!.installFromGitHubBranch('acme/plugin'),
+      () => github.client,
+    );
+    github.commit = 'second';
+    github.branchArchive = pluginArchive(
+      version: '1.1.0',
+      permissions: const ['log', 'api'],
+      marker: 'reviewed',
+    );
+    expect(
+      (await check(automatic: false, github: github)).results.single.status,
+      RemoteUpdateStatus.pendingApproval,
+    );
+    writeHistoricalPending(
+      id,
+      version: '1.1.0',
+      commit: 'second',
+      addedPermissions: const ['api'],
+    );
+    expect(
+      (await pendingJson(id)).keys,
+      unorderedEquals([
+        'version',
+        'releaseTag',
+        'commit',
+        'addedPermissions',
+        'handsOverSecureSettings',
+        'detectedAt',
+      ]),
+    );
+
+    await http.runWithClient(
+      () => service!.approvePendingUpdate(id),
+      () => github.client,
+    );
+
+    expect(loader!.getPluginManifest(id)?.version, '1.1.0');
+    expect(installedCode(id), contains('reviewed'));
+    expect(service!.sourceFor(id)?.pendingUpdate, isNull);
+  });
+
+  test(
+    'historical release pending update accepts a reduced permission set',
+    () async {
+      final github = _GitHubFixture(
+        assetId: 100,
+        releaseArchive: pluginArchive(permissions: const ['log']),
+      );
+      await installRelease(github);
+      github.tag = 'v1.1.0';
+      github.assetId = 200;
+      github.assetDigest = 'sha256:a';
+      github.assetUpdatedAt = '2026-12-21T10:00:00Z';
+      github.releaseArchive = pluginArchive(
+        version: '1.1.0',
+        permissions: const ['log', 'api', 'network.tcp'],
+        marker: 'reviewed',
+      );
+      expect(
+        (await check(github: github)).results.single.status,
+        RemoteUpdateStatus.pendingApproval,
+      );
+      writeHistoricalPending(
+        id,
+        version: '1.1.0',
+        releaseTag: 'v1.1.0',
+        addedPermissions: const ['api', 'network.tcp'],
+      );
+      github.releaseArchive = pluginArchive(
+        version: '1.1.0',
+        permissions: const ['log', 'api'],
+        marker: 'reviewed',
+      );
+
+      await http.runWithClient(
+        () => service!.approvePendingUpdate(id),
+        () => github.client,
+      );
+
+      expect(loader!.getPluginManifest(id)?.version, '1.1.0');
+      expect(installedCode(id), contains('reviewed'));
+      expect(installedPermissions(id), unorderedEquals(['log', 'api']));
+      expect(service!.sourceFor(id)?.pendingUpdate, isNull);
+    },
+  );
+
+  test('historical pending update rejects an added unapproved permission and records a bound review', () async {
+    final github = _GitHubFixture(
+      assetId: 100,
+      releaseArchive: pluginArchive(permissions: const ['log']),
+    );
+    await installRelease(github);
+    github.tag = 'v1.1.0';
+    github.assetId = 200;
+    github.assetDigest = 'sha256:a';
+    github.assetUpdatedAt = '2026-12-21T10:00:00Z';
+    github.releaseArchive = pluginArchive(
+      version: '1.1.0',
+      permissions: const ['log', 'api'],
+      marker: 'reviewed',
+    );
+    expect(
+      (await check(github: github)).results.single.status,
+      RemoteUpdateStatus.pendingApproval,
+    );
+    writeHistoricalPending(
+      id,
+      version: '1.1.0',
+      releaseTag: 'v1.1.0',
+      addedPermissions: const ['api'],
+    );
+    github.releaseArchive = pluginArchive(
+      version: '1.1.0',
+      permissions: const ['log', 'api', 'network.tcp'],
+      marker: 'expanded',
+    );
+
+    await expectLater(
+      http.runWithClient(
+        () => service!.approvePendingUpdate(id),
+        () => github.client,
+      ),
+      throwsA(isA<PluginApprovalRequiredException>()),
+    );
+    expect(loader!.getPluginManifest(id)?.version, '1.0.0');
+    final refreshed = await pendingJson(id);
+    expect(refreshed['addedPermissions'], ['api', 'network.tcp']);
+    expect(refreshed['stagedDigest'], isA<String>());
+    expect(service!.sourceFor(id)?.pendingUpdate?.assetName, 'plugin.zip');
+
+    await http.runWithClient(
+      () => service!.approvePendingUpdate(id),
+      () => github.client,
+    );
+    expect(loader!.getPluginManifest(id)?.version, '1.1.0');
+    expect(
+      installedPermissions(id),
+      unorderedEquals(['log', 'api', 'network.tcp']),
+    );
+  });
+
+  test('historical pending update still rejects a candidate that needs a newer host', () async {
+    final github = _GitHubFixture(
+      assetId: 100,
+      releaseArchive: pluginArchive(permissions: const ['log']),
+    );
+    await installRelease(github);
+    github.tag = 'v1.1.0';
+    github.assetId = 200;
+    github.releaseArchive = pluginArchive(
+      version: '1.1.0',
+      permissions: const ['log', 'api'],
+      marker: 'reviewed',
+    );
+    expect(
+      (await check(github: github)).results.single.status,
+      RemoteUpdateStatus.pendingApproval,
+    );
+    writeHistoricalPending(
+      id,
+      version: '1.1.0',
+      releaseTag: 'v1.1.0',
+      addedPermissions: const ['api'],
+    );
+    github.releaseArchive = pluginArchive(
+      version: '1.1.0',
+      permissions: const ['log', 'api'],
+      minDecaidVersion: '0.9.6',
+      marker: 'future',
+    );
+
+    await expectLater(
+      http.runWithClient(
+        () => service!.approvePendingUpdate(id),
+        () => github.client,
+      ),
+      throwsA(isA<PluginIncompatibleException>()),
+    );
+    expect(loader!.getPluginManifest(id)?.version, '1.0.0');
+    expect(installedCode(id), contains('default'));
+    final source = service!.sourceFor(id)!;
+    expect(source.pendingUpdate, isNull);
+    expect(source.incompatibleUpdate?.releaseTag, 'v1.1.0');
+    expect(source.incompatibleUpdate?.minDecaidVersion, '0.9.6');
   });
 
   test('branch approval binds staged content for the same commit', () async {

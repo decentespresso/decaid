@@ -95,6 +95,13 @@ class PluginPendingUpdate {
       addedPermissions.length == other.addedPermissions.length &&
       addedPermissions.every(other.addedPermissions.contains);
 
+  bool get bindsCandidate =>
+      stagedDigest != null ||
+      assetName != null ||
+      assetId != null ||
+      assetDigest != null ||
+      assetUpdatedAt != null;
+
   Map<String, dynamic> toJson() => {
     'version': version,
     'releaseTag': releaseTag,
