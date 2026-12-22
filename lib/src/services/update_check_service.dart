@@ -8,10 +8,39 @@ import 'package:reaprime/build_info.dart';
 import 'package:reaprime/src/services/android_updater.dart';
 import 'package:reaprime/src/services/github_credentials.dart';
 import 'package:reaprime/src/services/github_rate_limit.dart';
+import 'package:reaprime/src/services/mirror_apk_transfer.dart';
+import 'package:reaprime/src/services/mirror_release_resolver.dart';
 import 'package:reaprime/src/services/app_update_state.dart';
 import 'package:reaprime/src/settings/settings_service.dart';
 import 'package:reaprime/src/plugins/plugin_source_service.dart';
 import 'package:reaprime/src/webui_support/webui_storage.dart';
+
+typedef _ReleaseIdentity = ({
+  String version,
+  String downloadUrl,
+  String? repository,
+  String? platform,
+  String? channel,
+  String? tag,
+  String? asset,
+  int? size,
+  String? sha256,
+});
+
+_ReleaseIdentity _identityFor(UpdateInfo update) {
+  final descriptor = update.mirrorDescriptor;
+  return (
+    version: update.version,
+    downloadUrl: update.downloadUrl,
+    repository: descriptor?.repository,
+    platform: descriptor?.platform,
+    channel: descriptor?.channel,
+    tag: descriptor?.tag,
+    asset: descriptor?.asset,
+    size: descriptor?.size,
+    sha256: descriptor?.sha256,
+  );
+}
 
 class UpdateCheckService {
   final Logger _log = Logger('UpdateCheckService');
@@ -36,8 +65,9 @@ class UpdateCheckService {
   bool _installationStarted = false;
   bool _resumedDuringInstallation = false;
   String? _downloadedPath;
-  (String, String)? _downloadedRelease;
+  _ReleaseIdentity? _downloadedRelease;
   int _operationRevision = 0;
+  int _discoveryRevision = 0;
 
   late final BehaviorSubject<AppUpdateState> _state;
 
@@ -61,6 +91,7 @@ class UpdateCheckService {
            AndroidUpdater(
              owner: 'decentespresso',
              repo: 'decaid',
+             platformIsAndroid: platformIsAndroid,
              rateLimit: rateLimit,
              credentials: credentials,
            ),
@@ -94,11 +125,14 @@ class UpdateCheckService {
     _emit(hasAvailableUpdate ? AppUpdatePhase.available : AppUpdatePhase.idle);
   }
 
-  String? get downloadedPath =>
-      _downloadedRelease ==
-          (_availableUpdate?.version, _availableUpdate?.downloadUrl)
-      ? _downloadedPath
-      : null;
+  String? get downloadedPath {
+    final update = _availableUpdate;
+    if (update == null) return null;
+    return _downloadedRelease == _identityFor(update) ? _downloadedPath : null;
+  }
+
+  bool _sameRelease(UpdateInfo update, UpdateInfo? other) =>
+      other != null && _identityFor(update) == _identityFor(other);
 
   bool get canInstall => _isAndroid && !externallyManaged;
 
@@ -174,6 +208,7 @@ class UpdateCheckService {
 
     try {
       final path = await downloadUpdate(_availableUpdate!, (_) {});
+      if (_disposed) return;
       await installUpdate(path, requestPermission: requestPermission);
     } catch (e) {
       _log.fine('Update failed; error state already emitted: $e');
@@ -184,10 +219,10 @@ class UpdateCheckService {
     UpdateInfo update,
     void Function(double) onProgress,
   ) {
-    if (!_isAndroid ||
+    if (_disposed ||
+        !_isAndroid ||
         externallyManaged ||
-        update.version != availableUpdate?.version ||
-        update.downloadUrl != availableUpdate?.downloadUrl) {
+        !_sameRelease(update, availableUpdate)) {
       return Future.error(StateError('The app update is no longer available'));
     }
     if (_download case final pending?) return pending;
@@ -208,8 +243,17 @@ class UpdateCheckService {
   ) async {
     _operationRevision++;
     try {
+      final descriptor = update.mirrorDescriptor;
       if (downloadedPath case final path?) {
-        if (await _isUsableApk(path)) {
+        final usable = await _isUsableApk(
+          path,
+          descriptor: descriptor,
+          isCancelled: () => _disposed,
+        );
+        if (_disposed) {
+          throw StateError('The app update is no longer available');
+        }
+        if (usable) {
           _emit(AppUpdatePhase.available);
           return path;
         }
@@ -222,6 +266,9 @@ class UpdateCheckService {
         update,
         onProgress: (progress) {
           if (!progress.isFinite || progress < 0 || progress > 1) return;
+          if (lastEmitted != null && progress < lastEmitted!) {
+            lastEmitted = null;
+          }
           if (lastEmitted == null ||
               progress - lastEmitted! >= 0.01 ||
               progress >= 1) {
@@ -231,8 +278,11 @@ class UpdateCheckService {
           }
         },
       );
+      if (_disposed) {
+        throw StateError('The app update is no longer available');
+      }
       _downloadedPath = path;
-      _downloadedRelease = (update.version, update.downloadUrl);
+      _downloadedRelease = _identityFor(update);
       _emit(AppUpdatePhase.available);
       return path;
     } catch (e, st) {
@@ -251,7 +301,10 @@ class UpdateCheckService {
     String apkPath, {
     bool requestPermission = true,
   }) {
-    if (!_isAndroid || externallyManaged || apkPath != downloadedPath) {
+    if (_disposed ||
+        !_isAndroid ||
+        externallyManaged ||
+        apkPath != downloadedPath) {
       return Future.error(
         StateError('The downloaded app update is unavailable'),
       );
@@ -278,12 +331,21 @@ class UpdateCheckService {
     _resumedDuringInstallation = false;
     _emit(AppUpdatePhase.installing);
     var cacheValidated = false;
+    final descriptor = _availableUpdate?.mirrorDescriptor;
     try {
-      cacheValidated = await _isUsableApk(apkPath);
+      cacheValidated = await _isUsableApk(
+        apkPath,
+        descriptor: descriptor,
+        verifyDigest: false,
+        deleteInvalid: false,
+        isCancelled: () => revision != _installRevision || _disposed,
+      );
+      if (revision != _installRevision || _disposed) {
+        return ApkInstallOutcome.cancelled;
+      }
       if (!cacheValidated) {
         throw StateError('The downloaded app update is unavailable');
       }
-      if (revision != _installRevision) return ApkInstallOutcome.cancelled;
       final outcome = await _updater.installUpdate(
         apkPath,
         requestPermission: requestPermission,
@@ -306,6 +368,7 @@ class UpdateCheckService {
       if (revision != _installRevision) rethrow;
       final obsoleteCache =
           e is InvalidApkException ||
+          e is MirrorArtifactIntegrityException ||
           !cacheValidated ||
           !await File(apkPath).exists();
       if (revision != _installRevision) rethrow;
@@ -333,9 +396,22 @@ class UpdateCheckService {
     _updater.cancelInstall();
   }
 
-  Future<bool> _isUsableApk(String path) async {
-    final cached = await File(path).stat();
-    return cached.type == FileSystemEntityType.file && cached.size > 0;
+  Future<bool> _isUsableApk(
+    String path, {
+    MirrorReleaseDescriptor? descriptor,
+    bool verifyDigest = true,
+    bool deleteInvalid = true,
+    bool Function()? isCancelled,
+  }) async {
+    final status = await verifyCachedMirrorApk(
+      File(path),
+      expectedSize: descriptor?.size,
+      expectedSha256: descriptor?.sha256,
+      verifyDigest: descriptor != null && verifyDigest,
+      deleteInvalid: descriptor != null && deleteInvalid,
+      isCancelled: isCancelled,
+    );
+    return status == MirrorCachedApkStatus.valid;
   }
 
   void scheduleInitialize({Duration delay = const Duration(minutes: 10)}) {
@@ -432,24 +508,29 @@ class UpdateCheckService {
       return null;
     }
     final revision = _operationRevision;
+    final discovery = ++_discoveryRevision;
+    bool superseded() =>
+        revision != _operationRevision ||
+        discovery != _discoveryRevision ||
+        _disposed;
     try {
       _emit(AppUpdatePhase.checking);
       _log.info('Checking for updates (current: ${BuildInfo.version})');
 
       final channel = await _settingsService.updateChannel();
-      if (revision != _operationRevision || _disposed) return availableUpdate;
+      if (superseded()) return availableUpdate;
       final updateInfo = await _updater.checkForUpdate(
         BuildInfo.version,
         channel: channel,
       );
-      if (revision != _operationRevision || _disposed) return availableUpdate;
+      if (superseded()) return availableUpdate;
 
       await _settingsService.setLastUpdateCheckTime(DateTime.now());
-      if (revision != _operationRevision || _disposed) return availableUpdate;
+      if (superseded()) return availableUpdate;
       final skipped = updateInfo == null
           ? null
           : await _settingsService.skippedVersion();
-      if (revision != _operationRevision || _disposed) return availableUpdate;
+      if (superseded()) return availableUpdate;
       _hasCompletedCheck = true;
 
       if (updateInfo != null) {
@@ -472,7 +553,7 @@ class UpdateCheckService {
       );
       return updateInfo;
     } catch (e, stackTrace) {
-      if (revision != _operationRevision || _disposed) return availableUpdate;
+      if (superseded()) return availableUpdate;
       _log.warning('Error checking for updates', e, stackTrace);
       if (quiet) {
         _emit(
@@ -558,6 +639,7 @@ class UpdateCheckService {
     if (_disposed) return;
     _disposed = true;
     _operationRevision++;
+    _installRevision++;
     _initializeTimer?.cancel();
     _initializeTimer = null;
     _periodicTimer?.cancel();
