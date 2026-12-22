@@ -832,18 +832,22 @@ void main() {
       final installedSkinId = await installer.installFromPath(source.path);
       source.deleteSync();
 
-      expect(installedSkinId, _skinId);
-      final skin = installer.getSkin(_skinId);
+      expect(installedSkinId, isNot(_skinId));
+      expect(installedSkinId, startsWith('$_skinId--local-'));
+      final skin = installer.getSkin(installedSkinId);
       expect(skin, isNotNull);
+      expect(skin!.manifestId, _skinId);
       expect(
-        File(p.join(skin!.path, 'index.html')).readAsStringSync(),
+        File(p.join(skin.path, 'index.html')).readAsStringSync(),
         '<html>skin</html>',
       );
       expect(bundle.loads, isEmpty, reason: 'installing reread build assets');
 
-      final selection = await installer.resolveManagedSelectedSkin(_skinId);
+      final selection = await installer.resolveManagedSelectedSkin(
+        installedSkinId,
+      );
       expect(selection.status, ManagedSkinLookupStatus.resolved);
-      expect(selection.directoryName, _skinId);
+      expect(selection.directoryName, installedSkinId);
       expect(selection.canonicalPath, isNotNull);
       expect(
         bundle.loads,

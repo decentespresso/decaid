@@ -178,8 +178,9 @@ origin; Decaid cancels that navigation and performs the switch itself. Decaid
 accepts the request only from the active embedded `SkinView`'s top-level page on
 the port it is currently serving: subframes, a page left over from an earlier
 port, other origins and external browsers are rejected, and
-`window.__DECENT_HOST__` alone does not authorise it. Only an installed skin ID
-is accepted; URLs, paths and remote hosts are not.
+`window.__DECENT_HOST__` alone does not authorise it. Only an installed skin's
+exact installation id is accepted; URLs, paths, remote hosts and manifest ids
+are not.
 
 The nonce closes the one gap `isForMainFrame` leaves: that flag describes the
 navigation's target frame, so a cross-origin subframe — a plugin iframe, for
@@ -522,18 +523,26 @@ its own scaling and should size its text itself.
 ### Skin Origins and Browser Storage
 
 Each installed skin is served from its own **stable origin** — a port derived
-from the skin's identity and remembered across restarts. Persistent browser
-storage is keyed by origin, so `localStorage` and IndexedDB written by a skin
-are still there the next time the app starts.
+from the skin's installation id and remembered across restarts. Persistent
+browser storage is keyed by origin, so `localStorage` and IndexedDB written by
+a skin are still there the next time the app starts.
 
-When a legacy folder and the canonical folder both declare the same skin ID,
-Decaid selects the canonical folder (the folder named exactly after that ID).
-The legacy folder is left untouched. If the canonical folder has no remembered
-port, Decaid transfers a remembered port from a same-ID legacy folder to it.
-The current skin files therefore remain on the old browser origin; browser
-storage is not copied or cleared. An already remembered canonical port takes
-precedence, and an occupied port still uses the temporary-origin fallback
-below.
+Installation isolation is not browser-storage isolation. Two installations that
+declare the same manifest id from different distribution sources have different
+installation ids and therefore separate stable origins; installing a fork does
+not share, copy, migrate or clear the original's browser storage. Existing
+installations keep their remembered ports and stored browser state; the storage
+policy and WebView origins are unchanged.
+
+When a legacy folder alias and the canonical folder of the same installation
+both exist, Decaid serves the canonical folder (the folder named exactly after
+the installation id) and leaves the legacy folder untouched. If the canonical
+folder has no remembered port, Decaid transfers the remembered port from that
+same installation's legacy alias to it. A same-manifest fork is a different
+installation and never inherits another installation's port. The current skin
+files therefore remain on the old browser origin; browser storage is not copied
+or cleared. An already remembered canonical port takes precedence, and an
+occupied port still uses the temporary-origin fallback below.
 
 `sessionStorage` is not covered by that guarantee. It is scoped to a page
 session, so it is cleared when the page is unloaded — including the background
@@ -3716,17 +3725,20 @@ ApplicationDocuments/
     │   ├── _next/            # Next.js example
     │   └── ...
     ├── another-skin/
-    ├── .rea_metadata.json    # Version tracking (managed by REA)
+    ├── .rea_metadata.json    # Version and source tracking (managed by REA)
     ├── .bundled_asset_registry.json  # Skins installed from the bundled assets
+    ├── .installation_id_reservations.json # Retired installation id ownership
     └── .detached_recovery.json       # Manual recovery proof for a detached legacy skin
 ```
 
-> **Skin id restrictions:** A skin's id (from `skin-manifest.json`, `manifest.json`, or the install folder name) becomes a directory name under `web-ui/`, so it must be a single safe filesystem path component: no `/` or `\` separators, no `.` or `..`, no leading drive letter or NUL byte, and no Windows-reserved characters. Unsafe ids are rejected with a clear error and the skin is not installed.
+> **Skin id restrictions:** A skin's declared manifest id and every installation id (the folder name under `web-ui/`) must each be a single safe filesystem path component: no `/` or `\` separators, no `.` or `..`, no leading drive letter or NUL byte, and no Windows-reserved characters. Unsafe ids are rejected with a clear error and the skin is not installed. Historical installations keep their existing id; every new user copy receives a collision-safe source-qualified or independent local installation id instead of reusing the bare manifest id or overwriting an existing directory.
 
-If more than one installed folder declares the same skin ID, the folder whose
-name equals that ID takes precedence, regardless of discovery order. A
-legacy-only installation still works. Decaid does not remove the other folders
-as part of discovery or origin preservation.
+Installed copies are keyed by their installation id, which is their directory
+name, so two copies may declare the same manifest id while coexisting. If
+legacy untracked folders declare the same manifest id without installation
+metadata, the folder whose name equals that manifest id takes precedence,
+regardless of discovery order. A legacy-only installation still works. Decaid
+does not remove the other folders as part of discovery or origin preservation.
 
 #### One skin per distribution source
 
@@ -3799,51 +3811,70 @@ At startup, Decaid moves Passione's previous GitHub release binding to
 the installed tag and files. Branch installs and other repositories are
 not redirected.
 
-#### The same skin id from a different source
+#### Side-by-side skin installations
 
-Two distribution sources can publish skins that declare the same manifest id. A
-fork may legitimately retain that id, but in this release Decaid keeps
-one installation per skin id: a fork and the original cannot be installed side
-by side, and no source replaces an installation that came from another source.
-Source-qualified installation identities and coexistence belong to #1016.
+A skin package declares a `manifestId`. A remote installation's logical
+identity is its distribution source plus that manifest id, and every installed
+copy has a unique, stable installation id that is also the public actionable
+`id`. Multiple distribution sources may publish skins with the same manifest id
+and coexist as independent installations: each copy owns its own files,
+directory, source metadata, version, release/branch tracking, ETag/Last-Modified
+and last-checked state, bundled classification and update results.
 
-A package from a different distribution source is rejected before any file,
-source record, bundled classification, cached validator or default selection is
-changed:
+Identity rules:
 
-- The existing skin keeps its files, its recorded source, its bundled or
-  removable status and its selection, and its own source still updates it.
-- The error names the skin id and both sources, for example
-  `Skin "alpha" is already installed from GitHub release repository
-  "acme/release-skin", so GitHub release repository "acme/fork-skin" was
-  rejected instead of replacing it.` The REST install endpoints report it as a
-  failed install; a bundled source reports it as a failed entry of the update
-  check, so unrelated skins still install and update.
-- Same-source updates, reinstalls, and the repair of a missing or incomplete
-  same-source package are unaffected, as are release tags, asset names,
-  repository casing and branch names. The check runs before a cached ETag or
-  Last-Modified match may refresh the record, so a matching validator cannot
-  make a fork package look like the configured source's current release.
-- Distribution URLs that are not GitHub release repositories or branches are
-  their own source: the exact URL identifies it, and a different URL with the
-  same skin id is rejected. Reinstalling from the same URL still works.
+- GitHub release source identity is `owner/repository`; release tags, asset
+  names, versions and prerelease selection do **not** create new installations.
+  GitHub branch identity is `owner/repository@branch`. Owner and repository are
+  case-insensitive, branch names are case-sensitive, and a repository's release
+  and branch sources are distinct. Recognized source aliases
+  (`github_release:owner/repo@tag`, `github_branch:owner/repo@branch` and the
+  `https://github.com/owner/repo/archive/refs/heads/branch.zip` archive URL)
+  resolve to the same source identity.
+- Generic remote sources use the exact tracked URL; local installations have
+  independent local identity.
+- Each GitHub distribution source is still bound to at most one manifest id and
+  one installation. A package that declares a different manifest id for an
+  already-associated source is rejected without changing its installation
+  (see [One skin per distribution source](#one-skin-per-distribution-source)).
+- Historical installation ids, directories, preferences and canonical bundled
+  reservations are preserved. Existing URLs keep addressing their original
+  installations while present; a removed or ambiguous id never resolves or
+  falls back to another fork. Every new user copy receives a bounded,
+  collision-safe, filesystem-safe source-qualified id (remote sources, derived
+  from the source and manifest identity) or an independent local id (local
+  imports), never the bare declared manifest id. Asset seeding, configured
+  bundles and the canonical publisher that repairs the packaged original keep
+  their canonical id. Retired ids stay reserved so they are not reused by
+  another source; the same source may restore a legacy id it retired. Skin
+  manifests are never rewritten and provenance is never inferred from
+  directory text.
+- Installing a same-manifest fork does not overwrite, reassign, unprotect,
+  deselect or replace the original, and does not automatically select the new
+  copy. Same-source reinstall and update target only that installation. A valid
+  cached tag or ETag never skips repair of missing or invalid files, and an
+  unrelated update failure does not stop other installations from updating.
+- Every local import creates an independent local copy and never replaces an
+  existing installation, whether protected or unprotected. The original keeps
+  its files, source record, bundled status and selection.
 
 Which installation is protected:
 
 - A skin installed from a configured remote source keeps its recorded source.
-  If its files are missing or incomplete, the record still reserves the skin
-  id: the same source can repair it, and another source cannot take it over.
-- A skin installed from the app's bundled asset archives keeps its protection.
-  An asset installation records its origin in `.bundled_asset_registry.json`
-  when it is installed; an installation installed by an older build without
-  that record is recognised when its files still match the bundled archive.
-  Matching the archive is fallback evidence for an unrecorded installation, so
-  a recorded independent source wins: a tracked fork whose files happen to
-  match a bundled archive byte for byte stays unbundled, removable, selected
-  and updating from its own source. A package that merely declares the id of a
-  bundled skin is not bundled either. A stale bundled classification on a
-  package with a different recorded source is not authorisation to overwrite
-  it.
+  If its files are missing or incomplete, the record still reserves its
+  installation id: the same source can repair it, and another source cannot
+  take it over (it creates an independent copy).
+- A skin installed from the app's bundled asset archives keeps its protection
+  per installation. An asset installation records its origin in
+  `.bundled_asset_registry.json` when it is installed; an installation
+  installed by an older build without that record is recognised when its files
+  still match the bundled archive. Matching the archive is fallback evidence
+  for an unrecorded installation, so a recorded independent source wins: a
+  tracked fork whose files happen to match a bundled archive byte for byte
+  stays unbundled, removable, selected and updating from its own source. A
+  package that merely declares the id of a bundled skin is not bundled either.
+  A stale bundled classification on a package with a different recorded source
+  is not authorisation to overwrite or unprotect the other copy.
 - A bundled archive file name is not a manifest id. `bundle_skins.sh` names
   each archive after its source repository, so `streamline.js` ships as
   `streamline-js.zip` and `NSX-skin` as `NSX.zip`. Startup reads the declared
@@ -3872,11 +3903,12 @@ Which installation is protected:
   asset seed still repairs it.
 - An installation with no recorded source and no bundled classification is
   never claimed as bundled, and no distribution source adopts it
-  automatically. The configured publisher of that skin id reports a conflict
-  and the local package stays; the message asks the user to remove it first.
-  This also covers a local package in a renamed directory whose manifest
-  declares the id: the canonical package is not added beside it, so the local
-  selection is not superseded by a second copy of the same id.
+  automatically. A normal remote install of the same manifest id creates an
+  independent copy beside it; the local installation keeps its files,
+  selection and ordinary removal. This also covers a local package in a
+  renamed directory whose manifest declares the id: the local selection is not
+  superseded by a second copy of the same id. Adoption requires an explicit
+  choice that names the exact unprotected local or detached installation.
 - A bundled classification without a recorded source (for example after the
   metadata file was lost) is not permission to install from any source. The one
   exception is the packaged original itself: when startup recorded its asset
@@ -3884,17 +3916,15 @@ Which installation is protected:
   that `skin_sources.json` configures for that skin id installs and repairs it,
   including missing files before its first remote update, because that is how a
   factory-seeded skin receives its first update. Every other source for that id
-  reports a conflict, and a package that merely declares the id keeps no such
-  permission.
+  installs an independent fork; a package that merely declares the id keeps no
+  bundled protection.
 - A local file install cannot replace a bundled skin, and it cannot replace a
-  skin installed from a distribution source either: a local path carries no
-  source identity, so accepting it would leave the recorded source describing a
-  package it did not install. Remove the installed skin first. A skin installed
-  from a local file can still be replaced by a later local install. Declining to
-  overwrite is not a way around these checks: a local package is also refused
-  when it would fill the missing directory of a recorded or bundled
-  installation, so the recorded source keeps describing the skin id and repairs
-  it itself.
+  skin installed from a distribution source or another local installation: a
+  local path carries no source identity. It always creates an independent local
+  copy instead, and a local package also never fills the missing directory of a
+  recorded or bundled installation, so the recorded source keeps describing its
+  installation and repairs it itself. An existing legacy local package keeps
+  its id and files and is never overwritten by a later local import.
 
 Detached legacy bindings are recovered by an explicit manual install from the
 skin's own source, not by a startup or update check. The startup migration
@@ -3922,25 +3952,47 @@ inherit the proof and the recovery is refused.
 
 Older builds can already have removed the source association and the bundled
 marker without leaving any recovery proof. That disk state is indistinguishable
-from an unrelated local package, so Decaid keeps the installation instead of
-adopting it: the files, the selection, ordinary use and ordinary removal all
-stay, the configured source reports the conflict described above, and nothing
-is removed automatically. A user who wants the other source removes the local
-copy through normal skin management and installs from that source, which then
-records the new association. This accepted compatibility behaviour is what an
-affected installation sees until source-qualified installation identities
-arrive with #1016.
+from an unrelated local package, so Decaid keeps the installation as a usable,
+removable local copy; a normal remote install creates an independent copy and
+nothing is removed automatically. A user who wants to associate that copy with
+the other source can explicitly adopt it from the install flow (see
+[Explicit adoption](#explicit-adoption)), which preserves its id and selection.
 
-Concurrent install and update attempts for one skin id are committed one at a
-time: the collision check, the installed files and the published source record
-are one critical section per destination. Two sources cannot both pass the
-check, and the loser reports the same conflict. Downloads are not serialized
-with each other, so unrelated sources keep installing in parallel.
+Concurrent install and update attempts that share a source or destination are
+committed one at a time: the ownership check, the installed files and the
+published source record are one critical section per destination. Competing
+same-source installs serialize and the second updates the same installation;
+competing adoptions of one target leave one owner and reject the other without
+mutation. Different sources can install same-id forks independently.
+Downloads are not serialized with each other, so unrelated sources keep
+installing in parallel.
 
-Removing the installed skin and installing the other source is the supported
-way to switch a skin id between sources. Bundled skins cannot be removed, so a
-fork of a bundled skin id cannot replace the bundled copy until #1016 supports
-two installations of one id.
+A sourced installation is not reassigned to another source in place. To switch
+sources, install the other source as an independent copy, or remove the old
+installation and install the new one. Bundled originals cannot be removed; a
+same-id fork coexists with them and stays ordinarily removable.
+
+#### Explicit adoption
+
+Local and detached skins remain usable and removable. A user may explicitly
+adopt one by installing from the correct remote source and naming that exact
+installation: the selector's GitHub Release/Branch install dialog offers an
+**Installation target** choice listing unprotected local/detached installations,
+and the REST install routes accept the optional `adoptInstallationId` field.
+
+- The target must be an exact, existing, unprotected managed local or detached
+  installation: not bundled, not associated with a source, and not reserved to
+  another bundled source.
+- The downloaded package must declare the target's manifest id, and the source
+  must not already be bound to another installation. Invalid, stale, mismatched
+  and racing requests are rejected without changing files or metadata.
+- Success preserves the target's installation id, directory and selection, and
+  commits the source association only after the installation succeeds.
+  Subsequent updates target the adopted installation in place.
+- Failure preserves the installation's files, metadata and selection. A normal
+  install never silently adopts a local skin based only on manifest id; the
+  default choice is **Install as a new copy**. Legacy Nova detached recovery
+  proof handling is preserved as the documented #1286 behavior.
 
 #### Legacy Nova installations of `NilsBruch/NSX`
 
@@ -3971,7 +4023,7 @@ repository.
 | --- | --- | --- |
 | Installed Nova from `NilsBruch/NSX` | recorded against the NSX release source, every NSX package rejected, Nova never updates | installed locally, selectable and removable, no longer part of that source |
 | Installed NSX from `NilsBruch/NSX` | update check blocked by the extra Nova binding | installs and updates from the repository |
-| Recovering Nova | impossible without deleting it | reinstall Nova from its own repository; it updates again and no longer blocks NSX |
+| Recovering Nova | impossible without deleting it | reinstall Nova from its own repository (creating an independent copy) or explicitly adopt the detached copy; it updates again and no longer blocks NSX |
 
 Reinstalling a detached skin from another source clears its remote-bundled
 marker only after the installation succeeds, so a failed reinstall keeps the
@@ -3993,10 +4045,10 @@ remote bundled and asset-seeded skins that are not affected keep their update
 and removal protection.
 
 Limitations: Decaid cannot publish Nova anywhere. Until Nova has its own
-distribution source the detached copy can only be updated by installing it from
-that new source, and the NSX repository must stop shipping `Nova-skin` for the
-old source to check successfully. The corrections above do not depend on
-that upstream change.
+distribution source the detached copy can only be updated by explicitly
+adopting it from that new source, and the NSX repository must stop shipping
+`Nova-skin` for the old source to check successfully. The corrections above do
+not depend on that upstream change.
 
 ### Cross-Skin Asset Sharing
 
@@ -4006,7 +4058,7 @@ A skin can fetch files from any other installed skin via:
 GET /api/v1/webui/skin-assets/{id}/{filepath}
 ```
 
-- `{id}` — installed skin id (see `GET /api/v1/webui/skins`).
+- `{id}` — exact installation id (see `GET /api/v1/webui/skins`).
 - `{filepath}` — path inside that skin's folder (e.g. `assets/logo.svg`, `components/widget.js`).
 
 The response is the raw file bytes; `Content-Type` is sniffed from the file. This lets a skin reuse icons, fonts, web components, or shared scripts hosted by another installed skin instead of duplicating them.
@@ -4399,7 +4451,24 @@ The Settings screen provides a skin selector dropdown with built-in management:
 1. Open **Settings** → tap the skin selector dropdown
 2. Select **"Install from .zip..."**
 3. Pick a `.zip` file containing your skin (must include `index.html` at root)
-4. The skin is extracted to app storage, set as default, and served immediately
+4. The skin is extracted to app storage as an independent local installation
+with its own local installation id. Installing the first skin selects and
+serves it immediately; a new local copy installed beside existing skins is
+added to the list without replacing or automatically selecting the current
+skin.
+
+**Installing from GitHub and explicit adoption:**
+- **GitHub Release** and **GitHub Branch** install into the skin's source
+  installation. A same-manifest fork from another repository or branch is
+  added as an independent copy without changing the original, its protection or
+  the current selection.
+- When unprotected local/detached installations exist, the install dialog also
+  offers an explicit **Installation target** choice. Selecting an exact
+  installation adopts it: the package must declare the same manifest id and
+  the source must be unclaimed, the target keeps its installation id and
+  selection, and the source association is committed only after the
+  installation succeeds. The default remains **Install as a new copy**; a
+  normal install never adopts a same-id local skin automatically.
 
 **Live-Edit Mode (Development):**
 1. Select **"Live-edit from folder..."** in the skin dropdown
@@ -4409,10 +4478,27 @@ The Settings screen provides a skin selector dropdown with built-in management:
 
 Live-edit validates that the selected folder contains an `index.html`.
 
+**Skin selector display and selection:**
+- Each list entry shows the skin name, its distribution source (GitHub release
+  repository, GitHub branch `owner/repository@branch`, redacted URL origin, or
+  **Local**), whether it is **Bundled** or **User-installed**, and the exact
+  installation id when names or manifest ids repeat. URL query, fragment and
+  credentials are never shown in the selector or logged.
+- Selecting an entry persists and serves that exact installation's files; a
+  same-name fork is never selected by manifest id. Embedded skin switching and
+  cross-skin asset requests likewise address the exact installation id.
+
 **Deleting a Skin:**
-- Non-bundled skins show a delete button (trash icon) in the dropdown
-- Confirmation dialog prevents accidental deletion
-- If the deleted skin is currently active, Decaid switches to the default skin
+- Non-bundled installations show a delete button (trash icon) in the dropdown;
+  bundled originals remain protected even when a same-id fork is installed.
+- Confirmation dialog prevents accidental deletion. Removal targets the exact
+  installation id and leaves every other copy, including its files, metadata,
+  selection and update tracking, untouched.
+- If the deleted installation is currently active, Decaid selects the persisted
+  deterministic fallback — canonical Streamline, then another bundled
+  installation, then another usable installation, with stable id order within
+  each rank — and restarts the skin server on it; if no usable fallback remains,
+  the selection clears and the server stops.
 
 **Platform Support:**
 
@@ -4636,6 +4722,7 @@ Decaid tracks skin metadata in `.rea_metadata.json`:
 {
   "my-nextjs-skin": {
     "skinId": "my-nextjs-skin",
+    "manifestId": "my-nextjs-skin",
     "sourceUrl": "github_branch:username/repo@dist",
     "etag": "\"abc123def456\"",
     "lastModified": "Wed, 01 Feb 2026 12:00:00 GMT",
@@ -4646,6 +4733,16 @@ Decaid tracks skin metadata in `.rea_metadata.json`:
   }
 }
 ```
+
+`manifestId` records the skin id the installed package declares. The metadata
+key is the installation id, which is also the public actionable `id`: historical
+installations keep their existing id (for example `my-nextjs-skin`), while every
+new user copy receives a stable collision-safe source-qualified id (remote
+sources) or an independent local id (local imports); asset seeding, configured
+bundles and the canonical publisher of the packaged original keep their
+canonical id. `GET /api/v1/webui/skins` and
+`GET /api/v1/webui/skins/{id}` return both `id` and `manifestId`, so a client can
+address an exact copy without treating a manifest id as globally unique.
 
 `sourceUrl` records where a skin came from so it can be refreshed later:
 
@@ -4668,11 +4765,13 @@ even as `null`.
 `sourceUrl` records the distribution source identity, not the exact release: a
 release repository is one source for every tag, asset and prerelease, and a
 branch is one source for its exact `owner/repository@branch`. A source that
-resolves to a second skin id is rejected with an actionable error instead of
+resolves to a second manifest id is rejected with an actionable error instead of
 replacing the installed skin — see
-[One skin per distribution source](#one-skin-per-distribution-source).
+[One skin per distribution source](#one-skin-per-distribution-source). Different
+sources with the same manifest id coexist as separate installations — see
+[Side-by-side skin installations](#side-by-side-skin-installations).
 A skin that the startup correction detached from its source has no entry here
-until it is installed again; see
+until it is installed again or explicitly adopted; see
 [Legacy Nova installations of `NilsBruch/NSX`](#legacy-nova-installations-of-nilsbruchnsx).
 
 ### Installed version versus remote version
@@ -4731,7 +4830,10 @@ rejected as an invalid package and the installed skin is left alone.
   the package may be downloaded and reinstalled even if its URL and content are
   unchanged. See [Cache-hit verification](#cache-hit-verification).
 - Updates are automatic for remote bundled skins and all user-installed skins
-  (GitHub branch, GitHub release, or raw URL)
+  (GitHub branch, GitHub release, or raw URL). Every installation keeps its own
+  update tracking and result: updating a same-manifest fork never changes the
+  original's files, metadata, selection or bundled protection, and a failure on
+  one installation does not stop other installations in the same check.
 
 ### Cache-hit verification
 

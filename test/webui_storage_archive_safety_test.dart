@@ -474,18 +474,47 @@ void main() {
     }
   });
 
+  String installedIdFor(
+    WebUIStorage storage,
+    String manifestId, {
+    String? sourceUrl,
+  }) => storage.installedSkins
+      .singleWhere(
+        (skin) =>
+            skin.manifestId == manifestId &&
+            (sourceUrl == null || skin.reaMetadata?.sourceUrl == sourceUrl),
+      )
+      .id;
+
   group('atomic replacement', () {
     test('a larger manifest version and content replace the installed skin'
         ' and leave no staging directories behind', () async {
       final storage = newStorage();
-      await storage.installFromPath(makeSource('1.0.0').path);
-      expect(installedVersion('passione-dist'), '1.0.0');
-
-      await storage.installFromPath(makeSource('2.0.0').path);
-
-      expect(installedVersion('passione-dist'), '2.0.0');
       expect(
-        File('${webUIDir.path}/passione-dist/index.html').readAsStringSync(),
+        await installFromRemote(
+          storage,
+          _skinArchive(manifest: _manifest('passione-dist', version: '1.0.0')),
+        ),
+        isNull,
+      );
+      final id = installedIdFor(storage, 'passione-dist', sourceUrl: _alphaUrl);
+      expect(installedVersion(id), '1.0.0');
+
+      expect(
+        await installFromRemote(
+          storage,
+          _skinArchive(
+            manifest: _manifest('passione-dist', version: '2.0.0'),
+            indexHtml: '<html>2.0.0</html>',
+          ),
+          etag: 'etag-2',
+        ),
+        isNull,
+      );
+
+      expect(installedVersion(id), '2.0.0');
+      expect(
+        File('${webUIDir.path}/$id/index.html').readAsStringSync(),
         '<html>2.0.0</html>',
       );
       expect(stagingDirectories(), isEmpty);
@@ -493,28 +522,43 @@ void main() {
         webUIDir.listSync().whereType<Directory>().map(
           (dir) => paths.basename(dir.path),
         ),
-        ['passione-dist'],
+        [id],
       );
 
       final reloaded = await reloadedStorage();
-      expect(reloaded.installedSkins.map((skin) => skin.id), ['passione-dist']);
+      expect(reloaded.installedSkins.map((skin) => skin.id), [id]);
     });
 
     test('a copy failure while staging keeps the previous skin', () async {
       final storage = newStorage();
-      await storage.installFromPath(makeSource('1.0.0').path);
-      final before = snapshot(installedSkin('passione-dist'));
+      await http.runWithClient(
+        () => storage.installFromUrl(_alphaUrl),
+        () => _remoteClient({
+          _alphaUrl: _skinArchive(
+            manifest: _manifest('passione-dist', version: '1.0.0'),
+          ),
+        }, etag: 'etag-1'),
+      );
+      final id = installedIdFor(storage, 'passione-dist', sourceUrl: _alphaUrl);
+      final before = snapshot(installedSkin(id));
 
-      final failing = _FailingCopyStorage(settings, webUIDir: webUIDir)
-        ..debugInitWithWebUIDir(webUIDir);
+      final failing = _FailingCopyStorage(settings, webUIDir: webUIDir);
+      await failing.initialize(downloadRemote: false);
       await expectLater(
-        failing.installFromPath(makeSource('2.0.0').path),
+        http.runWithClient(
+          () => failing.installFromUrl(_alphaUrl),
+          () => _remoteClient({
+            _alphaUrl: _skinArchive(
+              manifest: _manifest('passione-dist', version: '2.0.0'),
+            ),
+          }, etag: 'etag-2'),
+        ),
         throwsA(isA<FileSystemException>()),
       );
 
       expect(failing.copyAttempts, 1);
-      expect(snapshot(installedSkin('passione-dist')), before);
-      expect(installedVersion('passione-dist'), '1.0.0');
+      expect(snapshot(installedSkin(id)), before);
+      expect(installedVersion(id), '1.0.0');
       expect(stagingDirectories(), isEmpty);
     });
 
@@ -522,30 +566,48 @@ void main() {
       'a rename failure during replacement restores the previous skin',
       () async {
         final storage = newStorage();
-        await storage.installFromPath(makeSource('1.0.0').path);
-        final before = snapshot(installedSkin('passione-dist'));
+        await http.runWithClient(
+          () => storage.installFromUrl(_alphaUrl),
+          () => _remoteClient({
+            _alphaUrl: _skinArchive(
+              manifest: _manifest('passione-dist', version: '1.0.0'),
+            ),
+          }, etag: 'etag-1'),
+        );
+        final id = installedIdFor(
+          storage,
+          'passione-dist',
+          sourceUrl: _alphaUrl,
+        );
+        final before = snapshot(installedSkin(id));
 
         final failing = _FailingMoveStorage(
           settings,
           webUIDir: webUIDir,
-          destination: installedSkin('passione-dist').path,
-        )..debugInitWithWebUIDir(webUIDir);
+          destination: installedSkin(id).path,
+        );
+        await failing.initialize(downloadRemote: false);
         await expectLater(
-          failing.installFromPath(makeSource('2.0.0').path),
+          http.runWithClient(
+            () => failing.installFromUrl(_alphaUrl),
+            () => _remoteClient({
+              _alphaUrl: _skinArchive(
+                manifest: _manifest('passione-dist', version: '2.0.0'),
+              ),
+            }, etag: 'etag-2'),
+          ),
           throwsA(isA<FileSystemException>()),
         );
 
-        expect(snapshot(installedSkin('passione-dist')), before);
-        expect(installedVersion('passione-dist'), '1.0.0');
+        expect(snapshot(installedSkin(id)), before);
+        expect(installedVersion(id), '1.0.0');
         expect(stagingDirectories(), isEmpty);
 
         final reloaded = await reloadedStorage();
-        expect(reloaded.installedSkins.map((skin) => skin.id), [
-          'passione-dist',
-        ]);
+        expect(reloaded.installedSkins.map((skin) => skin.id), [id]);
         expect(
-          File('${webUIDir.path}/passione-dist/index.html').readAsStringSync(),
-          '<html>1.0.0</html>',
+          File('${webUIDir.path}/$id/index.html').readAsStringSync(),
+          '<html>skin</html>',
         );
       },
     );
@@ -555,8 +617,9 @@ void main() {
       final storage = newStorage();
       final installed = await installFromRemote(storage, _skinArchive());
       expect(installed, isNull);
-      expect(installedVersion('passione-dist'), '1.0.0');
-      final before = snapshot(installedSkin('passione-dist'));
+      final id = installedIdFor(storage, 'passione-dist', sourceUrl: _alphaUrl);
+      expect(installedVersion(id), '1.0.0');
+      final before = snapshot(installedSkin(id));
 
       final report = await checkUpdates(storage, {
         _alphaUrl: _encoded([
@@ -566,20 +629,20 @@ void main() {
 
       expect(report.hasFailures, isTrue);
       final result = report.results.single;
-      expect(result.item, 'passione-dist');
+      expect(result.item, id);
       expect(result.status, RemoteUpdateStatus.failed);
       expect(result.error, isA<UserFacingException>());
 
-      expect(snapshot(installedSkin('passione-dist')), before);
-      expect(installedVersion('passione-dist'), '1.0.0');
-      final metadata = storage.getSkin('passione-dist')!.reaMetadata!;
+      expect(snapshot(installedSkin(id)), before);
+      expect(installedVersion(id), '1.0.0');
+      final metadata = storage.getSkin(id)!.reaMetadata!;
       expect(metadata.sourceUrl, _alphaUrl);
       expect(metadata.etag, 'etag-1');
       expect(stagingDirectories(), isEmpty);
 
       final reloaded = await reloadedStorage();
-      expect(reloaded.installedSkins.map((skin) => skin.id), ['passione-dist']);
-      expect(reloaded.getSkin('passione-dist'), isNotNull);
+      expect(reloaded.installedSkins.map((skin) => skin.id), [id]);
+      expect(reloaded.getSkin(id), isNotNull);
     });
 
     test(
@@ -596,17 +659,14 @@ void main() {
 
         final storage = newStorage();
         await storage.installFromPath(makeSource('1.0.0').path);
+        final id = storage.installedSkins.single.id;
 
         expect(storage.getSkin('ghost-skin'), isNull);
-        expect(storage.installedSkins.map((skin) => skin.id), [
-          'passione-dist',
-        ]);
+        expect(storage.installedSkins.map((skin) => skin.id), [id]);
 
         final reloaded = await reloadedStorage();
         expect(reloaded.getSkin('ghost-skin'), isNull);
-        expect(reloaded.installedSkins.map((skin) => skin.id), [
-          'passione-dist',
-        ]);
+        expect(reloaded.installedSkins.map((skin) => skin.id), [id]);
       },
     );
   });
@@ -626,9 +686,10 @@ void main() {
       );
 
       expect(error, isNull);
-      expect(installedVersion('passione-dist'), '1.0.0');
+      final id = installedIdFor(storage, 'passione-dist', sourceUrl: _alphaUrl);
+      expect(installedVersion(id), '1.0.0');
       expect(
-        File('${webUIDir.path}/passione-dist/index.html').readAsStringSync(),
+        File('${webUIDir.path}/$id/index.html').readAsStringSync(),
         '<html>skin</html>',
       );
     });
@@ -648,8 +709,9 @@ void main() {
       );
 
       expect(error, isNull);
-      expect(installedVersion('passione-dist'), '2.0.4');
-      expect(storage.getSkin('passione-dist')!.version, '2.0.4');
+      final id = installedIdFor(storage, 'passione-dist', sourceUrl: _alphaUrl);
+      expect(installedVersion(id), '2.0.4');
+      expect(storage.getSkin(id)!.version, '2.0.4');
     });
 
     test(
@@ -664,10 +726,11 @@ void main() {
         );
 
         expect(error, isNull);
-        expect(storage.getSkin('legacy-skin'), isNotNull);
-        expect(storage.getSkin('legacy-skin')!.version, isNull);
+        final id = installedIdFor(storage, 'legacy-skin', sourceUrl: _alphaUrl);
+        expect(storage.getSkin(id)!.manifestId, 'legacy-skin');
+        expect(storage.getSkin(id)!.version, isNull);
         expect(
-          File('${webUIDir.path}/legacy-skin/index.html').readAsStringSync(),
+          File('${webUIDir.path}/$id/index.html').readAsStringSync(),
           '<html>legacy</html>',
         );
       },
@@ -687,7 +750,8 @@ void main() {
       );
 
       expect(error, isNull);
-      expect(installedVersion('flat-skin'), '3.0.0');
+      final id = installedIdFor(storage, 'flat-skin', sourceUrl: _alphaUrl);
+      expect(installedVersion(id), '3.0.0');
     });
 
     test(
@@ -707,20 +771,21 @@ void main() {
         );
 
         expect(error, isNull);
-        final skin = storage.getSkin('passione-dist');
+        final id = installedIdFor(
+          storage,
+          'passione-dist',
+          sourceUrl: _alphaUrl,
+        );
+        final skin = storage.getSkin(id);
         expect(skin, isNotNull);
-        expect(skin!.name, 'passione-dist');
+        expect(skin!.manifestId, 'passione-dist');
+        expect(skin.name, id);
         expect(skin.description, isNull);
         expect(skin.version, isNull);
-        expect(
-          File('${webUIDir.path}/passione-dist/index.html').existsSync(),
-          isTrue,
-        );
+        expect(File('${webUIDir.path}/$id/index.html').existsSync(), isTrue);
 
         final reloaded = await reloadedStorage();
-        expect(reloaded.installedSkins.map((skin) => skin.id), [
-          'passione-dist',
-        ]);
+        expect(reloaded.installedSkins.map((skin) => skin.id), [id]);
       },
     );
   });
@@ -745,7 +810,9 @@ void main() {
         url: _betaUrl,
       );
       expect(beta, isNull);
-      final alphaBefore = snapshot(installedSkin('alpha'));
+      final alphaId = installedIdFor(storage, 'alpha', sourceUrl: _alphaUrl);
+      final betaId = installedIdFor(storage, 'beta', sourceUrl: _betaUrl);
+      final alphaBefore = snapshot(installedSkin(alphaId));
 
       final report = await checkUpdates(storage, {
         _alphaUrl: _encoded([
@@ -757,16 +824,16 @@ void main() {
         ),
       });
 
-      expect(report.results.map((result) => result.item), ['alpha', 'beta']);
+      expect(report.results.map((result) => result.item), [alphaId, betaId]);
       expect(report.results.first.status, RemoteUpdateStatus.failed);
       expect(report.results.first.error, isA<UserFacingException>());
       expect(report.results.last.status, RemoteUpdateStatus.updated);
-      expect(installedVersion('beta'), '2.0.0');
-      expect(snapshot(installedSkin('alpha')), alphaBefore);
-      expect(installedVersion('alpha'), '1.0.0');
+      expect(installedVersion(betaId), '2.0.0');
+      expect(snapshot(installedSkin(alphaId)), alphaBefore);
+      expect(installedVersion(alphaId), '1.0.0');
       expect(storage.installedSkins.map((skin) => skin.id).toSet(), {
-        'alpha',
-        'beta',
+        alphaId,
+        betaId,
       });
     });
   });

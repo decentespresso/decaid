@@ -142,14 +142,16 @@ void main() {
       SettingsController(SharedPreferencesSettingsService())
         ..onboardingProgressStore = progressStore;
 
-  Future<SettingsController> configuredInstallation() async {
+  Future<SettingsController> configuredInstallation({
+    String defaultSkinId = 'custom.js',
+  }) async {
     final service = SharedPreferencesSettingsService();
     await service.setOnboardingCompleted(true);
     await service.setAccountStepSeen(true);
     await service.setAndroidWarningDismissed(true);
     await service.setShotUploadDecision(true);
     await service.clearShotUploadPendingDecision();
-    await service.setDefaultSkinId('custom.js');
+    await service.setDefaultSkinId(defaultSkinId);
     await service.setPreferredMachineId('de1-serial-123');
     platform.values['plugin.settings.shot-upload.reaplugin'] = jsonEncode({
       'AutoUpload': true,
@@ -433,6 +435,22 @@ void main() {
         platform.values['plugin.settings.shot-upload.reaplugin'] as String,
       ),
       {'AutoUpload': true, 'autoload': false},
+    );
+  });
+
+  test('replay preserves a source-qualified installation selection', () async {
+    const forkInstallationId = 'streamline.js--0123456789abcdef';
+    final controller = await configuredInstallation(
+      defaultSkinId: forkInstallationId,
+    );
+    await controller.requestOnboardingReplay();
+
+    expect(await controller.consumeOnboardingReplayRequest(), isTrue);
+
+    expect(controller.defaultSkinId, forkInstallationId);
+    expect(
+      platform.values[SettingsKeys.defaultSkinId.name],
+      forkInstallationId,
     );
   });
 

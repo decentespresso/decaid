@@ -14,12 +14,16 @@ class RemoteUpdateItemResult {
     required this.status,
     this.error,
     this.details,
+    this.id,
+    this.manifestId,
   });
 
   final String item;
   final RemoteUpdateStatus status;
   final Object? error;
   final Map<String, dynamic>? details;
+  final String? id;
+  final String? manifestId;
 
   bool get isFailure => status == RemoteUpdateStatus.failed;
 
@@ -27,6 +31,8 @@ class RemoteUpdateItemResult {
     'item': item,
     'status': status.name,
     if (isFailure) 'error': remoteErrorReason(error!),
+    if (id != null) 'id': id,
+    if (manifestId != null) 'manifestId': manifestId,
   };
 }
 

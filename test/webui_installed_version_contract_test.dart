@@ -217,6 +217,10 @@ class _SkinApi {
       post('/api/v1/webui/skins/update');
 }
 
+String _idOf(_SkinApi api, String manifestId) => api.storage.installedSkins
+    .singleWhere((skin) => skin.manifestId == manifestId)
+    .id;
+
 class _Remote {
   String releaseTag = 'v1.0.0';
   String? releaseVersion = '1.0.0';
@@ -415,24 +419,36 @@ void main() {
     }, () => remote.client);
 
     await _withoutNetwork(() async {
-      final listed = _uniqueSkin(await api.listSkins(), 'skin-manifest-skin');
-      final single = await api.installedSkin('skin-manifest-skin');
+      final listed = _uniqueSkin(
+        await api.listSkins(),
+        _idOf(api, 'skin-manifest-skin'),
+      );
+      final single = await api.installedSkin(_idOf(api, 'skin-manifest-skin'));
 
       expect(listed['version'], '1.2.3');
       expect(single['version'], '1.2.3');
       expect(single, listed);
       expect(
-        _uniqueSkin(await api.listSkins(), 'manifest-skin')['version'],
+        _uniqueSkin(
+          await api.listSkins(),
+          _idOf(api, 'manifest-skin'),
+        )['version'],
         '2.0.4',
       );
-      expect((await api.installedSkin('manifest-skin'))['version'], '2.0.4');
+      expect(
+        (await api.installedSkin(_idOf(api, 'manifest-skin')))['version'],
+        '2.0.4',
+      );
     });
 
-    expect(_installedManifestVersion(root, 'skin-manifest-skin'), '1.2.3');
+    expect(
+      _installedManifestVersion(root, _idOf(api, 'skin-manifest-skin')),
+      '1.2.3',
+    );
     expect(
       _installedManifestVersion(
         root,
-        'manifest-skin',
+        _idOf(api, 'manifest-skin'),
         manifestName: 'manifest.json',
       ),
       '2.0.4',
@@ -441,12 +457,16 @@ void main() {
     final persisted = jsonDecode(
       File('${root.path}/.rea_metadata.json').readAsStringSync(),
     ) as Map<String, dynamic>;
-    final diskLastChecked = persisted['skin-manifest-skin']['lastChecked'];
+    final diskLastChecked =
+        persisted[_idOf(api, 'skin-manifest-skin')]['lastChecked'];
     expect(diskLastChecked, isA<String>());
 
     await _withoutNetwork(() async {
-      final listed = _uniqueSkin(await api.listSkins(), 'skin-manifest-skin');
-      final single = await api.installedSkin('skin-manifest-skin');
+      final listed = _uniqueSkin(
+        await api.listSkins(),
+        _idOf(api, 'skin-manifest-skin'),
+      );
+      final single = await api.installedSkin(_idOf(api, 'skin-manifest-skin'));
       final metadata = single['reaMetadata'] as Map<String, dynamic>;
       expect(metadata['sourceUrl'], _skinManifestUrl);
       expect(metadata['lastChecked'], isNotNull);
@@ -461,7 +481,9 @@ void main() {
       expect(listedMetadata['lastChecked'], metadata['lastChecked']);
     });
 
-    final raw = await _withoutNetwork(() => api.rawSkin('skin-manifest-skin'));
+    final raw = await _withoutNetwork(
+      () => api.rawSkin(_idOf(api, 'skin-manifest-skin')),
+    );
     expect(
       '"lastChecked"'.allMatches(raw),
       hasLength(1),
@@ -494,16 +516,21 @@ void main() {
     final metadataFile = File('${root.path}/.rea_metadata.json');
     final recorded =
         jsonDecode(metadataFile.readAsStringSync()) as Map<String, dynamic>;
-    final missingKey = recorded['skin-manifest-skin'] as Map<String, dynamic>;
+    final missingKey =
+        recorded[_idOf(api, 'skin-manifest-skin')] as Map<String, dynamic>;
     expect(missingKey['lastChecked'], isNotNull);
     missingKey.remove('lastChecked');
-    final explicitNull = recorded['release-skin'] as Map<String, dynamic>;
+    final explicitNull =
+        recorded[_idOf(api, 'release-skin')] as Map<String, dynamic>;
     explicitNull['lastChecked'] = null;
     metadataFile.writeAsStringSync(jsonEncode(recorded));
 
     Future<void> expectNullLastChecked(_SkinApi reader) async {
       final listed = await reader.listSkins();
-      for (final id in ['skin-manifest-skin', 'release-skin']) {
+      for (final id in [
+        _idOf(api, 'skin-manifest-skin'),
+        _idOf(api, 'release-skin'),
+      ]) {
         final listedMetadata =
             _uniqueSkin(listed, id)['reaMetadata'] as Map<String, dynamic>;
         expect(listedMetadata.containsKey('lastChecked'), isTrue);
@@ -564,12 +591,18 @@ void main() {
     await http.runWithClient(() async {
       final update = await api.updateSkins();
       expect(update.statusCode, 200, reason: '${update.body}');
-      expect(_resultFor(update.body, 'release-skin')['status'], 'updated');
-      expect(_resultFor(update.body, 'branch-skin')['status'], 'updated');
+      expect(
+        _resultFor(update.body, _idOf(api, 'release-skin'))['status'],
+        'updated',
+      );
+      expect(
+        _resultFor(update.body, _idOf(api, 'branch-skin'))['status'],
+        'updated',
+      );
     }, () => remote.client);
 
     await _withoutNetwork(() async {
-      final releaseSkin = await api.installedSkin('release-skin');
+      final releaseSkin = await api.installedSkin(_idOf(api, 'release-skin'));
       expect(releaseSkin.containsKey('version'), isTrue);
       expect(releaseSkin['version'], isNull);
       final releaseMetadata =
@@ -582,18 +615,24 @@ void main() {
       expect(releaseMetadata['lastModified'], '2026-01-01T00:00:00Z');
       expect(releaseMetadata['lastChecked'], isNotNull);
 
-      final branchSkin = await api.installedSkin('branch-skin');
+      final branchSkin = await api.installedSkin(_idOf(api, 'branch-skin'));
       expect(branchSkin.containsKey('version'), isTrue);
       expect(branchSkin['version'], isNull);
       final branchMetadata = branchSkin['reaMetadata'] as Map<String, dynamic>;
       expect(branchMetadata['etag'], 'branch-etag-2');
       expect(branchMetadata['commitHash'], 'branch:dist');
 
-      final releaseListed = _uniqueSkin(await api.listSkins(), 'release-skin');
+      final releaseListed = _uniqueSkin(
+        await api.listSkins(),
+        _idOf(api, 'release-skin'),
+      );
       expect(releaseListed.containsKey('version'), isTrue);
       expect(releaseListed['version'], isNull);
 
-      final branchListed = _uniqueSkin(await api.listSkins(), 'branch-skin');
+      final branchListed = _uniqueSkin(
+        await api.listSkins(),
+        _idOf(api, 'branch-skin'),
+      );
       expect(branchListed.containsKey('version'), isTrue);
       expect(branchListed['version'], isNull);
     });
@@ -613,7 +652,10 @@ void main() {
     }, () => remote.client);
 
     await _withoutNetwork(() async {
-      expect((await api.installedSkin('release-skin'))['version'], '1.0.0');
+      expect(
+        (await api.installedSkin(_idOf(api, 'release-skin')))['version'],
+        '1.0.0',
+      );
     });
 
     remote.releaseTag = 'v1.1.0';
@@ -623,45 +665,65 @@ void main() {
       final update = await api.updateSkins();
       expect(update.statusCode, 200, reason: '${update.body}');
       expect(update.body['message'], 'Skin update check completed');
-      final result = _resultFor(update.body, 'release-skin');
+      final result = _resultFor(update.body, _idOf(api, 'release-skin'));
       expect(result['status'], 'updated');
       expect(result, isNot(contains('error')));
 
       await _withoutNetwork(() async {
-        expect((await api.installedSkin('release-skin'))['version'], '1.1.0');
         expect(
-          _uniqueSkin(await api.listSkins(), 'release-skin')['version'],
+          (await api.installedSkin(_idOf(api, 'release-skin')))['version'],
+          '1.1.0',
+        );
+        expect(
+          _uniqueSkin(
+            await api.listSkins(),
+            _idOf(api, 'release-skin'),
+          )['version'],
           '1.1.0',
         );
       });
 
       final again = await api.updateSkins();
       expect(
-        _resultFor(again.body, 'release-skin')['status'],
+        _resultFor(again.body, _idOf(api, 'release-skin'))['status'],
         'alreadyCurrent',
       );
     }, () => remote.client);
 
-    expect(_installedManifestVersion(root, 'release-skin'), '1.1.0');
+    expect(
+      _installedManifestVersion(root, _idOf(api, 'release-skin')),
+      '1.1.0',
+    );
 
     await _withoutNetwork(() async {
-      expect((await api.installedSkin('release-skin'))['version'], '1.1.0');
       expect(
-        _uniqueSkin(await api.listSkins(), 'release-skin')['version'],
+        (await api.installedSkin(_idOf(api, 'release-skin')))['version'],
+        '1.1.0',
+      );
+      expect(
+        _uniqueSkin(
+          await api.listSkins(),
+          _idOf(api, 'release-skin'),
+        )['version'],
         '1.1.0',
       );
     });
 
     final reloadedApi = _SkinApi(await _openStorage(root));
     await _withoutNetwork(() async {
-      final reloadedSkin = await reloadedApi.installedSkin('release-skin');
+      final reloadedSkin = await reloadedApi.installedSkin(
+        _idOf(reloadedApi, 'release-skin'),
+      );
       expect(reloadedSkin['version'], '1.1.0');
       expect(
         (reloadedSkin['reaMetadata'] as Map<String, dynamic>)['sourceUrl'],
         'github_release:acme/release-skin@v1.1.0',
       );
       expect(
-        _uniqueSkin(await reloadedApi.listSkins(), 'release-skin')['version'],
+        _uniqueSkin(
+          await reloadedApi.listSkins(),
+          _idOf(reloadedApi, 'release-skin'),
+        )['version'],
         '1.1.0',
       );
     });
@@ -681,7 +743,7 @@ void main() {
     }, () => remote.client);
 
     await _withoutNetwork(() async {
-      final skin = await api.installedSkin('branch-skin');
+      final skin = await api.installedSkin(_idOf(api, 'branch-skin'));
       expect(skin['version'], '0.4.0');
       expect(
         (skin['reaMetadata'] as Map<String, dynamic>)['sourceUrl'],
@@ -692,7 +754,7 @@ void main() {
     await http.runWithClient(() async {
       final update = await api.updateSkins();
       expect(
-        _resultFor(update.body, 'branch-skin')['status'],
+        _resultFor(update.body, _idOf(api, 'branch-skin'))['status'],
         'alreadyCurrent',
       );
     }, () => remote.client);
@@ -702,14 +764,20 @@ void main() {
       expect(
         _installedManifestVersion(
           root,
-          'branch-skin',
+          _idOf(api, 'branch-skin'),
           manifestName: 'manifest.json',
         ),
         '0.4.0',
       );
-      expect((await api.installedSkin('branch-skin'))['version'], '0.4.0');
       expect(
-        _uniqueSkin(await api.listSkins(), 'branch-skin')['version'],
+        (await api.installedSkin(_idOf(api, 'branch-skin')))['version'],
+        '0.4.0',
+      );
+      expect(
+        _uniqueSkin(
+          await api.listSkins(),
+          _idOf(api, 'branch-skin'),
+        )['version'],
         '0.4.0',
       );
     });
@@ -720,23 +788,32 @@ void main() {
 
     await http.runWithClient(() async {
       final update = await api.updateSkins();
-      expect(_resultFor(update.body, 'branch-skin')['status'], 'updated');
+      expect(
+        _resultFor(update.body, _idOf(api, 'branch-skin'))['status'],
+        'updated',
+      );
     }, () => remote.client);
 
     expect(remote.branchDownloads, 2);
     expect(
       _installedManifestVersion(
         root,
-        'branch-skin',
+        _idOf(api, 'branch-skin'),
         manifestName: 'manifest.json',
       ),
       '0.5.0',
     );
 
     await _withoutNetwork(() async {
-      expect((await api.installedSkin('branch-skin'))['version'], '0.5.0');
       expect(
-        _uniqueSkin(await api.listSkins(), 'branch-skin')['version'],
+        (await api.installedSkin(_idOf(api, 'branch-skin')))['version'],
+        '0.5.0',
+      );
+      expect(
+        _uniqueSkin(
+          await api.listSkins(),
+          _idOf(api, 'branch-skin'),
+        )['version'],
         '0.5.0',
       );
     });
@@ -744,11 +821,15 @@ void main() {
     final reloadedApi = _SkinApi(await _openStorage(root));
     await _withoutNetwork(() async {
       expect(
-        (await reloadedApi.installedSkin('branch-skin'))['version'],
+        (await reloadedApi.installedSkin(
+          _idOf(reloadedApi, 'branch-skin'),
+        ))['version'],
         '0.5.0',
       );
       expect(
-        (await reloadedApi.installedSkin('branch-skin'))['reaMetadata']['etag'],
+        (await reloadedApi.installedSkin(
+          _idOf(reloadedApi, 'branch-skin'),
+        ))['reaMetadata']['etag'],
         'branch-etag-2',
       );
     });
@@ -772,16 +853,24 @@ void main() {
       expect(branch.statusCode, 200, reason: '${branch.body}');
     }, () => remote.client);
 
-    final branchBytes = _snapshot(Directory('${root.path}/branch-skin'));
-    final releaseBytes = _snapshot(Directory('${root.path}/release-skin'));
+    final branchBytes = _snapshot(
+      Directory('${root.path}/${_idOf(api, 'branch-skin')}'),
+    );
+    final releaseBytes = _snapshot(
+      Directory('${root.path}/${_idOf(api, 'release-skin')}'),
+    );
     final branchMetadata = (await api.installedSkin(
-      'branch-skin',
+      _idOf(api, 'branch-skin'),
     ))['reaMetadata'];
     final releaseMetadata = (await api.installedSkin(
-      'release-skin',
+      _idOf(api, 'release-skin'),
     ))['reaMetadata'];
-    final branchVersion = (await api.installedSkin('branch-skin'))['version'];
-    final releaseVersion = (await api.installedSkin('release-skin'))['version'];
+    final branchVersion = (await api.installedSkin(
+      _idOf(api, 'branch-skin'),
+    ))['version'];
+    final releaseVersion = (await api.installedSkin(
+      _idOf(api, 'release-skin'),
+    ))['version'];
     expect(branchVersion, '1.0.0');
     expect(releaseVersion, '1.0.0');
 
@@ -796,10 +885,10 @@ void main() {
     await http.runWithClient(() async {
       final update = await api.updateSkins();
       expect(update.statusCode, 200, reason: '${update.body}');
-      final branchResult = _resultFor(update.body, 'branch-skin');
+      final branchResult = _resultFor(update.body, _idOf(api, 'branch-skin'));
       expect(branchResult['status'], 'failed');
       expect(branchResult['error'], isA<String>());
-      final releaseResult = _resultFor(update.body, 'release-skin');
+      final releaseResult = _resultFor(update.body, _idOf(api, 'release-skin'));
       expect(releaseResult['status'], 'failed');
       expect(releaseResult['error'], isA<String>());
     }, () => remote.client);
@@ -817,13 +906,19 @@ void main() {
 
     await http.runWithClient(() async {
       final update = await api.updateSkins();
-      final branchResult = _resultFor(update.body, 'branch-skin');
+      final branchResult = _resultFor(update.body, _idOf(api, 'branch-skin'));
       expect(branchResult['status'], 'failed');
       expect(branchResult['error'], isA<String>());
     }, () => remote.client);
 
-    expect(_snapshot(Directory('${root.path}/branch-skin')), branchBytes);
-    expect(_snapshot(Directory('${root.path}/release-skin')), releaseBytes);
+    expect(
+      _snapshot(Directory('${root.path}/${_idOf(api, 'branch-skin')}')),
+      branchBytes,
+    );
+    expect(
+      _snapshot(Directory('${root.path}/${_idOf(api, 'release-skin')}')),
+      releaseBytes,
+    );
 
     await _withoutNetwork(() async {
       expect(
@@ -843,10 +938,10 @@ void main() {
         [...idsAfterFailedDownloads]..sort(),
         reason: 'a rejected archive must not add or drop an installed skin',
       );
-      final branch = await api.installedSkin('branch-skin');
+      final branch = await api.installedSkin(_idOf(api, 'branch-skin'));
       expect(branch['version'], branchVersion);
       expect(branch['reaMetadata'], branchMetadata);
-      final release = await api.installedSkin('release-skin');
+      final release = await api.installedSkin(_idOf(api, 'release-skin'));
       expect(release['version'], releaseVersion);
       expect(release['reaMetadata'], releaseMetadata);
     });
@@ -854,15 +949,25 @@ void main() {
     final reloaded = _SkinApi(await _openStorage(root));
     await _withoutNetwork(() async {
       expect(
-        (await reloaded.installedSkin('branch-skin'))['reaMetadata'],
+        (await reloaded.installedSkin(
+          _idOf(reloaded, 'branch-skin'),
+        ))['reaMetadata'],
         branchMetadata,
       );
       expect(
-        (await reloaded.installedSkin('release-skin'))['reaMetadata'],
+        (await reloaded.installedSkin(
+          _idOf(reloaded, 'release-skin'),
+        ))['reaMetadata'],
         releaseMetadata,
       );
-      expect(_snapshot(Directory('${root.path}/branch-skin')), branchBytes);
-      expect(_snapshot(Directory('${root.path}/release-skin')), releaseBytes);
+      expect(
+        _snapshot(Directory('${root.path}/${_idOf(api, 'branch-skin')}')),
+        branchBytes,
+      );
+      expect(
+        _snapshot(Directory('${root.path}/${_idOf(api, 'release-skin')}')),
+        releaseBytes,
+      );
     });
   });
 
@@ -885,16 +990,18 @@ void main() {
       );
     }, () => remote.client);
 
-    final releaseBefore = _snapshot(Directory('${root.path}/release-skin'));
+    final releaseBefore = _snapshot(
+      Directory('${root.path}/${_idOf(api, 'release-skin')}'),
+    );
     final configuredBefore = _snapshot(
-      Directory('${root.path}/configured-skin'),
+      Directory('${root.path}/${_idOf(api, 'configured-skin')}'),
     );
     final releaseMetadata = ({
-      ...((await api.installedSkin('release-skin'))['reaMetadata']
+      ...((await api.installedSkin(_idOf(api, 'release-skin')))['reaMetadata']
           as Map<String, dynamic>),
     })..remove('lastChecked');
     final configuredMetadata = (await api.installedSkin(
-      'configured-skin',
+      _idOf(api, 'configured-skin'),
     ))['reaMetadata'];
     final idsBefore =
         (await api.listSkins())
@@ -917,23 +1024,27 @@ void main() {
 
       await _withoutNetwork(() async {
         expect(
-          _snapshot(Directory('${root.path}/release-skin')),
+          _snapshot(Directory('${root.path}/${_idOf(api, 'release-skin')}')),
           releaseBefore,
           reason: 'an unrelated installed skin must not be replaced',
         );
         expect(
-          _snapshot(Directory('${root.path}/configured-skin')),
+          _snapshot(Directory('${root.path}/${_idOf(api, 'configured-skin')}')),
           configuredBefore,
         );
         expect(
           ({
-            ...((await api.installedSkin('release-skin'))['reaMetadata']
+            ...((await api.installedSkin(
+                  _idOf(api, 'release-skin'),
+                ))['reaMetadata']
                 as Map<String, dynamic>),
           })..remove('lastChecked'),
           releaseMetadata,
         );
         expect(
-          (await api.installedSkin('configured-skin'))['reaMetadata'],
+          (await api.installedSkin(
+            _idOf(api, 'configured-skin'),
+          ))['reaMetadata'],
           configuredMetadata,
         );
         final idsNow =
@@ -948,10 +1059,15 @@ void main() {
     final reloaded = _SkinApi(await _openStorage(root));
     await _withoutNetwork(() async {
       expect(
-        (await reloaded.installedSkin('configured-skin'))['reaMetadata'],
+        (await reloaded.installedSkin(
+          _idOf(reloaded, 'configured-skin'),
+        ))['reaMetadata'],
         configuredMetadata,
       );
-      expect(_snapshot(Directory('${root.path}/release-skin')), releaseBefore);
+      expect(
+        _snapshot(Directory('${root.path}/${_idOf(api, 'release-skin')}')),
+        releaseBefore,
+      );
     });
   });
 
@@ -968,7 +1084,10 @@ void main() {
         'updated',
       );
     }, () => remote.client);
-    expect((await api.installedSkin('configured-skin'))['version'], '1.0.0');
+    expect(
+      (await api.installedSkin(_idOf(api, 'configured-skin')))['version'],
+      '1.0.0',
+    );
 
     remote
       ..configuredTag = 'v1.1.0'
@@ -991,7 +1110,8 @@ void main() {
       reason: 'a manifestless update must not install a new skin',
     );
     expect(
-      File('${root.path}/configured-skin/index.html').readAsStringSync(),
+      File('${root.path}/${_idOf(api, 'configured-skin')}/index.html')
+          .readAsStringSync(),
       '<html>Configured Skin</html>',
     );
 
@@ -1000,9 +1120,11 @@ void main() {
       final ids = (await reloaded.listSkins())
           .map((skin) => (skin as Map<String, dynamic>)['id'])
           .toList();
-      expect(ids, ['configured-skin']);
+      expect(ids, [_idOf(reloaded, 'configured-skin')]);
       final metadata =
-          (await reloaded.installedSkin('configured-skin'))['reaMetadata']
+          (await reloaded.installedSkin(
+                _idOf(reloaded, 'configured-skin'),
+              ))['reaMetadata']
               as Map<String, dynamic>;
       expect(
         metadata['sourceUrl'],
@@ -1044,8 +1166,11 @@ void main() {
         final configured = _resultFor(update.body, _configuredRepository);
         expect(configured['status'], 'updated');
         expect(configured, isNot(contains('error')));
-        expect(_resultFor(update.body, 'release-skin')['status'], 'updated');
-        final branch = _resultFor(update.body, 'branch-skin');
+        expect(
+          _resultFor(update.body, _idOf(api, 'release-skin'))['status'],
+          'updated',
+        );
+        final branch = _resultFor(update.body, _idOf(api, 'branch-skin'));
         expect(branch['status'], 'failed');
         expect(branch['error'], isA<String>());
         expect(update.body['results'], hasLength(3));
@@ -1053,11 +1178,26 @@ void main() {
 
       await _withoutNetwork(() async {
         final listed = await api.listSkins();
-        expect(_uniqueSkin(listed, 'configured-skin')['version'], '1.0.0');
-        expect(_uniqueSkin(listed, 'release-skin')['version'], '1.1.0');
-        expect(_uniqueSkin(listed, 'branch-skin')['version'], '0.4.0');
-        expect((await api.installedSkin('release-skin'))['version'], '1.1.0');
-        expect((await api.installedSkin('branch-skin'))['version'], '0.4.0');
+        expect(
+          _uniqueSkin(listed, _idOf(api, 'configured-skin'))['version'],
+          '1.0.0',
+        );
+        expect(
+          _uniqueSkin(listed, _idOf(api, 'release-skin'))['version'],
+          '1.1.0',
+        );
+        expect(
+          _uniqueSkin(listed, _idOf(api, 'branch-skin'))['version'],
+          '0.4.0',
+        );
+        expect(
+          (await api.installedSkin(_idOf(api, 'release-skin')))['version'],
+          '1.1.0',
+        );
+        expect(
+          (await api.installedSkin(_idOf(api, 'branch-skin')))['version'],
+          '0.4.0',
+        );
       });
     },
   );
@@ -1085,8 +1225,14 @@ void main() {
 
     await _withoutNetwork(() async {
       expect(await api.listSkins(), isNotEmpty);
-      expect((await api.installedSkin('release-skin'))['version'], '1.0.0');
-      expect((await api.installedSkin('branch-skin'))['version'], '0.4.0');
+      expect(
+        (await api.installedSkin(_idOf(api, 'release-skin')))['version'],
+        '1.0.0',
+      );
+      expect(
+        (await api.installedSkin(_idOf(api, 'branch-skin')))['version'],
+        '0.4.0',
+      );
       expect(await api.statusOf('/api/v1/webui/skins/missing-skin'), 404);
       expect(await api.statusOf('/api/v1/webui/skins/default'), 200);
     });

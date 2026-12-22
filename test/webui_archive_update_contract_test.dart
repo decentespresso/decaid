@@ -30,6 +30,7 @@ const _releaseId = 'release-skin';
 const _branchId = 'branch-skin';
 const _alphaId = 'alpha-skin';
 const _stagingDirName = '.webui-install-staging';
+const _journalName = 'transaction.json';
 
 Uint8List _encoded(Iterable<ArchiveFile> files) {
   final archive = Archive();
@@ -266,7 +267,7 @@ class _FailingMoveAsideStorage extends WebUIStorage {
     required this.installedId,
   });
 
-  final String installedId;
+  String installedId;
   bool armed = false;
 
   @override
@@ -390,8 +391,12 @@ void main() {
   late Directory tmpRoot;
   late Directory tempRoot;
   late Directory webUIDir;
+  final installedIds = <String, String>{};
+
+  String installedId(String manifestId) => installedIds[manifestId]!;
 
   setUp(() {
+    installedIds.clear();
     tmpRoot = Directory.systemTemp.createTempSync('webui_archive_update');
     tempRoot = Directory('${tmpRoot.path}/tmp')..createSync();
     webUIDir = Directory('${tmpRoot.path}/web-ui');
@@ -443,12 +448,21 @@ void main() {
 
   Future<_Api> reloadedApi() async => _Api(await openStorage());
 
+  void recordInstalled(Map<String, dynamic> body) {
+    final id = body['id'];
+    final manifestId = body['manifestId'];
+    if (id is String && manifestId is String) {
+      installedIds[manifestId] = id;
+    }
+  }
+
   Future<void> installRelease(_Api api) async {
     final result = await api.post(
       '/api/v1/webui/skins/install/github-release',
       {'repo': _releaseRepository},
     );
     expect(result.statusCode, 200, reason: '${result.body}');
+    recordInstalled(result.body);
   }
 
   Future<void> installBranch(_Api api) async {
@@ -457,6 +471,7 @@ void main() {
       'branch': 'dist',
     });
     expect(result.statusCode, 200, reason: '${result.body}');
+    recordInstalled(result.body);
   }
 
   Future<void> installAlpha(_Api api) async {
@@ -464,6 +479,7 @@ void main() {
       'url': _alphaUrl,
     });
     expect(result.statusCode, 200, reason: '${result.body}');
+    recordInstalled(result.body);
   }
 
   Directory skinDir(String id) => Directory('${webUIDir.path}/$id');
@@ -561,9 +577,11 @@ void main() {
       await installAlpha(api);
     }, () => remote.client);
 
-    final targetId = path == 'release' ? _releaseId : _branchId;
+    final targetId = path == 'release'
+        ? installedId(_releaseId)
+        : installedId(_branchId);
     final filesBefore = snapshot(skinDir(targetId));
-    final alphaBefore = snapshot(skinDir(_alphaId));
+    final alphaBefore = snapshot(skinDir(installedId(_alphaId)));
     final metadataBefore = await metadataOf(api, targetId);
     final versionBefore = await versionViaBothRoutes(api, targetId);
     final idsBefore = await listedIds(api);
@@ -599,8 +617,8 @@ void main() {
         expectedVersion: versionBefore,
         idsBefore: idsBefore,
       );
-      expect(snapshot(skinDir(_alphaId)), alphaBefore);
-      expect(await versionViaBothRoutes(api, _alphaId), '1.0.0');
+      expect(snapshot(skinDir(installedId(_alphaId))), alphaBefore);
+      expect(await versionViaBothRoutes(api, installedId(_alphaId)), '1.0.0');
     }, () => remote.client);
   }
 
@@ -684,18 +702,22 @@ void main() {
       });
 
       test('a move-aside failure keeps the previous skin', () async {
-        final targetId = path == 'release' ? _releaseId : _branchId;
         final storage = _FailingMoveAsideStorage(
           await newSettings(),
           webUIDir: webUIDir,
-          installedId: targetId,
+          installedId: '',
         );
         await expectRejectedUpdate(
           remote: _Remote(),
           path: path,
           payload: (id) => _zip(root: id, id: id, version: '2.0.0'),
           storage: storage,
-          arm: () => storage.armed = true,
+          arm: () {
+            storage.installedId = path == 'release'
+                ? installedId(_releaseId)
+                : installedId(_branchId);
+            storage.armed = true;
+          },
         );
       });
 
@@ -744,11 +766,12 @@ void main() {
               }
             }, () => remote.client);
 
-            final id = path == 'release' ? _releaseId : _branchId;
+            final manifestId = path == 'release' ? _releaseId : _branchId;
+            final id = installedId(manifestId);
             final version = path == 'release' ? '1.1.0' : '0.5.0';
             final payload = _zip(
-              root: id,
-              id: id,
+              root: manifestId,
+              id: manifestId,
               version: version,
               manifestName: manifestName,
               indexHtml: '<html>updated</html>',
@@ -800,10 +823,13 @@ void main() {
           await installAlpha(api);
         }, () => remote.client);
 
-        final releaseBefore = snapshot(skinDir(_releaseId));
-        final alphaBefore = snapshot(skinDir(_alphaId));
-        final metadataBefore = await metadataOf(api, _releaseId);
-        final versionBefore = await versionViaBothRoutes(api, _releaseId);
+        final releaseBefore = snapshot(skinDir(installedId(_releaseId)));
+        final alphaBefore = snapshot(skinDir(installedId(_alphaId)));
+        final metadataBefore = await metadataOf(api, installedId(_releaseId));
+        final versionBefore = await versionViaBothRoutes(
+          api,
+          installedId(_releaseId),
+        );
         final idsBefore = await listedIds(api);
 
         remote
@@ -818,20 +844,23 @@ void main() {
         await http.runWithClient(() async {
           final update = await api.update();
           expect(update.statusCode, 200, reason: '${update.body}');
-          final result = _resultFor(update.body, _releaseId);
+          final result = _resultFor(update.body, installedId(_releaseId));
           expect(result['status'], 'failed', reason: '${update.body}');
           expect(result['error'], contains('different skin id'));
 
           await expectRejectedUpdateKeepsInstall(
             api,
-            targetId: _releaseId,
+            targetId: installedId(_releaseId),
             filesBefore: releaseBefore,
             metadataBefore: metadataBefore,
             expectedVersion: versionBefore,
             idsBefore: idsBefore,
           );
-          expect(snapshot(skinDir(_alphaId)), alphaBefore);
-          expect(await versionViaBothRoutes(api, _alphaId), '1.0.0');
+          expect(snapshot(skinDir(installedId(_alphaId))), alphaBefore);
+          expect(
+            await versionViaBothRoutes(api, installedId(_alphaId)),
+            '1.0.0',
+          );
         }, () => remote.client);
       },
     );
@@ -844,10 +873,13 @@ void main() {
         await installAlpha(api);
       }, () => remote.client);
 
-      final branchBefore = snapshot(skinDir(_branchId));
-      final alphaBefore = snapshot(skinDir(_alphaId));
-      final metadataBefore = await metadataOf(api, _branchId);
-      final versionBefore = await versionViaBothRoutes(api, _branchId);
+      final branchBefore = snapshot(skinDir(installedId(_branchId)));
+      final alphaBefore = snapshot(skinDir(installedId(_alphaId)));
+      final metadataBefore = await metadataOf(api, installedId(_branchId));
+      final versionBefore = await versionViaBothRoutes(
+        api,
+        installedId(_branchId),
+      );
       final idsBefore = await listedIds(api);
 
       remote
@@ -862,19 +894,19 @@ void main() {
       await http.runWithClient(() async {
         final update = await api.update();
         expect(update.statusCode, 200, reason: '${update.body}');
-        final result = _resultFor(update.body, _branchId);
+        final result = _resultFor(update.body, installedId(_branchId));
         expect(result['status'], 'failed', reason: '${update.body}');
         expect(result['error'], contains('different skin id'));
 
         await expectRejectedUpdateKeepsInstall(
           api,
-          targetId: _branchId,
+          targetId: installedId(_branchId),
           filesBefore: branchBefore,
           metadataBefore: metadataBefore,
           expectedVersion: versionBefore,
           idsBefore: idsBefore,
         );
-        expect(snapshot(skinDir(_alphaId)), alphaBefore);
+        expect(snapshot(skinDir(installedId(_alphaId))), alphaBefore);
       }, () => remote.client);
     });
 
@@ -886,10 +918,13 @@ void main() {
         await installAlpha(api);
       }, () => remote.client);
 
-      final alphaBefore = snapshot(skinDir(_alphaId));
-      final releaseBefore = snapshot(skinDir(_releaseId));
-      final metadataBefore = await metadataOf(api, _alphaId);
-      final versionBefore = await versionViaBothRoutes(api, _alphaId);
+      final alphaBefore = snapshot(skinDir(installedId(_alphaId)));
+      final releaseBefore = snapshot(skinDir(installedId(_releaseId)));
+      final metadataBefore = await metadataOf(api, installedId(_alphaId));
+      final versionBefore = await versionViaBothRoutes(
+        api,
+        installedId(_alphaId),
+      );
       final idsBefore = await listedIds(api);
 
       remote.urlBytes[_alphaUrl] = _zip(
@@ -902,19 +937,19 @@ void main() {
       await http.runWithClient(() async {
         final update = await api.update();
         expect(update.statusCode, 200, reason: '${update.body}');
-        final result = _resultFor(update.body, _alphaId);
+        final result = _resultFor(update.body, installedId(_alphaId));
         expect(result['status'], 'failed', reason: '${update.body}');
         expect(result['error'], contains('different skin id'));
 
         await expectRejectedUpdateKeepsInstall(
           api,
-          targetId: _alphaId,
+          targetId: installedId(_alphaId),
           filesBefore: alphaBefore,
           metadataBefore: metadataBefore,
           expectedVersion: versionBefore,
           idsBefore: idsBefore,
         );
-        expect(snapshot(skinDir(_releaseId)), releaseBefore);
+        expect(snapshot(skinDir(installedId(_releaseId))), releaseBefore);
       }, () => remote.client);
     });
 
@@ -939,23 +974,34 @@ void main() {
       await http.runWithClient(() async {
         final update = await api.update();
         expect(update.statusCode, 200, reason: '${update.body}');
-        expect(_resultFor(update.body, _releaseId)['status'], 'updated');
+        expect(
+          _resultFor(update.body, installedId(_releaseId))['status'],
+          'updated',
+        );
       }, () => remote.client);
 
       expect(
-        File('${webUIDir.path}/$_releaseId/index.html').readAsStringSync(),
+        File('${webUIDir.path}/${installedId(_releaseId)}/index.html')
+            .readAsStringSync(),
         '<html>release 1.1.0</html>',
       );
-      expect(await listedIds(api), unorderedEquals([_releaseId, _alphaId]));
-      expect(directoryNames().toSet(), {_releaseId, _alphaId});
+      expect(
+        await listedIds(api),
+        unorderedEquals([installedId(_releaseId), installedId(_alphaId)]),
+      );
+      expect(directoryNames().toSet(), {
+        installedId(_releaseId),
+        installedId(_alphaId),
+      });
 
       final reloaded = await reloadedApi();
       expect(
         await listedIds(reloaded),
-        unorderedEquals([_releaseId, _alphaId]),
+        unorderedEquals([installedId(_releaseId), installedId(_alphaId)]),
       );
       expect(
-        File('${webUIDir.path}/$_releaseId/index.html').readAsStringSync(),
+        File('${webUIDir.path}/${installedId(_releaseId)}/index.html')
+            .readAsStringSync(),
         '<html>release 1.1.0</html>',
       );
     });
@@ -981,19 +1027,30 @@ void main() {
       await http.runWithClient(() async {
         final update = await api.update();
         expect(update.statusCode, 200, reason: '${update.body}');
-        expect(_resultFor(update.body, _branchId)['status'], 'updated');
+        expect(
+          _resultFor(update.body, installedId(_branchId))['status'],
+          'updated',
+        );
       }, () => remote.client);
 
       expect(
-        File('${webUIDir.path}/$_branchId/index.html').readAsStringSync(),
+        File('${webUIDir.path}/${installedId(_branchId)}/index.html')
+            .readAsStringSync(),
         '<html>branch 0.5.0</html>',
       );
-      expect(await listedIds(api), unorderedEquals([_branchId, _alphaId]));
-      expect(directoryNames().toSet(), {_branchId, _alphaId});
+      expect(
+        await listedIds(api),
+        unorderedEquals([installedId(_branchId), installedId(_alphaId)]),
+      );
+      expect(directoryNames().toSet(), {
+        installedId(_branchId),
+        installedId(_alphaId),
+      });
     });
 
     test(
-      'a fresh install still adopts the skin id declared by its manifest',
+      'a fresh install uses a source-qualified id while keeping the declared '
+      'manifest id',
       () async {
         final remote = _Remote();
         final api = await openApi();
@@ -1005,11 +1062,15 @@ void main() {
 
         await http.runWithClient(() => installAlpha(api), () => remote.client);
 
-        expect(await listedIds(api), ['fresh-from-manifest']);
-        expect((await api.skin('fresh-from-manifest'))['version'], '3.0.0');
-        expect(directoryNames(), ['fresh-from-manifest']);
+        final id = installedId('fresh-from-manifest');
+        expect(id, isNot('fresh-from-manifest'));
+        expect(id, startsWith('fresh-from-manifest--'));
+        expect(await listedIds(api), [id]);
+        expect((await api.skin(id))['version'], '3.0.0');
+        expect((await api.skin(id))['manifestId'], 'fresh-from-manifest');
+        expect(directoryNames(), [id]);
         final reloaded = await reloadedApi();
-        expect(await listedIds(reloaded), ['fresh-from-manifest']);
+        expect(await listedIds(reloaded), [id]);
       },
     );
   });
@@ -1044,8 +1105,8 @@ void main() {
         final remote = _Remote();
         final api = await openApi();
         await http.runWithClient(() => installAlpha(api), () => remote.client);
-        final alphaBefore = snapshot(skinDir(_alphaId));
-        final metadataBefore = await metadataOf(api, _alphaId);
+        final alphaBefore = snapshot(skinDir(installedId(_alphaId)));
+        final metadataBefore = await metadataOf(api, installedId(_alphaId));
 
         remote.urlBytes[_alphaUrl] = _zip(
           root: _stagingDirName,
@@ -1057,15 +1118,15 @@ void main() {
         await http.runWithClient(() async {
           final update = await api.update();
           expect(update.statusCode, 200, reason: '${update.body}');
-          final result = _resultFor(update.body, _alphaId);
+          final result = _resultFor(update.body, installedId(_alphaId));
           expect(result['status'], 'failed', reason: '${update.body}');
           expect('${result['error']}', contains('reserved skin id'));
         }, () => remote.client);
 
-        expect(snapshot(skinDir(_alphaId)), alphaBefore);
-        expect(await metadataOf(api, _alphaId), metadataBefore);
-        expect(await listedIds(api), [_alphaId]);
-        expect(directoryNames(), [_alphaId]);
+        expect(snapshot(skinDir(installedId(_alphaId))), alphaBefore);
+        expect(await metadataOf(api, installedId(_alphaId)), metadataBefore);
+        expect(await listedIds(api), [installedId(_alphaId)]);
+        expect(directoryNames(), [installedId(_alphaId)]);
       },
     );
   });
@@ -1081,8 +1142,11 @@ void main() {
           await installBranch(api);
         }, () => remote.client);
 
-        final releaseBefore = snapshot(skinDir(_releaseId));
-        final releaseMetadataBefore = await metadataOf(api, _releaseId);
+        final releaseBefore = snapshot(skinDir(installedId(_releaseId)));
+        final releaseMetadataBefore = await metadataOf(
+          api,
+          installedId(_releaseId),
+        );
         remote
           ..releaseTag = 'v2.0.0'
           ..releaseBytes = _encoded([
@@ -1104,23 +1168,41 @@ void main() {
             (update.body['results'] as List).map(
               (result) => (result as Map<String, dynamic>)['item'],
             ),
-            [_releaseId, _branchId],
+            [installedId(_releaseId), installedId(_branchId)],
           );
-          expect(_resultFor(update.body, _releaseId)['status'], 'failed');
-          expect(_resultFor(update.body, _branchId)['status'], 'updated');
+          expect(
+            _resultFor(update.body, installedId(_releaseId))['status'],
+            'failed',
+          );
+          expect(
+            _resultFor(update.body, installedId(_branchId))['status'],
+            'updated',
+          );
         }, () => remote.client);
 
-        expect(snapshot(skinDir(_releaseId)), releaseBefore);
-        expect(await metadataOf(api, _releaseId), releaseMetadataBefore);
-        expect(await versionViaBothRoutes(api, _branchId), '0.5.0');
+        expect(snapshot(skinDir(installedId(_releaseId))), releaseBefore);
+        expect(
+          await metadataOf(api, installedId(_releaseId)),
+          releaseMetadataBefore,
+        );
+        expect(
+          await versionViaBothRoutes(api, installedId(_branchId)),
+          '0.5.0',
+        );
 
         final reloaded = await reloadedApi();
-        expect(await versionViaBothRoutes(reloaded, _branchId), '0.5.0');
-        expect(snapshot(skinDir(_releaseId)), releaseBefore);
-        expect(await metadataOf(reloaded, _releaseId), releaseMetadataBefore);
+        expect(
+          await versionViaBothRoutes(reloaded, installedId(_branchId)),
+          '0.5.0',
+        );
+        expect(snapshot(skinDir(installedId(_releaseId))), releaseBefore);
+        expect(
+          await metadataOf(reloaded, installedId(_releaseId)),
+          releaseMetadataBefore,
+        );
         expect(
           await listedIds(reloaded),
-          unorderedEquals([_releaseId, _branchId]),
+          unorderedEquals([installedId(_releaseId), installedId(_branchId)]),
         );
       },
     );
@@ -1135,8 +1217,11 @@ void main() {
       }, () => remote.client);
 
       final idsBefore = await listedIds(api);
-      final branchBefore = snapshot(skinDir(_branchId));
-      final branchMetadataBefore = await metadataOf(api, _branchId);
+      final branchBefore = snapshot(skinDir(installedId(_branchId)));
+      final branchMetadataBefore = await metadataOf(
+        api,
+        installedId(_branchId),
+      );
       remote
         ..branchEtag = 'branch-etag-2'
         ..branchBytes = _encoded([
@@ -1157,22 +1242,34 @@ void main() {
           (update.body['results'] as List).map(
             (result) => (result as Map<String, dynamic>)['item'],
           ),
-          [_releaseId, _branchId],
+          [installedId(_releaseId), installedId(_branchId)],
         );
-        expect(_resultFor(update.body, _releaseId)['status'], 'updated');
-        final failed = _resultFor(update.body, _branchId);
+        expect(
+          _resultFor(update.body, installedId(_releaseId))['status'],
+          'updated',
+        );
+        final failed = _resultFor(update.body, installedId(_branchId));
         expect(failed['status'], 'failed');
         expect(failed['error'], isA<String>());
       }, () => remote.client);
 
-      expect(await versionViaBothRoutes(api, _releaseId), '1.1.0');
-      expect(snapshot(skinDir(_branchId)), branchBefore);
-      expect(await metadataOf(api, _branchId), branchMetadataBefore);
+      expect(await versionViaBothRoutes(api, installedId(_releaseId)), '1.1.0');
+      expect(snapshot(skinDir(installedId(_branchId))), branchBefore);
+      expect(
+        await metadataOf(api, installedId(_branchId)),
+        branchMetadataBefore,
+      );
 
       final reloaded = await reloadedApi();
-      expect(await versionViaBothRoutes(reloaded, _releaseId), '1.1.0');
-      expect(snapshot(skinDir(_branchId)), branchBefore);
-      expect(await metadataOf(reloaded, _branchId), branchMetadataBefore);
+      expect(
+        await versionViaBothRoutes(reloaded, installedId(_releaseId)),
+        '1.1.0',
+      );
+      expect(snapshot(skinDir(installedId(_branchId))), branchBefore);
+      expect(
+        await metadataOf(reloaded, installedId(_branchId)),
+        branchMetadataBefore,
+      );
       expect(await listedIds(reloaded), unorderedEquals(idsBefore));
       expect(directoryNames().toSet(), idsBefore.toSet());
     });
@@ -1198,7 +1295,7 @@ void main() {
           () => installRelease(api),
           () => remote.client,
         );
-        final releaseBefore = snapshot(skinDir(_releaseId));
+        final releaseBefore = snapshot(skinDir(installedId(_releaseId)));
 
         remote
           ..releaseTag = 'v2.0.0'
@@ -1214,7 +1311,7 @@ void main() {
         await http.runWithClient(() async {
           final update = await api.update();
           expect(update.statusCode, 200, reason: '${update.body}');
-          final result = _resultFor(update.body, _releaseId);
+          final result = _resultFor(update.body, installedId(_releaseId));
           expect(result['status'], 'failed', reason: '${update.body}');
           expect(result['error'], isA<String>());
         }, () => remote.client);
@@ -1222,18 +1319,22 @@ void main() {
         expect(storage.candidateMoves, hasLength(1));
         expect(storage.previousMoves, hasLength(1));
         expect(storage.moves, [
-          _releaseId,
+          installedId(_releaseId),
           storage.candidateMoves.single,
           storage.previousMoves.single,
         ]);
 
-        expect(skinDir(_releaseId).existsSync(), isFalse);
+        expect(skinDir(installedId(_releaseId)).existsSync(), isFalse);
         final stagingRoot = Directory('${webUIDir.path}/$_stagingDirName');
         final stagingEntries = stagingRoot
             .listSync()
             .map((entity) => p.basename(entity.path))
             .toList();
-        expect(stagingEntries, [storage.previousMoves.single]);
+        expect(
+          stagingEntries,
+          unorderedEquals([storage.previousMoves.single, _journalName]),
+          reason: 'the failed restore keeps its recovery journal',
+        );
         expect(
           stagingEntries.where((name) => name.startsWith('candidate_')),
           isEmpty,
@@ -1265,12 +1366,29 @@ void main() {
         expect(restoreFailures.single.message, contains('it is preserved at'));
 
         expect(await listedIds(api), isEmpty);
-        expect(await api.statusOf('/api/v1/webui/skins/$_releaseId'), 404);
+        expect(
+          await api.statusOf('/api/v1/webui/skins/${installedId(_releaseId)}'),
+          404,
+        );
 
         final reloaded = await reloadedApi();
-        expect(await listedIds(reloaded), isEmpty);
-        expect(await reloaded.statusOf('/api/v1/webui/skins/$_releaseId'), 404);
-        expect(snapshot(backups.single), releaseBefore);
+        expect(
+          await listedIds(reloaded),
+          [installedId(_releaseId)],
+          reason: 'the retained journal restores the previous skin on restart',
+        );
+        expect(
+          await reloaded.statusOf(
+            '/api/v1/webui/skins/${installedId(_releaseId)}',
+          ),
+          200,
+        );
+        expect(snapshot(skinDir(installedId(_releaseId))), releaseBefore);
+        expect(
+          stagingRoot.existsSync() ? stagingRoot.listSync() : const [],
+          isEmpty,
+          reason: 'the journal and backup are cleaned up after recovery',
+        );
       },
     );
   });

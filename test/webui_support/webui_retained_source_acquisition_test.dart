@@ -193,6 +193,17 @@ final class _RecordingSkinFileAccess implements ManagedSkinFileAccess {
 Uint8List _utf8Bytes(Object value) =>
     Uint8List.fromList(utf8.encode(jsonEncode(value)));
 
+Future<ByteData?> Function(ByteData?) _assetChannel(
+  Map<String, List<int>> assets,
+) {
+  return (message) async {
+    final key = const StringCodec().decodeMessage(message);
+    final bytes = assets[key];
+    if (bytes == null) return null;
+    return ByteData.sublistView(Uint8List.fromList(bytes));
+  };
+}
+
 _MapAssetBundle _bundle({
   required List<String> sourceIds,
   Map<String, Uint8List> sources = const {},
@@ -394,6 +405,16 @@ void main() {
     return storage;
   }
 
+  Future<WebUIStorage> initializedStorage({AssetBundle? assets}) async {
+    final storage = WebUIStorage(
+      settings,
+      webUIDir: webUiDir,
+      bundledSkinAssets: assets,
+    );
+    await storage.initialize(downloadRemote: false);
+    return storage;
+  }
+
   RetainedSkinReference journalReference({
     String skinId = _skinId,
     String packageId = _assetKey,
@@ -406,10 +427,11 @@ void main() {
     RetainedSkinReference reference,
   ) => storage.acquireCleanBundledSkinSource(
     skinId: reference.skinId,
+    manifestId: reference.manifestId,
     bundledAssetKey: reference.packageId,
   );
 
-  Future<void> installArchive(WebUIStorage storage, Uint8List bytes) async {
+  Future<String> installArchive(WebUIStorage storage, Uint8List bytes) async {
     final source = File(
       p.join(
         workspace.path,
@@ -417,7 +439,7 @@ void main() {
       ),
     )..writeAsBytesSync(bytes);
     try {
-      await storage.installFromPath(source.path);
+      return await storage.installFromPath(source.path);
     } finally {
       source.deleteSync();
     }
@@ -477,14 +499,22 @@ void main() {
       expect(access.calls, isEmpty, reason: 'the operation read the package');
       expectNoStateChange(before);
 
-      await installArchive(storage, result.archiveBytes!);
-      expect(storage.installedSkins.map((skin) => skin.id), contains(_skinId));
+      final installedId = await installArchive(storage, result.archiveBytes!);
+      expect(installedId, isNot(_skinId));
+      expect(installedId, startsWith('$_skinId--local-'));
+      expect(
+        storage.getSkin(installedId)!.manifestId,
+        _skinId,
+        reason:
+            'an uninitialized local installer keeps the declared manifest id',
+      );
 
       final qualification = await storage.qualifyCleanBundledSkinSource(
-        reference.skinId,
+        installedId,
       );
       expect(qualification.status, CleanSkinSourceStatus.qualified);
-      expect(qualification.skinId, reference.skinId);
+      expect(qualification.skinId, installedId);
+      expect(qualification.manifestId, _skinId);
       expect(qualification.bundledAssetKey, reference.packageId);
       expect(platform.writes, isEmpty, reason: 'preferences were written');
     });
@@ -506,9 +536,9 @@ void main() {
       expect(result.status, CleanSkinSourceAcquisitionStatus.acquired);
       expect(listEquals(result.archiveBytes, zip), isTrue);
 
-      await installArchive(storage, result.archiveBytes!);
+      final installedId = await installArchive(storage, result.archiveBytes!);
       final qualification = await storage.qualifyCleanBundledSkinSource(
-        reference.skinId,
+        installedId,
       );
       expect(qualification.status, CleanSkinSourceStatus.qualified);
       expect(qualification.bundledAssetKey, reference.packageId);
@@ -557,9 +587,9 @@ void main() {
         expect(result.bundledAssetKey, _sourceAssetKey('WorkFlow-Skin'));
         expect(listEquals(result.archiveBytes, zip), isTrue);
 
-        await installArchive(storage, result.archiveBytes!);
+        final installedId = await installArchive(storage, result.archiveBytes!);
         final qualification = await storage.qualifyCleanBundledSkinSource(
-          reference.skinId,
+          installedId,
         );
         expect(qualification.status, CleanSkinSourceStatus.qualified);
         expect(qualification.bundledAssetKey, reference.packageId);
@@ -747,12 +777,13 @@ void main() {
         expect(result.status, CleanSkinSourceAcquisitionStatus.acquired);
         expect(listEquals(result.archiveBytes, zip), isTrue);
 
-        await installArchive(storage, result.archiveBytes!);
-        expect(storage.getSkin(reference.skinId)?.name, reference.skinId);
-        expect(storage.getSkin(reference.skinId)?.description, isNull);
-        expect(storage.getSkin(reference.skinId)?.version, isNull);
+        final installedId = await installArchive(storage, result.archiveBytes!);
+        expect(storage.getSkin(installedId)?.name, installedId);
+        expect(storage.getSkin(installedId)?.manifestId, _skinId);
+        expect(storage.getSkin(installedId)?.description, isNull);
+        expect(storage.getSkin(installedId)?.version, isNull);
         final qualification = await storage.qualifyCleanBundledSkinSource(
-          reference.skinId,
+          installedId,
         );
         expect(qualification.status, CleanSkinSourceStatus.qualified);
       },
@@ -779,12 +810,12 @@ void main() {
       expect(result.status, CleanSkinSourceAcquisitionStatus.acquired);
       expect(listEquals(result.archiveBytes, zip), isTrue);
 
-      await installArchive(storage, result.archiveBytes!);
-      expect(storage.getSkin(reference.skinId)?.name, 'Studio Skin');
-      expect(storage.getSkin(reference.skinId)?.description, isNull);
-      expect(storage.getSkin(reference.skinId)?.version, isNull);
+      final installedId = await installArchive(storage, result.archiveBytes!);
+      expect(storage.getSkin(installedId)?.name, 'Studio Skin');
+      expect(storage.getSkin(installedId)?.description, isNull);
+      expect(storage.getSkin(installedId)?.version, isNull);
       final qualification = await storage.qualifyCleanBundledSkinSource(
-        reference.skinId,
+        installedId,
       );
       expect(qualification.status, CleanSkinSourceStatus.qualified);
     });
@@ -1109,5 +1140,117 @@ void main() {
         expectNoStateChange(before);
       },
     );
+  });
+
+  group('installation-specific retained references', () {
+    test('accepts an installation id with a separate manifest id', () {
+      final reference = RetainedSkinReference.fromJson({
+        'skinId': '$_skinId--local-fork',
+        'manifestId': _skinId,
+        'packageId': _assetKey,
+      });
+
+      expect(reference.skinId, '$_skinId--local-fork');
+      expect(reference.manifestId, _skinId);
+      expect(reference.packageId, _assetKey);
+    });
+
+    test(
+      'legacy retained skin without manifest id defaults to its skin id',
+      () {
+        final reference = RetainedSkinReference.fromJson({
+          'skinId': _skinId,
+          'packageId': _assetKey,
+        });
+
+        expect(reference.skinId, _skinId);
+        expect(reference.manifestId, _skinId);
+        expect(reference.packageId, _assetKey);
+      },
+    );
+
+    test('acquires and replays a bundled package by installation and manifest '
+        'identity separately', () async {
+      final zip = _skinZip(
+        id: _skinId,
+        files: {'assets/app.js': 'console.log("skin");'},
+      );
+      final bundle = _bundle(sourceIds: [_sourceId], sources: {_sourceId: zip});
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMessageHandler(
+        'flutter/assets',
+        _assetChannel({
+          _manifestAssetKey: utf8.encode(jsonEncode([_sourceId])),
+          _assetKey: zip,
+        }),
+      );
+      addTearDown(() {
+        messenger.setMockMessageHandler('flutter/assets', null);
+        rootBundle.evict(_manifestAssetKey);
+        rootBundle.evict(_assetKey);
+      });
+      final storage = await initializedStorage(assets: bundle);
+      expect(storage.getSkin(_skinId)?.isBundled, isTrue);
+      final installedId = await installArchive(storage, zip);
+      expect(installedId, isNot(_skinId));
+      final reference = RetainedSkinReference(
+        skinId: installedId,
+        manifestId: _skinId,
+        packageId: _assetKey,
+      );
+
+      final acquisition = await acquire(storage, reference);
+      expect(acquisition.status, CleanSkinSourceAcquisitionStatus.acquired);
+      expect(acquisition.skinId, installedId);
+      expect(acquisition.manifestId, _skinId);
+      expect(listEquals(acquisition.archiveBytes, zip), isTrue);
+
+      final qualification = await storage.qualifyCleanBundledSkinSource(
+        installedId,
+      );
+      expect(qualification.status, CleanSkinSourceStatus.qualified);
+      expect(qualification.skinId, installedId);
+      expect(qualification.manifestId, _skinId);
+
+      final wrongManifest = await storage.acquireCleanBundledSkinSource(
+        skinId: installedId,
+        manifestId: 'other.skin',
+        bundledAssetKey: _assetKey,
+      );
+      expect(
+        wrongManifest.status,
+        CleanSkinSourceAcquisitionStatus.declaredSkinIdMismatch,
+      );
+
+      final retained = NewOwnerResetRetainedConfiguration.fromJson({
+        'preferredMachineId': null,
+        'preferredScaleId': 'usb-hds:any',
+        'skin': reference.toJson(),
+        'machineMetadata': null,
+        'scaleMetadata': null,
+      }, schemaVersion: newOwnerResetJournalSchemaVersion);
+      final recoveryRoot = Directory(p.join(workspace.path, 'recovery'))
+        ..createSync();
+      final store = NewOwnerResetJournalFileStore(
+        File(p.join(recoveryRoot.path, newOwnerResetJournalFileName)),
+      );
+      final prepared = store.prepareRetainedRecovery(
+        recoveryRoot: recoveryRoot,
+        retained: retained,
+        acquisition: acquisition,
+      );
+      expect(prepared.published, isTrue);
+
+      final readback = store.readPreparedRetainedRecovery(
+        recoveryRoot: recoveryRoot,
+      );
+      expect(readback, isA<NewOwnerPreparedRetentionRetained>());
+      final retainedReadback = readback as NewOwnerPreparedRetentionRetained;
+      expect(retainedReadback.retained.skin!.skinId, installedId);
+      expect(retainedReadback.retained.skin!.manifestId, _skinId);
+      expect(retainedReadback.package.skinId, installedId);
+      expect(listEquals(retainedReadback.archiveBytes, zip), isTrue);
+    });
   });
 }

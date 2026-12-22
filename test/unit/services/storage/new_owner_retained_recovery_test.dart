@@ -803,16 +803,21 @@ void main() {
         final installer = newStorage(assets: bundle);
         final source = File(p.join(workspace.path, 'readback.zip'))
           ..writeAsBytesSync(read.archiveBytes);
-        expect(await installer.installFromPath(source.path), _skinId);
+        final installedSkinId = await installer.installFromPath(source.path);
         source.deleteSync();
 
-        final skin = installer.getSkin(_skinId);
+        expect(installedSkinId, isNot(_skinId));
+        expect(installedSkinId, startsWith('$_skinId--local-'));
+        final skin = installer.getSkin(installedSkinId);
         expect(skin, isNotNull);
+        expect(skin!.manifestId, _skinId);
         expect(
-          File(p.join(skin!.path, 'index.html')).readAsStringSync(),
+          File(p.join(skin.path, 'index.html')).readAsStringSync(),
           '<html>skin</html>',
         );
-        final selection = await installer.resolveManagedSelectedSkin(_skinId);
+        final selection = await installer.resolveManagedSelectedSkin(
+          installedSkinId,
+        );
         expect(selection.status, ManagedSkinLookupStatus.resolved);
         expect(bundle.loads, isEmpty);
         expect(File(slotPath()).readAsBytesSync(), zip);

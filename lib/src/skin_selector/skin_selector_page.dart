@@ -38,6 +38,7 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
     with WidgetsBindingObserver {
   String? _selectedSkinId;
   static const String _liveEditSkinId = '__live_edit__';
+  static const String _newCopyTarget = '/install-as-new-copy';
   final TextEditingController _repoController = TextEditingController();
   final TextEditingController _detailController = TextEditingController();
   final Logger _log = Logger('SkinSelector');
@@ -272,6 +273,7 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
           child: DropdownButton<String>(
             borderRadius: BorderRadius.circular(8),
             isExpanded: true,
+            itemHeight: null,
             value: _selectedSkinId,
             onChanged: (value) async {
               if (value == null) return;
@@ -282,10 +284,13 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
                 await _pickLiveEditFolder(context);
               } else if (widget.webUIService.isServing) {
                 await _restartServerWithSkin(value);
+              } else {
+                await _persistSelectedSkin(value);
               }
             },
             items: [
               ...installedSkins.map((skin) {
+                final detail = _installationDetail(skin, installedSkins);
                 return DropdownMenuItem(
                   value: skin.id,
                   child: Row(
@@ -296,19 +301,43 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
                         size: 16,
                       ),
                       const SizedBox(width: 8),
-                      Flexible(
-                        child: Text(skin.name, overflow: TextOverflow.ellipsis),
-                      ),
-                      if (skin.version != null) ...[
-                        const SizedBox(width: 6),
-                        Padding(
-                          padding: const EdgeInsets.only(top: 2),
-                          child: Text(
-                            'v${skin.version}',
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    skin.name,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                if (skin.version != null) ...[
+                                  const SizedBox(width: 6),
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 2),
+                                    child: Text(
+                                      'v${skin.version}',
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodySmall,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                            Text(
+                              detail,
+                              style: Theme.of(context).textTheme.bodySmall,
+                              overflow: TextOverflow.ellipsis,
+                              maxLines: 1,
+                            ),
+                          ],
                         ),
-                      ],
+                      ),
                       if (!skin.isBundled) ...[
                         const SizedBox(width: 8),
                         SizedBox(
@@ -321,54 +350,7 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
                             icon: const Icon(Icons.delete_outline),
                             onPressed: () async {
                               Navigator.of(context).pop();
-
-                              final confirmed = await showDialog<bool>(
-                                context: context,
-                                builder: (dialogContext) => AlertDialog(
-                                  title: const Text('Remove skin?'),
-                                  content: Text(
-                                    'Remove "${skin.name}"? This cannot be undone.',
-                                  ),
-                                  actions: [
-                                    TextButton(
-                                      onPressed: () =>
-                                          Navigator.of(dialogContext)
-                                              .pop(false),
-                                      child: const Text('Cancel'),
-                                    ),
-                                    TextButton(
-                                      onPressed: () =>
-                                          Navigator.of(dialogContext).pop(true),
-                                      child: const Text('Remove'),
-                                    ),
-                                  ],
-                                ),
-                              );
-                              if (confirmed != true) return;
-
-                              try {
-                                await widget.webUIStorage.removeSkin(skin.id);
-
-                                if (_selectedSkinId == skin.id) {
-                                  _selectedSkinId =
-                                      widget.webUIStorage.defaultSkin?.id;
-                                  if (widget.webUIService.isServing) {
-                                    await widget.webUIService.stopServing();
-                                  }
-                                }
-                              } catch (e) {
-                                if (mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text(
-                                        'Failed to remove skin: $e',
-                                      ),
-                                    ),
-                                  );
-                                }
-                              }
-
-                              setState(() {});
+                              await _removeSkin(skin);
                             },
                           ),
                         ),
@@ -403,6 +385,119 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
         ),
       ),
     );
+  }
+
+  Future<void> _persistSelectedSkin(String skinId) async {
+    final skin = widget.webUIStorage.getSkin(skinId);
+    if (skin == null) {
+      if (mounted) {
+        setState(() => _selectedSkinId = widget.webUIStorage.defaultSkin?.id);
+      }
+      return;
+    }
+    try {
+      await widget.webUIStorage.setDefaultSkin(skinId);
+      _log.info('Set default skin to: ${skin.id}');
+    } catch (e) {
+      _log.warning('Failed to set default skin: $e');
+      if (mounted) {
+        setState(() => _selectedSkinId = widget.webUIStorage.defaultSkin?.id);
+        ScaffoldMessenger.of(context).showSnackBar(
+          remoteErrorSnackBar(e, action: 'save the selected skin'),
+        );
+      }
+      return;
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _removeSkin(WebUISkin skin) async {
+    final detail = _installationDetail(
+      skin,
+      widget.webUIStorage.installedSkins,
+    );
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Remove skin?'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Remove "${skin.name}"? This cannot be undone.'),
+            const SizedBox(height: 8),
+            Text(detail),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    try {
+      await widget.webUIStorage.removeSkin(skin.id);
+
+      final selectedRemoved = _selectedSkinId == skin.id;
+      final selectedMissing =
+          _selectedSkinId != null &&
+          _selectedSkinId != _liveEditSkinId &&
+          widget.webUIStorage.getSkin(_selectedSkinId!) == null;
+      if (selectedRemoved || selectedMissing) {
+        final fallback = widget.webUIStorage.defaultSkin;
+        if (fallback == null) {
+          _selectedSkinId = null;
+          if (widget.webUIService.isServing) {
+            await widget.webUIService.stopServing();
+          }
+        } else {
+          _selectedSkinId = fallback.id;
+          try {
+            await widget.webUIStorage.setDefaultSkin(fallback.id);
+            _log.info('Set default skin to: ${fallback.id}');
+          } catch (e) {
+            _log.warning('Failed to persist fallback skin: $e');
+          }
+          if (widget.webUIService.isServing) {
+            try {
+              await widget.webUIService.stopServing();
+              await widget.webUIService.serveFolderAtPath(fallback.path);
+              _log.info(
+                'Skin server restarted with fallback skin: ${fallback.id}',
+              );
+            } catch (e) {
+              _log.warning(
+                'Failed to restart skin server with fallback skin: $e',
+              );
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text(
+                      'Skin removed, but the skin server could not restart',
+                    ),
+                  ),
+                );
+              }
+            }
+          }
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Failed to remove skin: $e')));
+      }
+    }
+
+    if (mounted) setState(() {});
   }
 
   Widget _buildStoragePermissionRow() {
@@ -443,6 +538,40 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
     );
   }
 
+  Future<void> _saveServedSkin(
+    WebUISkin skin, {
+    required String servedMessage,
+  }) async {
+    try {
+      await widget.webUIStorage.setDefaultSkin(skin.id);
+      _log.info('Set default skin to: ${skin.id}');
+    } catch (e) {
+      _log.warning('Failed to set default skin: $e');
+      if (mounted) {
+        final savedDefault = widget.webUIStorage.defaultSkin;
+        final savedState = savedDefault == null
+            ? 'no default skin is saved'
+            : '${savedDefault.name} is still the saved default';
+        setState(() => _selectedSkinId = savedDefault?.id);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '$servedMessage, but saving it as the default skin failed; '
+              '$savedState',
+            ),
+          ),
+        );
+      }
+      return;
+    }
+    if (mounted) {
+      setState(() {});
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(servedMessage), backgroundColor: Colors.green),
+      );
+    }
+  }
+
   Future<void> _restartServerWithSkin(String skinId) async {
     try {
       final skin = widget.webUIStorage.getSkin(skinId);
@@ -453,23 +582,10 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
       await widget.webUIService.stopServing();
       await widget.webUIService.serveFolderAtPath(skin.path);
 
-      try {
-        await widget.webUIStorage.setDefaultSkin(skin.id);
-        _log.info('Set default skin to: ${skin.id}');
-      } catch (e) {
-        _log.warning('Failed to set default skin: $e');
-      }
-
-      setState(() {});
-
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Skin server restarted with ${skin.name}'),
-            backgroundColor: Colors.green,
-          ),
-        );
-      }
+      await _saveServedSkin(
+        skin,
+        servedMessage: 'Skin server restarted with ${skin.name}',
+      );
     } catch (e) {
       _log.severe('Failed to restart WebUI server', e);
       if (mounted) {
@@ -499,23 +615,10 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
 
       await widget.webUIService.serveFolderAtPath(skin.path);
 
-      try {
-        await widget.webUIStorage.setDefaultSkin(skin.id);
-        _log.info('Set default skin to: ${skin.id}');
-      } catch (e) {
-        _log.warning('Failed to set default skin: $e');
-      }
-
-      setState(() {});
-
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Skin server started with ${skin.name}'),
-            backgroundColor: Colors.green,
-          ),
-        );
-      }
+      await _saveServedSkin(
+        skin,
+        servedMessage: 'Skin server started with ${skin.name}',
+      );
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -540,30 +643,43 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
       return;
     }
 
+    final previousSkinIds = widget.webUIStorage.installedSkins
+        .map((skin) => skin.id)
+        .toSet();
     try {
       final skinId = await widget.webUIStorage.installFromPath(filePath);
       final skin = widget.webUIStorage.getSkin(skinId);
       if (skin == null) {
         throw Exception('Installed skin not found: $skinId');
       }
-      await widget.webUIService.serveFolderAtPath(skin.path);
-      await widget.webUIStorage.setDefaultSkin(skinId);
-      setState(() => _selectedSkinId = skinId);
+      final isNewCopy =
+          previousSkinIds.isNotEmpty && !previousSkinIds.contains(skinId);
+      if (!isNewCopy) {
+        await widget.webUIService.serveFolderAtPath(skin.path);
+        await widget.webUIStorage.setDefaultSkin(skinId);
+        if (mounted) setState(() => _selectedSkinId = skinId);
+      } else if (mounted) {
+        setState(() {});
+      }
 
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Row(
-              children: [
-                const Expanded(child: Text('Custom skin installed and loaded')),
-                ShadButton.outline(
-                  onPressed: () async {
-                    await _openWebUIInBrowser();
-                  },
-                  child: const Text("Open"),
-                ),
-              ],
-            ),
+            content: isNewCopy
+                ? const Text('Custom skin installed')
+                : Row(
+                    children: [
+                      const Expanded(
+                        child: Text('Custom skin installed and loaded'),
+                      ),
+                      ShadButton.outline(
+                        onPressed: () async {
+                          await _openWebUIInBrowser();
+                        },
+                        child: const Text("Open"),
+                      ),
+                    ],
+                  ),
           ),
         );
       }
@@ -593,45 +709,85 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
   }) async {
     _repoController.clear();
     _detailController.text = release ? '' : 'main';
+    final adoptionTargets = widget.webUIStorage.installedSkins
+        .where(_isAdoptableLocalSkin)
+        .toList();
+    String? adoptInstallationId;
 
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text(
-          release
-              ? 'Install from GitHub Release'
-              : 'Install from GitHub Branch',
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: _repoController,
-              autofocus: true,
-              decoration: const InputDecoration(
-                labelText: 'Repository',
-                hintText: 'owner/repo',
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text(
+            release
+                ? 'Install from GitHub Release'
+                : 'Install from GitHub Branch',
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: _repoController,
+                autofocus: true,
+                decoration: const InputDecoration(
+                  labelText: 'Repository',
+                  hintText: 'owner/repo',
+                ),
               ),
+              TextField(
+                controller: _detailController,
+                decoration: InputDecoration(
+                  labelText: release ? 'Asset name (optional)' : 'Branch',
+                  hintText: release ? 'skin.zip' : 'main',
+                ),
+              ),
+              if (adoptionTargets.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                InputDecorator(
+                  decoration: const InputDecoration(
+                    labelText: 'Installation target',
+                  ),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      isExpanded: true,
+                      value: adoptInstallationId ?? _newCopyTarget,
+                      items: [
+                        const DropdownMenuItem(
+                          value: _newCopyTarget,
+                          child: Text('Install as a new copy'),
+                        ),
+                        ...adoptionTargets.map(
+                          (skin) => DropdownMenuItem(
+                            value: skin.id,
+                            child: Text(
+                              'Adopt ${skin.name} (${skin.id})',
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                      ],
+                      onChanged: (value) => setDialogState(() {
+                        adoptInstallationId = value == _newCopyTarget
+                            ? null
+                            : value;
+                      }),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancel'),
             ),
-            TextField(
-              controller: _detailController,
-              decoration: InputDecoration(
-                labelText: release ? 'Asset name (optional)' : 'Branch',
-                hintText: release ? 'skin.zip' : 'main',
-              ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Install'),
             ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Install'),
-          ),
-        ],
       ),
     );
 
@@ -646,10 +802,14 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
           ? widget.webUIStorage.installFromGitHubRelease(
               repo,
               assetName: detail.isEmpty ? null : detail,
+              adoptInstallationId: adoptInstallationId,
+              installAsNewCopy: adoptInstallationId == null,
             )
           : widget.webUIStorage.installFromGitHub(
               repo,
               branch: detail.isEmpty ? 'main' : detail,
+              adoptInstallationId: adoptInstallationId,
+              installAsNewCopy: adoptInstallationId == null,
             ),
     );
   }
@@ -785,6 +945,58 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
 }
 
 enum _ActionButtonVariant { primary, outline, ghost }
+
+bool _isAdoptableLocalSkin(WebUISkin skin) =>
+    !skin.isBundled && skin.reaMetadata == null;
+
+final RegExp _githubReleaseSource = RegExp(
+  r'^github_release:([^/\s]+)/([^@/\s]+)(?:@(.+))?$',
+);
+
+final RegExp _githubBranchSource = RegExp(
+  r'^github_branch:([^/\s]+)/([^@/\s]+)(?:@(.+))?$',
+);
+
+final RegExp _githubBranchArchiveSource = RegExp(
+  r'^https://github\.com/([^/\s]+)/([^/\s]+)/archive/refs/heads/(.+)\.zip$',
+);
+
+String _redactedSourceUrl(String sourceUrl) {
+  final uri = Uri.tryParse(sourceUrl);
+  if (uri == null || !uri.hasScheme || uri.host.isEmpty) return '';
+  if (uri.scheme != 'http' && uri.scheme != 'https') return '';
+  final port = uri.hasPort ? ':${uri.port}' : '';
+  return '${uri.scheme}://${uri.host}$port${uri.path}';
+}
+
+String _sourceLabel(WebUISkin skin) {
+  final sourceUrl = skin.reaMetadata?.sourceUrl;
+  if (sourceUrl == null || sourceUrl.isEmpty) return 'Local';
+  final release = _githubReleaseSource.firstMatch(sourceUrl);
+  if (release != null) {
+    return 'GitHub release ${release.group(1)}/${release.group(2)}';
+  }
+  final branch =
+      _githubBranchSource.firstMatch(sourceUrl) ??
+      _githubBranchArchiveSource.firstMatch(sourceUrl);
+  if (branch != null) {
+    return 'GitHub branch ${branch.group(1)}/${branch.group(2)}@${branch.group(3) ?? 'main'}';
+  }
+  final redacted = _redactedSourceUrl(sourceUrl);
+  return redacted.isEmpty ? 'URL' : 'URL $redacted';
+}
+
+String _installationDetail(WebUISkin skin, List<WebUISkin> installedSkins) {
+  final duplicate = installedSkins.any(
+    (other) =>
+        other.id != skin.id &&
+        (other.name == skin.name || other.manifestId == skin.manifestId),
+  );
+  final status = skin.isBundled ? 'Bundled' : 'User-installed';
+  final parts = <String>[_sourceLabel(skin), status];
+  if (duplicate) parts.add(skin.id);
+  return parts.join(' · ');
+}
 
 class _ActionButton extends StatelessWidget {
   final String label;

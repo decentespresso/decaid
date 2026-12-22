@@ -6,6 +6,53 @@ class WebUIHandler {
 
   WebUIHandler({required this._storage, required this._service});
 
+  ({String? id, Response? error}) _adoptInstallationId(
+    Map<String, dynamic> body,
+  ) {
+    if (!body.containsKey('adoptInstallationId') ||
+        body['adoptInstallationId'] == null) {
+      return (id: null, error: null);
+    }
+    final raw = body['adoptInstallationId'];
+    if (raw is! String || !isManagedSkinIdentifier(raw)) {
+      return (
+        id: null,
+        error: jsonBadRequest({'error': 'Invalid adoptInstallationId'}),
+      );
+    }
+    return (id: raw, error: null);
+  }
+
+  String _redactedUrlForLog(String value) {
+    final uri = Uri.tryParse(value);
+    if (uri == null || !uri.hasScheme) return value;
+    if (uri.scheme != 'http' && uri.scheme != 'https') return value;
+    final authority = uri.hasPort ? '${uri.host}:${uri.port}' : uri.host;
+    final path = uri.path;
+    final suffix = uri.hasQuery || uri.hasFragment ? '?...' : '';
+    return '${uri.scheme}://$authority$path$suffix';
+  }
+
+  Object _redactedErrorForLog(Object error, String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null || (!uri.hasQuery && !uri.hasFragment)) return error;
+    var text = error.toString();
+    var changed = false;
+    if (text.contains(url)) {
+      text = text.replaceAll(url, _redactedUrlForLog(url));
+      changed = true;
+    }
+    if (uri.query.isNotEmpty && text.contains(uri.query)) {
+      text = text.replaceAll(uri.query, '<redacted>');
+      changed = true;
+    }
+    if (uri.fragment.isNotEmpty && text.contains(uri.fragment)) {
+      text = text.replaceAll(uri.fragment, '<redacted>');
+      changed = true;
+    }
+    return changed ? text : error;
+  }
+
   void addRoutes(RouterPlus app) {
     app.get('/api/v1/webui/skins', _handleListSkins);
 
@@ -125,19 +172,24 @@ class WebUIHandler {
 
       final asset = body['asset'] as String?;
       final prerelease = body['prerelease'] as bool? ?? false;
+      final adopt = _adoptInstallationId(body);
+      if (adopt.error != null) return adopt.error!;
 
       log.info('Installing skin from GitHub release: $repo');
 
-      await _storage.installFromGitHubRelease(
+      final installed = await _storage.installFromGitHubRelease(
         repo,
         assetName: asset,
         includePrerelease: prerelease,
+        adoptInstallationId: adopt.id,
       );
 
       return jsonOk({
         'success': true,
         'message': 'Skin installed successfully from GitHub release',
         'repo': repo,
+        'id': installed.id,
+        'manifestId': installed.manifestId,
       });
     } on RequestBodyReadException {
       rethrow;
@@ -165,16 +217,24 @@ class WebUIHandler {
       }
 
       final branch = body['branch'] as String? ?? 'main';
+      final adopt = _adoptInstallationId(body);
+      if (adopt.error != null) return adopt.error!;
 
       log.info('Installing skin from GitHub branch: $repo/$branch');
 
-      await _storage.installFromGitHub(repo, branch: branch);
+      final installed = await _storage.installFromGitHub(
+        repo,
+        branch: branch,
+        adoptInstallationId: adopt.id,
+      );
 
       return jsonOk({
         'success': true,
         'message': 'Skin installed successfully from GitHub branch',
         'repo': repo,
         'branch': branch,
+        'id': installed.id,
+        'manifestId': installed.manifestId,
       });
     } on RequestBodyReadException {
       rethrow;
@@ -187,6 +247,7 @@ class WebUIHandler {
   }
 
   Future<Response> _handleInstallFromUrl(Request request) async {
+    String? url;
     try {
       final body = jsonDecode(
         await readBoundedRequestBodyString(
@@ -195,25 +256,38 @@ class WebUIHandler {
           timeout: smallRequestBodyTimeout,
         ),
       ) as Map<String, dynamic>;
-      final url = body['url'] as String?;
+      url = body['url'] as String?;
 
       if (url == null || url.isEmpty) {
         return jsonBadRequest({'error': 'Missing required field: url'});
       }
+      final adopt = _adoptInstallationId(body);
+      if (adopt.error != null) return adopt.error!;
 
-      log.info('Installing skin from URL: $url');
+      log.info('Installing skin from URL: ${_redactedUrlForLog(url)}');
 
-      await _storage.installFromUrl(url);
+      final installed = await _storage.installFromUrl(
+        url,
+        adoptInstallationId: adopt.id,
+      );
 
       return jsonOk({
         'success': true,
         'message': 'Skin installed successfully from URL',
         'url': url,
+        'id': installed.id,
+        'manifestId': installed.manifestId,
       });
     } on RequestBodyReadException {
       rethrow;
     } catch (e, st) {
-      log.severe('Failed to install skin from URL', e, st);
+      final requestUrl = url;
+      log.severe(
+        'Failed to install skin from URL'
+        '${requestUrl == null ? '' : ': ${_redactedUrlForLog(requestUrl)}'}',
+        requestUrl == null ? e : _redactedErrorForLog(e, requestUrl),
+        st,
+      );
       return jsonError({
         'error': remoteErrorMessage(e, action: 'install the skin'),
       });
@@ -235,6 +309,9 @@ class WebUIHandler {
       log.severe('Failed to remove skin: $id', e, st);
       if (e.toString().contains('Cannot remove bundled skin')) {
         return jsonForbidden({'error': e.toString()});
+      }
+      if (e.toString().contains('Skin not found')) {
+        return jsonNotFound({'error': e.toString()});
       }
       return jsonError({'error': e.toString()});
     }
