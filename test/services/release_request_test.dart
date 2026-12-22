@@ -464,6 +464,45 @@ void main() {
       },
     );
 
+    test('body idle timeout bounds a stalled body without empty chunks resetting it', () {
+      fakeAsync((time) {
+        var cancelled = false;
+        Object? failure;
+        final body = StreamController<List<int>>(
+          onCancel: () {
+            cancelled = true;
+          },
+        );
+        addTearDown(() {
+          if (!body.isClosed) unawaited(body.close());
+        });
+        releaseStreamRequest(
+              MockClient.streaming(
+                (_, _) async => http.StreamedResponse(body.stream, 200),
+              ),
+              Uri.parse(mirrorReleaseUrl),
+              bodyIdleTimeout: const Duration(seconds: 5),
+            )
+            .then((response) => response.stream.toBytes())
+            .then<void>(
+              (_) => fail('stalled body must time out'),
+              onError: (Object error) {
+                failure = error;
+              },
+            );
+        time.flushMicrotasks();
+        body.add([1]);
+        time.flushMicrotasks();
+        time.elapse(const Duration(seconds: 4));
+        body.add(const []);
+        time.flushMicrotasks();
+        time.elapse(const Duration(seconds: 1));
+        time.flushMicrotasks();
+        expect(failure, isA<TimeoutException>());
+        expect(cancelled, isTrue);
+      });
+    });
+
     test('late send error after header timeout remains handled', () {
       fakeAsync((time) {
         final pending = Completer<http.StreamedResponse>();

@@ -131,6 +131,7 @@ class AndroidUpdater {
       );
 
       var mirrorAttempted = false;
+      MirrorReleaseDescriptor? mirrorAlternative;
       if (_mirrorEligible) {
         final resolution = await _resolveMirrorDescriptor(channel);
         mirrorAttempted = resolution.attempted;
@@ -138,55 +139,84 @@ class AndroidUpdater {
         final descriptor = resolution.descriptor;
         if (descriptor != null) {
           final updateInfo = _updateInfoFromMirror(descriptor);
-          if (_isNewerVersion(updateInfo.version, currentVersion)) {
-            _log.info('Update available from mirror: ${updateInfo.version}');
-            return updateInfo;
+          final isNewer = _isNewerVersion(updateInfo.version, currentVersion);
+          if (resolution.requestedChannelResolved) {
+            if (isNewer) {
+              _log.info('Update available from mirror: ${updateInfo.version}');
+              return updateInfo;
+            }
+            _log.info('Already on latest version');
+            return null;
           }
-          _log.info('Already on latest version');
-          return null;
+          if (isNewer) mirrorAlternative = descriptor;
         }
       }
       if (_disposed) return null;
 
-      final response = await githubGet(
-        _releasesUrl,
-        rateLimit: _rateLimit,
-        client: _httpClient,
-        credentials: credentials,
-        bounds: mirrorAttempted ? githubReleaseDiscoveryLimits : null,
-      );
+      UpdateInfo? githubUpdate;
+      try {
+        final response = await githubGet(
+          _releasesUrl,
+          rateLimit: _rateLimit,
+          client: _httpClient,
+          credentials: credentials,
+          bounds: mirrorAttempted ? githubReleaseDiscoveryLimits : null,
+        );
 
-      final releases = json.decode(response.body) as List<dynamic>;
+        final releases = json.decode(response.body) as List<dynamic>;
 
-      if (releases.isEmpty) {
-        _log.info('No releases found');
-        return null;
+        if (releases.isEmpty) {
+          _log.info('No releases found');
+        } else {
+          final matchingReleases =
+              releases
+                  .map((release) => _parseRelease(release, channel))
+                  .whereType<UpdateInfo>()
+                  .toList()
+                ..sort(
+                  (a, b) =>
+                      Version.parse(b.version)
+                          .compareTo(Version.parse(a.version)),
+                );
+
+          if (matchingReleases.isEmpty) {
+            _log.info('No releases found for $channel channel');
+          } else {
+            githubUpdate = matchingReleases.first;
+          }
+        }
+      } catch (error, stackTrace) {
+        if (mirrorAlternative != null && !_disposed) {
+          _log.warning(
+            'GitHub discovery failed; keeping valid mirror alternative',
+            error,
+            stackTrace,
+          );
+          return _updateInfoFromMirror(mirrorAlternative);
+        }
+        rethrow;
+      }
+      if (_disposed) return null;
+
+      if (mirrorAlternative != null) {
+        final alternative = _updateInfoFromMirror(mirrorAlternative);
+        if (githubUpdate == null ||
+            !_isNewerVersion(githubUpdate.version, alternative.version)) {
+          _log.info('Update available from mirror: ${alternative.version}');
+          return alternative;
+        }
+        _log.info('Update available: ${githubUpdate.version}');
+        return githubUpdate;
       }
 
-      final matchingReleases =
-          releases
-              .map((release) => _parseRelease(release, channel))
-              .whereType<UpdateInfo>()
-              .toList()
-            ..sort(
-              (a, b) =>
-                  Version.parse(b.version).compareTo(Version.parse(a.version)),
-            );
+      if (githubUpdate == null) return null;
 
-      if (matchingReleases.isEmpty) {
-        _log.info('No releases found for $channel channel');
-        return null;
+      if (_isNewerVersion(githubUpdate.version, currentVersion)) {
+        _log.info('Update available: ${githubUpdate.version}');
+        return githubUpdate;
       }
-
-      final updateInfo = matchingReleases.first;
-
-      if (_isNewerVersion(updateInfo.version, currentVersion)) {
-        _log.info('Update available: ${updateInfo.version}');
-        return updateInfo;
-      } else {
-        _log.info('Already on latest version');
-        return null;
-      }
+      _log.info('Already on latest version');
+      return null;
     } on GithubRequestException catch (e, stackTrace) {
       _log.severe('Error checking for updates', e, stackTrace);
       throw UpdateCheckException(
@@ -221,9 +251,15 @@ class AndroidUpdater {
     try {
       _log.info('Downloading update from ${updateInfo.downloadUrl}');
 
+      final bounded = _boundedApkFallbackEnabled;
       final response = await releaseStreamRequest(
         _httpClient,
         Uri.parse(updateInfo.downloadUrl),
+        requestTimeout: bounded ? mirrorApkIdleTimeout : null,
+        bodyIdleTimeout: bounded ? mirrorApkIdleTimeout : null,
+        totalTimeout: bounded ? mirrorApkTotalTimeout : null,
+        maxResponseBodyBytes: bounded ? mirrorApkArtifactMaxBytes : null,
+        cancelResponseBodyOnRejection: bounded,
       );
 
       if (response.statusCode != 200) {
@@ -440,13 +476,28 @@ class AndroidUpdater {
   bool get _mirrorEligible =>
       _isAndroid && _owner == 'decentespresso' && _repo == 'decaid';
 
-  Future<({MirrorReleaseDescriptor? descriptor, bool attempted})>
+  bool get _boundedApkFallbackEnabled =>
+      _mirrorEligible &&
+      _mirrorResolver.isApkRoutingEnabled(
+        repository: _mirrorRepository,
+        sourceKind: _mirrorSourceKind,
+        platform: _mirrorPlatform,
+      );
+
+  Future<
+    ({
+      MirrorReleaseDescriptor? descriptor,
+      bool attempted,
+      bool requestedChannelResolved,
+    })
+  >
   _resolveMirrorDescriptor(UpdateChannel channel) async {
     final channels = channel == UpdateChannel.beta
         ? const ['beta', 'stable']
         : const ['stable'];
     final candidates = <MirrorReleaseDescriptor>[];
     var attempted = false;
+    var requestedChannelResolved = false;
     for (final mirrorChannel in channels) {
       if (_disposed) break;
       try {
@@ -459,7 +510,10 @@ class AndroidUpdater {
             attempted = true;
           },
         );
-        if (descriptor != null) candidates.add(descriptor);
+        if (descriptor != null) {
+          candidates.add(descriptor);
+          if (mirrorChannel == channel.name) requestedChannelResolved = true;
+        }
       } catch (error, stackTrace) {
         _log.warning(
           'Mirror release discovery failed for $mirrorChannel',
@@ -490,7 +544,11 @@ class AndroidUpdater {
     if (selected != null) {
       _log.info('Resolved ${selected.channel} mirror release ${selected.tag}');
     }
-    return (descriptor: selected, attempted: attempted);
+    return (
+      descriptor: selected,
+      attempted: attempted,
+      requestedChannelResolved: requestedChannelResolved,
+    );
   }
 
   UpdateInfo _updateInfoFromMirror(MirrorReleaseDescriptor descriptor) {

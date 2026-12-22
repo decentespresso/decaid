@@ -330,6 +330,19 @@ final class MirrorReleaseResolver {
   Future<List<int>> download(MirrorReleaseDescriptor descriptor) async =>
       (await downloadWithSource(descriptor)).bytes;
 
+  bool isApkRoutingEnabled({
+    required String repository,
+    required String sourceKind,
+    required String platform,
+  }) {
+    final policy = _policyFor(repository, sourceKind, platform);
+    return policy != null &&
+        policy.enabled &&
+        policy.streamOnly &&
+        !_disabledRepositories.contains(repository) &&
+        !_disabledPlatforms.contains(platform);
+  }
+
   Future<MirrorApkTransferResult> downloadApkToFile(
     MirrorReleaseDescriptor descriptor, {
     required String destinationPath,

@@ -267,6 +267,81 @@ class _GatedStatFile implements File {
       throw UnsupportedError('${invocation.memberName}');
 }
 
+class _FileState {
+  final files = <_MemoryFile>[];
+}
+
+class _MemoryRandomAccessFile implements RandomAccessFile {
+  _MemoryRandomAccessFile(this._owner);
+
+  final _MemoryFile _owner;
+  bool closed = false;
+
+  @override
+  Future<RandomAccessFile> writeFrom(
+    List<int> buffer, [
+    int start = 0,
+    int? end,
+  ]) async {
+    _owner.bytesWritten += (end ?? buffer.length) - start;
+    return this;
+  }
+
+  @override
+  Future<RandomAccessFile> flush() async => this;
+
+  @override
+  Future<void> close() async {
+    closed = true;
+    _owner.closed = true;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnsupportedError('${invocation.memberName}');
+}
+
+class _MemoryFile implements File {
+  _MemoryFile(this.path, this._state);
+
+  @override
+  final String path;
+  final _FileState _state;
+  bool existsValue = false;
+  bool closed = false;
+  bool deleted = false;
+  int bytesWritten = 0;
+  String? publishedPath;
+
+  @override
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) async {
+    existsValue = true;
+    _state.files.add(this);
+    return _MemoryRandomAccessFile(this);
+  }
+
+  @override
+  Future<bool> exists() async => existsValue;
+
+  @override
+  Future<File> rename(String newPath) async {
+    publishedPath = newPath;
+    existsValue = false;
+    return _MemoryFile(newPath, _state);
+  }
+
+  @override
+  Future<File> delete({bool recursive = false}) async {
+    deleted = true;
+    existsValue = false;
+    return this;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnsupportedError('${invocation.memberName}');
+}
+
 class _RenameHookFileOperations implements MirrorArtifactFileOperations {
   _RenameHookFileOperations(this.onRename);
 
@@ -551,6 +626,131 @@ void main() {
         }
       },
     );
+
+    test('unavailable Beta metadata falls through to bounded GitHub Beta instead of reporting current', () async {
+      final requests = <http.BaseRequest>[];
+      final metadata = _metadata([
+        _entry(channel: 'stable', tag: 'v0.9.5', bytes: _payloadA),
+        _entry(
+          channel: 'beta',
+          tag: 'v0.9.6-beta.1',
+          bytes: _payloadB,
+          status: 'unavailable',
+        ),
+      ]);
+      final client = MockClient.streaming((request, body) async {
+        requests.add(request);
+        if (request.url.path.endsWith('/channels.json')) {
+          return _textResponse(metadata);
+        }
+        if (request.url.host == 'api.github.com') {
+          return _textResponse(
+            _githubReleasesJson(
+              tag: 'v0.9.6-beta.1',
+              url: 'https://example.com/decent-android-0.9.6-beta.1.apk',
+              prerelease: true,
+            ),
+          );
+        }
+        return _bytesResponse([], status: 404);
+      });
+      final updater = _updater(client, _fixtureResolver(client));
+      addTearDown(updater.dispose);
+
+      final update = await updater.checkForUpdate(
+        '0.9.5',
+        channel: UpdateChannel.beta,
+      );
+
+      expect(update?.version, '0.9.6-beta.1');
+      expect(update?.isPrerelease, isTrue);
+      expect(update?.mirrorDescriptor, isNull);
+      expect(requests.map((request) => request.url), [
+        Uri.parse('$mirrorReleaseOrigin/$_repo/channels.json'),
+        Uri.parse('$mirrorReleaseOrigin/$_repo/channels.json'),
+        Uri.parse(
+          'https://api.github.com/repos/decentespresso/decaid/releases',
+        ),
+      ]);
+    });
+
+    test('valid current Beta metadata avoids GitHub fallback', () async {
+      final requests = <http.BaseRequest>[];
+      final metadata = _metadata([
+        _entry(channel: 'stable', tag: 'v0.9.5', bytes: _payloadA),
+        _entry(channel: 'beta', tag: 'v0.9.6-beta.1', bytes: _payloadB),
+      ]);
+      final client = MockClient.streaming((request, body) async {
+        requests.add(request);
+        if (request.url.path.endsWith('/channels.json')) {
+          return _textResponse(metadata);
+        }
+        if (request.url.host == 'api.github.com') {
+          return _textResponse(
+            _githubReleasesJson(
+              tag: 'v0.9.7-beta.1',
+              url: 'https://example.com/decent-android-0.9.7-beta.1.apk',
+              prerelease: true,
+            ),
+          );
+        }
+        return _bytesResponse([], status: 404);
+      });
+      final updater = _updater(client, _fixtureResolver(client));
+      addTearDown(updater.dispose);
+
+      final update = await updater.checkForUpdate(
+        '0.9.6-beta.1',
+        channel: UpdateChannel.beta,
+      );
+
+      expect(update, isNull);
+      expect(requests, hasLength(2));
+      expect(
+        requests.every(
+          (request) => request.url.path.endsWith('/channels.json'),
+        ),
+        isTrue,
+      );
+    });
+
+    test('unavailable Beta with a newer Stable alternative survives GitHub failure', () async {
+      final requests = <http.BaseRequest>[];
+      final metadata = _metadata([
+        _entry(channel: 'stable', tag: 'v0.9.5', bytes: _payloadA),
+        _entry(
+          channel: 'beta',
+          tag: 'v0.9.6-beta.1',
+          bytes: _payloadB,
+          status: 'unavailable',
+        ),
+      ]);
+      final client = MockClient.streaming((request, body) async {
+        requests.add(request);
+        if (request.url.path.endsWith('/channels.json')) {
+          return _textResponse(metadata);
+        }
+        if (request.url.host == 'api.github.com') {
+          return _textResponse('unavailable', status: 503);
+        }
+        return _bytesResponse([], status: 404);
+      });
+      final updater = _updater(client, _fixtureResolver(client));
+      addTearDown(updater.dispose);
+
+      final update = await updater.checkForUpdate(
+        '0.9.4',
+        channel: UpdateChannel.beta,
+      );
+
+      expect(update?.version, '0.9.5');
+      expect(update?.mirrorDescriptor?.channel, 'stable');
+      expect(requests.map((request) => request.url.host), [
+        'fast.decentespresso.com',
+        'fast.decentespresso.com',
+        'api.github.com',
+      ]);
+    });
 
     test('already-current mirror release avoids GitHub fallback and artifact transfers', () async {
       final requests = <http.BaseRequest>[];
@@ -1375,6 +1575,438 @@ void main() {
         expect(root.listSync(), isEmpty);
       },
     );
+
+    test(
+      'enabled GitHub discovery fallback rejects a declared oversized APK',
+      () async {
+        final requests = <http.BaseRequest>[];
+        final client = MockClient.streaming((request, _) async {
+          requests.add(request);
+          if (request.url.path.endsWith('/channels.json')) {
+            return _textResponse('unavailable', status: 503);
+          }
+          if (request.url.host == 'api.github.com') {
+            return _textResponse(
+              _githubReleasesJson(
+                url: 'https://example.com/decent-android-0.9.5.apk',
+              ),
+            );
+          }
+          if (request.url.toString() ==
+              'https://example.com/decent-android-0.9.5.apk') {
+            return http.StreamedResponse(
+              Stream.empty(),
+              200,
+              contentLength: mirrorApkArtifactMaxBytes + 1,
+            );
+          }
+          return _bytesResponse([], status: 404);
+        });
+        final updater = _updater(client, _fixtureResolver(client));
+        addTearDown(updater.dispose);
+        final update = await updater.checkForUpdate('0.9.4');
+        expect(update?.version, '0.9.5');
+        expect(update?.mirrorDescriptor, isNull);
+        final state = _FileState();
+
+        final error = await IOOverrides.runZoned(
+          () => updater
+              .downloadUpdate(update!, cacheDir: root)
+              .then<Object?>((_) => null, onError: (Object error) => error),
+          createFile: (path) => _MemoryFile(path, state),
+        ).timeout(const Duration(seconds: 2));
+
+        expect(error, isA<ReleaseResponseSizeException>());
+        expect(state.files, isEmpty);
+        expect(requests.map((request) => request.url), [
+          Uri.parse('$mirrorReleaseOrigin/$_repo/channels.json'),
+          Uri.parse(
+            'https://api.github.com/repos/decentespresso/decaid/releases',
+          ),
+          Uri.parse('https://example.com/decent-android-0.9.5.apk'),
+        ]);
+      },
+    );
+
+    test('enabled GitHub discovery fallback rejects an unknown-length oversized APK', () async {
+      final chunk = List<int>.filled(1024 * 1024, 0);
+      final chunkCount = mirrorApkArtifactMaxBytes ~/ chunk.length + 1;
+      final client = MockClient.streaming((request, _) async {
+        if (request.url.path.endsWith('/channels.json')) {
+          return _textResponse('unavailable', status: 503);
+        }
+        if (request.url.host == 'api.github.com') {
+          return _textResponse(
+            _githubReleasesJson(
+              url: 'https://example.com/decent-android-0.9.5.apk',
+            ),
+          );
+        }
+        if (request.url.toString() ==
+            'https://example.com/decent-android-0.9.5.apk') {
+          return http.StreamedResponse(
+            Stream.fromIterable(List.filled(chunkCount, chunk)),
+            200,
+          );
+        }
+        return _bytesResponse([], status: 404);
+      });
+      final updater = _updater(client, _fixtureResolver(client));
+      addTearDown(updater.dispose);
+      final update = await updater.checkForUpdate('0.9.4');
+      final state = _FileState();
+
+      final error = await IOOverrides.runZoned(
+        () => updater
+            .downloadUpdate(update!, cacheDir: root)
+            .then<Object?>((_) => null, onError: (Object error) => error),
+        createFile: (path) => _MemoryFile(path, state),
+      ).timeout(const Duration(seconds: 20));
+
+      expect(error, isA<ReleaseResponseSizeException>());
+      expect(state.files, hasLength(1));
+      expect(state.files.single.publishedPath, isNull);
+      expect(state.files.single.deleted, isTrue);
+      expect(
+        state.files.single.bytesWritten,
+        lessThanOrEqualTo(mirrorApkArtifactMaxBytes),
+      );
+    });
+
+    test('enabled GitHub discovery fallback bounds stalled APK headers', () {
+      fakeAsync((time) {
+        final requests = <http.BaseRequest>[];
+        final headers = Completer<http.StreamedResponse>();
+        final client = MockClient.streaming((request, _) async {
+          requests.add(request);
+          if (request.url.path.endsWith('/channels.json')) {
+            return _textResponse('unavailable', status: 503);
+          }
+          if (request.url.host == 'api.github.com') {
+            return _textResponse(
+              _githubReleasesJson(
+                url: 'https://example.com/decent-android-0.9.5.apk',
+              ),
+            );
+          }
+          if (request.url.host == 'example.com') {
+            return headers.future;
+          }
+          return _bytesResponse([], status: 404);
+        });
+        final updater = _updater(client, _fixtureResolver(client));
+        addTearDown(updater.dispose);
+        Object? failure;
+        updater.checkForUpdate('0.9.4').then((update) {
+          updater
+              .downloadUpdate(update!, cacheDir: root)
+              .then<void>((_) {}, onError: (Object error) => failure = error);
+        });
+        time.flushMicrotasks();
+        expect(requests, hasLength(3));
+        time.elapse(const Duration(seconds: 29));
+        time.flushMicrotasks();
+        expect(failure, isNull);
+        time.elapse(const Duration(seconds: 1));
+        time.flushMicrotasks();
+
+        expect(failure, isA<TimeoutException>());
+        expect(requests, hasLength(3));
+        time.elapse(const Duration(minutes: 5));
+        time.flushMicrotasks();
+        expect(requests, hasLength(3));
+      });
+    });
+
+    test('enabled GitHub discovery fallback bounds a stalled APK body', () {
+      fakeAsync((time) {
+        final requests = <http.BaseRequest>[];
+        final body = StreamController<List<int>>();
+        var canceled = false;
+        body.onCancel = () {
+          canceled = true;
+        };
+        addTearDown(() {
+          if (!body.isClosed) unawaited(body.close());
+        });
+        final client = MockClient.streaming((request, _) async {
+          requests.add(request);
+          if (request.url.path.endsWith('/channels.json')) {
+            return _textResponse('unavailable', status: 503);
+          }
+          if (request.url.host == 'api.github.com') {
+            return _textResponse(
+              _githubReleasesJson(
+                url: 'https://example.com/decent-android-0.9.5.apk',
+              ),
+            );
+          }
+          if (request.url.host == 'example.com') {
+            return http.StreamedResponse(body.stream, 200, contentLength: 4);
+          }
+          return _bytesResponse([], status: 404);
+        });
+        final updater = _updater(client, _fixtureResolver(client));
+        addTearDown(updater.dispose);
+        final state = _FileState();
+        Object? failure;
+        updater.checkForUpdate('0.9.4').then((update) {
+          IOOverrides.runZoned(
+            () => updater
+                .downloadUpdate(update!, cacheDir: root)
+                .then<void>((_) {}, onError: (Object error) => failure = error),
+            createFile: (path) => _MemoryFile(path, state),
+          );
+        });
+        time.flushMicrotasks();
+        expect(requests, hasLength(3));
+        expect(state.files, hasLength(1));
+        time.elapse(const Duration(seconds: 29));
+        time.flushMicrotasks();
+        expect(failure, isNull);
+        time.elapse(const Duration(seconds: 1));
+        time.flushMicrotasks();
+
+        expect(failure, isA<TimeoutException>());
+        expect(canceled, isTrue);
+        expect(state.files.single.publishedPath, isNull);
+        expect(state.files.single.deleted, isTrue);
+        expect(requests, hasLength(3));
+      });
+    });
+
+    test(
+      'enabled GitHub discovery fallback bounds a stalled unsupported redirect',
+      () {
+        fakeAsync((time) {
+          final requests = <http.BaseRequest>[];
+          final body = StreamController<List<int>>();
+          var canceled = false;
+          body.onCancel = () {
+            canceled = true;
+          };
+          addTearDown(() {
+            if (!body.isClosed) unawaited(body.close());
+          });
+          final client = MockClient.streaming((request, _) async {
+            requests.add(request);
+            if (request.url.path.endsWith('/channels.json')) {
+              return _textResponse('unavailable', status: 503);
+            }
+            if (request.url.host == 'api.github.com') {
+              return _textResponse(
+                _githubReleasesJson(
+                  url: 'https://example.com/decent-android-0.9.5.apk',
+                ),
+              );
+            }
+            if (request.url.host == 'example.com') {
+              return http.StreamedResponse(
+                body.stream,
+                302,
+                headers: {'location': 'ftp://example.com/not-an-apk'},
+              );
+            }
+            return _bytesResponse([], status: 404);
+          });
+          final updater = _updater(client, _fixtureResolver(client));
+          addTearDown(updater.dispose);
+          final state = _FileState();
+          Object? failure;
+          updater.checkForUpdate('0.9.4').then((update) {
+            IOOverrides.runZoned(
+              () => updater
+                  .downloadUpdate(update!, cacheDir: root)
+                  .then<void>(
+                    (_) {},
+                    onError: (Object error) => failure = error,
+                  ),
+              createFile: (path) => _MemoryFile(path, state),
+            );
+          });
+          time.flushMicrotasks();
+          expect(requests, hasLength(3));
+          expect(state.files, isEmpty);
+          time.elapse(const Duration(minutes: 21));
+          time.flushMicrotasks();
+
+          expect(
+            failure,
+            isNotNull,
+            reason: 'Rejected redirect still draining',
+          );
+          expect(canceled, isTrue);
+          expect(state.files, isEmpty);
+          expect(root.listSync(), isEmpty);
+          expect(requests.map((request) => request.url), [
+            Uri.parse('$mirrorReleaseOrigin/$_repo/channels.json'),
+            Uri.parse(
+              'https://api.github.com/repos/decentespresso/decaid/releases',
+            ),
+            Uri.parse('https://example.com/decent-android-0.9.5.apk'),
+          ]);
+        });
+      },
+    );
+
+    test('enabled GitHub discovery fallback follows an ordinary HTTPS APK redirect', () async {
+      final requests = <http.BaseRequest>[];
+      final client = MockClient.streaming((request, _) async {
+        requests.add(request);
+        if (request.url.path.endsWith('/channels.json')) {
+          return _textResponse('unavailable', status: 503);
+        }
+        if (request.url.host == 'api.github.com') {
+          return _textResponse(
+            _githubReleasesJson(
+              url: 'https://example.com/decent-android-0.9.5.apk',
+            ),
+          );
+        }
+        if (request.url.host == 'example.com') {
+          return http.StreamedResponse(
+            const Stream<List<int>>.empty(),
+            302,
+            headers: {
+              'location': 'https://cdn.example.com/decent-android-0.9.5.apk',
+            },
+          );
+        }
+        if (request.url.host == 'cdn.example.com') {
+          return _bytesResponse(_payloadA);
+        }
+        return _bytesResponse([], status: 404);
+      });
+      final updater = _updater(client, _fixtureResolver(client));
+      addTearDown(updater.dispose);
+      final update = await updater.checkForUpdate('0.9.4');
+
+      final path = await updater
+          .downloadUpdate(update!, cacheDir: root)
+          .timeout(const Duration(seconds: 5));
+
+      expect(await File(path).readAsBytes(), _payloadA);
+      expect(requests.map((request) => request.url), [
+        Uri.parse('$mirrorReleaseOrigin/$_repo/channels.json'),
+        Uri.parse(
+          'https://api.github.com/repos/decentespresso/decaid/releases',
+        ),
+        Uri.parse('https://example.com/decent-android-0.9.5.apk'),
+        Uri.parse('https://cdn.example.com/decent-android-0.9.5.apk'),
+      ]);
+    });
+
+    test('enabled GitHub discovery fallback bounds the overall APK transfer deadline', () {
+      fakeAsync((time) {
+        final requests = <http.BaseRequest>[];
+        final body = StreamController<List<int>>();
+        addTearDown(() {
+          if (!body.isClosed) unawaited(body.close());
+        });
+        final client = MockClient.streaming((request, _) async {
+          requests.add(request);
+          if (request.url.path.endsWith('/channels.json')) {
+            return _textResponse('unavailable', status: 503);
+          }
+          if (request.url.host == 'api.github.com') {
+            return _textResponse(
+              _githubReleasesJson(
+                url: 'https://example.com/decent-android-0.9.5.apk',
+              ),
+            );
+          }
+          if (request.url.host == 'example.com') {
+            return http.StreamedResponse(body.stream, 200);
+          }
+          return _bytesResponse([], status: 404);
+        });
+        final updater = _updater(client, _fixtureResolver(client));
+        addTearDown(updater.dispose);
+        final state = _FileState();
+        Object? failure;
+        updater.checkForUpdate('0.9.4').then((update) {
+          IOOverrides.runZoned(
+            () => updater
+                .downloadUpdate(update!, cacheDir: root)
+                .then<void>((_) {}, onError: (Object error) => failure = error),
+            createFile: (path) => _MemoryFile(path, state),
+          );
+        });
+        time.flushMicrotasks();
+        expect(requests, hasLength(3));
+        expect(state.files, hasLength(1));
+        var chunks = 0;
+        for (var index = 0; index < 70 && failure == null; index++) {
+          time.elapse(const Duration(seconds: 20));
+          time.flushMicrotasks();
+          if (failure != null) break;
+          body.add([1]);
+          time.flushMicrotasks();
+          chunks++;
+        }
+
+        expect(failure, isA<TimeoutException>());
+        expect(chunks, greaterThan(0));
+        expect(state.files.single.publishedPath, isNull);
+        expect(state.files.single.deleted, isTrue);
+        expect(requests, hasLength(3));
+      });
+    });
+
+    test(
+      'disabled Android routing keeps the legacy unbounded APK transfer',
+      () async {
+        final requests = <http.BaseRequest>[];
+        final client = MockClient.streaming((request, _) async {
+          requests.add(request);
+          if (request.url.host == 'api.github.com') {
+            return _textResponse(
+              _githubReleasesJson(
+                url: 'https://example.com/decent-android-0.9.5.apk',
+              ),
+            );
+          }
+          if (request.url.toString() ==
+              'https://example.com/decent-android-0.9.5.apk') {
+            return http.StreamedResponse(
+              Stream.empty(),
+              200,
+              contentLength: mirrorApkArtifactMaxBytes + 1,
+            );
+          }
+          return _bytesResponse([], status: 404);
+        });
+        final updater = _updater(
+          client,
+          MirrorReleaseResolver(
+            client: client,
+            now: () => _now,
+            disabledPlatforms: {_platform},
+          ),
+        );
+        addTearDown(updater.dispose);
+        final update = await updater.checkForUpdate('0.9.4');
+        expect(update?.version, '0.9.5');
+        expect(update?.mirrorDescriptor, isNull);
+        final state = _FileState();
+
+        final error = await IOOverrides.runZoned(
+          () => updater
+              .downloadUpdate(update!, cacheDir: root)
+              .then<Object?>((_) => null, onError: (Object error) => error),
+          createFile: (path) => _MemoryFile(path, state),
+        ).timeout(const Duration(seconds: 2));
+
+        expect(error, isA<HttpException>());
+        expect(error, isNot(isA<ReleaseResponseSizeException>()));
+        expect(requests.map((request) => request.url), [
+          Uri.parse(
+            'https://api.github.com/repos/decentespresso/decaid/releases',
+          ),
+          Uri.parse('https://example.com/decent-android-0.9.5.apk'),
+        ]);
+      },
+    );
   });
 
   group('UpdateCheckService mirror cache and ownership', () {
@@ -1568,6 +2200,49 @@ void main() {
       expect(fresh, path);
       expect(await File(fresh).readAsBytes(), _payloadA);
       expect(artifactRequests, 2);
+    });
+
+    test('direct install of a truncated cached mirror APK deletes the file when still owned', () async {
+      var artifactRequests = 0;
+      final requests = <http.BaseRequest>[];
+      final client = MockClient.streaming((request, body) async {
+        requests.add(request);
+        if (request.url.path.endsWith('/channels.json')) {
+          return _textResponse(
+            _metadata([
+              _entry(channel: 'stable', tag: 'v0.9.5', bytes: _payloadA),
+            ]),
+          );
+        }
+        if (request.url == _mirrorUrl('v0.9.5')) {
+          artifactRequests++;
+          return _bytesResponse(_payloadA);
+        }
+        return _bytesResponse([], status: 404);
+      });
+      final installer = _Installer();
+      final updater = _updater(
+        client,
+        _fixtureResolver(client),
+        apkInstaller: installer,
+      );
+      addTearDown(updater.dispose);
+      final service = _service(updater, MockSettingsService());
+      addTearDown(service.dispose);
+      await service.checkForUpdate();
+      final update = service.availableUpdate!;
+      final path = await service.downloadUpdate(update, (_) {});
+      await File(path).writeAsBytes(_payloadA.sublist(0, 100));
+      final requestsBefore = requests.length;
+
+      await expectLater(service.installUpdate(path), throwsStateError);
+
+      expect(File(path).existsSync(), isFalse);
+      expect(service.downloadedPath, isNull);
+      expect(service.currentState.phase, AppUpdatePhase.error);
+      expect(installer.calls, isEmpty);
+      expect(artifactRequests, 1);
+      expect(requests, hasLength(requestsBefore));
     });
 
     test(
