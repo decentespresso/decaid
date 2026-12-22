@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -12,11 +13,21 @@ import 'package:reaprime/src/services/apk_install_coordinator.dart';
 import 'package:reaprime/src/services/github_credentials.dart';
 import 'package:reaprime/src/services/github_rate_limit.dart';
 import 'package:reaprime/src/services/github_request.dart';
+import 'package:reaprime/src/services/mirror_apk_transfer.dart';
+import 'package:reaprime/src/services/mirror_release_resolver.dart';
 import 'package:reaprime/src/services/release_request.dart';
 import 'package:reaprime/src/util/remote_error.dart';
 
 export 'apk_install_coordinator.dart'
     show ApkInstallOutcome, InvalidApkException;
+
+const _mirrorRepository = 'decentespresso/decaid';
+const _mirrorSourceKind = 'app release';
+const _mirrorPlatform = 'android';
+final githubReleaseDiscoveryLimits = ReleaseResponseLimits(
+  maxBytes: 8 * 1024 * 1024,
+  timeout: const Duration(seconds: 15),
+);
 
 class UpdateInfo {
   final String version;
@@ -24,6 +35,7 @@ class UpdateInfo {
   final String releaseNotes;
   final bool isPrerelease;
   final String tagName;
+  final MirrorReleaseDescriptor? mirrorDescriptor;
 
   UpdateInfo({
     required this.version,
@@ -31,6 +43,7 @@ class UpdateInfo {
     required this.releaseNotes,
     required this.isPrerelease,
     required this.tagName,
+    this.mirrorDescriptor,
   });
 
   factory UpdateInfo.fromGitHubRelease(Map<String, dynamic> json) {
@@ -78,6 +91,12 @@ class AndroidUpdater {
   bool _disposed = false;
   final GithubRateLimit _rateLimit;
   final GithubCredentialProvider? credentials;
+  final MirrorReleaseResolver _mirrorResolver;
+  final bool _ownsMirrorResolver;
+  final Set<Completer<void>> _activeDownloads = {};
+  final Set<Completer<void>> _cancellations = {};
+  final Map<String, MirrorReleaseDescriptor> _mirrorArtifacts = {};
+  static final RegExp _mirrorDigestPattern = RegExp(r'^[0-9a-f]{64}$');
 
   AndroidUpdater({
     required this._owner,
@@ -87,11 +106,16 @@ class AndroidUpdater {
     bool? platformIsAndroid,
     DateTime Function()? now,
     GithubRateLimit? rateLimit,
+    MirrorReleaseResolver? mirrorResolver,
     this.credentials,
   }) : _rateLimit = rateLimit ?? GithubRateLimit(now: now),
        _httpClient = httpClient ?? http.Client(),
        _isAndroid = platformIsAndroid ?? Platform.isAndroid,
-       _apkInstaller = apkInstaller ?? ApkInstaller();
+       _apkInstaller = apkInstaller ?? ApkInstaller(),
+       _ownsMirrorResolver = mirrorResolver == null,
+       _mirrorResolver =
+           mirrorResolver ??
+           MirrorReleaseResolver(client: httpClient, now: now);
 
   String get _releasesUrl =>
       'https://api.github.com/repos/$_owner/$_repo/releases';
@@ -101,15 +125,35 @@ class AndroidUpdater {
     UpdateChannel channel = UpdateChannel.stable,
   }) async {
     try {
+      if (_disposed) return null;
       _log.info(
         'Checking for updates on $channel channel (current: $currentVersion)',
       );
+
+      var mirrorAttempted = false;
+      if (_mirrorEligible) {
+        final resolution = await _resolveMirrorDescriptor(channel);
+        mirrorAttempted = resolution.attempted;
+        if (_disposed) return null;
+        final descriptor = resolution.descriptor;
+        if (descriptor != null) {
+          final updateInfo = _updateInfoFromMirror(descriptor);
+          if (_isNewerVersion(updateInfo.version, currentVersion)) {
+            _log.info('Update available from mirror: ${updateInfo.version}');
+            return updateInfo;
+          }
+          _log.info('Already on latest version');
+          return null;
+        }
+      }
+      if (_disposed) return null;
 
       final response = await githubGet(
         _releasesUrl,
         rateLimit: _rateLimit,
         client: _httpClient,
         credentials: credentials,
+        bounds: mirrorAttempted ? githubReleaseDiscoveryLimits : null,
       );
 
       final releases = json.decode(response.body) as List<dynamic>;
@@ -164,6 +208,14 @@ class AndroidUpdater {
     Function(double progress)? onProgress,
     Directory? cacheDir,
   }) async {
+    final mirrorDescriptor = updateInfo.mirrorDescriptor;
+    if (mirrorDescriptor != null) {
+      return _downloadMirrorUpdate(
+        mirrorDescriptor,
+        onProgress: onProgress,
+        cacheDir: cacheDir,
+      );
+    }
     var received = 0;
     int? declared;
     try {
@@ -232,6 +284,98 @@ class AndroidUpdater {
     }
   }
 
+  Future<String> _downloadMirrorUpdate(
+    MirrorReleaseDescriptor descriptor, {
+    Function(double progress)? onProgress,
+    Directory? cacheDir,
+  }) async {
+    var received = 0;
+    int? declared;
+    try {
+      if (_disposed) throw const MirrorApkTransferCancelledException();
+      _log.info('Downloading update from ${descriptor.mirrorUrl}');
+      final dir = cacheDir ?? await getTemporaryDirectory();
+      final apkPath = _mirrorCachePath(dir, descriptor);
+      final abort = Completer<void>();
+      _activeDownloads.add(abort);
+      if (_disposed && !abort.isCompleted) abort.complete();
+      try {
+        final result = await _mirrorResolver.downloadApkToFile(
+          descriptor,
+          destinationPath: apkPath,
+          onProgress: onProgress,
+          abortTrigger: abort.future,
+        );
+        if (_disposed) {
+          throw const MirrorApkTransferCancelledException();
+        }
+        _mirrorArtifacts[result.path] = descriptor;
+        received = result.bytes;
+        declared = descriptor.size;
+        _log.info(
+          'Downloaded update: bytes=$received '
+          'declaredBytes=$declared sha256=${result.sha256}',
+        );
+        return result.path;
+      } finally {
+        _activeDownloads.remove(abort);
+      }
+    } catch (e, stackTrace) {
+      _log.warning(
+        'APK download failed: receivedBytes=$received '
+        'declaredBytes=${declared ?? 'unknown'}',
+      );
+      _log.severe('Error downloading update', e, stackTrace);
+      rethrow;
+    }
+  }
+
+  String _mirrorCachePath(Directory dir, MirrorReleaseDescriptor descriptor) {
+    final digest = _mirrorDigestPattern.hasMatch(descriptor.sha256)
+        ? descriptor.sha256
+        : 'invalid';
+    return '${dir.path}/mirror_update_$digest.apk';
+  }
+
+  Future<MirrorCachedApkStatus> _verifyMirrorArtifact(
+    String apkPath, {
+    Future<void>? abortTrigger,
+  }) async {
+    final descriptor = _mirrorArtifacts[apkPath];
+    if (descriptor == null) return MirrorCachedApkStatus.valid;
+    final status = await verifyCachedMirrorApk(
+      File(apkPath),
+      expectedSize: descriptor.size,
+      expectedSha256: descriptor.sha256,
+      abortTrigger: abortTrigger,
+    );
+    if (status == MirrorCachedApkStatus.invalid) {
+      _log.warning('Mirror APK integrity mismatch; discarding cached file');
+    }
+    return status;
+  }
+
+  Completer<void> _registerCancellation() {
+    final cancellation = Completer<void>();
+    if (_disposed) {
+      cancellation.complete();
+    } else {
+      _cancellations.add(cancellation);
+    }
+    return cancellation;
+  }
+
+  void _releaseCancellation(Completer<void> cancellation) {
+    _cancellations.remove(cancellation);
+  }
+
+  void _cancelActiveOperations() {
+    for (final cancellation in _cancellations.toList(growable: false)) {
+      if (!cancellation.isCompleted) cancellation.complete();
+    }
+    _cancellations.clear();
+  }
+
   Future<bool> canInstallPackages() async =>
       _isAndroid && await _apkInstaller.canInstallPackages();
 
@@ -247,23 +391,121 @@ class AndroidUpdater {
     }
     if (_disposed) return ApkInstallOutcome.cancelled;
     final generation = _installGeneration;
-    final valid = await isDownloadedApkValid(apkPath);
-    if (_disposed || generation != _installGeneration) {
-      return ApkInstallOutcome.cancelled;
+    final cancellation = _registerCancellation();
+    bool cancelledNow() =>
+        _disposed ||
+        cancellation.isCompleted ||
+        generation != _installGeneration;
+    try {
+      final mirrorStatus = await _verifyMirrorArtifact(
+        apkPath,
+        abortTrigger: cancellation.future,
+      );
+      if (cancelledNow()) return ApkInstallOutcome.cancelled;
+      if (mirrorStatus == MirrorCachedApkStatus.cancelled) {
+        return ApkInstallOutcome.cancelled;
+      }
+      if (mirrorStatus == MirrorCachedApkStatus.invalid) {
+        throw const MirrorArtifactIntegrityException(
+          'cached artifact does not match the release descriptor',
+        );
+      }
+      final valid = await isDownloadedApkValid(apkPath);
+      if (cancelledNow()) return ApkInstallOutcome.cancelled;
+      if (!valid) throw const InvalidApkException();
+      final coordinator = _installCoordinator ??= ApkInstallCoordinator(
+        _MirrorVerifyingApkInstaller(_apkInstaller, this),
+      );
+      try {
+        return await coordinator.install(
+          apkPath,
+          requestPermission: requestPermission,
+        );
+      } on _MirrorInstallCancelledException {
+        return ApkInstallOutcome.cancelled;
+      }
+    } finally {
+      _releaseCancellation(cancellation);
     }
-    if (!valid) throw const InvalidApkException();
-    final coordinator = _installCoordinator ??= ApkInstallCoordinator(
-      _apkInstaller,
-    );
-    return coordinator.install(apkPath, requestPermission: requestPermission);
   }
 
   void cancelInstall() {
     _installGeneration++;
+    _cancelActiveOperations();
     final coordinator = _installCoordinator;
     _installCoordinator = null;
     coordinator?.dispose();
   }
+
+  bool get _mirrorEligible =>
+      _isAndroid && _owner == 'decentespresso' && _repo == 'decaid';
+
+  Future<({MirrorReleaseDescriptor? descriptor, bool attempted})>
+  _resolveMirrorDescriptor(UpdateChannel channel) async {
+    final channels = channel == UpdateChannel.beta
+        ? const ['beta', 'stable']
+        : const ['stable'];
+    final candidates = <MirrorReleaseDescriptor>[];
+    var attempted = false;
+    for (final mirrorChannel in channels) {
+      if (_disposed) break;
+      try {
+        final descriptor = await _mirrorResolver.resolve(
+          repository: _mirrorRepository,
+          sourceKind: _mirrorSourceKind,
+          platform: _mirrorPlatform,
+          channel: mirrorChannel,
+          onDiscoveryAttempt: () {
+            attempted = true;
+          },
+        );
+        if (descriptor != null) candidates.add(descriptor);
+      } catch (error, stackTrace) {
+        _log.warning(
+          'Mirror release discovery failed for $mirrorChannel',
+          error,
+          stackTrace,
+        );
+      }
+    }
+    MirrorReleaseDescriptor? selected;
+    Version? selectedVersion;
+    for (final descriptor in candidates) {
+      final Version version;
+      try {
+        version = Version.parse(_versionFromTag(descriptor.tag));
+      } catch (error, stackTrace) {
+        _log.warning(
+          'Skipping invalid mirror release version',
+          error,
+          stackTrace,
+        );
+        continue;
+      }
+      if (selectedVersion == null || version.compareTo(selectedVersion) > 0) {
+        selected = descriptor;
+        selectedVersion = version;
+      }
+    }
+    if (selected != null) {
+      _log.info('Resolved ${selected.channel} mirror release ${selected.tag}');
+    }
+    return (descriptor: selected, attempted: attempted);
+  }
+
+  UpdateInfo _updateInfoFromMirror(MirrorReleaseDescriptor descriptor) {
+    return UpdateInfo(
+      version: _versionFromTag(descriptor.tag),
+      downloadUrl: descriptor.githubUrl.toString(),
+      releaseNotes: descriptor.body,
+      isPrerelease: descriptor.prerelease,
+      tagName: descriptor.tag,
+      mirrorDescriptor: descriptor,
+    );
+  }
+
+  String _versionFromTag(String tag) =>
+      tag.startsWith('v') ? tag.substring(1) : tag;
 
   UpdateInfo? _parseRelease(Object? release, UpdateChannel channel) {
     try {
@@ -291,10 +533,66 @@ class AndroidUpdater {
   }
 
   void dispose() {
+    if (_disposed) return;
     _disposed = true;
+    for (final abort in _activeDownloads.toList(growable: false)) {
+      if (!abort.isCompleted) abort.complete();
+    }
+    _activeDownloads.clear();
+    _mirrorArtifacts.clear();
+    if (_ownsMirrorResolver) _mirrorResolver.close();
     cancelInstall();
     _httpClient.close();
   }
+}
+
+class _MirrorInstallCancelledException implements Exception {
+  const _MirrorInstallCancelledException();
+}
+
+class _MirrorVerifyingApkInstaller extends ApkInstaller {
+  _MirrorVerifyingApkInstaller(this._delegate, this._updater);
+
+  final ApkInstaller _delegate;
+  final AndroidUpdater _updater;
+
+  @override
+  Future<bool> isValidApk(String path) => _delegate.isValidApk(path);
+
+  @override
+  Future<bool> installApk(String apkPath) async {
+    final generation = _updater._installGeneration;
+    final cancellation = _updater._registerCancellation();
+    bool cancelledNow() =>
+        _updater._disposed ||
+        cancellation.isCompleted ||
+        generation != _updater._installGeneration;
+    try {
+      final status = await _updater._verifyMirrorArtifact(
+        apkPath,
+        abortTrigger: cancellation.future,
+      );
+      if (cancelledNow() || status == MirrorCachedApkStatus.cancelled) {
+        throw const _MirrorInstallCancelledException();
+      }
+      if (status == MirrorCachedApkStatus.invalid) {
+        throw const MirrorArtifactIntegrityException(
+          'cached artifact does not match the release descriptor',
+        );
+      }
+      if (cancelledNow()) throw const _MirrorInstallCancelledException();
+      return await _delegate.installApk(apkPath);
+    } finally {
+      _updater._releaseCancellation(cancellation);
+    }
+  }
+
+  @override
+  Future<bool> canInstallPackages() => _delegate.canInstallPackages();
+
+  @override
+  Future<void> requestInstallPermission() =>
+      _delegate.requestInstallPermission();
 }
 
 class _DigestSink implements Sink<Digest> {

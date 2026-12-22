@@ -101,6 +101,83 @@ Future<MirrorReleaseDescriptor> _resolve(
   return descriptor!;
 }
 
+const _androidRepo = 'decentespresso/decaid';
+
+Map<String, dynamic> _androidEntry({
+  String channel = 'stable',
+  String tag = 'v0.9.5',
+  String? asset,
+  String status = 'ok',
+  String? pointer,
+  String? url,
+  String? sha256,
+  int size = 4,
+  String publishedAt = '2026-12-07T09:05:27Z',
+  bool? prerelease,
+}) {
+  final resolvedAsset = asset ?? 'decaid-android-$tag.apk';
+  return _entry(
+    platform: 'android',
+    channel: channel,
+    status: status,
+    tag: tag,
+    asset: resolvedAsset,
+    pointer: pointer ?? '$mirrorReleaseOrigin/$_androidRepo/android/$channel',
+    url:
+        url ??
+        '$mirrorReleaseOrigin/$_androidRepo/releases/download/$tag/$resolvedAsset',
+    sha256: sha256,
+    size: size,
+    publishedAt: publishedAt,
+    prerelease: prerelease ?? tag.split('+').first.contains('-'),
+  );
+}
+
+String _androidMetadata({
+  String channel = 'stable',
+  String tag = 'v0.9.5',
+  String? asset,
+  int size = 4,
+  String status = 'ok',
+  dynamic syncStatus = 'ok',
+  dynamic reconciledAt = '2026-12-07T09:05:34Z',
+  Map<String, dynamic>? entry,
+}) => _metadata(
+  repo: _androidRepo,
+  syncStatus: syncStatus,
+  reconciledAt: reconciledAt,
+  channels: [
+    entry ??
+        _androidEntry(
+          channel: channel,
+          tag: tag,
+          asset: asset,
+          size: size,
+          status: status,
+        ),
+  ],
+);
+
+MirrorReleaseResolver _androidResolver(
+  List<http.Request> requests,
+  String metadata, {
+  bool fixture = true,
+  Set<String> disabledRepositories = const {},
+  Set<String> disabledPlatforms = const {},
+}) => MirrorReleaseResolver(
+  client: MockClient((request) async {
+    requests.add(request);
+    if (request.url.path.endsWith('/channels.json')) {
+      return http.Response(metadata, 200);
+    }
+    return http.Response.bytes(_bytes, 200);
+  }),
+  now: () => _now,
+  enableAndroidFixturePolicy: fixture,
+  disabledRepositories: disabledRepositories,
+  disabledPlatforms: disabledPlatforms,
+);
+
 class _TrackingClient extends http.BaseClient {
   _TrackingClient(this.delegate);
   final http.Client delegate;
@@ -662,6 +739,32 @@ void main() {
     },
   );
 
+  test(
+    'disposing the resolver cancels an outstanding metadata request',
+    () async {
+      final requests = <http.BaseRequest>[];
+      final resolver = MirrorReleaseResolver(
+        client: MockClient.streaming((request, _) {
+          requests.add(request);
+          return Completer<http.StreamedResponse>().future;
+        }),
+        now: () => _now,
+      );
+      final pending = resolver.resolve(
+        repository: _repo,
+        sourceKind: 'github_release',
+        platform: '',
+        channel: 'stable',
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(requests, hasLength(1));
+      resolver.dispose();
+
+      expect(await pending.timeout(const Duration(seconds: 2)), isNull);
+      expect(requests, hasLength(1));
+    },
+  );
+
   test('artifact header timeout cancels late mirror response and only pins fallback', () {
     fakeAsync((time) {
       final lateResponse = Completer<http.StreamedResponse>();
@@ -1162,6 +1265,145 @@ void main() {
     ]);
   });
 
+  test('exhausted redirects with an oversized terminal body keep exact GitHub fallback', () async {
+    final requests = <http.BaseRequest>[];
+    final cdn = Uri.parse(
+      'https://release-assets.githubusercontent.com:443/download?sig=synthetic',
+    );
+    final terminal = StreamController<List<int>>();
+    var terminalCanceled = false;
+    terminal.onCancel = () {
+      terminalCanceled = true;
+    };
+    addTearDown(() {
+      if (!terminal.isClosed) unawaited(terminal.close());
+    });
+    var githubRequests = 0;
+    late MirrorReleaseDescriptor descriptor;
+    final resolver = MirrorReleaseResolver(
+      client: MockClient.streaming((request, _) async {
+        requests.add(request);
+        if (request.url.path.endsWith('/channels.json')) {
+          return http.StreamedResponse(
+            Stream.value(utf8.encode(_metadata())),
+            200,
+          );
+        }
+        if (request.url == descriptor.mirrorUrl) {
+          return http.StreamedResponse(
+            const Stream.empty(),
+            302,
+            headers: {'location': descriptor.githubUrl.toString()},
+          );
+        }
+        if (request.url == descriptor.githubUrl) {
+          githubRequests++;
+          if (githubRequests == 1) {
+            return http.StreamedResponse(
+              const Stream.empty(),
+              302,
+              headers: {'location': cdn.toString()},
+            );
+          }
+          return http.StreamedResponse(
+            Stream.value(_bytes),
+            200,
+            contentLength: _bytes.length,
+          );
+        }
+        if (request.url == cdn) {
+          if (requests.length == 7) {
+            return http.StreamedResponse(
+              terminal.stream,
+              302,
+              headers: {'location': cdn.toString()},
+              contentLength: _bytes.length + 1,
+            );
+          }
+          return http.StreamedResponse(
+            const Stream.empty(),
+            302,
+            headers: {'location': cdn.toString()},
+          );
+        }
+        throw StateError('unexpected fixture destination: ${request.url}');
+      }),
+      now: () => _now,
+    );
+    descriptor = await _resolve(resolver);
+
+    final result = await resolver.downloadWithSource(descriptor);
+
+    expect(result.bytes, _bytes);
+    expect(result.fromMirror, isFalse);
+    expect(terminalCanceled, isTrue);
+    expect(requests, hasLength(8));
+    expect(githubRequests, 2);
+    expect(
+      requests.where((request) => request.url == descriptor.githubUrl),
+      hasLength(2),
+    );
+  });
+
+  test(
+    'ZIP oversized redirect headers keep baseline exact GitHub fallback',
+    () async {
+      final requests = <http.BaseRequest>[];
+      var bodyCanceled = false;
+      final body = StreamController<List<int>>(
+        onCancel: () {
+          bodyCanceled = true;
+        },
+      );
+      addTearDown(() {
+        if (!body.isClosed) unawaited(body.close());
+      });
+      late MirrorReleaseDescriptor descriptor;
+      final resolver = MirrorReleaseResolver(
+        client: MockClient.streaming((request, _) async {
+          requests.add(request);
+          if (request.url.path.endsWith('/channels.json')) {
+            return http.StreamedResponse(
+              Stream.value(utf8.encode(_metadata())),
+              200,
+            );
+          }
+          if (request.url == descriptor.mirrorUrl) {
+            return http.StreamedResponse(
+              body.stream,
+              302,
+              headers: {
+                'location': descriptor.githubUrl.toString(),
+                'oversized': 'x' * (17 * 1024),
+              },
+            );
+          }
+          if (request.url == descriptor.githubUrl) {
+            return http.StreamedResponse(
+              Stream.value(_bytes),
+              200,
+              contentLength: _bytes.length,
+            );
+          }
+          throw StateError('unexpected fixture destination: ${request.url}');
+        }),
+        now: () => _now,
+      );
+      descriptor = await _resolve(resolver);
+
+      final result = await resolver.downloadWithSource(descriptor);
+
+      expect(result.fromMirror, isFalse);
+      expect(result.bytes, _bytes);
+      expect(bodyCanceled, isTrue);
+      expect(requests.map((request) => request.url), [
+        Uri.parse('https://fast.decentespresso.com:443/$_repo/channels.json'),
+        descriptor.mirrorUrl,
+        descriptor.githubUrl,
+      ]);
+    },
+  );
+
   test('streaming oversized HTTP503 mirror response falls back without integrity classification', () async {
     final requests = <http.BaseRequest>[];
     final resolver = MirrorReleaseResolver(
@@ -1294,6 +1536,62 @@ void main() {
       descriptor.githubUrl,
     ]);
   });
+
+  test(
+    'malformed mirror redirect Location falls back to the exact pinned ZIP',
+    () async {
+      final requests = <http.BaseRequest>[];
+      var mirrorCanceled = false;
+      final body = StreamController<List<int>>(
+        onCancel: () {
+          mirrorCanceled = true;
+        },
+      );
+      addTearDown(() {
+        if (!body.isClosed) unawaited(body.close());
+      });
+      late MirrorReleaseDescriptor descriptor;
+      final resolver = MirrorReleaseResolver(
+        now: () => _now,
+        client: MockClient.streaming((request, _) async {
+          requests.add(request);
+          if (request.url.path.endsWith('/channels.json')) {
+            return http.StreamedResponse(
+              Stream.value(utf8.encode(_metadata())),
+              200,
+            );
+          }
+          if (request.url == descriptor.mirrorUrl) {
+            return http.StreamedResponse(
+              body.stream,
+              302,
+              headers: {'location': 'https://['},
+            );
+          }
+          if (request.url == descriptor.githubUrl) {
+            return http.StreamedResponse(
+              Stream.value(_bytes),
+              200,
+              contentLength: _bytes.length,
+            );
+          }
+          throw StateError('unexpected fixture destination: ${request.url}');
+        }),
+      );
+      descriptor = await _resolve(resolver);
+
+      final result = await resolver.downloadWithSource(descriptor);
+
+      expect(result.fromMirror, isFalse);
+      expect(result.bytes, _bytes);
+      expect(mirrorCanceled, isTrue);
+      expect(requests.map((request) => request.url), [
+        Uri.parse('https://fast.decentespresso.com:443/$_repo/channels.json'),
+        descriptor.mirrorUrl,
+        descriptor.githubUrl,
+      ]);
+    },
+  );
 
   test('mirror to exact GitHub URL then CDN is accepted, including CDN query', () async {
     final requests = <http.Request>[];
@@ -1510,5 +1808,319 @@ void main() {
       requests.where((request) => request.url.host == 'evil.example'),
       isEmpty,
     );
+  });
+
+  group('Android fixture mirror policy', () {
+    test(
+      'Android is 256 MiB stream-only and ZIP stays enabled at 64 MiB buffered',
+      () {
+        expect(mirrorArtifactMaxBytes, 64 * 1024 * 1024);
+        expect(mirrorApkArtifactMaxBytes, 256 * 1024 * 1024);
+        final zip = mirrorReleasePolicies.singleWhere(
+          (policy) => policy.repository == _repo,
+        );
+        expect(zip.enabled, isTrue);
+        expect(zip.maxArtifactBytes, mirrorArtifactMaxBytes);
+        expect(zip.streamOnly, isFalse);
+        final android = mirrorReleasePolicies.singleWhere(
+          (policy) =>
+              policy.repository == _androidRepo && policy.platform == 'android',
+        );
+        expect(android.enabled, isFalse);
+        expect(android.maxArtifactBytes, mirrorApkArtifactMaxBytes);
+        expect(android.streamOnly, isTrue);
+      },
+    );
+
+    test('production Android policy stays disabled for stable and beta without mirror requests', () async {
+      for (final channel in ['stable', 'beta']) {
+        final tag = channel == 'beta' ? 'v0.9.5-beta.2' : 'v0.9.5';
+        final requests = <http.Request>[];
+        final resolver = _androidResolver(
+          requests,
+          _androidMetadata(channel: channel, tag: tag),
+          fixture: false,
+        );
+        expect(
+          await resolver.resolve(
+            repository: _androidRepo,
+            sourceKind: 'app release',
+            platform: 'android',
+            channel: channel,
+            asset: 'decaid-android-$tag.apk',
+          ),
+          isNull,
+        );
+        expect(requests, isEmpty);
+      }
+    });
+
+    test('fixture opt-in resolves exact stable and beta APK candidates', () async {
+      final cases = <(String, String, bool)>[
+        ('stable', 'v0.9.5', false),
+        ('beta', 'v0.9.5-beta.2', true),
+      ];
+      for (final (channel, tag, prerelease) in cases) {
+        final asset = 'decaid-android-$tag.apk';
+        final requests = <http.Request>[];
+        final resolver = _androidResolver(
+          requests,
+          _androidMetadata(channel: channel, tag: tag),
+        );
+        final descriptor = await _resolve(
+          resolver,
+          repository: _androidRepo,
+          sourceKind: 'app release',
+          platform: 'android',
+          channel: channel,
+          asset: asset,
+        );
+        expect(descriptor.tag, tag);
+        expect(descriptor.asset, asset);
+        expect(descriptor.prerelease, prerelease);
+        expect(descriptor.channel, channel);
+        expect(descriptor.includePrerelease, channel == 'beta');
+        expect(
+          descriptor.mirrorUrl,
+          Uri.parse(
+            '$mirrorReleaseOrigin/$_androidRepo/releases/download/$tag/$asset',
+          ),
+        );
+        expect(
+          descriptor.githubUrl,
+          Uri.parse(
+            'https://github.com/$_androidRepo/releases/download/$tag/$asset',
+          ),
+        );
+        expect(
+          descriptor.pointerUrl,
+          Uri.parse('$mirrorReleaseOrigin/$_androidRepo/android/$channel'),
+        );
+        expect(requests, hasLength(1));
+        expect(
+          requests.single.url,
+          Uri.parse('$mirrorReleaseOrigin/$_androidRepo/channels.json'),
+        );
+        expect(requests.single.headers['authorization'], isNull);
+        expect(
+          requests.any((request) => request.url.host == 'api.github.com'),
+          isFalse,
+        );
+      }
+    });
+
+    test('fixture opt-in does not widen disabled, other-platform or arbitrary policies', () async {
+      final requests = <http.Request>[];
+      final resolver = _androidResolver(requests, _metadata(), fixture: true);
+      for (final request in [
+        (
+          repository: _androidRepo,
+          sourceKind: 'app release',
+          platform: 'windows-x64',
+          asset: 'decaid-windows-x64-v1.0.0.zip',
+        ),
+        (
+          repository: _androidRepo,
+          sourceKind: 'app release',
+          platform: 'macos',
+          asset: 'decaid-macos-v1.0.0.zip',
+        ),
+        (
+          repository: 'example/other',
+          sourceKind: 'github_release',
+          platform: 'android',
+          asset: 'decaid-android-v1.0.0.apk',
+        ),
+      ]) {
+        expect(
+          await resolver.resolve(
+            repository: request.repository,
+            sourceKind: request.sourceKind,
+            platform: request.platform,
+            channel: 'stable',
+            asset: request.asset,
+          ),
+          isNull,
+        );
+      }
+      expect(requests, isEmpty);
+      final disabledRequests = <http.Request>[];
+      final disabled = _androidResolver(
+        disabledRequests,
+        _androidMetadata(),
+        fixture: true,
+        disabledPlatforms: {'android'},
+      );
+      expect(
+        await disabled.resolve(
+          repository: _androidRepo,
+          sourceKind: 'app release',
+          platform: 'android',
+          channel: 'stable',
+          asset: 'decaid-android-v0.9.5.apk',
+        ),
+        isNull,
+      );
+      expect(disabledRequests, isEmpty);
+    });
+
+    test(
+      'fixture Android metadata failures return null for GitHub discovery',
+      () async {
+        for (final metadata in [
+          _androidMetadata(syncStatus: 'error'),
+          _androidMetadata(reconciledAt: '2026-12-07T07:59:59Z'),
+          _androidMetadata(entry: _androidEntry(status: 'unavailable')),
+          _androidMetadata(entry: _androidEntry(asset: 'other.apk')),
+          '{"repo":"$_androidRepo"}',
+        ]) {
+          final requests = <http.Request>[];
+          final resolver = _androidResolver(requests, metadata);
+          expect(
+            await resolver.resolve(
+              repository: _androidRepo,
+              sourceKind: 'app release',
+              platform: 'android',
+              channel: 'stable',
+              asset: 'decaid-android-v0.9.5.apk',
+            ),
+            isNull,
+          );
+          expect(requests, hasLength(1));
+        }
+      },
+    );
+
+    test('consumer limits accept Android over 64 MiB up to 256 MiB and keep ZIP at 64 MiB', () async {
+      const overZip = mirrorArtifactMaxBytes + 1;
+      final androidRequests = <http.Request>[];
+      final android = _androidResolver(
+        androidRequests,
+        _androidMetadata(size: overZip),
+      );
+      final descriptor = await _resolve(
+        android,
+        repository: _androidRepo,
+        sourceKind: 'app release',
+        platform: 'android',
+        channel: 'stable',
+        asset: 'decaid-android-v0.9.5.apk',
+      );
+      expect(descriptor.size, overZip);
+      await expectLater(
+        android.downloadWithSource(descriptor),
+        throwsA(isA<MirrorArtifactSecurityException>()),
+      );
+      expect(androidRequests, hasLength(1));
+
+      final maxDescriptor = await _resolve(
+        _androidResolver([], _androidMetadata(size: mirrorApkArtifactMaxBytes)),
+        repository: _androidRepo,
+        sourceKind: 'app release',
+        platform: 'android',
+        channel: 'stable',
+        asset: 'decaid-android-v0.9.5.apk',
+      );
+      expect(maxDescriptor.size, mirrorApkArtifactMaxBytes);
+
+      final overMaxRequests = <http.Request>[];
+      expect(
+        await _androidResolver(
+          overMaxRequests,
+          _androidMetadata(size: mirrorApkArtifactMaxBytes + 1),
+        ).resolve(
+          repository: _androidRepo,
+          sourceKind: 'app release',
+          platform: 'android',
+          channel: 'stable',
+          asset: 'decaid-android-v0.9.5.apk',
+        ),
+        isNull,
+      );
+      expect(overMaxRequests, hasLength(1));
+
+      final zipRequests = <http.Request>[];
+      final zip = _resolver(
+        zipRequests,
+        _metadata(channels: [_entry(size: overZip)]),
+      );
+      expect(
+        await zip.resolve(
+          repository: _repo,
+          sourceKind: 'github_release',
+          platform: '',
+          channel: 'stable',
+          asset: _asset,
+        ),
+        isNull,
+      );
+      expect(zipRequests, hasLength(1));
+    });
+
+    test(
+      'oversized Android metadata is rejected within the metadata limit',
+      () async {
+        final valid = _androidMetadata();
+        final padded = utf8.encode(valid.padRight(mirrorMetadataMaxBytes, ' '));
+        expect(padded.length, mirrorMetadataMaxBytes);
+        for (final declared in [true, false]) {
+          var canceled = false;
+          final body = StreamController<List<int>>();
+          body.onCancel = () => canceled = true;
+          addTearDown(() {
+            if (!body.isClosed) unawaited(body.close());
+          });
+          final requests = <http.BaseRequest>[];
+          final client = MockClient.streaming((request, _) async {
+            requests.add(request);
+            if (declared) {
+              return http.StreamedResponse(
+                body.stream,
+                200,
+                contentLength: mirrorMetadataMaxBytes + 1,
+              );
+            }
+            return http.StreamedResponse(body.stream, 200);
+          });
+          final resolver = MirrorReleaseResolver(
+            client: client,
+            now: () => _now,
+            enableAndroidFixturePolicy: true,
+          );
+          final pending = resolver.resolve(
+            repository: _androidRepo,
+            sourceKind: 'app release',
+            platform: 'android',
+            channel: 'stable',
+            asset: 'decaid-android-v0.9.5.apk',
+          );
+          if (!declared) {
+            body.add(padded);
+            body.add(const [0x20]);
+          }
+          expect(await pending.timeout(const Duration(seconds: 2)), isNull);
+          expect(requests, hasLength(1));
+          expect(canceled, isTrue);
+        }
+      },
+    );
+
+    test('buffered downloads reject stream-only Android descriptors', () async {
+      final requests = <http.Request>[];
+      final resolver = _androidResolver(requests, _androidMetadata());
+      final descriptor = await _resolve(
+        resolver,
+        repository: _androidRepo,
+        sourceKind: 'app release',
+        platform: 'android',
+        channel: 'stable',
+        asset: 'decaid-android-v0.9.5.apk',
+      );
+      await expectLater(
+        resolver.downloadWithSource(descriptor),
+        throwsA(isA<MirrorArtifactSecurityException>()),
+      );
+      expect(requests, hasLength(1));
+    });
   });
 }

@@ -179,6 +179,38 @@ void main() {
       },
     );
 
+    test('malformed Location cancels an open body with bounded cleanup and the legacy exception for the default shared caller', () async {
+      var sends = 0;
+      var cancelled = false;
+      final body = StreamController<List<int>>(
+        onCancel: () {
+          cancelled = true;
+          return Completer<void>().future;
+        },
+      );
+      addTearDown(() {
+        if (!body.isClosed) unawaited(body.close());
+      });
+      final client = MockClient.streaming((_, _) async {
+        sends++;
+        return http.StreamedResponse(
+          body.stream,
+          302,
+          headers: {'location': 'https://['},
+        );
+      });
+
+      final error =
+          await releaseStreamRequest(client, Uri.parse(mirrorReleaseUrl))
+              .then<Object?>((_) => null, onError: (Object error) => error)
+              .timeout(const Duration(seconds: 2));
+
+      expect(error, isA<FormatException>());
+      expect(error, isNot(isA<ReleaseRedirectRejectedException>()));
+      expect(sends, 1);
+      expect(cancelled, isTrue);
+    });
+
     for (final validateRaw in [false, true]) {
       test(
         'raw redirect validation opt-in $validateRaw preserves direct resolution',

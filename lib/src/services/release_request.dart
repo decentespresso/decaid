@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:typed_data';
 
-import 'package:clock/clock.dart';
 import 'package:http/http.dart' as http;
 import 'package:reaprime/build_info.dart';
 import 'package:reaprime/src/util/remote_error.dart';
@@ -27,6 +26,20 @@ final class ReleaseResponseSizeException extends http.ClientException {
     : super('Release response body exceeds the configured limit', target);
 
   final int? statusCode;
+}
+
+final class ReleaseResponseHeaderSizeException extends http.ClientException {
+  ReleaseResponseHeaderSizeException(Uri target, {this.statusCode})
+    : super('Release response headers exceed the configured limit', target);
+
+  final int? statusCode;
+}
+
+final class ReleaseRequestCancelledException implements Exception {
+  const ReleaseRequestCancelledException();
+
+  @override
+  String toString() => 'ReleaseRequestCancelledException';
 }
 
 String releaseUserAgent({String version = BuildInfo.version}) {
@@ -57,160 +70,258 @@ Future<http.StreamedResponse> releaseStreamRequest(
   int? maxResponseHeaderBytes,
   int? maxResponseBodyBytes,
   Duration? totalTimeout,
+  Future<void>? totalTimeoutTrigger,
   bool cancelResponseBodyOnRejection = false,
+  bool strictRedirectRejection = false,
+  Future<void>? abortTrigger,
 }) async {
   var target = url;
-  final deadline = totalTimeout == null ? null : clock.now().add(totalTimeout);
+  final deadline = Completer<void>();
+  var deadlineExpired = false;
+  Timer? deadlineTimer;
+  void expireDeadline() {
+    if (deadlineExpired) return;
+    deadlineExpired = true;
+    if (!deadline.isCompleted) deadline.complete();
+  }
+
+  final hasDeadline = totalTimeout != null || totalTimeoutTrigger != null;
+  if (totalTimeout != null) {
+    if (totalTimeout <= Duration.zero) {
+      expireDeadline();
+    } else {
+      deadlineTimer = Timer(totalTimeout, expireDeadline);
+    }
+  }
+  if (totalTimeoutTrigger != null) {
+    totalTimeoutTrigger.then<void>(
+      (_) => expireDeadline(),
+      onError: (Object _) => expireDeadline(),
+    );
+  }
   void checkDeadline() {
-    if (deadline != null && !clock.now().isBefore(deadline)) {
+    if (deadlineExpired) {
       throw TimeoutException('release response total timeout');
     }
   }
 
-  for (var hop = 0; ; hop++) {
-    checkDeadline();
-    final requestAbort = Completer<void>();
-    void abort() {
-      if (!requestAbort.isCompleted) requestAbort.complete();
+  final cancellation = Completer<void>();
+  if (abortTrigger != null) {
+    void cancelNow() {
+      if (!cancellation.isCompleted) cancellation.complete();
     }
 
-    final request =
-        http.AbortableRequest(method, target, abortTrigger: requestAbort.future)
-          ..followRedirects = false
-          ..headers.addAll(
-            releaseRequestHeaders(headers: headers, version: version),
-          );
-    final remaining = deadline?.difference(clock.now());
-    final timeout = remaining == null || requestTimeout == null
-        ? remaining ?? requestTimeout
-        : remaining < requestTimeout
-        ? remaining
-        : requestTimeout;
-    var expired = false;
-    try {
-      final pending = client.send(request).then((response) {
-        if (expired) unawaited(_cancelResponseStream(response.stream));
-        return response;
-      });
-      final response = timeout == null
-          ? await pending
-          : await pending.timeout(
-              timeout,
-              onTimeout: () {
-                expired = true;
-                abort();
-                throw TimeoutException('release request headers timeout');
-              },
-            );
-      final headerBytes = response.headers.entries.fold<int>(
-        0,
-        (total, entry) => total + entry.key.length + entry.value.length,
-      );
-      if (maxResponseHeaderBytes != null &&
-          headerBytes > maxResponseHeaderBytes) {
-        await _rejectResponseStream(
-          response.stream,
-          cancel: cancelResponseBodyOnRejection,
-        );
-        throw http.ClientException(
-          'Release response headers exceed the configured limit',
-          target,
-        );
-      }
-      final location = response.headers['location'];
-      final isRedirect =
-          location != null && _redirectStatuses.contains(response.statusCode);
-      Uri? next;
-      var mayFollowRedirect = false;
-      if (isRedirect && hop < maxRedirects) {
-        if (rawRedirectValidator != null && !rawRedirectValidator(location)) {
-          await _rejectResponseStream(
-            response.stream,
-            cancel: cancelResponseBodyOnRejection,
-          );
-          throw ReleaseRedirectRejectedException(target);
-        }
-        next = target.resolve(location);
-        if (redirectValidator != null && !redirectValidator(target, next)) {
-          await _rejectResponseStream(
-            response.stream,
-            cancel: cancelResponseBodyOnRejection,
-          );
-          throw ReleaseRedirectRejectedException(target);
-        }
-        mayFollowRedirect =
-            (next.scheme == 'http' || next.scheme == 'https') &&
-            cancelResponseBodyOnRejection;
-      }
-      if (maxResponseBodyBytes != null &&
-          !mayFollowRedirect &&
-          response.contentLength != null &&
-          response.contentLength! > maxResponseBodyBytes) {
-        await _rejectResponseStream(
-          response.stream,
-          cancel: cancelResponseBodyOnRejection,
-        );
-        throw ReleaseResponseSizeException(
-          target,
-          statusCode: response.statusCode,
-        );
-      }
-      if (!isRedirect || hop >= maxRedirects || next == null) {
-        if (deadline == null && maxResponseBodyBytes == null) return response;
-        return http.StreamedResponse(
-          _boundedResponseStream(
-            response.stream,
-            target,
-            deadline: deadline,
-            maxBytes: maxResponseBodyBytes,
-            statusCode: response.statusCode,
-            abort: abort,
-          ),
-          response.statusCode,
-          contentLength: response.contentLength,
-          request: response.request,
-          headers: response.headers,
-          isRedirect: response.isRedirect,
-          persistentConnection: response.persistentConnection,
-          reasonPhrase: response.reasonPhrase,
-        );
-      }
-      if (next.scheme != 'http' && next.scheme != 'https') return response;
-      final rejected = _rejectResponseStream(
-        response.stream,
-        cancel: cancelResponseBodyOnRejection,
-      );
-      if (deadline == null) {
-        await rejected;
-      } else {
-        await rejected.timeout(deadline.difference(clock.now()));
-      }
-      checkDeadline();
-      if (target.scheme == 'https' && next.scheme != 'https') {
-        throw http.ClientException(
-          'Refusing to follow an insecure redirect to $next',
-          target,
-        );
-      }
-      target = next;
-    } catch (_) {
-      abort();
-      rethrow;
+    abortTrigger.then<void>(
+      (_) => cancelNow(),
+      onError: (Object _) => cancelNow(),
+    );
+  }
+  if (abortTrigger != null || totalTimeoutTrigger != null) {
+    await Future<void>.value();
+    if (cancellation.isCompleted) {
+      throw const ReleaseRequestCancelledException();
     }
+  }
+  void checkCancelled() {
+    if (cancellation.isCompleted) {
+      throw const ReleaseRequestCancelledException();
+    }
+  }
+
+  var bodyOwnsDeadline = false;
+  try {
+    for (var hop = 0; ; hop++) {
+      checkDeadline();
+      checkCancelled();
+      final requestAbort = Completer<void>();
+      void abort() {
+        if (!requestAbort.isCompleted) requestAbort.complete();
+      }
+
+      final request =
+          http.AbortableRequest(
+              method,
+              target,
+              abortTrigger: requestAbort.future,
+            )
+            ..followRedirects = false
+            ..headers.addAll(
+              releaseRequestHeaders(headers: headers, version: version),
+            );
+      var expired = false;
+      try {
+        final pending = client.send(request).then((response) {
+          if (expired) unawaited(_cancelResponseStream(response.stream));
+          return response;
+        });
+        final headers = requestTimeout == null
+            ? pending
+            : pending.timeout(
+                requestTimeout,
+                onTimeout: () {
+                  expired = true;
+                  abort();
+                  throw TimeoutException('release request headers timeout');
+                },
+              );
+        final races = <Future<http.StreamedResponse>>[headers];
+        if (hasDeadline) {
+          races.add(
+            deadline.future.then<http.StreamedResponse>((_) {
+              expired = true;
+              abort();
+              throw TimeoutException('release response total timeout');
+            }),
+          );
+        }
+        if (abortTrigger != null) {
+          races.add(
+            cancellation.future.then<http.StreamedResponse>((_) {
+              expired = true;
+              abort();
+              throw const ReleaseRequestCancelledException();
+            }),
+          );
+        }
+        final response = races.length == 1
+            ? await races.single
+            : await Future.any(races);
+        final headerBytes = response.headers.entries.fold<int>(
+          0,
+          (total, entry) => total + entry.key.length + entry.value.length,
+        );
+        if (maxResponseHeaderBytes != null &&
+            headerBytes > maxResponseHeaderBytes) {
+          await _rejectResponseStream(
+            response.stream,
+            cancel: cancelResponseBodyOnRejection,
+          );
+          throw ReleaseResponseHeaderSizeException(
+            target,
+            statusCode: response.statusCode,
+          );
+        }
+        final location = response.headers['location'];
+        final isRedirectStatus = _redirectStatuses.contains(
+          response.statusCode,
+        );
+        final isRedirect = location != null && isRedirectStatus;
+        if (strictRedirectRejection &&
+            isRedirectStatus &&
+            (location == null || location.trim().isEmpty)) {
+          await _rejectResponseStream(response.stream, cancel: true);
+          throw ReleaseRedirectRejectedException(target);
+        }
+        Uri? next;
+        var mayFollowRedirect = false;
+        if (isRedirect && hop < maxRedirects) {
+          if (rawRedirectValidator != null && !rawRedirectValidator(location)) {
+            await _rejectResponseStream(
+              response.stream,
+              cancel: cancelResponseBodyOnRejection,
+            );
+            throw ReleaseRedirectRejectedException(target);
+          }
+          try {
+            next = target.resolve(location);
+          } on FormatException {
+            await _rejectResponseStream(response.stream, cancel: true);
+            if (strictRedirectRejection) {
+              throw ReleaseRedirectRejectedException(target);
+            }
+            rethrow;
+          }
+          if (redirectValidator != null && !redirectValidator(target, next)) {
+            await _rejectResponseStream(
+              response.stream,
+              cancel: cancelResponseBodyOnRejection,
+            );
+            throw ReleaseRedirectRejectedException(target);
+          }
+          mayFollowRedirect =
+              (next.scheme == 'http' || next.scheme == 'https') &&
+              cancelResponseBodyOnRejection;
+        }
+        if (maxResponseBodyBytes != null &&
+            !mayFollowRedirect &&
+            response.contentLength != null &&
+            response.contentLength! > maxResponseBodyBytes) {
+          await _rejectResponseStream(
+            response.stream,
+            cancel: cancelResponseBodyOnRejection,
+          );
+          throw ReleaseResponseSizeException(
+            target,
+            statusCode: response.statusCode,
+          );
+        }
+        if (!isRedirect || hop >= maxRedirects || next == null) {
+          if (!hasDeadline && maxResponseBodyBytes == null) return response;
+          bodyOwnsDeadline = true;
+          return http.StreamedResponse(
+            _boundedResponseStream(
+              response.stream,
+              target,
+              deadline: hasDeadline ? deadline.future : null,
+              deadlineTimer: deadlineTimer,
+              maxBytes: maxResponseBodyBytes,
+              statusCode: response.statusCode,
+              abort: abort,
+            ),
+            response.statusCode,
+            contentLength: response.contentLength,
+            request: response.request,
+            headers: response.headers,
+            isRedirect: response.isRedirect,
+            persistentConnection: response.persistentConnection,
+            reasonPhrase: response.reasonPhrase,
+          );
+        }
+        if (next.scheme != 'http' && next.scheme != 'https') return response;
+        final rejected = _rejectResponseStream(
+          response.stream,
+          cancel: cancelResponseBodyOnRejection,
+        );
+        if (!hasDeadline) {
+          await rejected;
+        } else {
+          await Future.any<void>([
+            rejected,
+            deadline.future.then<void>((_) {
+              throw TimeoutException('release response total timeout');
+            }),
+          ]);
+        }
+        checkDeadline();
+        checkCancelled();
+        if (target.scheme == 'https' && next.scheme != 'https') {
+          throw http.ClientException(
+            'Refusing to follow an insecure redirect to $next',
+            target,
+          );
+        }
+        target = next;
+      } catch (_) {
+        abort();
+        rethrow;
+      }
+    }
+  } finally {
+    if (!bodyOwnsDeadline) deadlineTimer?.cancel();
   }
 }
 
 Stream<List<int>> _boundedResponseStream(
   Stream<List<int>> stream,
   Uri target, {
-  required DateTime? deadline,
+  required Future<void>? deadline,
+  required Timer? deadlineTimer,
   required int? maxBytes,
   required int statusCode,
   required void Function() abort,
 }) {
   late final StreamController<List<int>> controller;
   StreamSubscription<List<int>>? subscription;
-  Timer? timer;
   var finished = false;
   var length = 0;
   Future<void>? cancellation;
@@ -221,7 +332,7 @@ Stream<List<int>> _boundedResponseStream(
   void fail(Object error, [StackTrace? stack]) {
     if (finished) return;
     finished = true;
-    timer?.cancel();
+    deadlineTimer?.cancel();
     abort();
     unawaited(cancelBody());
     controller.addError(error, stack);
@@ -245,7 +356,7 @@ Stream<List<int>> _boundedResponseStream(
         onDone: () {
           if (finished) return;
           finished = true;
-          timer?.cancel();
+          deadlineTimer?.cancel();
           unawaited(controller.close());
         },
       );
@@ -254,14 +365,18 @@ Stream<List<int>> _boundedResponseStream(
     onResume: () => subscription?.resume(),
     onCancel: () {
       finished = true;
-      timer?.cancel();
+      deadlineTimer?.cancel();
       return cancelBody();
     },
   );
   if (deadline != null) {
-    timer = Timer(deadline.difference(clock.now()), () {
-      fail(TimeoutException('release response total timeout'));
-    });
+    unawaited(
+      deadline.then<void>((_) {
+        if (!finished) {
+          fail(TimeoutException('release response total timeout'));
+        }
+      }),
+    );
   }
   return controller.stream;
 }
