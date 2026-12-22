@@ -1457,7 +1457,8 @@ recovered in place by an earlier write is stale rather than silently accepted.
 Machine state for the guard comes from the live session's state notifications,
 not from the last shot sample, so a sleep notification without a following
 sample rejects a start. A guarded state write is never replayed after a
-transport recovery.
+transport recovery, and a guarded request that arrives when no machine is
+connected returns `409 guarded_action_rejected` instead of `500`.
 
 A guarded espresso-to-idle stop requires the corresponding espresso state
 and source identity. It goes directly through the machine request path so a

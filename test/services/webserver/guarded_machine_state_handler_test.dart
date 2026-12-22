@@ -278,4 +278,30 @@ void main() {
     expect(machine.requestedStates, isEmpty);
     reconnected.dispose();
   });
+
+  test(
+    'a captured guarded request after machine disconnection is rejected',
+    () async {
+      final captured = guard(expectedState: 'idle', requireInactiveGhc: true);
+      controller.retireConnectedDevice(machine);
+
+      final response = await request('espresso', captured);
+
+      expect(response.statusCode, 409);
+      final body = jsonDecode(await response.readAsString());
+      expect(body['type'], 'guarded_action_rejected');
+      expect(machine.requestedStates, isEmpty);
+    },
+  );
+
+  test('a legacy request after machine disconnection still fails', () async {
+    controller.retireConnectedDevice(machine);
+
+    final response = await handler(
+      Request('PUT', Uri.parse('http://localhost/api/v1/machine/state/idle')),
+    );
+
+    expect(response.statusCode, 500);
+    expect(machine.requestedStates, isEmpty);
+  });
 }
