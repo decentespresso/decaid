@@ -434,6 +434,8 @@ class PresenceController {
       case MachineState.flush:
       case MachineState.cleaning:
       case MachineState.descaling:
+      case MachineState.airPurge:
+      case MachineState.steamRinse:
       case MachineState.fwUpgrade:
         return true;
       default:

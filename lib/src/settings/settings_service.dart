@@ -111,6 +111,10 @@ abstract class SettingsService {
   Future<void> setTabletNativeUiEnabled(bool value) async {}
   Future<bool> leanModeEnabled() async => false;
   Future<void> setLeanModeEnabled(bool value) async {}
+  Future<Set<String>> leanModePluginIds() async => const {};
+  Future<void> setLeanModePluginIds(Set<String> ids) async {}
+  Future<String?> pendingWorkflowRestore() async => null;
+  Future<void> setPendingWorkflowRestore(String? json) async {}
   Future<bool> mcpServerEnabled() async => false;
   Future<void> setMcpServerEnabled(bool value) async {}
   Future<int> mcpServerPort() async => defaultMcpServerPort;
@@ -787,6 +791,29 @@ class SharedPreferencesSettingsService extends SettingsService {
   }
 
   @override
+  Future<Set<String>> leanModePluginIds() async {
+    final ids = await prefs.getStringList(SettingsKeys.leanModePluginIds.name);
+    return {...?ids};
+  }
+
+  @override
+  Future<void> setLeanModePluginIds(Set<String> ids) async {
+    await prefs.setStringList(
+      SettingsKeys.leanModePluginIds.name,
+      ids.toList()..sort(),
+    );
+  }
+
+  @override
+  Future<String?> pendingWorkflowRestore() =>
+      prefs.getString(SettingsKeys.pendingWorkflowRestore.name);
+
+  @override
+  Future<void> setPendingWorkflowRestore(String? json) => json == null
+      ? prefs.remove(SettingsKeys.pendingWorkflowRestore.name)
+      : prefs.setString(SettingsKeys.pendingWorkflowRestore.name, json);
+
+  @override
   Future<bool> mcpServerEnabled() async {
     return await prefs.getBool(SettingsKeys.mcpServerEnabled.name) ?? true;
   }
@@ -931,6 +958,8 @@ enum SettingsKeys {
   allowedHostNames,
   tabletNativeUiEnabled,
   leanModeEnabled,
+  leanModePluginIds,
+  pendingWorkflowRestore,
   mcpServerEnabled,
   mcpServerPort,
   dialThemeFinish,

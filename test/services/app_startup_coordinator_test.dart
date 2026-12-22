@@ -930,4 +930,52 @@ void main() {
       },
     );
   });
+  group('lean mode selected plugins', () {
+    Future<({AppStartupCoordinator coordinator, List<String> calls})> start({
+      required Set<String> ids,
+      Future<void> Function(Set<String> ids)? initializeSelected,
+    }) async {
+      final calls = <String>[];
+      final coordinator = AppStartupCoordinator(
+        initializeDevices: () async {},
+        initializeWebUI: () async => calls.add('webui'),
+        initializePlugins: () async => calls.add('all plugins'),
+        initializeSelectedPlugins:
+            initializeSelected ??
+            (selected) async => calls.add('selected ${selected.join(',')}'),
+        refreshRemoteSkins: () async => calls.add('skins'),
+        isAndroid: false,
+        leanModeEnabled: () => true,
+        leanModePluginIds: () => ids,
+      );
+      addTearDown(coordinator.dispose);
+      await coordinator.ensureInitialized();
+      await Future<void>.delayed(Duration.zero);
+      return (coordinator: coordinator, calls: calls);
+    }
+
+    test('loads only the selected plugins and no web skin', () async {
+      final started = await start(ids: {'visualizer.reaplugin'});
+      expect(started.calls, ['selected visualizer.reaplugin']);
+      expect(started.coordinator.status, AppStartupStatus.ready);
+      expect(
+        started.coordinator.state.optionalTasks['plugins'],
+        AppStartupTaskStatus.completed,
+      );
+    });
+
+    test('loads nothing when no plugin is selected', () async {
+      final started = await start(ids: {});
+      expect(started.calls, isEmpty);
+    });
+
+    test('a loader failure degrades startup without failing it', () async {
+      final started = await start(
+        ids: {'visualizer.reaplugin'},
+        initializeSelected: (_) async => throw StateError('no storage'),
+      );
+      expect(started.coordinator.status, AppStartupStatus.degraded);
+      expect(started.calls, isEmpty);
+    });
+  });
 }

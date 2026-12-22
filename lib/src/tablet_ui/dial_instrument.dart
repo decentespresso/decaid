@@ -1,10 +1,12 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:shadcn_ui/shadcn_ui.dart' show LucideIcons;
 import 'package:reaprime/src/tablet_ui/dial_painter.dart';
 import 'package:reaprime/src/tablet_ui/dial_theme.dart';
 import 'package:reaprime/src/tablet_ui/dial_widgets.dart';
+import 'package:reaprime/src/tablet_ui/live/live_telemetry.dart';
 
 enum DialInstrumentMode { idle, live }
 
@@ -13,12 +15,10 @@ class DialInstrument extends StatefulWidget {
   final double targetYield;
   final double dose;
   final ValueChanged<double>? onTargetChanged;
-  final VoidCallback? onBrew;
-  final String brewLabel;
-  final double progress;
+  final Widget? center;
+  final ValueListenable<double>? progress;
+  final ValueListenable<LiveReadout>? readout;
   final String stageLabel;
-  final String valueLabel;
-  final String elapsedLabel;
   final bool largeValue;
   final VoidCallback? onStop;
 
@@ -27,30 +27,26 @@ class DialInstrument extends StatefulWidget {
     required this.targetYield,
     required this.dose,
     required this.onTargetChanged,
-    required this.onBrew,
-    this.brewLabel = 'Brew',
+    required this.center,
   }) : mode = DialInstrumentMode.idle,
-       progress = 0,
+       progress = null,
+       readout = null,
        stageLabel = '',
-       valueLabel = '',
-       elapsedLabel = '',
        largeValue = true,
        onStop = null;
 
   const DialInstrument.live({
     super.key,
-    required this.progress,
+    required ValueListenable<double> this.progress,
+    required ValueListenable<LiveReadout> this.readout,
     required this.stageLabel,
-    required this.valueLabel,
-    required this.elapsedLabel,
     required this.onStop,
     this.largeValue = true,
   }) : mode = DialInstrumentMode.live,
        targetYield = 0,
        dose = 0,
        onTargetChanged = null,
-       onBrew = null,
-       brewLabel = '';
+       center = null;
 
   @override
   State<DialInstrument> createState() => _DialInstrumentState();
@@ -62,15 +58,15 @@ class _DialInstrumentState extends State<DialInstrument> {
   DialFacePainter? _facePainter;
   DialFinish? _paintersFinish;
   DialInstrumentMode? _paintersMode;
+  ValueListenable<double>? _paintersProgress;
   bool _dragging = false;
 
   bool get _isIdle => widget.mode == DialInstrumentMode.idle;
 
   DialScale get _scale => _isIdle ? DialScale.yield : DialScale.percent;
 
-  double get _targetFraction => _isIdle
-      ? DialScale.yield.fractionOf(widget.targetYield)
-      : widget.progress.clamp(0.0, 1.0);
+  double get _targetFraction =>
+      _isIdle ? DialScale.yield.fractionOf(widget.targetYield) : 0;
 
   @override
   void initState() {
@@ -91,9 +87,13 @@ class _DialInstrumentState extends State<DialInstrument> {
   }
 
   void _ensurePainters(DialTheme theme) {
-    if (_paintersFinish == theme.finish && _paintersMode == widget.mode) {
+    final progress = widget.progress ?? _fraction;
+    if (_paintersFinish == theme.finish &&
+        _paintersMode == widget.mode &&
+        identical(_paintersProgress, progress)) {
       return;
     }
+    _paintersProgress = progress;
     _paintersFinish = theme.finish;
     _paintersMode = widget.mode;
     _facePainter = DialFacePainter(
@@ -103,7 +103,7 @@ class _DialInstrumentState extends State<DialInstrument> {
     );
     _arcPainter = DialArcPainter(
       theme: theme,
-      progress: _fraction,
+      progress: progress,
       showThumb: _isIdle,
     );
   }
@@ -225,26 +225,45 @@ class _DialInstrumentState extends State<DialInstrument> {
                 letterSpacing: -0.25,
               ),
             ),
-            if (_isIdle) _buildTargetDigits(theme) else _buildLiveValue(theme),
-            const SizedBox(height: 4),
-            Text(
-              _isIdle
-                  ? '${formatGrams(widget.dose)} g in  ·  1 : ${_ratio()}'
-                  : widget.elapsedLabel,
-              key: const Key('dial-subtitle'),
-              style: TextStyle(
-                color: theme.muted,
-                fontSize: _isIdle ? 18 : 24,
-                fontWeight: _isIdle ? FontWeight.w400 : FontWeight.w500,
-                letterSpacing: -0.2,
-                fontFeatures: tabularFigures,
+            if (_isIdle) ...[
+              _buildTargetDigits(theme),
+              const SizedBox(height: 4),
+              _buildSubtitle(
+                theme,
+                '${formatGrams(widget.dose)} g in  ·  1 : ${_ratio()}',
               ),
-            ),
+            ] else
+              _buildLiveReadout(theme),
           ],
         ),
       ),
     );
   }
+
+  Widget _buildSubtitle(DialTheme theme, String text) => Text(
+    text,
+    key: const Key('dial-subtitle'),
+    style: TextStyle(
+      color: theme.muted,
+      fontSize: _isIdle ? 18 : 24,
+      fontWeight: _isIdle ? FontWeight.w400 : FontWeight.w500,
+      letterSpacing: -0.2,
+      fontFeatures: tabularFigures,
+    ),
+  );
+
+  Widget _buildLiveReadout(DialTheme theme) => RepaintBoundary(
+    child: ValueListenableBuilder<LiveReadout>(
+      valueListenable: widget.readout!,
+      builder: (context, readout, _) => Column(
+        children: [
+          _buildLiveValue(theme, readout.value),
+          const SizedBox(height: 4),
+          _buildSubtitle(theme, readout.elapsed),
+        ],
+      ),
+    ),
+  );
 
   String _ratio() {
     if (widget.dose <= 0) return '-';
@@ -287,13 +306,13 @@ class _DialInstrumentState extends State<DialInstrument> {
     );
   }
 
-  Widget _buildLiveValue(DialTheme theme) {
+  Widget _buildLiveValue(DialTheme theme, String value) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 10),
       child: FittedBox(
         fit: BoxFit.scaleDown,
         child: Text(
-          widget.valueLabel,
+          value,
           key: const Key('dial-live-value'),
           maxLines: 1,
           style: TextStyle(
@@ -355,16 +374,18 @@ class _DialInstrumentState extends State<DialInstrument> {
       width: idle ? 198 : 186,
       bottom: 52,
       height: 66,
-      child: DialPillButton(
-        key: Key(idle ? 'dial-brew' : 'dial-stop'),
-        label: idle ? widget.brewLabel : 'Stop',
-        icon: idle ? LucideIcons.coffee : LucideIcons.square,
-        height: 66,
-        fontSize: 22,
-        gradient: idle ? theme.brewGradient : theme.stopGradient,
-        ink: idle ? theme.brewInk : Colors.white,
-        onPressed: idle ? widget.onBrew : widget.onStop,
-      ),
+      child: idle
+          ? widget.center ?? const SizedBox.shrink()
+          : DialPillButton(
+              key: const Key('dial-stop'),
+              label: 'Stop',
+              icon: LucideIcons.square,
+              height: 66,
+              fontSize: 22,
+              gradient: theme.stopGradient,
+              ink: Colors.white,
+              onPressed: widget.onStop,
+            ),
     );
   }
 }

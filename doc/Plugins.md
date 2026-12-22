@@ -1910,6 +1910,30 @@ from.
 Each realm costs one engine instance per loaded plugin; see
 `doc/AI_PLUGINS_NOTES.md` for measured figures.
 
+### Lean Mode
+
+Lean Mode (Settings > System on the native tablet UI) saves memory by skipping
+the skin server, the API docs server, the remote skin refresh and plugin
+autoload. The main API on port 8080 still runs.
+
+The user can pick plugins that run anyway. The tablet UI offers
+`visualizer.reaplugin`, `shot-upload.reaplugin` and `auto-flow-cal.reaplugin`,
+and shows a bundle that is absent from the build as "Not installed". The choice
+is stored as the string list `leanModePluginIds`, empty by default.
+
+- With at least one plugin picked, startup calls
+  `PluginLoaderService.initializeSelected(ids)`. It applies pending settings and
+  loads only the listed installed plugins. With none picked, no plugin loads.
+- `plugin.autoload.*` is neither read nor changed by a selected load, so turning
+  Lean Mode off and restarting brings back the previous plugin set.
+- A plugin that fails to load is logged and skipped; the others still load.
+- In a Lean Mode session, switching a plugin on or off takes effect at once.
+  Switching Lean Mode itself needs an app restart.
+- Selected loads have their own failure count
+  (`plugin.watchdog.selectedLoadFailures.<id>`). After three failures, or one
+  load interrupted by an app exit, the plugin is skipped on later Lean Mode
+  launches until the user switches it on again.
+
 ### Load watchdog
 
 Decaid records consecutive load failures for each plugin. After three failures, auto-load is disabled so the plugin no longer runs on subsequent launches. A plugin whose load was interrupted by an app exit is disabled on the next launch immediately, which also covers JavaScript evaluation that blocks before Dart's one-second timeout can fire.

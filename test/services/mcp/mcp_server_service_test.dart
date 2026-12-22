@@ -3,6 +3,9 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:reaprime/src/controllers/device_controller.dart';
+import 'package:reaprime/src/controllers/profile_controller.dart';
+import 'package:reaprime/src/controllers/workflow_controller.dart';
 import 'package:reaprime/src/models/device/machine.dart';
 import 'package:reaprime/src/services/mcp/decaid_mcp_controller_bindings.dart';
 import 'package:reaprime/src/services/mcp/decaid_mcp_tools.dart';
@@ -11,7 +14,10 @@ import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:reaprime/src/tablet_ui/tablet_display_controller.dart';
 import 'package:reaprime/src/tablet_ui/tablet_service_wiring.dart';
 
+import '../../helpers/mock_de1_controller.dart';
 import '../../helpers/mock_settings_service.dart';
+import '../../helpers/shot_event_storage.dart';
+import '../../helpers/test_de1.dart';
 
 class _FakeDecaid {
   final List<DecaidMachineAction> machineActions = [];
@@ -73,6 +79,21 @@ class _FakeDecaid {
   );
 }
 
+class _RecordingDe1Controller extends MockDe1Controller {
+  final List<MachineState> requested = [];
+
+  _RecordingDe1Controller() : super(controller: DeviceController([]));
+
+  @override
+  Future<void> requestMachineState(MachineState state) async =>
+      requested.add(state);
+}
+
+class _UnusedProfileController implements ProfileController {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 class _BrokenTokenStore implements McpAuthTokenStore {
   @override
   Future<String?> read() async => throw StateError('keystore unavailable');
@@ -83,6 +104,90 @@ class _BrokenTokenStore implements McpAuthTokenStore {
 }
 
 void main() {
+  group('control_machine start policy', () {
+    const starts = {
+      DecaidMachineAction.espresso: MachineState.espresso,
+      DecaidMachineAction.steam: MachineState.steam,
+      DecaidMachineAction.hotWater: MachineState.hotWater,
+      DecaidMachineAction.flush: MachineState.flush,
+    };
+
+    Future<(_RecordingDe1Controller, McpServerService)> serve({
+      required bool groupHead,
+    }) async {
+      final de1 = _RecordingDe1Controller();
+      final bindings = DecaidControllerMcpBindings(
+        de1Controller: de1,
+        workflowController: WorkflowController(),
+        profileController: _UnusedProfileController(),
+        storage: ShotEventStorage(),
+      );
+      final mcp = McpServerService();
+      addTearDown(mcp.dispose);
+      addTearDown(bindings.dispose);
+      registerDefaultDecaidMcpTools(
+        tools: mcp.registry,
+        bindings: bindings.toBindings(),
+      );
+      de1.de1Subject.add(TestDe1(groupHeadControllerPresent: groupHead));
+      await Future<void>.delayed(Duration.zero);
+      return (de1, mcp);
+    }
+
+    Future<String> control(
+      McpServerService mcp,
+      DecaidMachineAction action,
+    ) async => jsonEncode(
+      await mcp.handleJsonRpcMessage({
+        'jsonrpc': '2.0',
+        'id': 1,
+        'method': 'tools/call',
+        'params': {
+          'name': 'control_machine',
+          'arguments': {'action': action.wireName},
+        },
+      }),
+    );
+
+    test('refuses every start on a group head machine', () async {
+      final (de1, mcp) = await serve(groupHead: true);
+      for (final action in starts.keys) {
+        final response = await control(mcp, action);
+        expect(response, contains('"isError":true'), reason: action.wireName);
+        expect(response, contains(groupHeadStartRefusedMessage));
+      }
+      expect(de1.requested, isEmpty);
+    });
+
+    test('still stops, sleeps and wakes a group head machine', () async {
+      final (de1, mcp) = await serve(groupHead: true);
+      for (final action in [
+        DecaidMachineAction.stop,
+        DecaidMachineAction.sleep,
+        DecaidMachineAction.wake,
+      ]) {
+        expect(
+          await control(mcp, action),
+          isNot(contains('"isError":true')),
+          reason: action.wireName,
+        );
+      }
+      expect(de1.requested, [
+        MachineState.idle,
+        MachineState.sleeping,
+        MachineState.idle,
+      ]);
+    });
+
+    test('starts each operation without a group head controller', () async {
+      final (de1, mcp) = await serve(groupHead: false);
+      for (final action in starts.keys) {
+        await control(mcp, action);
+      }
+      expect(de1.requested, starts.values);
+    });
+  });
+
   late McpServerService server;
   late _FakeDecaid fake;
   late http.Client client;

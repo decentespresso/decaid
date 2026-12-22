@@ -51,10 +51,12 @@ class AppStartupCoordinator {
   final FutureOr<Object?> Function()? _watchForeground;
   final FutureOr<void> Function(Object token)? _unwatchForeground;
   final Future<void> Function()? _initializePlugins;
+  final Future<void> Function(Set<String> ids)? _initializeSelectedPlugins;
   final void Function()? _releasePluginBleRegistry;
   final Future<void> Function()? _refreshRemoteSkins;
   final bool _isAndroid;
   final bool Function() _leanModeEnabled;
+  final Set<String> Function() _leanModePluginIds;
   final ListenerRecoveryCoordinator? _listenerRecoveryCoordinator;
 
   final _stateController = BehaviorSubject<AppStartupState>.seeded(
@@ -94,10 +96,12 @@ class AppStartupCoordinator {
     FutureOr<Object?> Function()? watchForeground,
     FutureOr<void> Function(Object token)? unwatchForeground,
     Future<void> Function()? initializePlugins,
+    Future<void> Function(Set<String> ids)? initializeSelectedPlugins,
     void Function()? releasePluginBleRegistry,
     Future<void> Function()? refreshRemoteSkins,
     bool? isAndroid,
     bool Function()? leanModeEnabled,
+    Set<String> Function()? leanModePluginIds,
     this._listenerRecoveryCoordinator,
   }) : assert(
          initializeDevices != null || deviceController != null,
@@ -128,6 +132,8 @@ class AppStartupCoordinator {
            unwatchForeground ?? ForegroundTaskService.unwatchMachineConnection,
        _initializePlugins =
            initializePlugins ?? pluginLoaderService?.initialize,
+       _initializeSelectedPlugins =
+           initializeSelectedPlugins ?? pluginLoaderService?.initializeSelected,
        _releasePluginBleRegistry =
            releasePluginBleRegistry ??
            pluginLoaderService
@@ -138,13 +144,16 @@ class AppStartupCoordinator {
        _refreshRemoteSkins =
            refreshRemoteSkins ?? webUIStorage?.downloadRemoteSkinsAndRescan,
        _isAndroid = isAndroid ?? Platform.isAndroid,
-       _leanModeEnabled = leanModeEnabled ?? _leanModeDisabled {
+       _leanModeEnabled = leanModeEnabled ?? _leanModeDisabled,
+       _leanModePluginIds = leanModePluginIds ?? _noLeanModePlugins {
     _initializeWebUI =
         initializeWebUI ??
         (() => _initializeWebUIServices(webUIStorage!, webUIService!));
   }
 
   static bool _leanModeDisabled() => false;
+
+  static Set<String> _noLeanModePlugins() => const {};
 
   AppStartupState get state => _state;
   AppStartupStatus get status => _state.status;
@@ -377,7 +386,7 @@ class AppStartupCoordinator {
   void _startOptionalWork() {
     if (_leanModeEnabled()) {
       _releasePluginBleRegistry?.call();
-      _log.info('Plugin startup and remote skin refresh skipped in lean mode');
+      _startSelectedPlugins();
       return;
     }
     final initializePlugins = _initializePlugins;
@@ -390,6 +399,18 @@ class AppStartupCoordinator {
       _setOptionalStatus('remote skins', AppStartupTaskStatus.pending);
       unawaited(_runOptional('remote skins', refreshRemoteSkins));
     }
+  }
+
+  void _startSelectedPlugins() {
+    final ids = _leanModePluginIds();
+    final initializeSelected = _initializeSelectedPlugins;
+    if (ids.isEmpty || initializeSelected == null) {
+      _log.info('Plugin startup and remote skin refresh skipped in lean mode');
+      return;
+    }
+    _log.info('Lean mode loads ${ids.length} selected plugin(s) only');
+    _setOptionalStatus('plugins', AppStartupTaskStatus.pending);
+    unawaited(_runOptional('plugins', () => initializeSelected(ids)));
   }
 
   Future<void> _runOptional(String name, Future<void> Function() work) async {

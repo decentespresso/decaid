@@ -1703,6 +1703,7 @@ class _AppRootState extends State<AppRoot> {
       webUIService: widget.webUIService,
       listenerRecoveryCoordinator: widget.listenerRecoveryCoordinator,
       leanModeEnabled: () => widget.settingsController.leanModeEnabled,
+      leanModePluginIds: () => widget.settingsController.leanModePluginIds,
     );
     if (Platform.isWindows) {
       _windowChannel.setMethodCallHandler(_handleWindowMethod);

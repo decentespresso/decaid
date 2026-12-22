@@ -60,6 +60,7 @@ class ShotAnnotations {
     double? drinkTds,
     double? drinkEy,
     double? enjoyment,
+    bool clearEnjoyment = false,
     String? espressoNotes,
     Map<String, dynamic>? extras,
   }) {
@@ -68,7 +69,7 @@ class ShotAnnotations {
       actualYield: actualYield ?? this.actualYield,
       drinkTds: drinkTds ?? this.drinkTds,
       drinkEy: drinkEy ?? this.drinkEy,
-      enjoyment: enjoyment ?? this.enjoyment,
+      enjoyment: clearEnjoyment ? null : enjoyment ?? this.enjoyment,
       espressoNotes: espressoNotes ?? this.espressoNotes,
       extras: extras ?? this.extras,
     );

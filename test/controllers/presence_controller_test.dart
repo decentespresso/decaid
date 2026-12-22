@@ -758,6 +758,32 @@ void main() {
       });
     });
 
+    for (final state in [MachineState.airPurge, MachineState.steamRinse]) {
+      test('a pending sleep is dropped once ${state.name} begins', () {
+        fakeAsync((async) {
+          settingsController.setSleepTimeoutMinutes(5);
+          async.flushMicrotasks();
+          final controller = PresenceController(
+            de1Controller: de1Controller,
+            settingsController: settingsController,
+            clock: () => clock.now(),
+          );
+          controller.initialize();
+          de1Controller.setDe1(testDe1);
+          async.flushMicrotasks();
+
+          testDe1.emitState(state);
+          async.elapse(const Duration(minutes: 11));
+          expect(testDe1.requestedStates, isEmpty);
+
+          testDe1.emitState(MachineState.idle);
+          async.elapse(const Duration(minutes: 5, seconds: 1));
+          expect(testDe1.requestedStates, contains(MachineState.sleeping));
+          controller.dispose();
+        });
+      });
+    }
+
     test(
       'sleep countdown restarts when a shot ends, not from the last heartbeat',
       () {

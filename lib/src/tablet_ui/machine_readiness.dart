@@ -36,6 +36,7 @@ LiveMode? liveModeFor(MachineState state) => switch (state) {
 };
 
 enum BrewPhase {
+  gettingReady('Getting ready', 'Heating to temperature'),
   soaking('Soaking', 'Wetting the grounds evenly'),
   pouring('Pouring', 'Espresso is flowing into your cup'),
   finishing('Finishing', 'Easing the pressure to finish');
@@ -46,10 +47,24 @@ enum BrewPhase {
 }
 
 BrewPhase brewPhaseFor(MachineSubstate substate) => switch (substate) {
+  MachineSubstate.preinfusion => BrewPhase.soaking,
   MachineSubstate.pouring => BrewPhase.pouring,
   MachineSubstate.pouringDone => BrewPhase.finishing,
-  _ => BrewPhase.soaking,
+  _ => BrewPhase.gettingReady,
 };
+
+String liveStageLabel(
+  LiveMode mode,
+  BrewPhase phase,
+  MachineSubstate substate,
+) {
+  if (mode == LiveMode.espresso) return phase.label;
+  return switch (substate) {
+    MachineSubstate.pausedSteam => 'Paused',
+    MachineSubstate.puffing => 'Purging',
+    _ => mode.activeLabel,
+  };
+}
 
 enum MachineReadinessKind {
   disconnected,
@@ -65,8 +80,9 @@ enum MachineReadinessKind {
 class MachineReadiness {
   final MachineReadinessKind kind;
   final String label;
+  final String? warmUpDetail;
 
-  const MachineReadiness(this.kind, this.label);
+  const MachineReadiness(this.kind, this.label, {this.warmUpDetail});
 
   static const disconnected = MachineReadiness(
     MachineReadinessKind.disconnected,
@@ -79,6 +95,7 @@ class MachineReadiness {
     required String? machineName,
     required MachineSnapshot? snapshot,
     De1WaterLevels? waterLevels,
+    double fallbackTargetTemperature = 0,
   }) {
     if (machineName == null) return disconnected;
     final state = snapshot?.state.state;
@@ -88,22 +105,28 @@ class MachineReadiness {
         '$machineName · Connecting',
       );
     }
-    if (state == MachineState.needsWater || _needsRefill(waterLevels)) {
+    if (state == MachineState.needsWater ||
+        (_reportsTankLevel(state) && _needsRefill(waterLevels))) {
       return const MachineReadiness(
         MachineReadinessKind.refillWater,
-        'Refill water',
+        'Add water',
       );
+    }
+    if (_isHeating(snapshot!.state)) {
+      return _warmingUp(snapshot, fallbackTargetTemperature);
     }
     return switch (state) {
       MachineState.sleeping => const MachineReadiness(
         MachineReadinessKind.sleeping,
         'Sleeping',
       ),
-      MachineState.heating || MachineState.preheating || MachineState.booting =>
-        const MachineReadiness(MachineReadinessKind.warmingUp, 'Warming up'),
+      MachineState.booting => const MachineReadiness(
+        MachineReadinessKind.warmingUp,
+        'Warming up',
+      ),
       MachineState.idle || MachineState.schedIdle => MachineReadiness(
         MachineReadinessKind.ready,
-        '$machineName Ready · ${snapshot!.groupTemperature.round()}°C',
+        '$machineName Ready · ${snapshot.groupTemperature.round()}°C',
       ),
       MachineState.error => const MachineReadiness(
         MachineReadinessKind.attention,
@@ -116,6 +139,44 @@ class MachineReadiness {
     };
   }
 
+  static bool _isHeating(MachineStateSnapshot snapshot) =>
+      switch (snapshot.state) {
+        MachineState.heating || MachineState.preheating => true,
+        MachineState.idle || MachineState.schedIdle =>
+          snapshot.substate == MachineSubstate.preparingForShot,
+        _ => false,
+      };
+
+  static MachineReadiness _warmingUp(
+    MachineSnapshot snapshot,
+    double fallbackTargetTemperature,
+  ) {
+    final current = snapshot.groupTemperature.round();
+    final target = snapshot.targetGroupTemperature > 0
+        ? snapshot.targetGroupTemperature.round()
+        : fallbackTargetTemperature.round();
+    if (target <= 0) {
+      return MachineReadiness(
+        MachineReadinessKind.warmingUp,
+        'Warming · $current°C',
+        warmUpDetail: '$current°C',
+      );
+    }
+    return MachineReadiness(
+      MachineReadinessKind.warmingUp,
+      'Warming $current → $target°C',
+      warmUpDetail: '$current of $target°C',
+    );
+  }
+
+  static bool _reportsTankLevel(MachineState state) => switch (state) {
+    MachineState.idle ||
+    MachineState.schedIdle ||
+    MachineState.heating ||
+    MachineState.preheating => true,
+    _ => false,
+  };
+
   static bool _needsRefill(De1WaterLevels? levels) =>
       levels != null &&
       levels.refillLevel > 0 &&
@@ -123,8 +184,11 @@ class MachineReadiness {
 
   @override
   bool operator ==(Object other) =>
-      other is MachineReadiness && other.kind == kind && other.label == label;
+      other is MachineReadiness &&
+      other.kind == kind &&
+      other.label == label &&
+      other.warmUpDetail == warmUpDetail;
 
   @override
-  int get hashCode => Object.hash(kind, label);
+  int get hashCode => Object.hash(kind, label, warmUpDetail);
 }

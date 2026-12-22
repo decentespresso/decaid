@@ -72,6 +72,10 @@ class DialTheme {
   final Color accent;
   final Color accentInk;
   final Color danger;
+  final Color seriesPressure;
+  final Color seriesFlow;
+  final Color seriesTemperature;
+  final Color seriesWeight;
 
   const DialTheme({
     required this.finish,
@@ -111,6 +115,10 @@ class DialTheme {
     required this.accent,
     required this.accentInk,
     required this.danger,
+    required this.seriesPressure,
+    required this.seriesFlow,
+    required this.seriesTemperature,
+    required this.seriesWeight,
   });
 
   bool get isDark => brightness == Brightness.dark;
@@ -162,6 +170,10 @@ class DialTheme {
     accent: Color(0xFFFFC371),
     accentInk: Color(0xFF271900),
     danger: Color(0xFFFF7757),
+    seriesPressure: Color(0xFF2FA866),
+    seriesFlow: Color(0xFF4A90E2),
+    seriesTemperature: Color(0xFFE0605A),
+    seriesWeight: Color(0xFFB98A2E),
   );
 
   static const whiteGlass = DialTheme(
@@ -208,6 +220,10 @@ class DialTheme {
     accent: Color(0xFFA2490C),
     accentInk: Color(0xFFFFFFFF),
     danger: Color(0xFFC42D1F),
+    seriesPressure: Color(0xFF128654),
+    seriesFlow: Color(0xFF2A6FD6),
+    seriesTemperature: Color(0xFFC8372D),
+    seriesWeight: Color(0xFF9A6A00),
   );
 
   static const darkGlass = DialTheme(
@@ -253,6 +269,10 @@ class DialTheme {
     accent: Color(0xFFFFBF77),
     accentInk: Color(0xFF301905),
     danger: Color(0xFFFB6549),
+    seriesPressure: Color(0xFF2FA866),
+    seriesFlow: Color(0xFF4A90E2),
+    seriesTemperature: Color(0xFFE0605A),
+    seriesWeight: Color(0xFFB98A2E),
   );
 
   static const frosted = DialTheme(
@@ -293,6 +313,10 @@ class DialTheme {
     accent: Color(0xFF2B466E),
     accentInk: Color(0xFFFFFFFF),
     danger: Color(0xFFC42D1F),
+    seriesPressure: Color(0xFF128654),
+    seriesFlow: Color(0xFF2A6FD6),
+    seriesTemperature: Color(0xFFC8372D),
+    seriesWeight: Color(0xFF9A6A00),
   );
 }
 
