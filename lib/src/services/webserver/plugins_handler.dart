@@ -9,6 +9,71 @@ final class PluginsHandler {
 
   final Random _random = Random();
 
+  String _hostVersion() => pluginService.hostVersion;
+
+  String? _blockedMessage(String pluginId) =>
+      pluginService.blockedPluginHeader(pluginId)?.message;
+
+  bool _isPluginBlocked(String pluginId) =>
+      pluginService.isPluginBlocked(pluginId);
+
+  Future<List<Map<String, dynamic>>> _blockedPluginEntries() async {
+    final entries = <Map<String, dynamic>>[];
+    for (final blocked in pluginService.blockedPlugins) {
+      final source = pluginSourceService.sourceFor(blocked.id);
+      entries.add({
+        'id': blocked.id,
+        'name': blocked.name,
+        'author': blocked.author,
+        'description': blocked.description,
+        'version': blocked.version,
+        'minDecaidVersion': blocked.minDecaidVersion,
+        'apiVersion': blocked.apiVersion,
+        'permissions': const <String>[],
+        'drivers': const <Object>[],
+        'settings': const <String, dynamic>{},
+        'api': const <Object>[],
+        'loaded': false,
+        'autoLoad': await pluginService.shouldAutoLoad(blocked.id),
+        'source': source == null ? null : _sourceJson(source),
+        'pendingUpdate': null,
+        'incompatible': {
+          'minDecaidVersion': blocked.minDecaidVersion,
+          'hostVersion': blocked.hostVersion,
+          'message': blocked.message,
+        },
+        'incompatibleUpdate': null,
+        'blockedBundleUpdate': null,
+        'machineControl': false,
+      });
+    }
+    return entries;
+  }
+
+  Map<String, dynamic>? _blockedBundleUpdateJson(
+    String pluginId,
+    String hostVersion,
+  ) {
+    final update = pluginService.blockedBundleUpdate(pluginId);
+    if (update == null) return null;
+    if (update.hostVersion != hostVersion) return null;
+    return update.toJson();
+  }
+
+  Map<String, dynamic>? _incompatibleUpdateJson(
+    PluginSource? source,
+    String hostVersion,
+  ) {
+    final update = source?.incompatibleUpdate;
+    if (update == null) return null;
+    if (update.hostVersion != hostVersion) return null;
+    final json = update.toJson();
+    json['message'] =
+        'This plugin requires Decaid ${update.minDecaidVersion} or later. '
+        'You are running ${update.hostVersion}.';
+    return json;
+  }
+
   PluginsHandler({
     required this.pluginManager,
     required PluginLoaderService pluginService,
@@ -25,6 +90,7 @@ final class PluginsHandler {
 
     app.get('/api/v1/plugins', (Request req) async {
       final list = <Map<String, dynamic>>[];
+      final hostVersion = _hostVersion();
       for (final manifest in pluginService.availablePlugins) {
         final json = manifest.toJson();
         json['loaded'] = pluginService.isPluginLoaded(manifest.id);
@@ -32,11 +98,21 @@ final class PluginsHandler {
         final source = pluginSourceService.sourceFor(manifest.id);
         json['source'] = source == null ? null : _sourceJson(source);
         json['pendingUpdate'] = source?.pendingUpdate?.toJson();
+        json['incompatible'] = null;
+        json['incompatibleUpdate'] = _incompatibleUpdateJson(
+          source,
+          hostVersion,
+        );
+        json['blockedBundleUpdate'] = _blockedBundleUpdateJson(
+          manifest.id,
+          hostVersion,
+        );
         json['machineControl'] = pluginService.machineControlGranted(
           manifest.id,
         );
         list.add(json);
       }
+      list.addAll(await _blockedPluginEntries());
       return jsonOk(list);
     });
 
@@ -64,7 +140,12 @@ final class PluginsHandler {
         final report = await pluginSourceService.checkForPluginUpdates();
         return jsonOk({
           'message': 'Plugin update check complete',
-          'results': report.results.map((r) => r.toJson()).toList(),
+          'results': report.results.map((r) {
+            final json = r.toJson();
+            final details = r.details;
+            if (details != null) json.addAll(details);
+            return json;
+          }).toList(),
         });
       } catch (e, st) {
         _log.warning('Plugin update check failed', e, st);
@@ -84,6 +165,8 @@ final class PluginsHandler {
     app.post('/api/v1/plugins/<id>/enable', (Request request, String id) async {
       try {
         if (pluginService.getPluginManifest(id) == null) {
+          final blocked = _blockedMessage(id);
+          if (blocked != null) return jsonConflict({'error': blocked});
           return jsonNotFound({'error': 'Plugin not found: $id'});
         }
         await pluginService.enablePlugin(id);
@@ -99,6 +182,8 @@ final class PluginsHandler {
     ) async {
       try {
         if (pluginService.getPluginManifest(id) == null) {
+          final blocked = _blockedMessage(id);
+          if (blocked != null) return jsonConflict({'error': blocked});
           return jsonNotFound({'error': 'Plugin not found: $id'});
         }
         await pluginService.disablePlugin(id);
@@ -112,7 +197,8 @@ final class PluginsHandler {
 
     app.delete('/api/v1/plugins/<id>', (Request request, String id) async {
       try {
-        if (pluginService.getPluginManifest(id) == null) {
+        if (pluginService.getPluginManifest(id) == null &&
+            !_isPluginBlocked(id)) {
           return jsonNotFound({'error': 'Plugin not found: $id'});
         }
         await pluginService.removePlugin(id);
@@ -128,6 +214,8 @@ final class PluginsHandler {
 
   Future<Response> _handleApproveUpdate(Request request, String id) async {
     if (pluginService.getPluginManifest(id) == null) {
+      final blocked = _blockedMessage(id);
+      if (blocked != null) return jsonConflict({'error': blocked});
       if (pluginService.requiresManualRecovery(id)) {
         return jsonConflict({
           'error': const PluginManualRecoveryRequiredException().message,
@@ -153,8 +241,12 @@ final class PluginsHandler {
     } on FormatException catch (e) {
       return jsonBadRequest({'error': e.message});
     }
+    final authorizedSource = approval.credential
+        ? null
+        : pluginSourceService.sourceFor(id);
     final refusal =
-        approval.refusal ?? await _unattendedApprovalRefusal(id, approval);
+        approval.refusal ??
+        await _unattendedApprovalRefusal(id, approval, authorizedSource);
     if (refusal != null) return refusal;
     if (approval.clearAllSettings) {
       return jsonBadRequest({
@@ -167,6 +259,7 @@ final class PluginsHandler {
         id,
         keepSecureSettings: approval.keepSecureSettings,
         onSecureSettingsCleared: approval.clearedSettingKeys.addAll,
+        authorization: approval.credential ? null : (source: authorizedSource),
       );
       return jsonOk({
         'message': 'Plugin updated',
@@ -200,9 +293,10 @@ final class PluginsHandler {
   Future<Response?> _unattendedApprovalRefusal(
     String id,
     _ReplacementApproval approval,
+    PluginSource? source,
   ) async {
     if (approval.credential) return null;
-    final pending = pluginSourceService.sourceFor(id)?.pendingUpdate;
+    final pending = source?.pendingUpdate;
     if (pending == null) return null;
     if (pending.addedPermissions.isEmpty &&
         !await pluginService.hasStoredSecureSettings(id)) {
@@ -219,6 +313,7 @@ final class PluginsHandler {
   Map<String, dynamic> _sourceJson(PluginSource source) {
     final json = source.toJson();
     json.remove('pendingUpdate');
+    json.remove('incompatibleUpdate');
     return json;
   }
 
@@ -385,6 +480,8 @@ final class PluginsHandler {
       });
     }
     if (pluginService.getPluginManifest(id) == null) {
+      final blocked = _blockedMessage(id);
+      if (blocked != null) return jsonConflict({'error': blocked});
       return jsonNotFound({'error': 'Plugin not found: $id'});
     }
     await pluginService.setMachineControlGrant(id, granted);
@@ -633,6 +730,8 @@ final class PluginsHandler {
 
   Future<Response> _handlePluginSettingsPost(Request req) async {
     return _extractPluginId(req, (req, id) async {
+      final blocked = _blockedMessage(id);
+      if (blocked != null) return jsonConflict({'error': blocked});
       final body = await readBoundedRequestBodyString(
         req,
         maxBytes: largeRequestBodyBytes,

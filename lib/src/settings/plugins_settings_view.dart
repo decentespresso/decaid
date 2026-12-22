@@ -1,6 +1,5 @@
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:logging/logging.dart';
@@ -8,6 +7,7 @@ import 'package:saf_stream/saf_stream.dart';
 import 'package:saf_util/saf_util.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:reaprime/src/account/account_page.dart';
+import 'package:reaprime/src/plugins/plugin_compatibility.dart';
 import 'package:reaprime/src/plugins/plugin_loader_service.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
 import 'package:reaprime/src/plugins/plugin_replacement.dart';
@@ -123,6 +123,8 @@ class PluginsSettingsView extends StatefulWidget {
 
 class _PluginsSettingsViewState extends State<PluginsSettingsView> {
   List<PluginManifest> _plugins = [];
+  List<PluginBlockedHeader> _blockedPlugins = [];
+  Map<String, PluginBlockedBundleUpdate> _blockedBundleUpdates = {};
   Map<String, PluginSource> _sources = {};
   bool _isLoading = true;
   String? _loadError;
@@ -161,6 +163,8 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
       if (!mounted) return;
 
       final plugins = widget.pluginLoaderService.availablePlugins;
+      final blockedPlugins = _readBlockedPlugins();
+      final blockedBundleUpdates = _readBlockedBundleUpdates();
       _sourceService.seedBundledSources();
       final sources = <String, PluginSource>{};
       for (final plugin in plugins) {
@@ -170,6 +174,8 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
 
       setState(() {
         _plugins = plugins;
+        _blockedPlugins = blockedPlugins;
+        _blockedBundleUpdates = blockedBundleUpdates;
         _sources = sources;
         _isLoading = false;
       });
@@ -183,6 +189,16 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
       });
     }
   }
+
+  List<PluginBlockedHeader> _readBlockedPlugins() =>
+      widget.pluginLoaderService.blockedPlugins;
+
+  Map<String, PluginBlockedBundleUpdate> _readBlockedBundleUpdates() => {
+    for (final update in widget.pluginLoaderService.blockedBundleUpdates)
+      update.pluginId: update,
+  };
+
+  String get _hostVersion => widget.pluginLoaderService.hostVersion;
 
   void _refreshPlugins() {
     _loadPlugins();
@@ -244,7 +260,7 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
       );
     }
 
-    if (_plugins.isEmpty) {
+    if (_plugins.isEmpty && _blockedPlugins.isEmpty) {
       return Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -257,15 +273,95 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
       );
     }
 
+    final total = _plugins.length + _blockedPlugins.length;
     return SafeArea(
       child: ListView.builder(
         padding: const EdgeInsets.all(16),
-        itemCount: _plugins.length,
+        itemCount: total,
         itemBuilder: (context, index) {
-          final plugin = _plugins[index];
-          final isLoaded = widget.pluginLoaderService.isPluginLoaded(plugin.id);
-          return _buildPluginCard(context, plugin, isLoaded);
+          if (index < _plugins.length) {
+            final plugin = _plugins[index];
+            final isLoaded = widget.pluginLoaderService.isPluginLoaded(
+              plugin.id,
+            );
+            return _buildPluginCard(context, plugin, isLoaded);
+          }
+          return _buildBlockedPluginCard(
+            context,
+            _blockedPlugins[index - _plugins.length],
+          );
         },
+      ),
+    );
+  }
+
+  Widget _buildBlockedPluginCard(
+    BuildContext context,
+    PluginBlockedHeader plugin,
+  ) {
+    final errorColor = Theme.of(context).colorScheme.error;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        plugin.name,
+                        style: const TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      Text(
+                        'v${plugin.version}',
+                        style: TextStyle(color: Colors.grey[600]),
+                      ),
+                    ],
+                  ),
+                ),
+                PopupMenuButton<String>(
+                  icon: const Icon(LucideIcons.ellipsisVertical),
+                  onSelected: (value) {
+                    if (value == 'remove') {
+                      _confirmRemovePlugin(context, plugin.id);
+                    }
+                  },
+                  itemBuilder: (context) => const [
+                    PopupMenuItem<String>(
+                      value: 'remove',
+                      child: Text(
+                        'Remove',
+                        style: TextStyle(color: Colors.red),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(Icons.warning_amber_rounded, color: errorColor, size: 20),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    plugin.message,
+                    style: TextStyle(color: errorColor),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -378,6 +474,8 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
               ),
             _buildSourceLine(context, plugin),
             _buildPendingUpdate(context, plugin),
+            _buildIncompatibleUpdate(context, plugin),
+            _buildBlockedBundleUpdate(context, plugin),
             const SizedBox(height: 8),
             FutureBuilder<bool>(
               future: widget.pluginLoaderService.shouldAutoLoad(plugin.id),
@@ -593,6 +691,49 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
     return commit.length > 7 ? commit.substring(0, 7) : commit;
   }
 
+  Widget _buildIncompatibleUpdate(BuildContext context, PluginManifest plugin) {
+    final update = _sources[plugin.id]?.incompatibleUpdate;
+    if (update == null) return const SizedBox.shrink();
+    final hostVersion = _hostVersion;
+    if (update.hostVersion != hostVersion) return const SizedBox.shrink();
+    final compatibility = evaluatePluginCompatibility(
+      minDecaidVersion: update.minDecaidVersion,
+      hostVersion: hostVersion,
+    );
+    if (compatibility.compatible) return const SizedBox.shrink();
+    final message = pluginIncompatibilityMessage(
+      minDecaidVersion: update.minDecaidVersion,
+      hostVersion: hostVersion,
+    );
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Text(
+        'Update to ${update.version ?? 'a newer version'} is unavailable: '
+        '$message',
+        style: Theme.of(context).textTheme.labelMedium
+            ?.copyWith(color: Theme.of(context).colorScheme.error),
+      ),
+    );
+  }
+
+  Widget _buildBlockedBundleUpdate(
+    BuildContext context,
+    PluginManifest plugin,
+  ) {
+    final update = _blockedBundleUpdates[plugin.id];
+    if (update == null) return const SizedBox.shrink();
+    if (update.hostVersion != _hostVersion) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Text(
+        'Bundled update to ${update.bundledVersion} is unavailable: '
+        '${update.message}',
+        style: Theme.of(context).textTheme.labelMedium
+            ?.copyWith(color: Theme.of(context).colorScheme.error),
+      ),
+    );
+  }
+
   Widget _buildPendingUpdate(BuildContext context, PluginManifest plugin) {
     final pending = _sources[plugin.id]?.pendingUpdate;
     if (pending == null) return const SizedBox.shrink();
@@ -727,15 +868,7 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
     required List<String> removed,
   }) {
     final current = _sourceService.sourceFor(pluginId)?.pendingUpdate;
-    if (current == null ||
-        current.version != reviewed.version ||
-        current.releaseTag != reviewed.releaseTag ||
-        current.commit != reviewed.commit ||
-        current.handsOverSecureSettings != reviewed.handsOverSecureSettings ||
-        !setEquals(
-          current.addedPermissions.toSet(),
-          reviewed.addedPermissions.toSet(),
-        )) {
+    if (current == null || !current.sameReviewAs(reviewed)) {
       throw PluginApprovalRequiredException(
         'The update changed. Review its permissions again.',
       );

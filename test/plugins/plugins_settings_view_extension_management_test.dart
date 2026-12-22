@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:file_picker/src/platform/file_picker_platform_interface.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:reaprime/build_info.dart';
+import 'package:reaprime/src/plugins/plugin_compatibility.dart';
 import 'package:reaprime/src/plugins/plugin_loader_service.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
 import 'package:reaprime/src/plugins/plugin_package.dart';
@@ -64,6 +66,15 @@ class _InstallingLoader extends Fake implements PluginLoaderService {
   }
 
   @override
+  String get hostVersion => BuildInfo.version;
+
+  @override
+  List<PluginBlockedHeader> get blockedPlugins => const [];
+
+  @override
+  List<PluginBlockedBundleUpdate> get blockedBundleUpdates => const [];
+
+  @override
   Future<PluginManifest> installPluginPackage(
     Directory stagedDir, {
     bool allowDowngrade = false,
@@ -71,6 +82,7 @@ class _InstallingLoader extends Fake implements PluginLoaderService {
     PluginSource? source,
     PluginSource? replacing,
     PluginReplacementApprover? approveReplacement,
+    void Function(PluginSource? installedSource)? verifyInstalledSource,
   }) async {
     final manifest = resolvePluginPackage(stagedDir).manifest;
     final provenance = File(
@@ -79,6 +91,7 @@ class _InstallingLoader extends Fake implements PluginLoaderService {
     final installedSource = provenance.existsSync()
         ? PluginSource.fromJson(jsonDecode(provenance.readAsStringSync()))
         : null;
+    verifyInstalledSource?.call(installedSource);
     final existing = getPluginManifest(manifest.id);
     if (existing != null) {
       final replacement = PluginReplacement(
@@ -267,6 +280,43 @@ void main() {
       expect(find.text('Manager plugin'), findsOneWidget);
       expect(find.byType(ExtensionManagementWarning), findsNothing);
     });
+
+    testWidgets(
+      'a malformed persisted incompatibility is ignored on the card',
+      (tester) async {
+        final loader = _InstallingLoader(tempDir, [_manifest()]);
+        final pluginDir = Directory('${tempDir.path}/$_pluginId')
+          ..createSync(recursive: true);
+        File('${pluginDir.path}/$pluginSourceMetadataFileName')
+            .writeAsStringSync(
+              jsonEncode(
+                PluginSource(
+                  kind: PluginSourceKind.githubRelease,
+                  repo: 'acme/manager',
+                  releaseTag: 'v1.0.0',
+                  installedAt: DateTime.utc(2026, 1, 1),
+                  lastChecked: DateTime.utc(2026, 1, 2),
+                  incompatibleUpdate: PluginIncompatibleUpdate(
+                    pluginId: _pluginId,
+                    version: '1.1.0',
+                    releaseTag: 'v1.1.0',
+                    minDecaidVersion: '0.9',
+                    hostVersion: BuildInfo.version,
+                    detectedAt: DateTime.utc(2026, 1, 2),
+                  ),
+                ).toJson(),
+              ),
+            );
+        await pumpView(
+          tester,
+          loader: loader,
+          sourceService: PluginSourceService(loader),
+        );
+
+        expect(find.text('Manager plugin'), findsOneWidget);
+        expect(find.textContaining('unavailable'), findsNothing);
+      },
+    );
   });
 
   group('pending update approval', () {

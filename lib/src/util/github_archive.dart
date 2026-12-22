@@ -10,8 +10,17 @@ import 'package:reaprime/src/util/user_facing_exception.dart';
 class GitHubAsset {
   final String name;
   final String downloadUrl;
+  final int? id;
+  final String? digest;
+  final DateTime? updatedAt;
 
-  const GitHubAsset({required this.name, required this.downloadUrl});
+  const GitHubAsset({
+    required this.name,
+    required this.downloadUrl,
+    this.id,
+    this.digest,
+    this.updatedAt,
+  });
 }
 
 class GitHubRelease {
@@ -132,24 +141,38 @@ GitHubRelease _releaseFromJson(Object? release) {
       when tag.isNotEmpty) {
     return GitHubRelease(
       tag: tag,
-      assets: [
-        for (final asset in assets)
-          if (asset
-              case {
-                'name': final String name,
-                'browser_download_url': final String url,
-              }
-              when name.isNotEmpty && url.isNotEmpty)
-            GitHubAsset(name: name, downloadUrl: url)
-          else
-            throw const UserFacingFormatException(
-              'GitHub returned invalid release assets. Check the source and try again.',
-            ),
-      ],
+      assets: [for (final asset in assets) _assetFromJson(asset)],
     );
   }
   throw const UserFacingFormatException(
     'GitHub returned invalid release data. Check the source and try again.',
+  );
+}
+
+GitHubAsset _assetFromJson(Object? asset) {
+  if (asset is! Map) {
+    throw const UserFacingFormatException(
+      'GitHub returned invalid release assets. Check the source and try again.',
+    );
+  }
+  final name = asset['name'];
+  final url = asset['browser_download_url'];
+  if (name is! String || name.isEmpty || url is! String || url.isEmpty) {
+    throw const UserFacingFormatException(
+      'GitHub returned invalid release assets. Check the source and try again.',
+    );
+  }
+  final id = asset['id'];
+  final digest = asset['digest'];
+  final updatedAt = asset['updated_at'];
+  return GitHubAsset(
+    name: name,
+    downloadUrl: url,
+    id: id is int ? id : null,
+    digest: digest is String && digest.isNotEmpty ? digest : null,
+    updatedAt: updatedAt is String
+        ? DateTime.tryParse(updatedAt)?.toUtc()
+        : null,
   );
 }
 

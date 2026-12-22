@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:reaprime/src/plugins/plugin_compatibility.dart';
 import 'package:reaprime/src/plugins/plugin_loader_service.dart';
 import 'package:reaprime/src/plugins/plugin_manager.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
@@ -11,6 +12,24 @@ class _FakePluginLoaderService extends Fake implements PluginLoaderService {
   static const pluginId = 'watchdog-test.reaplugin';
 
   final calls = <String>[];
+
+  @override
+  String get hostVersion => '0.9.5';
+
+  @override
+  List<PluginBlockedHeader> get blockedPlugins => const [];
+
+  @override
+  PluginBlockedHeader? blockedPluginHeader(String pluginId) => null;
+
+  @override
+  bool isPluginBlocked(String pluginId) => false;
+
+  @override
+  List<PluginBlockedBundleUpdate> get blockedBundleUpdates => const [];
+
+  @override
+  PluginBlockedBundleUpdate? blockedBundleUpdate(String pluginId) => null;
 
   @override
   PluginManifest? getPluginManifest(String pluginId) => PluginManifest(

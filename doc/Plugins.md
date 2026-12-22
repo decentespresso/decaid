@@ -128,6 +128,7 @@ A Decaid plugin consists of two required files:
 #### Manifest Fields
 
 - **id**: Unique identifier using reverse domain notation (e.g., `com.example.plugin`)
+- **minDecaidVersion**: Optional minimum Decaid version, as a strict SemVer string such as `0.9.6`. Decaid evaluates it before parsing other version-dependent manifest features and rejects a malformed value. Beta and RC builds satisfy the corresponding stable minimum; an explicit prerelease minimum keeps normal SemVer ordering. Build metadata does not affect precedence. The known unversioned local development build (`0.0.0-dev`) bypasses only the comparison, with a warning; malformed requirements are still rejected. There is no maximum version. An incompatible plugin is never installed or executed, and an incompatible update keeps the working installed version, its settings and its grants. Manifests without `minDecaidVersion` keep their previous behaviour. Older Decaid releases that predate this field cannot enforce it.
 - **permissions**: Array of capabilities the plugin needs:
   - `log`: Call `host.log`
   - `api`: Use plugin `fetch` and expose declared HTTP endpoints
@@ -2251,15 +2252,58 @@ details stay in logs. **Retry** retains options and reopens current permission
 review for approval downloads. Changed candidates require fresh confirmation.
 Downgrades explain removal of the installed version and retain HTTP 409.
 Update endpoints return HTTP 200 with per-item `results` (`updated`,
-`alreadyCurrent`, `failed`, `pendingApproval`) even when some or all items fail,
-after processing all items and retaining successes. HTTP 500 means the overall
-check could not run. Background failures stay quiet; installed plugins remain
-usable offline.
+`alreadyCurrent`, `failed`, `pendingApproval`, `incompatible`) even when some or
+all items fail, after processing all items and retaining successes. An
+incompatible candidate is reported as `incompatible` with the required and
+running Decaid versions and a plain-language message; it is never reported as
+`alreadyCurrent`. HTTP 500 means the overall check could not run. Background
+failures stay quiet; installed plugins remain usable offline.
 Native folder installation and plugin removal also use plain-language guidance,
 with filesystem and parser diagnostics kept in logs.
 Invalid folder selections explicitly require a `.reaplugin` folder; denied iOS
 folder access asks the user to select it again and allow access without exposing
 the private path.
+
+### Minimum Decaid version
+
+A manifest may declare `minDecaidVersion`. Decaid checks it before it parses
+version-dependent manifest features and before it changes an installation, on
+every path: GitHub releases and branches, local ZIP and folder installs,
+`PUT /api/v1/plugins/:id/source`, manual and automatic updates, bundled plugin
+installation and replacement, startup discovery and loading. A rejected
+install or source write answers with an actionable error such as:
+
+> This plugin requires Decaid 0.9.7 or later. You are running 0.9.6.
+
+For an update, Decaid keeps the installed version, running instance, permissions
+and settings, records the candidate separately from the installed release tag or
+commit, and reports `incompatible`. An unchanged incompatible candidate is not
+downloaded again until its identity (asset, commit, or host version) changes;
+a compatible host upgrade or changed candidate reevaluates it, and a later
+compatible update installs normally. An installed release or branch still
+short-circuits the check when its recorded tag or commit is the latest, even
+when the release asset was re-cut or its asset metadata is absent. Pending
+approval stays tied to the exact candidate artifact and its permission delta;
+a changed candidate must be reviewed again. Pending reviews recorded before the
+staged digest and release asset identity were stored keep their previous tag or
+commit, version, permission and compatibility checks.
+
+On an application downgrade, an incompatible installed plugin keeps its files,
+settings and auto-load preference but is not loaded and its drivers are not
+registered. The Plugins screen lists it as incompatible and explains why. When a
+compatible Decaid version runs again, normal eligibility returns subject to the
+existing permission and approval rules.
+
+In `GET /api/v1/plugins`, an incompatible installed plugin is still listed with
+its existing fields preserved, `loaded` false, no permissions or settings, and
+`machineControl` false, plus an `incompatible` object carrying
+`minDecaidVersion`, `hostVersion` and `message`. A working installed plugin
+whose available update requires a newer Decaid version keeps its installed
+version and reports `incompatibleUpdate`; a newer bundled copy that cannot
+replace it yet reports `blockedBundleUpdate`. Stale update incompatibility from
+another host version is omitted until the next check reevaluates it. Settings
+and grant writes, enable and disable for a blocked plugin are refused with
+`409` and change nothing; removing it is still allowed.
 
 ### Bundled plugins
 
@@ -2272,9 +2316,14 @@ checks. `bundledPluginRepos` in `plugin_source.dart` maps DYE2, shot upload,
 dcamp, and Auto Flow Calibration to their canonical repositories. The first update check or visit to the
 Plugins screen seeds `.rea_source.json` as a `github_release` source tagged with
 the installed manifest version. Existing installs from before source tracking
-are seeded the same way, so they start receiving releases without a reinstall. The seeder also realigns the recorded tag when a newer bundled copy
-has been laid down, and never touches metadata that points somewhere else, so a
-plugin the user pointed at a fork or branch keeps that source.
+are seeded the same way, so they start receiving releases without a reinstall. An
+installed tag that already matches the manifest version, with or without a leading
+`v`, is preserved as recorded, so consecutive checks keep the unchanged-tag
+short circuit. The seeder also realigns the recorded tag when a newer bundled copy
+has been laid down, and clears a satisfied pending or incompatible update notice
+only when that bundled copy has actually advanced. It never touches metadata that
+points somewhere else, so a plugin the user pointed at a fork or branch keeps that
+source.
 
 No asset name is recorded for a bundled seed because release asset names include
 the version. The installer picks the release's single `.zip`, and a release with
@@ -2341,9 +2390,24 @@ A pending update can be approved by:
 Approval is bound to the exact candidate that was reviewed. The pending release
 tag or commit is the fetch target, not "whatever is latest now", and the fetched
 candidate is revalidated - same plugin id, same version, no permission beyond
-the approved ones - before anything is installed. A source that moved between
-detection and approval is refused with a 409, the new candidate is recorded as
-the pending update, and its delta has to be approved in turn.
+the approved ones - before anything is installed. The pending record also stores
+the selected release asset identity and a SHA-256 digest of the staged package
+contents: sorted relative paths and exact file bytes, excluding only the root
+provenance file the installer overwrites. A re-cut release or branch archive
+that keeps the same tag or commit, version, permissions and published asset
+metadata but changes `plugin.js` or a nested file therefore has a different
+digest and is refused the same way as a moved source. Repacking the same files
+in a different ZIP order keeps the same digest and is accepted. A pending update
+recorded by an older Decaid version has neither the asset identity nor the
+staged digest; approving it revalidates the recorded tag or commit, plugin id,
+version, added permissions and compatibility. That keeps the older behaviour: an
+unchanged candidate is accepted as before, and a candidate at the same version
+is also accepted when it requests only a subset of the approved added
+permissions, while a changed version or any permission beyond the approved ones
+is refused with a 409 and recorded as a fresh pending review with the new
+binding. A source that moved between detection and approval is refused with a
+409, the new candidate is recorded as the pending update, and its delta has to
+be approved in turn.
 
 A pending update the app has already overtaken is cleared: when a newer bundled
 copy lands at or above the pending version, the stale approval prompt goes away.
@@ -2485,7 +2549,7 @@ OFF):
 
 | Method | Path | Token | Description |
 |--------|------|-------|-------------|
-| GET | `/api/v1/plugins` | no | List all plugins (includes `loaded`, `autoLoad`, `source`, `pendingUpdate` fields) |
+| GET | `/api/v1/plugins` | no | List all plugins (includes `loaded`, `autoLoad`, `source`, `pendingUpdate`, `incompatible`, `incompatibleUpdate`, `blockedBundleUpdate` fields) |
 | POST | `/api/v1/plugins/:id/enable` | yes | Load plugin + enable auto-load on startup |
 | POST | `/api/v1/plugins/:id/disable` | yes | Unload plugin + disable auto-load |
 | PUT | `/api/v1/plugins/:id/source` | yes | Create or overwrite `manifest.json` + `plugin.js` |

@@ -1,8 +1,14 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:logging/logging.dart';
+import 'package:path/path.dart' as p;
+import 'package:reaprime/build_info.dart';
+import 'package:reaprime/src/plugins/plugin_compatibility.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
+import 'package:reaprime/src/plugins/plugin_source.dart';
 import 'package:reaprime/src/util/safe_path.dart';
 import 'package:reaprime/src/util/user_facing_exception.dart';
 
@@ -28,7 +34,10 @@ class PluginPackage {
 const _manifestName = 'manifest.json';
 const _sourceName = 'plugin.js';
 
-PluginPackage resolvePluginPackage(Directory staged) {
+PluginPackage resolvePluginPackage(
+  Directory staged, {
+  String hostVersion = BuildInfo.version,
+}) {
   if (!staged.existsSync()) {
     throw PluginPackageException(
       'Plugin package not found. Check its location.',
@@ -47,7 +56,23 @@ PluginPackage resolvePluginPackage(Directory staged) {
     manifestJson = jsonDecode(
       File('${root.path}/$_manifestName').readAsStringSync(),
     ) as Map<String, dynamic>;
+    final header = readPluginManifestHeader(manifestJson);
+    final compatibility = evaluatePluginCompatibility(
+      minDecaidVersion: header.minDecaidVersion,
+      hostVersion: hostVersion,
+      pluginId: header.id,
+    );
+    if (!compatibility.compatible) {
+      throw PluginIncompatibleException(
+        pluginId: header.id,
+        pluginVersion: header.version,
+        minDecaidVersion: compatibility.minDecaidVersion!,
+        hostVersion: hostVersion,
+      );
+    }
     manifest = PluginManifest.fromJson(manifestJson);
+  } on PluginIncompatibleException {
+    rethrow;
   } catch (e, st) {
     Logger('PluginPackage').warning('Invalid plugin manifest', e, st);
     throw PluginPackageException(
@@ -66,6 +91,42 @@ PluginPackage resolvePluginPackage(Directory staged) {
     manifest: manifest,
     manifestJson: manifestJson,
   );
+}
+
+String pluginPackageContentDigest(Directory root) {
+  final files = <String, List<int>>{};
+  void collect(Directory directory, String prefix) {
+    for (final entity in directory.listSync()) {
+      final name = p.basename(entity.path);
+      final relative = prefix.isEmpty ? name : '$prefix/$name';
+      if (entity is Directory) {
+        collect(entity, relative);
+      } else if (entity is File) {
+        if (prefix.isEmpty && name == pluginSourceMetadataFileName) continue;
+        files[relative] = entity.readAsBytesSync();
+      }
+    }
+  }
+
+  collect(root, '');
+  final paths = files.keys.toList()..sort();
+  final builder = BytesBuilder(copy: false);
+  void addFramed(List<int> bytes) {
+    final length = bytes.length;
+    builder.add([
+      (length >> 24) & 0xff,
+      (length >> 16) & 0xff,
+      (length >> 8) & 0xff,
+      length & 0xff,
+    ]);
+    builder.add(bytes);
+  }
+
+  for (final path in paths) {
+    addFramed(utf8.encode(path));
+    addFramed(files[path]!);
+  }
+  return sha256.convert(builder.takeBytes()).toString();
 }
 
 Directory _resolveRoot(Directory staged) {

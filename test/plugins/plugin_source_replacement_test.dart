@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:reaprime/src/plugins/plugin_compatibility.dart';
 import 'package:reaprime/src/plugins/plugin_loader_service.dart';
 import 'package:reaprime/src/plugins/plugin_replacement.dart';
 import 'package:reaprime/src/plugins/plugin_source.dart';
@@ -46,6 +47,7 @@ void main() {
     String version = '1.0.0',
     List<String> permissions = const ['log'],
     String marker = 'original',
+    String? minDecaidVersion,
   }) {
     final files = {
       'manifest.json': jsonEncode({
@@ -55,6 +57,7 @@ void main() {
         'description': 'Stores a token',
         'version': version,
         'apiVersion': 1,
+        'minDecaidVersion': ?minDecaidVersion,
         'permissions': permissions,
         'settings': {
           'token': {'type': 'string', 'secure': true},
@@ -1003,5 +1006,119 @@ function createPlugin() {
         expect(await consent.read(consentKey), AccountConsentDecision.allowed);
       });
     }
+  });
+
+  group('minimum Decaid version', () {
+    setUp(() async {
+      await loader.dispose();
+      loader = PluginLoaderService(
+        kvStore: FakeKeyValueStoreService(),
+        hostVersion: '0.9.5',
+      );
+      await loader.initialize();
+      service = PluginSourceService(loader);
+    });
+
+    test('every install source rejects incompatible candidates', () async {
+      final incompatible = archive(version: '1.0.0', minDecaidVersion: '0.9.6');
+
+      await expectLater(
+        withGitHub(
+          () => service.installFromGitHubRelease('acme/plugin'),
+          package: incompatible,
+        ),
+        throwsA(
+          isA<PluginIncompatibleException>().having(
+            (e) => e.message,
+            'message',
+            'This plugin requires Decaid 0.9.6 or later. '
+                'You are running 0.9.5.',
+          ),
+        ),
+      );
+      await expectLater(
+        withGitHub(
+          () => service.installFromGitHubBranch('acme/plugin'),
+          package: incompatible,
+        ),
+        throwsA(isA<PluginIncompatibleException>()),
+      );
+      final zip = File('${tempDir.path}/incompatible.zip')
+        ..writeAsBytesSync(incompatible);
+      await expectLater(
+        service.installFromZip(zip.path),
+        throwsA(isA<PluginIncompatibleException>()),
+      );
+      final folder = Directory('${tempDir.path}/incompatible_folder')
+        ..createSync(recursive: true);
+      File('${folder.path}/manifest.json').writeAsStringSync(
+        jsonEncode({
+          'id': id,
+          'author': 'Test',
+          'name': 'Managed plugin',
+          'description': 'Stores a token',
+          'version': '1.0.0',
+          'apiVersion': 1,
+          'minDecaidVersion': '0.9.6',
+          'permissions': ['log'],
+          'settings': {
+            'token': {'type': 'string', 'secure': true},
+          },
+          'api': <Object>[],
+        }),
+      );
+      File('${folder.path}/plugin.js').writeAsStringSync('// incompatible\n');
+      await expectLater(
+        service.installFromFolder(folder.path),
+        throwsA(isA<PluginIncompatibleException>()),
+      );
+
+      expect(loader.getPluginManifest(id), isNull);
+      expect(Directory('${tempDir.path}/plugins/$id').existsSync(), isFalse);
+    });
+
+    test(
+      'incompatible release updates preserve the working installation',
+      () async {
+        await installConfiguredRelease();
+        final code = installedCode();
+        final manifest = File('${tempDir.path}/plugins/$id/manifest.json')
+            .readAsStringSync();
+        final provenance = service.sourceFor(id)!.toJson();
+
+        await expectLater(
+          withGitHub(
+            () => service.installFromGitHubRelease('acme/plugin'),
+            tag: 'v1.1.0',
+            package: archive(
+              version: '1.1.0',
+              minDecaidVersion: '0.9.6',
+              marker: 'replacement',
+            ),
+          ),
+          throwsA(isA<PluginIncompatibleException>()),
+        );
+        final report = await withGitHub(
+          () => service.checkForPluginUpdates(automatic: true),
+          tag: 'v1.1.0',
+          package: archive(
+            version: '1.1.0',
+            minDecaidVersion: '0.9.6',
+            marker: 'replacement',
+          ),
+        );
+
+        expect(report.results.single.status, RemoteUpdateStatus.incompatible);
+        expect(installedCode(), code);
+        expect(
+          File('${tempDir.path}/plugins/$id/manifest.json').readAsStringSync(),
+          manifest,
+        );
+        expect(loader.getPluginManifest(id)?.version, '1.0.0');
+        expect(service.sourceFor(id)?.releaseTag, 'v1.0.0');
+        expect(await tokenIsSet(), isTrue);
+        expect(provenance['releaseTag'], 'v1.0.0');
+      },
+    );
   });
 }

@@ -4402,11 +4402,21 @@ paths:
   /api/v1/plugins:
     get:
       summary: List all plugins
-      description: Returns all installed plugins with their manifests, load state, and auto-load preference
+      description: >
+        Returns all installed plugins with their manifests, load state, and
+        auto-load preference. A plugin installed for a newer Decaid version is
+        still listed with its files, settings and auto-load preference kept:
+        its entry has `incompatible` set, `loaded` false, no permissions or
+        settings, and `machineControl` false instead of executing. A working
+        installation whose available update needs a newer Decaid version keeps
+        its installed version and reports `incompatibleUpdate`; a newer bundled
+        copy that cannot replace it yet is reported as `blockedBundleUpdate`.
+        Compatibility fields are additive; every existing manifest, load and
+        source field stays present.
       tags: [Plugins]
       responses:
         "200":
-          description: A list of all installed plugin manifests
+          description: A list of all installed plugin entries, including incompatible installations
           content:
             application/json:
               schema:
@@ -4471,6 +4481,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PluginSettings'
+        "409":
+          description: >-
+            The plugin is installed but cannot run on this Decaid version;
+            nothing was changed. The error names the required and running
+            Decaid versions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "401":
           description: >-
             When protection is ON, the bearer token is missing, malformed,
@@ -4594,6 +4613,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "409":
+          description: >-
+            The plugin is installed but cannot run on this Decaid version; its
+            grant is preserved and nothing was changed. The error names the
+            required and running Decaid versions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /api/v1/plugins/{id}/enable:
     post:
@@ -4642,6 +4670,15 @@ paths:
             `extensions:manage`; the request is refused before any change.
             A browser `Origin` that is not the device's own origin is refused
             with this status in both modes, before any change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: >-
+            The plugin is installed but cannot run on this Decaid version; it
+            stays unloaded and nothing was changed. The error names the
+            required and running Decaid versions.
           content:
             application/json:
               schema:
@@ -4698,6 +4735,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "409":
+          description: >-
+            The plugin is installed but cannot run on this Decaid version; it
+            stays unloaded and nothing was changed. The error names the
+            required and running Decaid versions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /api/v1/plugins/{id}/source:
     put:
@@ -4713,6 +4759,9 @@ paths:
         source, and running plugin are restored and the request fails. An
         unloaded plugin stays unloaded and its source is not validated.
         Ordinary settings and the auto-load preference are preserved.
+        A manifest whose `minDecaidVersion` is higher than the running Decaid
+        version is refused with 400 before it is parsed or written; the error
+        names the required and running Decaid versions.
         Installing over an installed plugin goes through the replacement
         review described in doc/Plugins.md: a manifest that adds permissions
         is refused with 409 unless the request carries an `extensions:manage`
@@ -4793,7 +4842,8 @@ paths:
         "400":
           description: >
             Invalid JSON body, missing manifest or plugin source, invalid
-            manifest, manifest id mismatch, or unsafe plugin id
+            manifest, manifest id mismatch, unsafe plugin id, or a manifest
+            that requires a newer Decaid version
           content:
             application/json:
               schema:
@@ -5010,6 +5060,9 @@ paths:
         remain in application logs. Clients may retry with the same options.
         Malformed downloaded data and package manifests return HTTP 400 with
         plain-language validation errors, without parser diagnostics or source snippets.
+        A candidate whose manifest requires a newer Decaid version is refused
+        with 400 and an actionable error naming the required and running
+        Decaid versions; nothing installed is changed.
         This includes missing or incorrectly typed release fields and asset entries.
         Installing over an installed plugin goes through the replacement
         review described in doc/Plugins.md: a manifest that adds permissions
@@ -5080,7 +5133,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/PluginInstallResult'
         "400":
-          description: Invalid body, invalid package, or tag/version mismatch
+          description: Invalid body, invalid package, tag/version mismatch, or a manifest that requires a newer Decaid version
           content:
             application/json:
               schema:
@@ -5139,6 +5192,9 @@ paths:
         branches, so a pull request ref or a commit only a fork has is refused.
         Download failures use plain-language error messages rather than raw
         transport exceptions.
+        A candidate whose manifest requires a newer Decaid version is refused
+        with 400 and an actionable error naming the required and running
+        Decaid versions; nothing installed is changed.
         Invalid GitHub commit response structures return HTTP 400 with
         plain-language validation guidance and no response-body snippets.
         Installing over an installed plugin goes through the replacement
@@ -5207,7 +5263,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/PluginInstallResult'
         "400":
-          description: Invalid body or invalid package
+          description: Invalid body, invalid package, or a manifest that requires a newer Decaid version
           content:
             application/json:
               schema:
@@ -5258,13 +5314,20 @@ paths:
         plugins only get a new lastChecked; changed plugins are validated and
         installed when the candidate keeps the same permissions or fewer and
         does not hand the plugin's stored secure settings to new code, and
-        recorded as a pendingUpdate otherwise. The app's scheduled check also
-        skips plugins installed from a GitHub branch. One plugin failing does
-        not stop the others.
+        recorded as a pendingUpdate otherwise. A candidate whose manifest
+        requires a newer Decaid version is not installed and does not replace
+        the working version; its identity is recorded separately as
+        `incompatibleUpdate` so an unchanged candidate is not downloaded again
+        until the candidate or host version changes. The app's scheduled check
+        also skips plugins installed from a GitHub branch. One plugin failing
+        does not stop the others.
         After all items are processed, per-item outcomes are returned in the
-        `results` array: `updated`, `alreadyCurrent`, `pendingApproval`, or
-        `failed` with a plain-language `error`. Partial failures no longer
-        produce a blanket 500; only a failure of the check machinery itself does.
+        `results` array: `updated`, `alreadyCurrent`, `pendingApproval`,
+        `incompatible` (with the required and running Decaid versions and a
+        plain-language `message`), or `failed` with a plain-language `error`.
+        An incompatible item is never reported as `alreadyCurrent`. Partial
+        failures no longer produce a blanket 500; only a failure of the check
+        machinery itself does.
         When protection is ON, this operation needs `Authorization: Bearer
         <token>` scoped `extensions:manage` (see the extensionsManage
         security scheme). When protection is OFF (the default), it needs no
@@ -5295,9 +5358,18 @@ paths:
                           type: string
                         status:
                           type: string
-                          enum: [updated, alreadyCurrent, failed, pendingApproval]
+                          enum: [updated, alreadyCurrent, failed, pendingApproval, incompatible]
                         error:
                           type: string
+                        minDecaidVersion:
+                          type: string
+                          description: Present when status is incompatible
+                        hostVersion:
+                          type: string
+                          description: Present when status is incompatible
+                        message:
+                          type: string
+                          description: Present when status is incompatible
                       required: [item, status]
         "401":
           description: >-
@@ -5331,12 +5403,21 @@ paths:
       description: >
         Installs the exact candidate recorded in pendingUpdate - the stored
         release tag or commit - accepting its added permissions. If the source
-        moved since detection, the fetched candidate is refused, recorded as
-        the new pendingUpdate and has to be approved again. When the update
-        hands the plugin's stored secure settings to new code, the approval has
-        to choose: keepSecureSettings true gives them to the new code, false
-        clears them before it loads. Without that choice it is refused with
-        409 (secureSettingsChoiceRequired) and the update keeps waiting with the
+        moved since detection, or the staged package contents changed while
+        keeping the same published identity (including `plugin.js` or nested
+        files), the fetched candidate is refused, recorded as the new
+        pendingUpdate and has to be approved again. A pending update recorded
+        by an older Decaid build without a staged digest or release asset
+        identity keeps the previous checks: the recorded tag or commit, plugin
+        id, version, added permissions and compatibility are revalidated. An
+        unchanged candidate is accepted, as is a same-version candidate that
+        requests only a subset of the approved added permissions; a changed
+        version or any permission beyond the approved ones is refused with the
+        new binding recorded as pending. When the update hands the plugin's
+        stored secure settings to new code, the approval has to choose:
+        keepSecureSettings true gives them to the new code, false clears them
+        before it loads. Without that choice it is refused with 409
+        (secureSettingsChoiceRequired) and the update keeps waiting with the
         installed code and secrets untouched.
         Managed updates never reset all settings. An unreadable installed
         manifest requires manual recovery (409): repair the manifest or
@@ -10541,6 +10622,11 @@ components:
           type: string
         version:
           type: string
+        minDecaidVersion:
+          type: string
+          description: >
+            Optional minimum Decaid version required by the manifest, as a
+            strict SemVer string. Absent for manifests that do not declare one.
         apiVersion:
           type: integer
           description: Plugin API contract version the plugin targets.
@@ -10702,6 +10788,30 @@ components:
             An update that was found but not installed because it requests
             permissions the installed version does not hold, or because it
             would hand the plugin's stored secure settings to new code.
+        incompatible:
+          allOf:
+            - $ref: '#/components/schemas/PluginInstalledIncompatibility'
+          nullable: true
+          description: >
+            Present when the installed plugin requires a newer Decaid version.
+            Its files, settings and auto-load preference are preserved, but it
+            is not loaded, has no permissions or settings exposed, and reports
+            machineControl false.
+        incompatibleUpdate:
+          allOf:
+            - $ref: '#/components/schemas/PluginIncompatibleUpdate'
+          nullable: true
+          description: >
+            Present when the installed version keeps working and the latest
+            available update requires a newer Decaid version. Omitted after a
+            host version change until the next check reevaluates the candidate.
+        blockedBundleUpdate:
+          allOf:
+            - $ref: '#/components/schemas/PluginBlockedBundleUpdate'
+          nullable: true
+          description: >
+            Present when the app's bundled copy is newer than the working
+            installation but requires a newer Decaid version.
 
     PluginSettingSchema:
       type: object
@@ -10871,6 +10981,30 @@ components:
         commit:
           type: string
           nullable: true
+        assetName:
+          type: string
+          nullable: true
+          description: Selected release asset name of the candidate.
+        assetId:
+          type: integer
+          nullable: true
+        assetDigest:
+          type: string
+          nullable: true
+        assetUpdatedAt:
+          type: string
+          format: date-time
+          nullable: true
+        stagedDigest:
+          type: string
+          nullable: true
+          description: >
+            SHA-256 digest of the staged package's sorted relative paths and
+            exact file bytes, excluding only the root provenance file the
+            installer overwrites. Binds approval to the reviewed contents even
+            when published identity metadata is unchanged. Null for pending
+            updates recorded by older Decaid builds; those revalidate their
+            recorded tag or commit, version, permissions and compatibility.
         addedPermissions:
           type: array
           items:
@@ -10883,6 +11017,83 @@ components:
         detectedAt:
           type: string
           format: date-time
+
+    PluginInstalledIncompatibility:
+      type: object
+      description: >
+        Details of an installed plugin that cannot run on this Decaid version.
+      properties:
+        minDecaidVersion:
+          type: string
+          description: Decaid version the plugin requires
+        hostVersion:
+          type: string
+          description: Decaid version that is running
+        message:
+          type: string
+          example: "This plugin requires Decaid 0.9.6 or later. You are running 0.9.5."
+
+    PluginIncompatibleUpdate:
+      type: object
+      description: >
+        Details of an available update that was not installed because it needs
+        a newer Decaid version. The working installed version stays active.
+      properties:
+        pluginId:
+          type: string
+        version:
+          type: string
+          nullable: true
+        releaseTag:
+          type: string
+          nullable: true
+        commit:
+          type: string
+          nullable: true
+        assetName:
+          type: string
+          nullable: true
+        assetId:
+          type: integer
+          nullable: true
+        assetDigest:
+          type: string
+          nullable: true
+        assetUpdatedAt:
+          type: string
+          format: date-time
+          nullable: true
+        minDecaidVersion:
+          type: string
+        hostVersion:
+          type: string
+        message:
+          type: string
+          example: "This plugin requires Decaid 0.9.6 or later. You are running 0.9.5."
+        detectedAt:
+          type: string
+          format: date-time
+
+    PluginBlockedBundleUpdate:
+      type: object
+      description: >
+        Details of a newer bundled copy that cannot replace the working
+        installation because it needs a newer Decaid version.
+      properties:
+        pluginId:
+          type: string
+        installedVersion:
+          type: string
+          nullable: true
+        bundledVersion:
+          type: string
+        minDecaidVersion:
+          type: string
+        hostVersion:
+          type: string
+        message:
+          type: string
+          example: "This plugin requires Decaid 0.9.6 or later. You are running 0.9.5."
 
     PluginSettings:
       type: object

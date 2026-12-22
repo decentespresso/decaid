@@ -18,6 +18,8 @@ import 'plugin_ble_registry.dart';
 import '../notifications/notification_center.dart';
 import '../notifications/native_notification.dart';
 
+import 'package:reaprime/build_info.dart';
+import 'package:reaprime/src/plugins/plugin_compatibility.dart';
 import 'package:reaprime/src/plugins/plugin_manager.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
 import 'package:reaprime/src/plugins/plugin_package.dart';
@@ -105,6 +107,7 @@ typedef _SecureSettingsPlan = ({
 
 typedef _PersistedSettings = ({
   bool machineControl,
+  bool rollbackMachineControl,
   List<String> removed,
   Map<String, dynamic> ordinary,
   Map<String, dynamic> secure,
@@ -125,6 +128,7 @@ class PluginLoaderService {
   DeviceOperationAdmission get admission => pluginManager.admission;
   final KeyValueStoreService pluginStorageStore;
   final PluginStorageOwnershipRegistry ownershipRegistry;
+  final String hostVersion;
   final CredentialStore? _credentialStore;
   final AccountConsentStore? _accountConsentStore;
   late final StreamSubscription<void>? _accountSubscription;
@@ -133,6 +137,8 @@ class PluginLoaderService {
   late Directory _pluginsDir;
   late SharedPreferences _prefs;
   final Map<String, PluginManifest> _availablePluginsCache = {};
+  final Map<String, PluginBlockedHeader> _blockedPlugins = {};
+  final Map<String, PluginBlockedBundleUpdate> _blockedBundleUpdates = {};
   Map<String, Map<String, dynamic>> _volatileSecureSettings = {};
   Future<void> _pluginLoadQueue = Future.value();
   final Map<String, Future<void>> _pluginSettingsLocks = {};
@@ -152,6 +158,7 @@ class PluginLoaderService {
     PluginDeviceService? deviceService,
     Stream<void>? decentAccountChanges,
     DeviceOperationAdmission? admission,
+    this.hostVersion = BuildInfo.version,
   }) : pluginManager = PluginManager(
          kvStore: kvStore,
          notifications: notifications,
@@ -159,6 +166,7 @@ class PluginLoaderService {
          deviceService: deviceService,
          bleRegistry: PluginBleRegistry(initiallyReady: false),
          admission: admission,
+         hostVersion: hostVersion,
        ),
        pluginStorageStore = kvStore,
        ownershipRegistry =
@@ -370,6 +378,7 @@ class PluginLoaderService {
     PluginSource? source,
     PluginSource? replacing,
     PluginReplacementApprover? approveReplacement,
+    void Function(PluginSource? installedSource)? verifyInstalledSource,
   }) => _withLifecycleAdmission(
     () => _installPluginPackage(
       stagedDir,
@@ -378,6 +387,7 @@ class PluginLoaderService {
       source: source,
       replacing: replacing,
       approveReplacement: approveReplacement,
+      verifyInstalledSource: verifyInstalledSource,
     ),
   );
 
@@ -388,8 +398,9 @@ class PluginLoaderService {
     PluginSource? source,
     PluginSource? replacing,
     PluginReplacementApprover? approveReplacement,
+    void Function(PluginSource? installedSource)? verifyInstalledSource,
   }) async {
-    final package = resolvePluginPackage(stagedDir);
+    final package = resolvePluginPackage(stagedDir, hostVersion: hostVersion);
     final manifest = package.manifest;
     final pluginId = manifest.id;
 
@@ -403,6 +414,7 @@ class PluginLoaderService {
           installedSource?.sameInstallAs(replacing) != true) {
         throw PluginSourceChangedException(pluginId);
       }
+      verifyInstalledSource?.call(installedSource);
       final changesSource =
           sourceChanged ||
           (source != null
@@ -412,6 +424,8 @@ class PluginLoaderService {
 
       final backupDir = _backupDirectory(pluginId);
       final previousManifest = _availablePluginsCache[pluginId];
+      final previousBlocked = _blockedPlugins[pluginId];
+      final previousBlockedBundleUpdate = _blockedBundleUpdates[pluginId];
       final installed = _manifestOnDisk(pluginDir);
       if (replacing != null && installed == null) {
         throw const PluginManualRecoveryRequiredException();
@@ -435,6 +449,8 @@ class PluginLoaderService {
       }
 
       final hadPrevious = pluginDir.existsSync();
+      final blockedInstallation =
+          hadPrevious && _isBlockedInstallationOnDisk(pluginDir);
       if (hadPrevious) pluginDir.renameSync(backupDir.path);
 
       _PersistedSettings? settingsSnapshot;
@@ -444,6 +460,7 @@ class PluginLoaderService {
           secureSettings: secureSettings,
           capture: (snapshot) => settingsSnapshot = snapshot,
           changesPrincipal: changesSource || installed == null,
+          blockedInstallation: blockedInstallation,
           install: () async {
             pluginDir.createSync(recursive: true);
             await _copyDirectory(package.root, pluginDir);
@@ -471,6 +488,9 @@ class PluginLoaderService {
         if (hadPrevious) {
           if (previousManifest == null) {
             _availablePluginsCache.remove(pluginId);
+            if (previousBlocked != null) {
+              _blockedPlugins[pluginId] = previousBlocked;
+            }
           } else {
             _availablePluginsCache[pluginId] = previousManifest;
             if (wasLoaded) {
@@ -487,12 +507,20 @@ class PluginLoaderService {
         } else {
           _availablePluginsCache.remove(pluginId);
         }
+        if (previousBlockedBundleUpdate != null) {
+          _blockedBundleUpdates[pluginId] = previousBlockedBundleUpdate;
+        }
         rethrow;
       }
 
       if (hadPrevious && backupDir.existsSync()) {
         backupDir.deleteSync(recursive: true);
       }
+      _refreshBlockedBundleUpdate(
+        pluginId,
+        manifest,
+        previousBlockedBundleUpdate,
+      );
       if (pluginId == _autoFlowId &&
           source?.kind == PluginSourceKind.githubRelease &&
           source?.repo?.toLowerCase() == bundledPluginRepos[_autoFlowId] &&
@@ -537,7 +565,21 @@ class PluginLoaderService {
 
     final PluginManifest manifest;
     try {
+      final compatibility = evaluatePluginManifestCompatibility(
+        manifestJson,
+        hostVersion: hostVersion,
+        pluginId: pluginId,
+      );
+      if (!compatibility.compatible) {
+        throw PluginIncompatibleException(
+          pluginId: pluginId,
+          minDecaidVersion: compatibility.minDecaidVersion!,
+          hostVersion: hostVersion,
+        );
+      }
       manifest = PluginManifest.fromJson(manifestJson);
+    } on PluginIncompatibleException {
+      rethrow;
     } catch (e) {
       throw FormatException('Invalid manifest: $e');
     }
@@ -553,6 +595,8 @@ class PluginLoaderService {
       _ensureNotDowngrade(manifest);
 
       final previousManifest = _availablePluginsCache[pluginId];
+      final previousBlocked = _blockedPlugins[pluginId];
+      final previousBlockedBundleUpdate = _blockedBundleUpdates[pluginId];
       final manifestFile = File('${pluginDir.path}/manifest.json');
       final sourceFile = File('${pluginDir.path}/plugin.js');
       final provenanceFile = File(
@@ -594,6 +638,9 @@ class PluginLoaderService {
         await _unloadPlugin(pluginId, preserveNotifications: true);
       }
 
+      final blockedInstallation =
+          directoryExisted && _isBlockedInstallationOnDisk(pluginDir);
+
       _PersistedSettings? settingsSnapshot;
       try {
         await _cutOver(
@@ -601,6 +648,7 @@ class PluginLoaderService {
           secureSettings: secureSettings,
           capture: (snapshot) => settingsSnapshot = snapshot,
           changesPrincipal: true,
+          blockedInstallation: blockedInstallation,
           install: () async {
             _writeProvenance(
               provenanceFile,
@@ -632,6 +680,8 @@ class PluginLoaderService {
           pluginDir: pluginDir,
           directoryExisted: directoryExisted,
           previousManifest: previousManifest,
+          previousBlocked: previousBlocked,
+          previousBlockedBundleUpdate: previousBlockedBundleUpdate,
           previousManifestSource: previousManifestSource,
           previousSource: previousSource,
           reload: wasLoaded,
@@ -643,6 +693,11 @@ class PluginLoaderService {
       if (removed.isNotEmpty) {
         secureSettings.decision?.onSecureSettingsCleared?.call(removed);
       }
+      _refreshBlockedBundleUpdate(
+        pluginId,
+        manifest,
+        previousBlockedBundleUpdate,
+      );
       _log.info('Plugin source updated: $pluginId (${manifest.version})');
       return manifest;
     });
@@ -654,6 +709,8 @@ class PluginLoaderService {
     required Directory pluginDir,
     required bool directoryExisted,
     required PluginManifest? previousManifest,
+    required PluginBlockedHeader? previousBlocked,
+    required PluginBlockedBundleUpdate? previousBlockedBundleUpdate,
     required String? previousManifestSource,
     required String? previousSource,
     required bool reload,
@@ -674,8 +731,14 @@ class PluginLoaderService {
 
     if (previousManifest == null) {
       _availablePluginsCache.remove(pluginId);
+      if (previousBlocked != null) {
+        _blockedPlugins[pluginId] = previousBlocked;
+      }
     } else {
       _availablePluginsCache[pluginId] = previousManifest;
+    }
+    if (previousBlockedBundleUpdate != null) {
+      _blockedBundleUpdates[pluginId] = previousBlockedBundleUpdate;
     }
 
     if (!reload || previousManifest == null || previousSource == null) return;
@@ -971,17 +1034,58 @@ class PluginLoaderService {
 
   bool requiresManualRecovery(String pluginId) {
     if (!_initialized || !isSafePathComponent(pluginId)) return false;
+    if (_blockedPlugins.containsKey(pluginId)) return false;
     final dir = Directory('${_pluginsDir.path}/$pluginId');
-    return dir.existsSync() && _manifestOnDisk(dir) == null;
+    if (!dir.existsSync()) return false;
+    try {
+      final text = _readText(File('${dir.path}/manifest.json'));
+      if (text == null) return true;
+      final manifestJson = jsonDecode(text) as Map<String, dynamic>;
+      final header = readPluginManifestHeader(manifestJson);
+      final compatibility = evaluatePluginCompatibility(
+        minDecaidVersion: header.minDecaidVersion,
+        hostVersion: hostVersion,
+        pluginId: header.id,
+      );
+      if (!compatibility.compatible) return false;
+      PluginManifest.fromJson(manifestJson);
+      return false;
+    } catch (_) {
+      return true;
+    }
   }
 
   PluginManifest? _manifestOnDisk(Directory pluginDir) {
     try {
       final text = _readText(File('${pluginDir.path}/manifest.json'));
       if (text == null) return null;
-      return PluginManifest.fromJson(jsonDecode(text) as Map<String, dynamic>);
+      final manifestJson = jsonDecode(text) as Map<String, dynamic>;
+      final header = readPluginManifestHeader(manifestJson);
+      final compatibility = evaluatePluginCompatibility(
+        minDecaidVersion: header.minDecaidVersion,
+        hostVersion: hostVersion,
+        pluginId: header.id,
+      );
+      if (!compatibility.compatible) return null;
+      return PluginManifest.fromJson(manifestJson);
     } catch (_) {
       return null;
+    }
+  }
+
+  bool _isBlockedInstallationOnDisk(Directory pluginDir) {
+    try {
+      final text = _readText(File('${pluginDir.path}/manifest.json'));
+      if (text == null) return false;
+      final manifestJson = jsonDecode(text) as Map<String, dynamic>;
+      final header = readPluginManifestHeader(manifestJson);
+      return !evaluatePluginCompatibility(
+        minDecaidVersion: header.minDecaidVersion,
+        hostVersion: hostVersion,
+        pluginId: header.id,
+      ).compatible;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -1000,6 +1104,7 @@ class PluginLoaderService {
     required void Function(_PersistedSettings) capture,
     required _SecureSettingsPlan secureSettings,
     required bool changesPrincipal,
+    required bool blockedInstallation,
     required Future<void> Function() install,
   }) => _withPluginSettingsLock(manifest.id, () async {
     final id = manifest.id;
@@ -1030,12 +1135,15 @@ class PluginLoaderService {
     if (changesPrincipal) await _accountConsentStore?.forget('plugin:$id');
     final replacement = secureSettings.replacement;
     final granted = machineControlGranted(id);
+    final knownInstallation =
+        replacement != null && !replacement.requiresSettingsReset;
     capture((
       ordinary: ordinary,
       secure: secure,
       removed: removed,
-      machineControl:
-          granted && replacement != null && !replacement.requiresSettingsReset,
+      machineControl: granted && knownInstallation,
+      rollbackMachineControl:
+          granted && (knownInstallation || blockedInstallation),
     ));
     if (granted &&
         (replacement == null ||
@@ -1056,17 +1164,45 @@ class PluginLoaderService {
     }
     await install();
     _availablePluginsCache[id] = manifest;
+    _blockedPlugins.remove(id);
+    _blockedBundleUpdates.remove(id);
   });
+
+  void _refreshBlockedBundleUpdate(
+    String pluginId,
+    PluginManifest manifest,
+    PluginBlockedBundleUpdate? previous,
+  ) {
+    if (previous == null) return;
+    if (!shouldReplaceBundledPlugin(
+      previous.bundledVersion,
+      manifest.version,
+    )) {
+      return;
+    }
+    _blockedBundleUpdates[pluginId] = PluginBlockedBundleUpdate(
+      pluginId: previous.pluginId,
+      installedVersion: manifest.version,
+      bundledVersion: previous.bundledVersion,
+      minDecaidVersion: previous.minDecaidVersion,
+      hostVersion: previous.hostVersion,
+      message: previous.message,
+    );
+  }
 
   static String? _readText(File file) =>
       file.existsSync() ? file.readAsStringSync() : null;
 
   void _ensureNotDowngrade(PluginManifest manifest) {
-    final installed = _availablePluginsCache[manifest.id];
-    if (installed == null) return;
-    if (comparePluginVersions(manifest.version, installed.version) >= 0) return;
+    final installedVersion =
+        _availablePluginsCache[manifest.id]?.version ??
+        _blockedPlugins[manifest.id]?.version;
+    if (installedVersion == null) return;
+    if (comparePluginVersions(manifest.version, installedVersion) >= 0) {
+      return;
+    }
     throw PluginDowngradeException(
-      'Plugin ${manifest.id} ${installed.version} is installed; '
+      'Plugin ${manifest.id} $installedVersion is installed; '
       'remove it before installing ${manifest.version}',
     );
   }
@@ -1110,6 +1246,8 @@ class PluginLoaderService {
         _log.info('Plugin removed: $pluginId');
       }
       _availablePluginsCache.remove(pluginId);
+      _blockedPlugins.remove(pluginId);
+      _blockedBundleUpdates.remove(pluginId);
     });
   }
 
@@ -1144,12 +1282,21 @@ class PluginLoaderService {
     if (_loadSuppressed.contains(pluginId)) {
       throw Exception('Loading $pluginId is suppressed for this session');
     }
+    final blocked = _blockedPlugins[pluginId];
+    if (blocked != null) {
+      throw PluginIncompatibleException(
+        pluginId: pluginId,
+        minDecaidVersion: blocked.minDecaidVersion,
+        hostVersion: blocked.hostVersion,
+      );
+    }
     if (!_availablePluginsCache.containsKey(pluginId)) {
       throw Exception('Plugin not found: $pluginId');
     }
 
     final manifest = _availablePluginsCache[pluginId]!;
     final pluginDir = Directory('${_pluginsDir.path}/$pluginId');
+    await _checkManifestCompatibilityBeforeLoad(pluginId, pluginDir);
 
     await _prefs.setString(_loadingPluginKey, pluginId);
     try {
@@ -1180,6 +1327,58 @@ class PluginLoaderService {
     await _prefs.remove(_loadingPluginKey);
     await _prefs.remove(_loadFailureKey(pluginId));
     _log.info('Plugin loaded: $pluginId');
+  }
+
+  Future<void> _checkManifestCompatibilityBeforeLoad(
+    String pluginId,
+    Directory pluginDir,
+  ) async {
+    final manifestFile = File('${pluginDir.path}/manifest.json');
+    if (!manifestFile.existsSync()) {
+      throw FormatException(
+        'Invalid plugin manifest for $pluginId: manifest.json is missing',
+      );
+    }
+    final Map<String, dynamic> manifestJson;
+    try {
+      manifestJson =
+          jsonDecode(await manifestFile.readAsString()) as Map<String, dynamic>;
+    } catch (e) {
+      throw FormatException('Invalid plugin manifest for $pluginId: $e');
+    }
+    final PluginManifestHeader header;
+    try {
+      header = readPluginManifestHeader(manifestJson);
+    } on FormatException catch (e) {
+      throw FormatException(
+        'Invalid plugin manifest for $pluginId: ${e.message}',
+      );
+    }
+    final compatibility = evaluatePluginCompatibility(
+      minDecaidVersion: header.minDecaidVersion,
+      hostVersion: hostVersion,
+      pluginId: pluginId,
+    );
+    if (compatibility.compatible) return;
+    final blocked = PluginBlockedHeader(
+      id: pluginId,
+      name: header.name,
+      author: header.author,
+      description: header.description,
+      version: header.version,
+      apiVersion: header.apiVersion,
+      minDecaidVersion: compatibility.minDecaidVersion!,
+      hostVersion: hostVersion,
+      message: compatibility.message!,
+    );
+    _blockedPlugins[pluginId] = blocked;
+    _availablePluginsCache.remove(pluginId);
+    _log.warning('Plugin $pluginId blocked: ${blocked.message}');
+    throw PluginIncompatibleException(
+      pluginId: pluginId,
+      minDecaidVersion: blocked.minDecaidVersion,
+      hostVersion: hostVersion,
+    );
   }
 
   Future<void> unloadPlugin(String pluginId) => _withLifecycleAdmission(() {
@@ -1391,6 +1590,25 @@ class PluginLoaderService {
     return _availablePluginsCache.values.toList();
   }
 
+  List<PluginBlockedHeader> get blockedPlugins {
+    return _blockedPlugins.values.toList();
+  }
+
+  PluginBlockedHeader? blockedPluginHeader(String pluginId) {
+    return _blockedPlugins[pluginId];
+  }
+
+  bool isPluginBlocked(String pluginId) =>
+      _blockedPlugins.containsKey(pluginId);
+
+  List<PluginBlockedBundleUpdate> get blockedBundleUpdates {
+    return _blockedBundleUpdates.values.toList();
+  }
+
+  PluginBlockedBundleUpdate? blockedBundleUpdate(String pluginId) {
+    return _blockedBundleUpdates[pluginId];
+  }
+
   PluginManifest? getPluginManifest(String pluginId) {
     return _availablePluginsCache[pluginId];
   }
@@ -1535,7 +1753,8 @@ class PluginLoaderService {
         'Unsafe plugin id "$pluginId": must be a single safe path component',
       );
     }
-    if (!_availablePluginsCache.containsKey(pluginId)) {
+    if (!_availablePluginsCache.containsKey(pluginId) &&
+        !_blockedPlugins.containsKey(pluginId)) {
       throw Exception('Plugin not found: $pluginId');
     }
     return '${_pluginsDir.path}/$pluginId';
@@ -1842,7 +2061,7 @@ class PluginLoaderService {
     if (settings == null) return;
     await _writeOrdinarySettings(pluginId, settings.ordinary);
     await _writeSecureSettings(pluginId, settings.secure);
-    if (settings.machineControl) {
+    if (settings.rollbackMachineControl) {
       await _prefs.setBool(_machineControlKey(pluginId), true);
     }
   });
@@ -1880,6 +2099,7 @@ class PluginLoaderService {
 
   Future<void> _copyBundledPlugins() async {
     final bundledPlugins = await _getBundledPluginPaths();
+    _blockedBundleUpdates.clear();
 
     for (final pluginPath in bundledPlugins) {
       try {
@@ -1888,13 +2108,68 @@ class PluginLoaderService {
 
         final isNewPlugin = !destDir.existsSync() || destDir.listSync().isEmpty;
 
+        final manifestAsset = await rootBundle.loadString(
+          '$pluginPath/manifest.json',
+        );
+        final Map<String, dynamic> bundledJson;
+        final PluginManifestHeader bundledHeader;
+        try {
+          bundledJson = jsonDecode(manifestAsset) as Map<String, dynamic>;
+          bundledHeader = readPluginManifestHeader(bundledJson);
+        } catch (e) {
+          _log.warning(
+            'Failed to copy bundled plugin $pluginPath; manual reinstallation may be required',
+            e,
+          );
+          continue;
+        }
+        final compatibility = evaluatePluginCompatibility(
+          minDecaidVersion: bundledHeader.minDecaidVersion,
+          hostVersion: hostVersion,
+          pluginId: bundledHeader.id,
+        );
+        if (!compatibility.compatible) {
+          final installedVersion = isNewPlugin
+              ? null
+              : _installedManifestVersion(destDir);
+          final isUpdate =
+              isNewPlugin ||
+              (installedVersion != null &&
+                  shouldReplaceBundledPlugin(
+                    bundledHeader.version,
+                    installedVersion,
+                  ));
+          if (isUpdate) {
+            _blockedBundleUpdates[pluginName] = PluginBlockedBundleUpdate(
+              pluginId: bundledHeader.id,
+              installedVersion: installedVersion,
+              bundledVersion: bundledHeader.version,
+              minDecaidVersion: compatibility.minDecaidVersion!,
+              hostVersion: hostVersion,
+              message: compatibility.message!,
+            );
+          }
+          _log.warning(
+            'Bundled plugin $pluginName requires Decaid '
+            '${compatibility.minDecaidVersion} or later; keeping the '
+            'existing installation',
+          );
+          continue;
+        }
+
+        try {
+          PluginManifest.fromJson(bundledJson);
+        } catch (e) {
+          _log.warning(
+            'Failed to copy bundled plugin $pluginPath; manual reinstallation may be required',
+            e,
+          );
+          continue;
+        }
+
         if (isNewPlugin) {
           await _prefs.remove(_machineControlKey(pluginName));
           destDir.createSync(recursive: true);
-
-          final manifestAsset = await rootBundle.loadString(
-            '$pluginPath/manifest.json',
-          );
           File('${destDir.path}/manifest.json')
               .writeAsStringSync(manifestAsset);
 
@@ -1902,19 +2177,30 @@ class PluginLoaderService {
             '$pluginPath/plugin.js',
           );
           File('${destDir.path}/plugin.js').writeAsStringSync(pluginAsset);
+          _blockedBundleUpdates.remove(pluginName);
 
           _log.fine('Copied bundled plugin: $pluginName');
           continue;
         }
 
-        final manifestAsset = await rootBundle.loadString(
-          '$pluginPath/manifest.json',
-        );
-        final newManifest = PluginManifest.fromJson(jsonDecode(manifestAsset));
         final existingManifestFile = File('${destDir.path}/manifest.json');
-        final existingManifest = PluginManifest.fromJson(
-          jsonDecode(await existingManifestFile.readAsString()),
+        final existingJson = jsonDecode(
+          await existingManifestFile.readAsString(),
+        ) as Map<String, dynamic>;
+        final existingHeader = readPluginManifestHeader(existingJson);
+        final existingCompatibility = evaluatePluginCompatibility(
+          minDecaidVersion: existingHeader.minDecaidVersion,
+          hostVersion: hostVersion,
+          pluginId: existingHeader.id,
         );
+        if (!existingCompatibility.compatible) {
+          _log.warning(
+            'Bundled plugin $pluginName cannot replace incompatible installed '
+            '${existingHeader.version}; keeping the existing installation',
+          );
+          continue;
+        }
+        PluginManifest.fromJson(existingJson);
         final existingScriptFile = File('${destDir.path}/plugin.js');
         if (!existingScriptFile.existsSync()) {
           throw FileSystemException(
@@ -1923,12 +2209,12 @@ class PluginLoaderService {
           );
         }
         if (!shouldReplaceBundledPlugin(
-          newManifest.version,
-          existingManifest.version,
+          bundledHeader.version,
+          existingHeader.version,
         )) {
           if (pluginName == _autoFlowId) _migrateAutoFlowSource(destDir);
           _log.fine(
-            "not overriding bundled plugin: [bundled: ${newManifest.version}], [existing: ${existingManifest.version}]",
+            "not overriding bundled plugin: [bundled: ${bundledHeader.version}], [existing: ${existingHeader.version}]",
           );
           continue;
         }
@@ -1962,6 +2248,7 @@ class PluginLoaderService {
             _migrateAutoFlowSource(destDir);
           }
         });
+        _blockedBundleUpdates.remove(pluginName);
 
         _log.fine('Updated bundled plugin: $pluginName');
       } catch (e) {
@@ -1970,6 +2257,19 @@ class PluginLoaderService {
           e,
         );
       }
+    }
+  }
+
+  static String? _installedManifestVersion(Directory pluginDir) {
+    try {
+      final text = _readText(File('${pluginDir.path}/manifest.json'));
+      if (text == null) return null;
+      final decoded = jsonDecode(text);
+      if (decoded is! Map) return null;
+      final version = decoded['version'];
+      return version is String ? version : null;
+    } catch (_) {
+      return null;
     }
   }
 
@@ -2001,6 +2301,7 @@ class PluginLoaderService {
 
   Future<void> _scanAvailablePlugins() async {
     _availablePluginsCache.clear();
+    _blockedPlugins.clear();
 
     if (!_pluginsDir.existsSync()) {
       return;
@@ -2015,16 +2316,39 @@ class PluginLoaderService {
           continue;
         }
 
-        final manifestJson = jsonDecode(await manifestFile.readAsString());
-        final manifest = PluginManifest.fromJson(manifestJson);
-
-        if (!isSafePathComponent(manifest.id)) {
+        final manifestJson = jsonDecode(
+          await manifestFile.readAsString(),
+        ) as Map<String, dynamic>;
+        final header = readPluginManifestHeader(manifestJson);
+        if (!isSafePathComponent(header.id)) {
           _log.warning(
-            'Skipping plugin with unsafe id "${manifest.id}" at ${dir.path}',
+            'Skipping plugin with unsafe id "${header.id}" at ${dir.path}',
           );
           continue;
         }
+        final compatibility = evaluatePluginCompatibility(
+          minDecaidVersion: header.minDecaidVersion,
+          hostVersion: hostVersion,
+          pluginId: header.id,
+        );
+        if (!compatibility.compatible) {
+          final blocked = PluginBlockedHeader(
+            id: header.id,
+            name: header.name,
+            author: header.author,
+            description: header.description,
+            version: header.version,
+            apiVersion: header.apiVersion,
+            minDecaidVersion: compatibility.minDecaidVersion!,
+            hostVersion: hostVersion,
+            message: compatibility.message!,
+          );
+          _blockedPlugins[header.id] = blocked;
+          _log.warning('Plugin ${header.id} blocked: ${blocked.message}');
+          continue;
+        }
 
+        final manifest = PluginManifest.fromJson(manifestJson);
         _availablePluginsCache[manifest.id] = manifest;
         _log.fine('Found plugin: ${manifest.id}');
       } catch (e) {
@@ -2036,7 +2360,8 @@ class PluginLoaderService {
   Future<void> _loadAutoLoadPlugins() async {
     await _ensureBundledPluginsAutoLoadEnabled();
 
-    for (final pluginId in _availablePluginsCache.keys) {
+    final pluginIds = _availablePluginsCache.keys.toList();
+    for (final pluginId in pluginIds) {
       final shouldLoad = await shouldAutoLoad(pluginId);
       if (shouldLoad) {
         try {
@@ -2049,10 +2374,10 @@ class PluginLoaderService {
   }
 
   Future<void> _ensureBundledPluginsAutoLoadEnabled() async {
-    try {
-      final bundledPlugins = await _getBundledPluginPaths();
+    final bundledPlugins = await _getBundledPluginPaths();
 
-      for (final pluginPath in bundledPlugins) {
+    for (final pluginPath in bundledPlugins) {
+      try {
         final pluginName = pluginPath.split('/').last;
         final pluginDir = Directory('${_pluginsDir.path}/$pluginName');
 
@@ -2065,7 +2390,16 @@ class PluginLoaderService {
           continue;
         }
 
-        final manifestJson = jsonDecode(await manifestFile.readAsString());
+        final manifestJson = jsonDecode(
+          await manifestFile.readAsString(),
+        ) as Map<String, dynamic>;
+        final header = readPluginManifestHeader(manifestJson);
+        final compatibility = evaluatePluginCompatibility(
+          minDecaidVersion: header.minDecaidVersion,
+          hostVersion: hostVersion,
+          pluginId: header.id,
+        );
+        if (!compatibility.compatible) continue;
         final manifest = PluginManifest.fromJson(manifestJson);
 
         final autoLoadKey = 'plugin.autoload.${manifest.id}';
@@ -2075,9 +2409,12 @@ class PluginLoaderService {
             'Set auto-load enabled by default for bundled plugin: ${manifest.id}',
           );
         }
+      } catch (e) {
+        _log.warning(
+          'Failed to ensure auto-load for bundled plugin $pluginPath',
+          e,
+        );
       }
-    } catch (e) {
-      _log.warning('Failed to ensure bundled plugins auto-load enabled', e);
     }
   }
 
@@ -2171,6 +2508,8 @@ class PluginLoaderService {
       await waitFor('device admission close', admission.close());
     } finally {
       _availablePluginsCache.clear();
+      _blockedPlugins.clear();
+      _blockedBundleUpdates.clear();
       _initialized = false;
       _lifecycle = PluginLoaderLifecycle.disposed;
     }
