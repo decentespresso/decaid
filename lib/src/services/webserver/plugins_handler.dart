@@ -138,22 +138,12 @@ final class PluginsHandler {
     app.post('/api/v1/plugins/update', (Request request) async {
       try {
         final report = await pluginSourceService.checkForPluginUpdates();
-        final hostVersion = _hostVersion();
         return jsonOk({
           'message': 'Plugin update check complete',
           'results': report.results.map((r) {
             final json = r.toJson();
-            if (json['status'] == 'incompatible') {
-              final update = _incompatibleUpdateJson(
-                pluginSourceService.sourceFor(r.item),
-                hostVersion,
-              );
-              if (update != null) {
-                json['minDecaidVersion'] = update['minDecaidVersion'];
-                json['hostVersion'] = update['hostVersion'];
-                json['message'] = update['message'];
-              }
-            }
+            final details = r.details;
+            if (details != null) json.addAll(details);
             return json;
           }).toList(),
         });

@@ -5407,12 +5407,17 @@ paths:
         keeping the same published identity (including `plugin.js` or nested
         files), the fetched candidate is refused, recorded as the new
         pendingUpdate and has to be approved again. A pending update recorded
-        by an older Decaid build without a `stagedDigest` is also refused,
-        recorded with the digest and has to be approved again. When the update
-        hands the plugin's stored secure settings to new code, the approval has
-        to choose: keepSecureSettings true gives them to the new code, false
-        clears them before it loads. Without that choice it is refused with
-        409 (secureSettingsChoiceRequired) and the update keeps waiting with the
+        by an older Decaid build without a staged digest or release asset
+        identity keeps the previous checks: the recorded tag or commit, plugin
+        id, version, added permissions and compatibility are revalidated. An
+        unchanged candidate is accepted, as is a same-version candidate that
+        requests only a subset of the approved added permissions; a changed
+        version or any permission beyond the approved ones is refused with the
+        new binding recorded as pending. When the update hands the plugin's
+        stored secure settings to new code, the approval has to choose:
+        keepSecureSettings true gives them to the new code, false clears them
+        before it loads. Without that choice it is refused with 409
+        (secureSettingsChoiceRequired) and the update keeps waiting with the
         installed code and secrets untouched.
         Managed updates never reset all settings. An unreadable installed
         manifest requires manual recovery (409): repair the manifest or
@@ -10929,8 +10934,8 @@ components:
             exact file bytes, excluding only the root provenance file the
             installer overwrites. Binds approval to the reviewed contents even
             when published identity metadata is unchanged. Null for pending
-            updates recorded by older Decaid builds; approving one records a
-            fresh pending review with the digest.
+            updates recorded by older Decaid builds; those revalidate their
+            recorded tag or commit, version, permissions and compatibility.
         addedPermissions:
           type: array
           items:

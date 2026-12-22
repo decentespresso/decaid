@@ -13,11 +13,13 @@ class RemoteUpdateItemResult {
     required this.item,
     required this.status,
     this.error,
+    this.details,
   });
 
   final String item;
   final RemoteUpdateStatus status;
   final Object? error;
+  final Map<String, dynamic>? details;
 
   bool get isFailure => status == RemoteUpdateStatus.failed;
 

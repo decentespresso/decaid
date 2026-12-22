@@ -45,6 +45,11 @@ typedef ExtensionManagementApproval = Future<bool> Function(
 
 final _releaseTagPattern = RegExp(r'^v?\d+\.\d+\.\d+$');
 
+typedef _PluginUpdateOutcome = ({
+  RemoteUpdateStatus status,
+  Map<String, dynamic>? details,
+});
+
 class PluginSourceService {
   static const metadataFileName = pluginSourceMetadataFileName;
 
@@ -395,10 +400,12 @@ class PluginSourceService {
       if (automatic && source.kind == PluginSourceKind.githubBranch) continue;
 
       try {
+        final outcome = await _updatePlugin(manifest, source);
         results.add(
           RemoteUpdateItemResult(
             item: manifest.id,
-            status: await _updatePlugin(manifest, source),
+            status: outcome.status,
+            details: outcome.details,
           ),
         );
       } catch (e, st) {
@@ -433,7 +440,7 @@ class PluginSourceService {
     return RemoteUpdateReport(results);
   }
 
-  Future<RemoteUpdateStatus> _updatePlugin(
+  Future<_PluginUpdateOutcome> _updatePlugin(
     PluginManifest installed,
     PluginSource source,
   ) async {
@@ -460,7 +467,7 @@ class PluginSourceService {
             clearIncompatibleUpdate: true,
           ),
         );
-        return RemoteUpdateStatus.alreadyCurrent;
+        return _updateOutcome(RemoteUpdateStatus.alreadyCurrent);
       }
 
       final GitHubAsset asset;
@@ -486,7 +493,7 @@ class PluginSourceService {
             clearPendingUpdate: true,
           ),
         );
-        return RemoteUpdateStatus.incompatible;
+        return _incompatibleOutcome(source.incompatibleUpdate!);
       }
 
       final candidateSource = PluginSource(
@@ -509,12 +516,14 @@ class PluginSourceService {
           _requireSamePlugin(installed, package);
           _requireTagMatchesManifest(release.tag, package.manifest.version);
 
-          return _applyUnattendedUpdate(
-            source,
-            package,
-            candidateSource,
-            asset: asset,
-            now: now,
+          return _updateOutcome(
+            await _applyUnattendedUpdate(
+              source,
+              package,
+              candidateSource,
+              asset: asset,
+              now: now,
+            ),
           );
         });
       } on PluginIncompatibleException catch (e) {
@@ -559,7 +568,7 @@ class PluginSourceService {
           clearIncompatibleUpdate: true,
         ),
       );
-      return RemoteUpdateStatus.alreadyCurrent;
+      return _updateOutcome(RemoteUpdateStatus.alreadyCurrent);
     }
     if (_matchesIncompatibleBranch(
       source.incompatibleUpdate,
@@ -576,7 +585,7 @@ class PluginSourceService {
           clearPendingUpdate: true,
         ),
       );
-      return RemoteUpdateStatus.incompatible;
+      return _incompatibleOutcome(source.incompatibleUpdate!);
     }
 
     final candidateSource = PluginSource(
@@ -599,11 +608,13 @@ class PluginSourceService {
         );
         _requireSamePlugin(installed, package);
 
-        return _applyUnattendedUpdate(
-          source,
-          package,
-          candidateSource,
-          now: now,
+        return _updateOutcome(
+          await _applyUnattendedUpdate(
+            source,
+            package,
+            candidateSource,
+            now: now,
+          ),
         );
       });
     } on PluginIncompatibleException catch (e) {
@@ -625,6 +636,22 @@ class PluginSourceService {
       rethrow;
     }
   }
+
+  _PluginUpdateOutcome _updateOutcome(RemoteUpdateStatus status) =>
+      (status: status, details: null);
+
+  _PluginUpdateOutcome _incompatibleOutcome(PluginIncompatibleUpdate update) =>
+      (
+        status: RemoteUpdateStatus.incompatible,
+        details: {
+          'minDecaidVersion': update.minDecaidVersion,
+          'hostVersion': update.hostVersion,
+          'message': pluginIncompatibilityMessage(
+            minDecaidVersion: update.minDecaidVersion,
+            hostVersion: update.hostVersion,
+          ),
+        },
+      );
 
   void _requireIncompatibleCandidateValid(
     PluginManifest installed,
@@ -654,7 +681,7 @@ class PluginSourceService {
     );
   }
 
-  Future<RemoteUpdateStatus> _handleIncompatibleUpdate(
+  Future<_PluginUpdateOutcome> _handleIncompatibleUpdate(
     PluginManifest installed,
     PluginSource source,
     PluginIncompatibleException error, {
@@ -691,7 +718,7 @@ class PluginSourceService {
       '${error.minDecaidVersion} or later; keeping '
       '${installed.version} on ${_loader.hostVersion}',
     );
-    return RemoteUpdateStatus.incompatible;
+    return _incompatibleOutcome(incompatible);
   }
 
   bool _matchesIncompatibleRelease(
@@ -1081,11 +1108,9 @@ class PluginSourceService {
         .where((p) => !approved.addedPermissions.contains(p))
         .toList();
     final stagedDigest = pluginPackageContentDigest(package.root);
-    if (package.manifest.version == approved.version &&
-        unapproved.isEmpty &&
-        !assetChanged &&
-        approved.stagedDigest == stagedDigest) {
-      return;
+    if (package.manifest.version == approved.version && unapproved.isEmpty) {
+      if (!approved.bindsCandidate) return;
+      if (!assetChanged && approved.stagedDigest == stagedDigest) return;
     }
 
     final now = DateTime.now();

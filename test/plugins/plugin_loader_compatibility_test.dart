@@ -9,9 +9,26 @@ import 'package:reaprime/src/plugins/plugin_manifest.dart';
 import 'package:reaprime/src/plugins/plugin_package.dart';
 import 'package:reaprime/src/plugins/plugin_replacement.dart';
 import 'package:reaprime/src/plugins/plugin_source.dart';
+import 'package:reaprime/src/services/storage/plugin_storage_ownership.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'plugin_test_helpers.dart';
+
+class _FailingStorageOwnershipRegistry extends PluginStorageOwnershipRegistry {
+  _FailingStorageOwnershipRegistry()
+    : super(namespaceIdentity: (namespace) => namespace);
+
+  int failuresRemaining = 0;
+
+  @override
+  Future<void> registerInstalled(String pluginId) async {
+    if (failuresRemaining > 0) {
+      failuresRemaining--;
+      throw StateError('Storage ownership unavailable');
+    }
+    return super.registerInstalled(pluginId);
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -121,12 +138,14 @@ function createPlugin() {
 
   Future<PluginLoaderService> startLoader(
     String hostVersion, {
+    PluginStorageOwnershipRegistry? ownershipRegistry,
     void Function(PluginLoaderService loader)? configure,
   }) async {
     if (service != null) await service!.dispose();
     final loader = PluginLoaderService(
       kvStore: store,
       hostVersion: hostVersion,
+      ownershipRegistry: ownershipRegistry,
     );
     configure?.call(loader);
     await loader.initialize();
@@ -138,6 +157,36 @@ function createPlugin() {
     await service?.dispose();
     service = null;
   }
+
+  Future<void> installBlockedGranted(
+    PluginLoaderService loader,
+    String id, {
+    required Map<String, dynamic> settings,
+  }) async {
+    await loader.installPluginPackage(
+      writeStaged(
+        id,
+        version: '2.0.0',
+        minDecaidVersion: '0.9.6',
+        permissions: const ['log', 'pluginStorage'],
+        settings: settings,
+      ),
+      source: PluginSource(
+        kind: PluginSourceKind.localFolder,
+        installedAt: DateTime.utc(2026, 12, 21),
+      ),
+    );
+    await loader.savePluginSettings(id, {'name': 'kept'});
+    await loader.setMachineControlGrant(id, true);
+    await loader.enablePlugin(id);
+  }
+
+  PluginReplacementDecision approveBlockedReplacement(
+    PluginReplacement replacement,
+  ) => PluginReplacementDecision(
+    approvedPermissions: replacement.addedPermissions.toSet(),
+    clearAllSettings: true,
+  );
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
@@ -590,6 +639,251 @@ function createPlugin() {
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getString('plugin.settings.$id'), contains('kept'));
   });
+
+  test('failed package replacement of a blocked installation restores its grant on rollback', () async {
+    const id = 'blockedgrantpackage.reaplugin';
+    final settings = {
+      'name': {'type': 'string', 'default': 'default'},
+    };
+    final registry = _FailingStorageOwnershipRegistry();
+    var loader = await startLoader('0.9.6', ownershipRegistry: registry);
+    await installBlockedGranted(loader, id, settings: settings);
+    final manifestBefore = installedManifest(id);
+    final codeBefore = installedCode(id);
+
+    await stopLoader();
+    loader = await startLoader('0.9.5', ownershipRegistry: registry);
+    expect(loader.isPluginBlocked(id), isTrue);
+    expect(loader.machineControlGranted(id), isTrue);
+
+    registry.failuresRemaining = 1;
+    await expectLater(
+      loader.installPluginPackage(
+        writeStaged(
+          id,
+          version: '2.1.0',
+          minDecaidVersion: '0.9.5',
+          permissions: const ['log', 'pluginStorage'],
+          settings: settings,
+        ),
+        approveReplacement: approveBlockedReplacement,
+      ),
+      throwsA(isA<StateError>()),
+    );
+
+    expect(loader.isPluginBlocked(id), isTrue);
+    expect(loader.getPluginManifest(id), isNull);
+    expect(installedManifest(id), manifestBefore);
+    expect(installedCode(id), codeBefore);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('plugin.settings.$id'), contains('kept'));
+    expect(loader.machineControlGranted(id), isTrue);
+
+    await stopLoader();
+    loader = await startLoader('0.9.6', ownershipRegistry: registry);
+    expect(loader.isPluginBlocked(id), isFalse);
+    expect(loader.getPluginManifest(id)?.version, '2.0.0');
+    expect(loader.isPluginLoaded(id), isTrue);
+    expect((await loader.pluginSettings(id))['name'], 'kept');
+    expect(loader.machineControlGranted(id), isTrue);
+  });
+
+  test('failed source replacement of a blocked installation restores its grant on rollback', () async {
+    const id = 'blockedgrantsource.reaplugin';
+    final settings = {
+      'name': {'type': 'string', 'default': 'default'},
+    };
+    final registry = _FailingStorageOwnershipRegistry();
+    var loader = await startLoader('0.9.6', ownershipRegistry: registry);
+    await installBlockedGranted(loader, id, settings: settings);
+    final manifestBefore = installedManifest(id);
+    final codeBefore = installedCode(id);
+    final provenanceBefore = File(
+      '${tempDir.path}/plugins/$id/$pluginSourceMetadataFileName',
+    ).readAsStringSync();
+
+    await stopLoader();
+    loader = await startLoader('0.9.5', ownershipRegistry: registry);
+    expect(loader.isPluginBlocked(id), isTrue);
+    expect(loader.machineControlGranted(id), isTrue);
+
+    registry.failuresRemaining = 1;
+    await expectLater(
+      loader.updatePluginSource(
+        id,
+        manifestJson: manifestJson(
+          id,
+          version: '2.1.0',
+          minDecaidVersion: '0.9.5',
+          permissions: const ['log', 'pluginStorage'],
+          settings: settings,
+        ),
+        pluginJs: pluginJs(id, marker: 'replacement'),
+        approveReplacement: approveBlockedReplacement,
+      ),
+      throwsA(isA<StateError>()),
+    );
+
+    expect(loader.isPluginBlocked(id), isTrue);
+    expect(installedManifest(id), manifestBefore);
+    expect(installedCode(id), codeBefore);
+    expect(
+      File('${tempDir.path}/plugins/$id/$pluginSourceMetadataFileName')
+          .readAsStringSync(),
+      provenanceBefore,
+    );
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('plugin.settings.$id'), contains('kept'));
+    expect(loader.machineControlGranted(id), isTrue);
+
+    await stopLoader();
+    loader = await startLoader('0.9.6', ownershipRegistry: registry);
+    expect(loader.isPluginBlocked(id), isFalse);
+    expect(loader.getPluginManifest(id)?.version, '2.0.0');
+    expect(loader.isPluginLoaded(id), isTrue);
+    expect((await loader.pluginSettings(id))['name'], 'kept');
+    expect(loader.machineControlGranted(id), isTrue);
+  });
+
+  test('successful replacement of a blocked installation does not transfer its grant', () async {
+    const id = 'blockedgrantsuccess.reaplugin';
+    final settings = {
+      'name': {'type': 'string', 'default': 'default'},
+    };
+    final registry = _FailingStorageOwnershipRegistry();
+    var loader = await startLoader('0.9.6', ownershipRegistry: registry);
+    await installBlockedGranted(loader, id, settings: settings);
+
+    await stopLoader();
+    loader = await startLoader('0.9.5', ownershipRegistry: registry);
+    expect(loader.machineControlGranted(id), isTrue);
+    await loader.installPluginPackage(
+      writeStaged(
+        id,
+        version: '2.1.0',
+        minDecaidVersion: '0.9.5',
+        permissions: const ['log', 'pluginStorage'],
+        settings: settings,
+      ),
+      approveReplacement: approveBlockedReplacement,
+    );
+
+    expect(loader.isPluginBlocked(id), isFalse);
+    expect(loader.getPluginManifest(id)?.version, '2.1.0');
+    expect(installedCode(id), contains('2.1.0'));
+    expect(loader.isPluginLoaded(id), isFalse);
+    expect(loader.machineControlGranted(id), isFalse);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('plugin.settings.$id'), isNot(contains('kept')));
+
+    await stopLoader();
+    loader = await startLoader('0.9.6', ownershipRegistry: registry);
+    expect(loader.getPluginManifest(id)?.version, '2.1.0');
+    expect(loader.isPluginLoaded(id), isTrue);
+    expect(loader.machineControlGranted(id), isFalse);
+  });
+
+  test('successful source replacement of a blocked installation does not transfer its grant', () async {
+    const id = 'blockedgrantsourcesuccess.reaplugin';
+    final settings = {
+      'name': {'type': 'string', 'default': 'default'},
+    };
+    final registry = _FailingStorageOwnershipRegistry();
+    var loader = await startLoader('0.9.6', ownershipRegistry: registry);
+    await installBlockedGranted(loader, id, settings: settings);
+
+    await stopLoader();
+    loader = await startLoader('0.9.5', ownershipRegistry: registry);
+    await loader.updatePluginSource(
+      id,
+      manifestJson: manifestJson(
+        id,
+        version: '2.1.0',
+        minDecaidVersion: '0.9.5',
+        permissions: const ['log', 'pluginStorage'],
+        settings: settings,
+      ),
+      pluginJs: pluginJs(id, marker: 'replacement'),
+      approveReplacement: approveBlockedReplacement,
+    );
+
+    expect(loader.isPluginBlocked(id), isFalse);
+    expect(loader.getPluginManifest(id)?.version, '2.1.0');
+    expect(installedCode(id), contains('replacement'));
+    expect(loader.machineControlGranted(id), isFalse);
+
+    await stopLoader();
+    loader = await startLoader('0.9.6', ownershipRegistry: registry);
+    expect(loader.getPluginManifest(id)?.version, '2.1.0');
+    expect(loader.isPluginLoaded(id), isTrue);
+    expect(loader.machineControlGranted(id), isFalse);
+  });
+
+  test('failed replacement of an unreadable installation does not restore its grant', () async {
+    const id = 'unreadablegrant.reaplugin';
+    final settings = {
+      'name': {'type': 'string', 'default': 'default'},
+    };
+    final registry = _FailingStorageOwnershipRegistry();
+    var loader = await startLoader('0.9.6', ownershipRegistry: registry);
+    await installBlockedGranted(loader, id, settings: settings);
+    await stopLoader();
+    File('${tempDir.path}/plugins/$id/manifest.json').writeAsStringSync('{');
+    loader = await startLoader('0.9.5', ownershipRegistry: registry);
+    expect(loader.requiresManualRecovery(id), isTrue);
+    expect(loader.machineControlGranted(id), isTrue);
+
+    registry.failuresRemaining = 1;
+    await expectLater(
+      loader.installPluginPackage(
+        writeStaged(
+          id,
+          version: '2.1.0',
+          minDecaidVersion: '0.9.5',
+          permissions: const ['log', 'pluginStorage'],
+          settings: settings,
+        ),
+        approveReplacement: approveBlockedReplacement,
+      ),
+      throwsA(isA<StateError>()),
+    );
+
+    expect(loader.machineControlGranted(id), isFalse);
+    expect(loader.requiresManualRecovery(id), isTrue);
+  });
+
+  test(
+    'failed first install over an orphan grant does not restore the grant',
+    () async {
+      const id = 'orphangrant.reaplugin';
+      final settings = {
+        'name': {'type': 'string', 'default': 'default'},
+      };
+      final registry = _FailingStorageOwnershipRegistry();
+      final loader = await startLoader('0.9.5', ownershipRegistry: registry);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('plugin.machineControl.$id', true);
+      expect(loader.machineControlGranted(id), isTrue);
+
+      registry.failuresRemaining = 1;
+      await expectLater(
+        loader.installPluginPackage(
+          writeStaged(
+            id,
+            version: '1.0.0',
+            minDecaidVersion: '0.9.5',
+            permissions: const ['log', 'pluginStorage'],
+            settings: settings,
+          ),
+        ),
+        throwsA(isA<StateError>()),
+      );
+
+      expect(loader.machineControlGranted(id), isFalse);
+      expect(loader.getPluginManifest(id), isNull);
+      expect(Directory('${tempDir.path}/plugins/$id').existsSync(), isFalse);
+    },
+  );
 
   test('missing or corrupt manifest fails closed at load', () async {
     const id = 'manifestload.reaplugin';

@@ -77,20 +77,26 @@ class _PublishingSourceService extends PluginSourceService {
 }
 
 class _GitHubFixture {
-  _GitHubFixture({this.releaseArchive, this.branchArchive});
+  _GitHubFixture({
+    this.releaseArchive,
+    this.branchArchive,
+    this.assetPath = 'plugin.zip',
+  });
 
+  final String assetPath;
   String tag = 'v1.0.0';
   List<int>? releaseArchive;
   List<int>? branchArchive;
   int downloads = 0;
+  FutureOr<void> Function()? onDownload;
 
   String _releaseJson() => jsonEncode({
     'tag_name': tag,
     'name': tag,
     'assets': [
       {
-        'name': 'plugin.zip',
-        'browser_download_url': 'https://example.test/plugin.zip',
+        'name': assetPath.split('/').last,
+        'browser_download_url': 'https://example.test/$assetPath',
       },
     ],
   });
@@ -114,8 +120,10 @@ class _GitHubFixture {
         200,
       );
     }
-    if (url.startsWith('https://example.test/plugin.zip')) {
+    if (url.startsWith('https://example.test/$assetPath')) {
       downloads++;
+      final callback = onDownload;
+      if (callback != null) await callback();
       return http.Response.bytes(releaseArchive ?? const [], 200);
     }
     if (url.contains('/archive/')) {
@@ -536,6 +544,151 @@ function createPlugin() {
     );
     expect(workingAfterHostUpgrade['incompatibleUpdate'], isNull);
     expect(workingAfterHostUpgrade['incompatible'], isNull);
+  });
+
+  test('REST update keeps incompatible details while a held download replaces its source', () async {
+    final github = await installManagedRelease();
+    github.tag = 'v1.1.0';
+    github.releaseArchive = pluginArchive(
+      version: '1.1.0',
+      minDecaidVersion: '0.9.7',
+      marker: 'incompatible',
+    );
+    final held = Completer<void>();
+    final resume = Completer<void>();
+    github.onDownload = () async {
+      held.complete();
+      await resume.future;
+    };
+
+    final responseFuture = http.runWithClient(
+      () => send('POST', '/api/v1/plugins/update'),
+      () => github.client,
+    );
+    await held.future;
+    await loader!.updatePluginSource(
+      workingId,
+      manifestJson: manifestJson(workingId, version: '1.0.0'),
+      pluginJs: pluginJs(workingId, marker: 'local-replacement'),
+    );
+    resume.complete();
+    final response = await responseFuture;
+
+    expect(response.status, 200, reason: '${response.body}');
+    final results = ((response.body as Map<String, dynamic>)['results'] as List)
+        .cast<Map<String, dynamic>>();
+    final result = results.singleWhere((entry) => entry['item'] == workingId);
+    expect(result['status'], 'incompatible');
+    expect(result['minDecaidVersion'], '0.9.7');
+    expect(result['hostVersion'], '0.9.6');
+    expect(result['message'], contains('requires Decaid 0.9.7 or later'));
+    expect(loader!.getPluginManifest(workingId)?.version, '1.0.0');
+    expect(
+      File('${tempDir.path}/plugins/$workingId/plugin.js').readAsStringSync(),
+      pluginJs(workingId, marker: 'local-replacement'),
+    );
+    final source = sources!.sourceFor(workingId)!;
+    expect(source.kind, PluginSourceKind.localSource);
+    expect(source.pendingUpdate, isNull);
+    expect(source.incompatibleUpdate, isNull);
+  });
+
+  test('REST update keeps incompatible details when another item replaces its source during the batch', () async {
+    const firstId = 'first.reaplugin';
+    const secondId = 'second.reaplugin';
+    final first = _GitHubFixture(
+      assetPath: 'first/plugin.zip',
+      releaseArchive: pluginArchive(
+        id: firstId,
+        version: '1.0.0',
+        marker: 'first-original',
+      ),
+    );
+    final second = _GitHubFixture(
+      assetPath: 'second/plugin.zip',
+      releaseArchive: pluginArchive(
+        id: secondId,
+        version: '1.0.0',
+        marker: 'second-original',
+      ),
+    );
+    MockClient router() => MockClient((request) async {
+      final fixture = request.url.toString().contains('/first/')
+          ? first
+          : second;
+      final response = await fixture.client.send(
+        http.Request(request.method, request.url),
+      );
+      return http.Response.fromStream(response);
+    });
+    await startLoader('0.9.6');
+    final client = router();
+    await http.runWithClient(
+      () => sources!.installFromGitHubRelease('acme/first'),
+      () => client,
+    );
+    await http.runWithClient(
+      () => sources!.installFromGitHubRelease('acme/second'),
+      () => client,
+    );
+
+    first.tag = 'v1.1.0';
+    first.releaseArchive = pluginArchive(
+      id: firstId,
+      version: '1.1.0',
+      minDecaidVersion: '0.9.7',
+      marker: 'incompatible',
+    );
+    second.tag = 'v1.1.0';
+    second.releaseArchive = pluginArchive(
+      id: secondId,
+      version: '1.1.0',
+      marker: 'second-updated',
+    );
+    final held = Completer<void>();
+    final resume = Completer<void>();
+    second.onDownload = () async {
+      held.complete();
+      await resume.future;
+    };
+
+    final responseFuture = http.runWithClient(
+      () => send('POST', '/api/v1/plugins/update'),
+      () => client,
+    );
+    await held.future;
+    await loader!.updatePluginSource(
+      firstId,
+      manifestJson: manifestJson(firstId, version: '1.0.0'),
+      pluginJs: pluginJs(firstId, marker: 'first-local'),
+    );
+    resume.complete();
+    final response = await responseFuture;
+
+    expect(response.status, 200, reason: '${response.body}');
+    final results = ((response.body as Map<String, dynamic>)['results'] as List)
+        .cast<Map<String, dynamic>>();
+    final firstResult = results.singleWhere(
+      (entry) => entry['item'] == firstId,
+    );
+    expect(firstResult['status'], 'incompatible');
+    expect(firstResult['minDecaidVersion'], '0.9.7');
+    expect(firstResult['hostVersion'], '0.9.6');
+    expect(firstResult['message'], contains('requires Decaid 0.9.7 or later'));
+    final secondResult = results.singleWhere(
+      (entry) => entry['item'] == secondId,
+    );
+    expect(secondResult['status'], 'updated');
+    expect(loader!.getPluginManifest(firstId)?.version, '1.0.0');
+    expect(
+      File('${tempDir.path}/plugins/$firstId/plugin.js').readAsStringSync(),
+      pluginJs(firstId, marker: 'first-local'),
+    );
+    final firstSource = sources!.sourceFor(firstId)!;
+    expect(firstSource.kind, PluginSourceKind.localSource);
+    expect(firstSource.pendingUpdate, isNull);
+    expect(firstSource.incompatibleUpdate, isNull);
+    expect(loader!.getPluginManifest(secondId)?.version, '1.1.0');
   });
 
   test(
