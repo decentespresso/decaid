@@ -1095,9 +1095,9 @@ class De1Handler {
 
   Future<Response> _stateHandler(Request request) async {
     return withDe1((De1Interface de1) async {
-      final generation = _controller.connectionGeneration;
+      final generation = _controller.guardedConnectionGeneration;
       final snapshot = await de1.currentSnapshot.first;
-      if (generation != _controller.connectionGeneration ||
+      if (generation != _controller.guardedConnectionGeneration ||
           !identical(de1, _controller.connectedDe1OrNull)) {
         return jsonConflict({'error': 'Machine changed while reading state'});
       }

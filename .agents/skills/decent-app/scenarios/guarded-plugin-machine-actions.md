@@ -48,6 +48,9 @@ Also verify:
 - a guarded start while the machine is sleeping is rejected; the contract has
   no wake path;
 - a machine in `sleeping`, an active GHC, or a missing machine returns `409`;
+- a machine `connectionGeneration` captured before an in-place transport
+  recovery returns `409`; re-read `GET /api/v1/machine/state` and retry with
+  the new generation;
 - malformed nonempty JSON and a non-boolean `guarded` key return `400` without
   a machine write;
 - bodyless requests, ordinary legacy JSON, JSON `null`, and

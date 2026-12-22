@@ -243,9 +243,15 @@ Use `PUT /api/v1/machine/state/espresso` for a guarded start and
 machine and inactive group-head controller; a stop requires an espresso
 machine and bypasses the queued write path and full gateway start restriction.
 Both transitions recheck the machine, source identity, and gateway before the
-hardware request. A stale or non-primary source is rejected with 409. Malformed
-nonempty JSON and a non-boolean `guarded` key are rejected with 400; bodyless,
-ordinary legacy JSON, and `guarded: false` requests keep legacy behavior.
+hardware request, and again at the wire dispatch. The machine state used by the
+guard comes from the live session's state notifications, so a sleep
+notification without a following shot sample is enough to reject a start. The
+exposed `connectionGeneration` advances when the machine's transport session
+recovers in place, so re-read `/api/v1/machine/state` before retrying after a
+rejection. A guarded start is never replayed after a transport recovery. A
+stale or non-primary source is rejected with 409. Malformed nonempty JSON and a
+non-boolean `guarded` key are rejected with 400; bodyless, ordinary legacy
+JSON, and `guarded: false` requests keep legacy behavior.
 
 ## Host API
 

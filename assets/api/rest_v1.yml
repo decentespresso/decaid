@@ -636,6 +636,11 @@ paths:
         guarded starts, including a legacy unguarded idle request. Dosing
         sources are rejected with 409; auxiliary and dosing scale work is
         separate and does not change this primary-only contract.
+
+        A guarded action is revalidated against the live machine state and
+        source identity immediately before the wire dispatch, and a start is
+        never replayed after a transport recovery. A guarded request whose
+        session evidence no longer matches returns 409.
       tags: [Machine]
       parameters:
         - name: newState
@@ -8897,7 +8902,11 @@ components:
         connectionGeneration:
           type: integer
           minimum: 0
-          description: Per-role connection generation used for guarded machine actions
+          description: >-
+            Per-role connection generation used for guarded machine actions.
+            It advances after the machine is replaced, disconnected, or its
+            transport session recovers in place, so tokens captured before a
+            recovery become stale.
         timestamp:
           type: string
           format: date-time

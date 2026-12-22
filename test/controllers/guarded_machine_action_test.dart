@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/controllers/de1_controller.dart';
 import 'package:reaprime/src/controllers/device_controller.dart';
 import 'package:reaprime/src/models/device/de1_interface.dart';
+import 'package:reaprime/src/models/device/guarded_state_session.dart';
 import 'package:reaprime/src/models/device/machine.dart';
 
 import '../helpers/mock_device_discovery_service.dart';
@@ -22,16 +23,48 @@ final class _GhcDe1 extends TestDe1 {
   );
 }
 
+final class _SessionDe1 extends TestDe1 implements GuardedStateSession {
+  _SessionDe1({super.deviceId});
+
+  MachineState? liveState = MachineState.idle;
+  int session = 0;
+  int guardedDispatches = 0;
+  void Function()? beforeDispatch;
+
+  @override
+  MachineState? get latestMachineState => liveState;
+
+  @override
+  int get transportSessionGeneration => session;
+
+  @override
+  Future<void> requestGuardedState(
+    MachineState newState, {
+    required bool Function() stillCurrent,
+  }) async {
+    guardedDispatches++;
+    final hook = beforeDispatch;
+    if (hook != null) {
+      beforeDispatch = null;
+      hook();
+    }
+    if (!stillCurrent()) throw const GuardedStateDispatchRejectedException();
+    await requestState(newState);
+  }
+}
+
 GuardedMachineAction _action(
   De1Controller controller,
   TestDe1 machine, {
   MachineState targetState = MachineState.espresso,
   MachineState expectedState = MachineState.idle,
   bool requireInactiveGhc = true,
+  int? expectedMachineGeneration,
 }) => GuardedMachineAction(
   targetState: targetState,
   expectedMachineId: machine.deviceId,
-  expectedMachineGeneration: controller.connectionGeneration,
+  expectedMachineGeneration:
+      expectedMachineGeneration ?? controller.guardedConnectionGeneration,
   expectedState: expectedState,
   requireInactiveGhc: requireInactiveGhc,
   sourceScale: const GuardedScaleSource(
@@ -274,5 +307,134 @@ void main() {
     expect(await pending, isFalse);
     await active;
     expect(machine.requestedStates, [MachineState.idle]);
+  });
+
+  group('live session evidence', () {
+    late _SessionDe1 session;
+
+    setUp(() async {
+      session = _SessionDe1(deviceId: 'session-machine');
+      session.emitShotSettings(
+        De1ShotSettings(
+          steamSetting: 0,
+          targetSteamTemp: 150,
+          targetSteamDuration: 30,
+          targetHotWaterTemp: 75,
+          targetHotWaterVolume: 50,
+          targetHotWaterDuration: 30,
+          targetShotVolume: 36,
+          groupTemp: 94,
+        ),
+      );
+      controller.adoptDevice(session);
+      await controller.initSettled.firstWhere(
+        (generation) => generation != null,
+      );
+    });
+
+    test(
+      'a state notification without a shot sample rejects the idle sample',
+      () async {
+        session.liveState = MachineState.sleeping;
+
+        final accepted = await controller.requestGuardedMachineState(
+          _action(controller, session),
+          sourceStillValid: () => true,
+          startStillAllowed: () => true,
+        );
+
+        expect(accepted, isFalse);
+        expect(session.requestedStates, isEmpty);
+        expect(session.guardedDispatches, 0);
+      },
+    );
+
+    test(
+      'an in-place transport recovery invalidates a captured guard',
+      () async {
+        final captured = _action(controller, session);
+        final capturedGeneration = controller.guardedConnectionGeneration;
+
+        session.session++;
+        expect(
+          controller.guardedConnectionGeneration,
+          isNot(capturedGeneration),
+        );
+
+        final accepted = await controller.requestGuardedMachineState(
+          captured,
+          sourceStillValid: () => true,
+          startStillAllowed: () => true,
+        );
+
+        expect(accepted, isFalse);
+        expect(session.requestedStates, isEmpty);
+      },
+    );
+
+    test(
+      'a queued guarded start is rejected when the session changes first',
+      () async {
+        final release = Completer<void>();
+        final started = Completer<void>();
+        final active = controller.runDeviceWrite((_) async {
+          started.complete();
+          await release.future;
+        });
+        await started.future;
+
+        final pending = controller.requestGuardedMachineState(
+          _action(controller, session),
+          sourceStillValid: () => true,
+          startStillAllowed: () => true,
+        );
+        await Future<void>.delayed(Duration.zero);
+        session.session++;
+        release.complete();
+
+        expect(await pending, isFalse);
+        await active;
+        expect(session.requestedStates, isEmpty);
+      },
+    );
+
+    test('a start is revalidated at the wire dispatch', () async {
+      session.beforeDispatch = () {
+        session.liveState = MachineState.sleeping;
+      };
+
+      final accepted = await controller.requestGuardedMachineState(
+        _action(controller, session),
+        sourceStillValid: () => true,
+        startStillAllowed: () => true,
+      );
+
+      expect(accepted, isFalse);
+      expect(session.guardedDispatches, 1);
+      expect(session.requestedStates, isEmpty);
+    });
+
+    test('a stop is revalidated at the wire dispatch', () async {
+      session.liveState = MachineState.espresso;
+      session.beforeDispatch = () {
+        session.liveState = MachineState.idle;
+      };
+
+      final accepted = await controller.requestGuardedMachineState(
+        _action(
+          controller,
+          session,
+          targetState: MachineState.idle,
+          expectedState: MachineState.espresso,
+          requireInactiveGhc: false,
+        ),
+        sourceStillValid: () => true,
+        startStillAllowed: () => true,
+      );
+
+      expect(accepted, isFalse);
+      expect(session.guardedDispatches, 1);
+      expect(session.requestedStates, isEmpty);
+    });
   });
 }

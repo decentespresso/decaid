@@ -90,7 +90,7 @@ void main() {
   }) => {
     'guarded': true,
     'expectedMachineId': machine.deviceId,
-    'expectedMachineGeneration': controller.connectionGeneration,
+    'expectedMachineGeneration': controller.guardedConnectionGeneration,
     'expectedState': expectedState,
     'requireInactiveGhc': requireInactiveGhc,
     'sourceScale': {
@@ -130,7 +130,7 @@ void main() {
       expect(stateJson['deviceId'], machine.deviceId);
       expect(
         stateJson['connectionGeneration'],
-        controller.connectionGeneration,
+        controller.guardedConnectionGeneration,
       );
 
       final start = await request(

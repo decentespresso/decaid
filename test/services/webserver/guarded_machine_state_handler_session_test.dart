@@ -208,7 +208,7 @@ void main() {
           body: jsonEncode({
             'guarded': true,
             'expectedMachineId': machine.deviceId,
-            'expectedMachineGeneration': controller.connectionGeneration,
+            'expectedMachineGeneration': controller.guardedConnectionGeneration,
             'expectedState': 'idle',
             'requireInactiveGhc': true,
             'sourceScale': {
