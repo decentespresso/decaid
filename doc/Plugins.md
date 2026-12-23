@@ -885,9 +885,11 @@ everything this refusal covers except `webUiPath`, a setting no plugin changes.
   environment, so the peer is the server itself. The check covers direct
   connections only: a relay on the network that forwards to this device's API
   port (a reverse proxy, or a router's hairpin NAT) is a different peer and is
-  outside it, like any other client on the network. Plugin `fetch` follows
-  redirects itself, with `HttpClient`'s rules, and checks every hop the same
-  way, so a redirect from another server cannot carry it to a refused route.
+  outside it, like any other client on the network. By default (`redirect:
+  "follow"`), plugin `fetch` follows redirects itself, with `HttpClient`'s
+  rules, and checks every hop the same way, so a redirect from another server
+  cannot carry it to a refused route. With `redirect: "error"`, any redirect
+  rejects with a `TypeError` before following the target.
 - The plugin's own `settings`, `enable`, `disable` and `DELETE` answer 401
   while extension management protection is ON, whatever headers the plugin
   sets, and work in compatibility mode. Reading routes such as
@@ -1035,6 +1037,44 @@ const upload = await fetch("https://api.example.com/upload", {
   body: JSON.stringify(data)
 });
 ```
+
+#### Supported `fetch` options
+
+| Option | Supported | Notes |
+| --- | --- | --- |
+| `method` | yes | Any HTTP method. Defaults to `GET`. |
+| `headers` | yes | Plain object of header names to values. |
+| `body` | yes | String or JSON-serializable value. |
+| `redirect` | yes | `"follow"` (default): follows redirects with the same rules as `HttpClient` (up to 5 hops; credentials only to the same origin; POST becomes GET on 303). `"error"`: rejects with a `TypeError` if the server responds with a redirect (3xx with a Location header). `"manual"` is not supported and rejects with a `TypeError`. |
+| `signal` | yes | An object with an `aborted` boolean property and an `addEventListener("abort", fn)` method (the shape of `AbortSignal`). A pre-aborted signal rejects immediately with an `AbortError` without sending a request. Aborting during a request closes it and rejects the promise with an `AbortError`. Cancellation cannot retract a body the server already received. The signal is scoped to the owning plugin generation: a reload disposes the generation, and a stale abort does not affect the replacement. |
+| `credentials` | rejected | Rejects with a `TypeError`. Plugin fetch runs outside a browser and does not send cookies. |
+| `referrerPolicy` | rejected | Rejects with a `TypeError`. There is no document origin or referrer. |
+| `mode` | rejected | Rejects with a `TypeError`. CORS does not apply; every request is direct. |
+| `cache` | rejected | Rejects with a `TypeError`. There is no shared HTTP cache. |
+| `integrity` | rejected | Rejects with a `TypeError`. Subresource integrity is not supported. |
+
+Unsupported security-relevant options reject with a `TypeError` instead of
+being silently ignored, so a plugin that passes one gets a clear error rather
+than unexpected behavior.
+
+#### Response object
+
+The object `fetch` resolves with has:
+
+| Property | Type | Description |
+| --- | --- | --- |
+| `status` | number | HTTP status code. |
+| `ok` | boolean | `true` when `status` is 200-299. |
+| `redirected` | boolean | `true` when at least one redirect was followed to reach the final response. Always `false` when `redirect` is `"error"` (a redirect rejects instead of resolving). |
+| `headers` | object | `{ get(name) }` returning the header value or `null`. |
+| `text()` | async function | Returns the response body as a string. |
+| `json()` | async function | Parses the response body as JSON. |
+
+Cookie behavior: plugin fetch does not send or store cookies. Each request is
+independent. The host's `HttpClient` manages connections but not cookie state.
+
+Referrer behavior: no `Referer` header is sent unless the plugin sets one
+explicitly in `headers`.
 
 **Note**: The JavaScript environment has limited APIs. Currently available:
 
