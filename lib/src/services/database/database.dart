@@ -34,6 +34,7 @@ part 'database.g.dart';
   daos: [BeanDao, GrinderDao, ShotDao, SteamDao, WorkflowDao, ProfileDao],
 )
 class AppDatabase extends _$AppDatabase {
+  static const int currentSchemaVersion = 6;
   static final Logger _log = Logger('AppDatabase');
 
   AppDatabase(super.e);
@@ -77,7 +78,7 @@ class AppDatabase extends _$AppDatabase {
   }
 
   @override
-  int get schemaVersion => 6;
+  int get schemaVersion => currentSchemaVersion;
 
   @override
   MigrationStrategy get migration {
