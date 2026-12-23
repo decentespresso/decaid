@@ -6,22 +6,6 @@
   "beverage_type": "espresso",
   "steps": [
     {
-      "name": "preinfusion start",
-      "pump": "flow",
-      "transition": "fast",
-      "temperature": "88.0",
-      "sensor": "coffee",
-      "seconds": "2.0",
-      "volume": "100.0",
-      "weight": "0.0",
-      "flow": "6.000000000000007",
-      "pressure": "1.0",
-      "limiter": {
-        "value": "0.0",
-        "range": "0.6"
-      }
-    },
-    {
       "name": "preinfusion",
       "pump": "flow",
       "transition": "fast",
@@ -246,7 +230,7 @@
   "tank_temperature": "0.0",
   "target_weight": "45.0",
   "target_volume": "0.0",
-  "target_volume_count_start": "1",
+  "target_volume_count_start": "0",
   "type": "advanced",
   "hidden": "0"
 }

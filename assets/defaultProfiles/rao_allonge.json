@@ -12,22 +12,6 @@
       "transition": "fast",
       "pressure": "0",
       "flow": "4.50",
-      "seconds": "2",
-      "volume": "500",
-      "weight": "0.0",
-      "limiter": {
-        "value": "8.6",
-        "range": "0.6"
-      }
-    },
-    {
-      "name": "hold at 4.5 ml/s",
-      "temperature": "92.00",
-      "sensor": "coffee",
-      "pump": "flow",
-      "transition": "fast",
-      "pressure": "0",
-      "flow": "4.50",
       "seconds": "60.00",
       "volume": "500",
       "weight": "0",
