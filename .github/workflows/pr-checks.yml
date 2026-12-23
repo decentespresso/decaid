@@ -133,6 +133,23 @@ jobs:
               )}`,
             );
 
+  node-plugin-tests:
+    name: Node plugin tests
+    needs: contribution-policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run Node plugin tests
+        run: node --test test/plugins/*_test.cjs
+
   changes:
     name: Detect relevant changes
     needs: contribution-policy
