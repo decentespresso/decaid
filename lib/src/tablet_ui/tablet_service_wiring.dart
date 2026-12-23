@@ -8,6 +8,8 @@ import 'package:reaprime/src/services/weather/weather_service.dart';
 import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:reaprime/src/tablet_ui/tablet_display_controller.dart';
 
+export 'package:reaprime/src/tablet_ui/screensaver_webhook_notifier.dart';
+
 final Logger _log = Logger('TabletServices');
 
 Future<void> applyMcpDisplayAction(

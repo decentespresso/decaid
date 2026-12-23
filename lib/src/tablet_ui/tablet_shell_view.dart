@@ -196,9 +196,7 @@ class TabletShellViewState extends State<TabletShellView> {
     _commandSubscription = widget.displayController?.commands.listen(
       _onDisplayCommand,
     );
-    widget.displayController
-      ?..attach()
-      ..reportMode(_screen);
+    widget.displayController?.attach(initialMode: _screen);
     _connectionSubscription = widget.connectionManager?.status.listen(
       _onConnectionStatus,
     );

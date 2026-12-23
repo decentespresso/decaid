@@ -135,6 +135,9 @@ abstract class SettingsService {
   Future<bool> photoFrameWeatherEnabled() async =>
       defaultPhotoFrameWeatherEnabled;
   Future<void> setPhotoFrameWeatherEnabled(bool enabled) async {}
+  Future<String> homeAssistantScreensaverWebhookUrl() async =>
+      defaultHomeAssistantScreensaverWebhookUrl;
+  Future<void> setHomeAssistantScreensaverWebhookUrl(String url) async {}
 }
 
 const int defaultMcpServerPort = 8765;
@@ -165,6 +168,8 @@ const bool defaultPhotoFrameShuffle = true;
 const String defaultPhotoFrameFillMode = 'fill';
 const Set<String> photoFrameFillModes = {'fill', 'fit'};
 const bool defaultPhotoFrameWeatherEnabled = true;
+const String defaultHomeAssistantScreensaverWebhookUrl =
+    'http://homeassistant.local:8123/api/webhook/decaid_coffee_bar_screensaver';
 
 abstract class LegacySelectedSkinLookup {
   Future<String?> selectedSkinId();
@@ -909,6 +914,22 @@ class SharedPreferencesSettingsService extends SettingsService {
   Future<void> setPhotoFrameWeatherEnabled(bool enabled) async {
     await prefs.setBool(SettingsKeys.photoFrameWeatherEnabled.name, enabled);
   }
+
+  @override
+  Future<String> homeAssistantScreensaverWebhookUrl() async {
+    return await prefs.getString(
+          SettingsKeys.homeAssistantScreensaverWebhookUrl.name,
+        ) ??
+        defaultHomeAssistantScreensaverWebhookUrl;
+  }
+
+  @override
+  Future<void> setHomeAssistantScreensaverWebhookUrl(String url) async {
+    await prefs.setString(
+      SettingsKeys.homeAssistantScreensaverWebhookUrl.name,
+      url,
+    );
+  }
 }
 
 enum SettingsKeys {
@@ -969,6 +990,7 @@ enum SettingsKeys {
   photoFrameShuffle,
   photoFrameFillMode,
   photoFrameWeatherEnabled,
+  homeAssistantScreensaverWebhookUrl,
 }
 
 enum SimulatedDevicesTypes { machine, scale, sensor, bengle, replay }

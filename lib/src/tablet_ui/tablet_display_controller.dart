@@ -33,7 +33,10 @@ class TabletDisplayController extends ChangeNotifier {
 
   void wakeFromPhotoFrame() => _send(TabletDisplayCommand.wakeFromPhotoFrame);
 
-  void attach() {
+  void attach({TabletDisplayMode? initialMode}) {
+    if (initialMode != null) {
+      _mode = initialMode;
+    }
     _attached = true;
     notifyListeners();
   }

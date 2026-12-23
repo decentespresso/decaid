@@ -101,6 +101,8 @@ class SettingsController with ChangeNotifier {
   bool _photoFrameShuffle = defaultPhotoFrameShuffle;
   String _photoFrameFillMode = defaultPhotoFrameFillMode;
   bool _photoFrameWeatherEnabled = defaultPhotoFrameWeatherEnabled;
+  String _homeAssistantScreensaverWebhookUrl =
+      defaultHomeAssistantScreensaverWebhookUrl;
 
   final Map<FeatureFlag, bool> _featureFlags = {};
   Future<void> _featureFlagSave = Future.value();
@@ -162,6 +164,8 @@ class SettingsController with ChangeNotifier {
   bool get photoFrameShuffle => _photoFrameShuffle;
   String get photoFrameFillMode => _photoFrameFillMode;
   bool get photoFrameWeatherEnabled => _photoFrameWeatherEnabled;
+  String get homeAssistantScreensaverWebhookUrl =>
+      _homeAssistantScreensaverWebhookUrl;
 
   bool isFeatureFlagEnabled(FeatureFlag flag) =>
       _featureFlags[flag] ?? defaultFeatureFlagValues[flag]!;
@@ -249,6 +253,8 @@ class SettingsController with ChangeNotifier {
     );
     _photoFrameWeatherEnabled = await _settingsService
         .photoFrameWeatherEnabled();
+    _homeAssistantScreensaverWebhookUrl = await _settingsService
+        .homeAssistantScreensaverWebhookUrl();
 
     for (final flag in FeatureFlag.values) {
       final stored = await _settingsService.featureFlag(flag);
@@ -797,6 +803,14 @@ class SettingsController with ChangeNotifier {
     if (enabled == _photoFrameWeatherEnabled) return;
     _photoFrameWeatherEnabled = enabled;
     await _settingsService.setPhotoFrameWeatherEnabled(enabled);
+    notifyListeners();
+  }
+
+  Future<void> setHomeAssistantScreensaverWebhookUrl(String url) async {
+    final trimmed = url.trim();
+    if (trimmed == _homeAssistantScreensaverWebhookUrl) return;
+    _homeAssistantScreensaverWebhookUrl = trimmed;
+    await _settingsService.setHomeAssistantScreensaverWebhookUrl(trimmed);
     notifyListeners();
   }
 

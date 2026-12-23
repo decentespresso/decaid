@@ -430,4 +430,12 @@ class MockSettingsService extends SettingsService {
   @override
   Future<void> setPhotoFrameFillMode(String mode) async =>
       _photoFrameFillMode = mode;
+  String _homeAssistantScreensaverWebhookUrl =
+      defaultHomeAssistantScreensaverWebhookUrl;
+  @override
+  Future<String> homeAssistantScreensaverWebhookUrl() async =>
+      _homeAssistantScreensaverWebhookUrl;
+  @override
+  Future<void> setHomeAssistantScreensaverWebhookUrl(String url) async =>
+      _homeAssistantScreensaverWebhookUrl = url;
 }

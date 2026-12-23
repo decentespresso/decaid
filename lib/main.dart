@@ -1370,6 +1370,10 @@ Future<void> startDecaidNormalServices({
     settings: settingsController,
     server: mcpServerService,
   )..apply();
+  final screensaverWebhookNotifier = ScreensaverWebhookNotifier(
+    display: tabletDisplayController,
+    settings: settingsController,
+  );
 
   WidgetsBinding.instance.addObserver(
     AppLifecycleObserver(
@@ -1386,6 +1390,7 @@ Future<void> startDecaidNormalServices({
       mcpServerService: mcpServerService,
       mcpBindings: mcpBindings,
       mcpSettingsSync: mcpSettingsSync,
+      screensaverWebhookNotifier: screensaverWebhookNotifier,
       weatherService: weatherService,
       googlePhotosService: googlePhotosService,
     ),
@@ -1459,6 +1464,7 @@ class AppLifecycleObserver with WidgetsBindingObserver {
   final McpServerService? mcpServerService;
   final DecaidControllerMcpBindings? mcpBindings;
   final McpServerSettingsSync? mcpSettingsSync;
+  final ScreensaverWebhookNotifier? screensaverWebhookNotifier;
   final WeatherService? weatherService;
   final GooglePhotosPickerService? googlePhotosService;
 
@@ -1479,6 +1485,7 @@ class AppLifecycleObserver with WidgetsBindingObserver {
     this.mcpServerService,
     this.mcpBindings,
     this.mcpSettingsSync,
+    this.screensaverWebhookNotifier,
     this.weatherService,
     this.googlePhotosService,
   }) {
@@ -1572,6 +1579,7 @@ class AppLifecycleObserver with WidgetsBindingObserver {
   }
 
   Future<void> _disposeTabletServices() async {
+    screensaverWebhookNotifier?.dispose();
     mcpSettingsSync?.dispose();
     try {
       await mcpServerService?.stop();
