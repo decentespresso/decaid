@@ -1,3 +1,4 @@
+import com.google.firebase.crashlytics.buildtools.gradle.CrashlyticsExtension
 import java.nio.file.Paths
 import java.util.Properties
 
@@ -62,6 +63,13 @@ android {
     buildTypes {
         getByName("release") {
             signingConfig = signingConfigs.getByName("release")
+            val uploadCrashlyticsMapping =
+                System.getenv("CI").equals("true", ignoreCase = true) ||
+                    (project.findProperty("uploadCrashlyticsMapping") as? String)
+                        .equals("true", ignoreCase = true)
+            configure<CrashlyticsExtension> {
+                mappingFileUploadEnabled = uploadCrashlyticsMapping
+            }
         }
         getByName("debug") {
             signingConfig = signingConfigs.getByName("debug")
