@@ -1415,6 +1415,45 @@ De1StateManager({
 - `_handleSnapshot(MachineSnapshot)`: Processes all machine state updates
 - `_handleScalePowerManagement(MachineState)`: Manages physical scale sleep/wake
 
+### DE1 firmware update notice
+
+When a connected machine reports a known DE1 model (not `Unknown` and not
+Bengle, including degraded DE1-compatible connections), a valid non-zero
+reported serial in the signed 32-bit range, and a positive numeric reported CPU
+firmware build below 1337, Decaid shows a one-time non-modal host notification
+on that affected machine. It explains that older firmware can occasionally skip
+the first profile step and that the bundled profiles no longer include the
+workaround, and recommends firmware 1358 or newer. The check reads only the
+reported connection identity: it performs no extra machine I/O, blocks neither
+brewing nor connection, starts no firmware update, and offers no action
+buttons. Effective identity overrides do not make an unknown, placeholder, fake,
+invalid, out-of-range, or `FFFFFFFF` raw identity eligible.
+
+The notice is not shown for Bengle or for DE1 firmware 1337 and above. It is a
+session-only host entry, excluded from the persisted notification array so old
+builds keep reading the same snapshot and no stale warning is restored after
+restart. It is hidden synchronously when the machine disconnects or reports
+unaffected or unidentified hardware, without writing storage or waiting behind
+an unrelated notification save, and a pending unrelated save cannot resurrect
+it. Unrelated plugin, account, and app-update notices and their read state are
+preserved. The DE1 entry has a dedicated runtime host slot: account migration
+and app updates keep their two reserved host slots in either arrival order, and
+a third ordinary host source is still rejected.
+
+One nudge per machine is remembered by a hash of the reported serial in the
+existing notification snapshot's optional `de1FirmwareSeen` field and retained
+when the notice is hidden. The session notice is shown only while the machine is
+current, before its seen token is persisted; delivery records the token in
+memory immediately so a running app does not duplicate it. A failed persistence
+attempt does not hide the delivered session notice or block a future launch
+from notifying again, and any later save retries persisting the token. A
+delivery that is cancelled or superseded before it is displayed never records a
+seen token. Seen machines are not re-nudged after reconnects, duplicate
+connection events, or restarts, while a second affected DE1 gets its own nudge.
+The decision uses the controller's current connected DE1 and connection
+generation rather than only the last stream event. Actionless session notices
+need no action binding.
+
 ### Legacy DE1 identity resolution (post-connect)
 
 See [`device-notes/de1.md`](device-notes/de1.md#legacy-identity-resolution).

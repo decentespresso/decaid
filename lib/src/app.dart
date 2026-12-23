@@ -54,6 +54,7 @@ import 'package:reaprime/src/models/device/scale.dart';
 import 'package:reaprime/src/plugins/plugin_loader_service.dart';
 import 'package:reaprime/src/plugins/plugin_source_service.dart';
 import 'package:reaprime/src/notifications/account_migration_notifications.dart';
+import 'package:reaprime/src/notifications/de1_firmware_notifications.dart';
 import 'package:reaprime/src/notifications/notification_actions.dart';
 import 'package:reaprime/src/notifications/update_notifications.dart';
 import 'package:reaprime/src/services/android_updater.dart';
@@ -342,6 +343,7 @@ class _MyAppState extends State<MyApp> {
   late final OnboardingController _onboardingController;
   late final NotificationActions _notificationActions;
   AccountMigrationNotifications? _accountMigrationNotifications;
+  De1FirmwareNotifications? _de1FirmwareNotifications;
   UpdateNotifications? _updateNotifications;
 
   bool _degradedAndroid = false;
@@ -378,6 +380,10 @@ class _MyAppState extends State<MyApp> {
         onView: _openAppUpdate,
       );
     }
+    _de1FirmwareNotifications = De1FirmwareNotifications(
+      center: widget.pluginLoaderService.pluginManager.notifications,
+      de1Controller: widget.de1Controller,
+    );
     _initializeDe1StateManager();
     _onboardingController = createStartupOnboardingController(
       startupCoordinator: widget.startupCoordinator,
@@ -442,6 +448,14 @@ class _MyAppState extends State<MyApp> {
       _de1StateManager = null;
       _initializeDe1StateManager();
     }
+    if (oldWidget.de1Controller != widget.de1Controller) {
+      final previous = _de1FirmwareNotifications;
+      _de1FirmwareNotifications = De1FirmwareNotifications(
+        center: widget.pluginLoaderService.pluginManager.notifications,
+        de1Controller: widget.de1Controller,
+      );
+      unawaited(previous?.dispose());
+    }
   }
 
   void _initializeDe1StateManager() {
@@ -501,6 +515,7 @@ class _MyAppState extends State<MyApp> {
     _restartTimer?.cancel();
     _notificationActions.dispose();
     unawaited(_accountMigrationNotifications?.dispose());
+    unawaited(_de1FirmwareNotifications?.dispose());
     unawaited(_updateNotifications?.dispose());
     super.dispose();
   }
