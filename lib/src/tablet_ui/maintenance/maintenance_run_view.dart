@@ -134,10 +134,8 @@ class _RunningViewState extends State<_RunningView> {
     final theme = DialThemeScope.of(context);
     final copy = MaintenanceCopy.of(widget.run.action);
     final problem = widget.run.problem;
-    return Stack(
-      fit: StackFit.expand,
+    return DialStage(
       children: [
-        const DialBackdrop(),
         Positioned(
           left: 19,
           top: 19,

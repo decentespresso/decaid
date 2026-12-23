@@ -40,11 +40,9 @@ class LiveBrewView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = DialThemeScope.of(context);
-    return Stack(
+    return DialStage(
       key: const Key('live-brew-view'),
-      fit: StackFit.expand,
       children: [
-        const DialBackdrop(),
         Positioned(
           left: 19,
           top: 19,

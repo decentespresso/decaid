@@ -15,18 +15,65 @@ class DialCanvas extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = DialThemeScope.of(context);
+    final media = MediaQuery.of(context);
     return ColoredBox(
       color: theme.backdrop.last,
-      child: Center(
-        child: FittedBox(
-          fit: BoxFit.contain,
-          child: SizedBox(
-            width: dialCanvasWidth,
-            height: dialCanvasHeight,
-            child: ClipRect(child: child),
-          ),
-        ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final box = constraints.constrainSizeAndAttemptToPreserveAspectRatio(
+            const Size(dialCanvasWidth, dialCanvasHeight),
+          );
+          final topInset = _canvasTopInset(
+            media.padding.top - (constraints.maxHeight - box.height) / 2,
+            box.height,
+          );
+          const aspectRatio = dialCanvasWidth / dialCanvasHeight;
+          return Center(
+            child: SizedBox.fromSize(
+              size: box,
+              child: FittedBox(
+                fit: BoxFit.contain,
+                child: SizedBox(
+                  width: dialCanvasWidth + topInset * aspectRatio,
+                  height: dialCanvasHeight + topInset,
+                  child: ClipRect(
+                    child: MediaQuery(
+                      data: media.copyWith(
+                        padding: EdgeInsets.only(top: topInset),
+                      ),
+                      child: child,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
       ),
+    );
+  }
+
+  static double _canvasTopInset(double covered, double boxHeight) =>
+      covered <= 0 || covered >= boxHeight
+      ? 0
+      : dialCanvasHeight * covered / (boxHeight - covered);
+}
+
+class DialStage extends StatelessWidget {
+  final List<Widget> children;
+
+  const DialStage({super.key, required this.children});
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        const DialBackdrop(),
+        SafeArea(
+          child: Stack(fit: StackFit.expand, children: children),
+        ),
+      ],
     );
   }
 }
@@ -313,45 +360,47 @@ class DialPanelScaffold extends StatelessWidget {
             ),
           ),
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(34, 0, 34, 22),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              SizedBox(
-                height: 92,
-                child: Row(
-                  children: [
-                    DialRoundButton(
-                      key: const Key('dial-panel-back'),
-                      icon: LucideIcons.chevronLeft,
-                      onPressed: onBack,
-                      tooltip: 'Back',
-                      size: 52,
-                    ),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: Text(
-                        title,
-                        key: titleKey,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: theme.foreground,
-                          fontSize: 32,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: -0.95,
+        SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(34, 0, 34, 22),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(
+                  height: 92,
+                  child: Row(
+                    children: [
+                      DialRoundButton(
+                        key: const Key('dial-panel-back'),
+                        icon: LucideIcons.chevronLeft,
+                        onPressed: onBack,
+                        tooltip: 'Back',
+                        size: 52,
+                      ),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: Text(
+                          title,
+                          key: titleKey,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: theme.foreground,
+                            fontSize: 32,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -0.95,
+                          ),
                         ),
                       ),
-                    ),
-                    ?trailing,
-                  ],
+                      ?trailing,
+                    ],
+                  ),
                 ),
-              ),
-              Divider(height: 1, thickness: 1, color: theme.border),
-              const SizedBox(height: 18),
-              Expanded(child: child),
-            ],
+                Divider(height: 1, thickness: 1, color: theme.border),
+                const SizedBox(height: 18),
+                Expanded(child: child),
+              ],
+            ),
           ),
         ),
       ],

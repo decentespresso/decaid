@@ -25,11 +25,14 @@ import 'package:reaprime/src/services/weather/weather_service.dart';
 import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:reaprime/src/tablet_ui/ambient_photo_frame_view.dart';
 import 'package:reaprime/src/tablet_ui/dial_home_view.dart';
+import 'package:reaprime/src/tablet_ui/dial_instrument.dart';
 import 'package:reaprime/src/tablet_ui/dial_theme.dart';
 import 'package:reaprime/src/tablet_ui/dial_widgets.dart';
+import 'package:reaprime/src/tablet_ui/live_brew_view.dart';
 import 'package:reaprime/src/tablet_ui/machine_readiness.dart';
 import 'package:reaprime/src/tablet_ui/panels/qr_code_view.dart';
 import 'package:reaprime/src/tablet_ui/panels/settings_panel.dart';
+import 'package:reaprime/src/tablet_ui/shot_summary_view.dart';
 import 'package:reaprime/src/tablet_ui/tablet_display_controller.dart';
 import 'package:reaprime/src/tablet_ui/tablet_shell_view.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -2070,6 +2073,144 @@ void main() {
         });
       });
     }
+  });
+
+  group('Android status bar inset', () {
+    const statusBar = 24.0;
+    const screen = Size(962, 601);
+
+    Future<void> pumpWithStatusBar(
+      WidgetTester tester,
+      _Harness harness, {
+      bool photoFrame = false,
+      StorageService? shotStorage,
+      ProfileController? profileController,
+    }) async {
+      await _pumpShell(
+        tester,
+        harness,
+        weather: weather,
+        photos: photos,
+        photoFrame: photoFrame,
+        shotStorage: shotStorage,
+        profileController: profileController,
+      );
+      tester.view.padding = const FakeViewPadding(top: statusBar);
+      await tester.pump();
+      await _connectMachine(tester, harness);
+    }
+
+    void expectClearOfStatusBar(WidgetTester tester, String name) {
+      expect(
+        tester.getRect(find.byType(DialBackdrop)),
+        rectMoreOrLessEquals(Offset.zero & screen, epsilon: 0.5),
+        reason: '$name backdrop fills the screen behind the status bar',
+      );
+      final content = find.byWidgetPredicate(
+        (widget) =>
+            widget is Text ||
+            widget is InkWell ||
+            widget is GlassPane ||
+            widget is DialInstrument ||
+            widget is DialRoundButton ||
+            widget is DialPillButton,
+      );
+      expect(content, findsWidgets, reason: name);
+      for (final element in content.evaluate()) {
+        final rect = tester.getRect(find.byWidget(element.widget).first);
+        expect(
+          rect.top,
+          greaterThanOrEqualTo(statusBar),
+          reason: '$name: ${element.widget}',
+        );
+        expect(
+          rect.right,
+          lessThanOrEqualTo(screen.width),
+          reason: '$name: ${element.widget}',
+        );
+      }
+    }
+
+    testWidgets('home, editors and panels stay below the status bar', (
+      tester,
+    ) async {
+      final harness = _Harness();
+      await pumpWithStatusBar(
+        tester,
+        harness,
+        shotStorage: _FakeShotStorage([
+          domain.ShotRecord(
+            id: 'shot',
+            timestamp: _morning.subtract(const Duration(hours: 1)),
+            measurements: const [],
+            workflow: harness.workflow.currentWorkflow,
+          ),
+        ]),
+        profileController: _FakeProfileController([
+          records.ProfileRecord.create(
+            profile: harness.workflow.currentWorkflow.profile,
+          ),
+        ]),
+      );
+      expectClearOfStatusBar(tester, 'Home');
+
+      await tester.tap(find.byKey(const Key('home-tank')));
+      await tester.pump();
+      expect(find.text('Done'), findsOneWidget);
+      expectClearOfStatusBar(tester, 'Tank editor');
+      await tester.tap(find.text('Done'));
+      await tester.pump();
+
+      for (final (opener, panel) in [
+        ('home-recipe', 'recipes-panel'),
+        ('home-last-shot', 'shot-history-panel'),
+        ('home-weather', 'weather-panel'),
+        ('home-settings', 'settings-panel'),
+      ]) {
+        await tester.tap(find.byKey(Key(opener)));
+        await tester.pump();
+        await tester.pump();
+        expect(find.byKey(Key(panel)), findsOneWidget);
+        expectClearOfStatusBar(tester, panel);
+        await tester.tap(find.byKey(const Key('dial-panel-back')));
+        await tester.pump();
+      }
+    });
+
+    testWidgets('live brew and its summary stay below the status bar', (
+      tester,
+    ) async {
+      final harness = _Harness();
+      await pumpWithStatusBar(tester, harness);
+
+      harness.machine.emitStateAndSubstate(
+        MachineState.espresso,
+        MachineSubstate.pouring,
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(LiveBrewView), findsOneWidget);
+      expectClearOfStatusBar(tester, 'Live brew');
+
+      harness.machine.emitStateAndSubstate(
+        MachineState.idle,
+        MachineSubstate.idle,
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(ShotSummaryView), findsOneWidget);
+      expectClearOfStatusBar(tester, 'Shot summary');
+    });
+
+    testWidgets('the photo frame still covers the whole screen', (
+      tester,
+    ) async {
+      await pumpWithStatusBar(tester, _Harness(), photoFrame: true);
+      expect(
+        tester.getRect(find.byKey(const Key('ambient-photo-frame'))),
+        rectMoreOrLessEquals(Offset.zero & screen, epsilon: 0.5),
+      );
+    });
   });
 
   group('screensaver wake-up behavior', () {

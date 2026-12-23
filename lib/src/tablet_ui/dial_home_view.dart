@@ -122,10 +122,8 @@ class DialHomeView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Stack(
-      fit: StackFit.expand,
+    return DialStage(
       children: [
-        const DialBackdrop(),
         Positioned(
           left: 19,
           top: 19,
