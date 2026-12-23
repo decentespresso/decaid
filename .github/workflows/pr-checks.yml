@@ -393,6 +393,9 @@ jobs:
           python3 tool/ci/check_repo_map_test.py
           python3 tool/ci/check_repo_map.py
 
+      - name: Validate REST API spec
+        run: npx --yes -p @seriousme/openapi-schema-validator@2.12.0 validate-api assets/api/rest_v1.yml
+
       - name: Check Apple camera privacy declarations
         run: python3 tool/ci/check_apple_camera_privacy_test.py
 

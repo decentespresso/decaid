@@ -1351,8 +1351,9 @@ paths:
           in: query
           required: false
           schema:
-            $ref: "#/components/schemas/De1SensorCalibrationSource"
-          default: current
+            allOf:
+              - $ref: "#/components/schemas/De1SensorCalibrationSource"
+            default: current
       responses:
         "200":
           description: Calibration values
@@ -2996,6 +2997,7 @@ paths:
       tags: [Shots History]
       responses:
         "200":
+          description: Array of shot IDs
           content:
             application/json:
               schema:
@@ -4166,11 +4168,11 @@ paths:
       tags: [Key value store]
       parameters:
         - name: namespace
-          value: default
           in: path
           required: true
           schema:
             type: string
+          example: default
         - name: full
           in: query
           required: false
@@ -4229,11 +4231,11 @@ paths:
       tags: [Key value store]
       parameters:
         - name: namespace
-          value: default
           in: path
           required: true
           schema:
             type: string
+          example: default
         - name: key
           in: path
           required: true
@@ -4283,11 +4285,11 @@ paths:
       tags: [Key value store]
       parameters:
         - name: namespace
-          value: default
           in: path
           required: true
           schema:
             type: string
+          example: default
         - name: key
           in: path
           required: true
@@ -4345,11 +4347,11 @@ paths:
       tags: [Key value store]
       parameters:
         - name: namespace
-          value: default
           in: path
           required: true
           schema:
             type: string
+          example: default
         - name: key
           in: path
           required: true
