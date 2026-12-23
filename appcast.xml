@@ -7,6 +7,40 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         <title>Decaid</title>
         <item>
             <title>0.9.6</title>
+            <pubDate>Wed, 23 Dec 2026 08:04:41 +0000</pubDate>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>3628</sparkle:version>
+            <sparkle:shortVersionString>0.9.6</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+            <description sparkle:format="markdown"><![CDATA[## What's Changed
+* perf(plugins): invoke machine state handlers directly on Android and macOS by @tadelv in https://github.com/decentespresso/decaid/pull/1452
+* feat(profile): send optional pump shaping to supported Bengle firmware by @tadelv in https://github.com/decentespresso/decaid/pull/1454
+* Add opt-in plugin dispatch timing to Advanced settings and diagnostics API by @tadelv in https://github.com/decentespresso/decaid/pull/1455
+* fix(plugins): verify BLE peers before granting GATT access by @tadelv in https://github.com/decentespresso/decaid/pull/1456
+* feat(skin): open decentespresso.com links in the in-app browser by @allofmeng in https://github.com/decentespresso/decaid/pull/1437
+* fix(visualizer): send roast date and level from the shot's bean batch by @Gizmotoy in https://github.com/decentespresso/decaid/pull/1448
+* feat(bengle): add guarded piston purge and recovery status by @tadelv in https://github.com/decentespresso/decaid/pull/1460
+* docs: record Acaia hardware observations and plugin log level by @zshenker in https://github.com/decentespresso/decaid/pull/1391
+* Use Decent release origins for Passione and Auto Flow Calibration by @tadelv in https://github.com/decentespresso/decaid/pull/1463
+* Skip measurement reads for paginated shot history by @tadelv in https://github.com/decentespresso/decaid/pull/1465
+* Report captured startup progress on Windows smoke timeouts by @tadelv in https://github.com/decentespresso/decaid/pull/1467
+* Synchronize imported workflow settings with a connected DE1 by @tadelv in https://github.com/decentespresso/decaid/pull/1466
+* feat(account): let a skin publish an uploaded shot (#1351) by @allofmeng in https://github.com/decentespresso/decaid/pull/1450
+* fix(api): align REST and WebSocket machine-state enums with runtime by @tadelv in https://github.com/decentespresso/decaid/pull/1473
+* feat(plugins): enforce minimum Decaid versions declared by plugins by @tadelv in https://github.com/decentespresso/decaid/pull/1476
+* feat(skins): install same-ID skins side by side by source by @tadelv in https://github.com/decentespresso/decaid/pull/1477
+* feat(updates): enable verified Android APK downloads from the Decaid mirror by @tadelv in https://github.com/decentespresso/decaid/pull/1475
+
+## New Contributors
+* @Gizmotoy made their first contribution in https://github.com/decentespresso/decaid/pull/1448
+
+**Full Changelog**: https://github.com/decentespresso/decaid/compare/v0.9.6-beta.1...v0.9.6-beta.2
+
+]]></description>
+            <enclosure url="https://github.com/decentespresso/decaid/releases/download/v0.9.6-beta.2/decaid-macos-v0.9.6-beta.2.zip" length="76462166" type="application/octet-stream" sparkle:edSignature="cIrgMzXZ5rCvxWxTKHDsdKlbLpIuT675nWChNTKij2gGlv2QWQoAf9Ehq/oMp7G6Sits5djAdhlUFAV55TToDg=="/>
+        </item>
+        <item>
+            <title>0.9.6</title>
             <pubDate>Fri, 18 Dec 2026 07:07:32 +0000</pubDate>
             <sparkle:channel>beta</sparkle:channel>
             <sparkle:version>3591</sparkle:version>
@@ -1134,6 +1168,6 @@ See `doc/RELEASE.md` for install and verification instructions.
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: 1KxW4IjoHsX6Oqt/GMUZ6qAzUQ4Sb7W412iP2R3oqCk9Jy/vpwq9lKfNlgQiYQ+HMyIN2B4+PfSqs0LUzFUWCA==
-length: 105373
+edSignature: aby6uA7MNwDIJmb79H15vE1G3tAj7M08V24vQJ08Yyi75Ovzc4JCa9VLmLYCPiC1qT1Vn/E6LJP0z6YnbmDoDg==
+length: 108614
 -->
