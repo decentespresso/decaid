@@ -6,22 +6,6 @@
   "beverage_type": "espresso",
   "steps": [
     {
-      "name": "fast pre start",
-      "pump": "flow",
-      "transition": "fast",
-      "temperature": "95.0",
-      "sensor": "coffee",
-      "seconds": "2.0",
-      "volume": "500.0",
-      "weight": "0.0",
-      "flow": "4.5",
-      "pressure": "0.0",
-      "limiter": {
-        "value": "0.0",
-        "range": "0.6"
-      }
-    },
-    {
       "name": "fast pre",
       "pump": "flow",
       "transition": "fast",
