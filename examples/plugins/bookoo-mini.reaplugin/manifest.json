@@ -3,15 +3,22 @@
   "name": "Bookoo Mini Scale (Reference)",
   "author": "Decaid contributors",
   "description": "Opt-in Bookoo Mini protocol reference using host-owned BLE.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "apiVersion": 1,
-  "permissions": ["transport.ble"],
+  "permissions": ["transport.ble", "events.machine"],
   "drivers": [{
     "id": "bookoo",
     "type": "scale",
     "capabilities": ["battery", "tare", "timerControl", "disconnectToSleep"],
     "ble": {"match": {"name": {"contains": "bookoo"}, "serviceUuids": ["0ffe"]}}
   }],
-  "settings": {},
+  "settings": {
+    "keepAwakeIntervalSeconds": {
+      "type": "number",
+      "label": "Keep-awake interval (seconds)",
+      "description": "Seconds between sleep-timer reset (0x25) writes that keep the scale awake while the machine is awake. The scale auto-shuts down after 15 minutes; 300 leaves two retries per cycle. 0 disables keep-awake and the scale may sleep mid-session.",
+      "default": 300
+    }
+  },
   "api": []
 }
