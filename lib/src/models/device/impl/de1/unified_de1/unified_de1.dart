@@ -17,6 +17,7 @@ import 'package:reaprime/src/models/device/device.dart';
 import 'package:reaprime/src/models/device/device_identity.dart';
 import 'package:reaprime/src/models/device/device_implementation.dart';
 import 'package:reaprime/src/models/device/firmware_update_state.dart';
+import 'package:reaprime/src/models/device/guarded_state_session.dart';
 import 'package:reaprime/src/models/device/impl/de1/de1.models.dart';
 import 'package:reaprime/src/models/device/impl/de1/de1.utils.dart';
 import 'package:reaprime/src/models/device/impl/de1/mmr_address.dart';
@@ -34,6 +35,7 @@ import 'package:reaprime/src/models/device/piston_purge.dart';
 import 'package:reaprime/src/models/device/scale.dart';
 import 'package:reaprime/src/models/device/ble_service_identifier.dart';
 import 'package:reaprime/src/models/device/transport/ble_timeout_exception.dart';
+import 'package:reaprime/src/models/device/transport/ble_transport.dart';
 import 'package:reaprime/src/models/device/transport/data_transport.dart';
 import 'package:reaprime/src/models/device/transport/logical_endpoint.dart';
 import 'package:reaprime/src/models/device/transport/serial_port.dart';
@@ -74,7 +76,8 @@ class UnifiedDe1
     implements
         De1Interface,
         CanonicalDeviceIdentity,
-        ManagedFirmwareUploadCapability {
+        ManagedFirmwareUploadCapability,
+        GuardedStateSession {
   static final BleServiceIdentifier advertisingIdentifier =
       BleServiceIdentifier.short('ffff');
   late final UnifiedDe1Transport _transport;
@@ -174,6 +177,7 @@ class UnifiedDe1
     return _snapshot!;
   }
 
+  @override
   MachineState? get latestMachineState {
     final stateInfo = _transport.latestStateInfo;
     if (stateInfo == null || stateInfo.lengthInBytes == 0) return null;
@@ -199,6 +203,7 @@ class UnifiedDe1
   bool get supportsGuardedWorkflowDispatch =>
       _transport.supportsGuardedDispatch;
 
+  @override
   int get transportSessionGeneration => _transport.connectionGeneration;
 
   int get workflowImportRecoveryStartIdentity => _recoveryToken;
@@ -791,7 +796,49 @@ class UnifiedDe1
   );
 
   @override
-  Future<void> requestState(MachineState newState) async {
+  Future<void> requestState(MachineState newState) => _writeState(newState);
+
+  @override
+  Future<void> requestGuardedState(
+    MachineState newState, {
+    required bool Function() stillCurrent,
+  }) async {
+    if (!_transport.supportsGuardedDispatch) {
+      throw UnsupportedError(
+        'Transport does not support guarded machine state writes',
+      );
+    }
+    try {
+      await _writeState(
+        newState,
+        beforeDispatch: () {
+          if (!stillCurrent()) {
+            throw const GuardedStateDispatchRejectedException();
+          }
+        },
+        retryOnTimeout: false,
+      );
+    } on BleGuardedWriteCancelledException catch (error) {
+      throw _guardedTransportCancelled(error);
+    } on SerialGuardedWriteCancelledException catch (error) {
+      throw _guardedTransportCancelled(error);
+    }
+  }
+
+  GuardedStateDispatchRejectedException _guardedTransportCancelled(
+    Object error,
+  ) {
+    _log.info(
+      'Guarded state write cancelled at the transport dispatch: $error',
+    );
+    return GuardedStateDispatchRejectedException(error.toString());
+  }
+
+  Future<void> _writeState(
+    MachineState newState, {
+    void Function()? beforeDispatch,
+    bool retryOnTimeout = true,
+  }) async {
     if (newState == MachineState.pistonPurge) {
       throw const PistonPurgeUnsupportedException();
     }
@@ -801,7 +848,12 @@ class UnifiedDe1
     await _prepareColdMaintenanceWorkaround(newState);
     final Uint8List data = Uint8List(1);
     data[0] = De1StateEnum.fromMachineState(newState).hexValue;
-    await _transport.writeWithResponse(Endpoint.requestedState, data);
+    await _transport.writeWithResponse(
+      Endpoint.requestedState,
+      data,
+      beforeDispatch: beforeDispatch,
+      retryOnTimeout: retryOnTimeout,
+    );
   }
 
   Future<void> _prepareColdMaintenanceWorkaround(MachineState state) async {
