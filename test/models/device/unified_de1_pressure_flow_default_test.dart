@@ -288,6 +288,78 @@ Profile _rangeProbe(String title, double? range, {double value = 0}) => Profile(
   tankTemperature: 93,
 );
 
+ProfileStepPressure _holdPressure(String name, StepLimiter? limiter) =>
+    ProfileStepPressure(
+      name: name,
+      pressure: 8.6,
+      seconds: 3,
+      temperature: 92,
+      sensor: TemperatureSensor.coffee,
+      transition: TransitionType.hold,
+      volume: 0,
+      limiter: limiter,
+    );
+
+const _plainPressureUnset = ProfileStepPressure(
+  name: 'plain-unset',
+  pressure: 8.6,
+  seconds: 3,
+  temperature: 92,
+  sensor: TemperatureSensor.coffee,
+  transition: TransitionType.fast,
+  volume: 0,
+);
+
+final _bengleHoldPressureBattery = Profile(
+  version: '2',
+  title: 'hold pressure limiter battery',
+  notes: '',
+  author: 'test',
+  beverageType: BeverageType.espresso,
+  steps: [
+    _plainPressureUnset,
+    _holdPressure('hold-unset', null),
+    _holdPressure('hold-zero', const StepLimiter(value: 0, range: 0)),
+    _holdPressure(
+      'hold-zero-range-two',
+      const StepLimiter(value: 0, range: 2.0),
+    ),
+    _holdPressure(
+      'hold-zero-range-authored',
+      const StepLimiter(value: 0, range: 0.6),
+    ),
+    _holdPressure(
+      'hold-zero-tiny-range',
+      const StepLimiter(value: 0, range: 0.01),
+    ),
+    _holdPressure('hold-explicit', const StepLimiter(value: 6.0, range: 0.6)),
+    _holdPressure(
+      'hold-explicit-zero-range',
+      const StepLimiter(value: 9.0, range: 0),
+    ),
+    _holdPressure(
+      'hold-explicit-top',
+      const StepLimiter(value: 25.5, range: 25.5),
+    ),
+    _holdPressure(
+      'hold-explicit-above-top',
+      const StepLimiter(value: 25.6, range: 30),
+    ),
+  ],
+  targetVolumeCountStart: 0,
+  tankTemperature: 93,
+);
+
+List<int> _holdPressureFrame(int value, int range) => [
+  value,
+  range,
+  3,
+  0,
+  0,
+  0,
+  0,
+];
+
 UnifiedDe1 _de1(ProfileUploadBleTransport transport) =>
     UnifiedDe1(transport: transport);
 
@@ -794,6 +866,90 @@ void main() {
         6: limiterFrame(95, 6),
       });
     });
+  });
+
+  group('Bengle HOLD pressure extension frames', () {
+    late ProfileUploadBleTransport transport;
+    late Bengle bengle;
+
+    setUp(() async {
+      transport = ProfileUploadBleTransport()
+        ..queueMmrResponseInt(MMRItem.calFlowEst, 100)
+        ..queueOnConnectResponses(v13Model: 128, profileModeCaps: 0x7);
+      bengle = Bengle(transport: transport);
+      await bengle.onConnect();
+      transport.writes.clear();
+    });
+
+    tearDown(() => transport.dispose());
+
+    test('defaults an unlimited HOLD pressure step to 8.0 / 1.0 like a plain '
+        'pressure step and sends explicit limiters as given', () async {
+      await bengle.setProfile(_bengleHoldPressureBattery);
+
+      final payloads = bleProfilePayloads(transport);
+      final extensions = extensionFramesOf(payloads);
+      List<int> defaulted(int range) => profileLimiterBaselineEncoding
+          ? _holdPressureFrame(0, 0)
+          : _holdPressureFrame(80, range);
+      final expected = <int, (List<int>, String)>{
+        1: (defaulted(10), 'HOLD pressure, no limiter'),
+        2: (defaulted(10), 'HOLD pressure, limiter 0 / 0'),
+        3: (defaulted(20), 'authored positive range 2.0 is preserved'),
+        4: (defaulted(6), 'authored positive range 0.6 is preserved'),
+        5: (defaulted(10), 'unrepresentable range 0.01 takes the default'),
+        6: (_holdPressureFrame(60, 6), 'explicit 6.0 / 0.6 unchanged'),
+        7: (_holdPressureFrame(90, 0), 'explicit value with range 0 unchanged'),
+        8: (_holdPressureFrame(255, 255), 'explicit 25.5 / 25.5 at the top'),
+        9: (_holdPressureFrame(255, 255), 'above 25.5 saturates at 255'),
+      };
+      for (final entry in expected.entries) {
+        expect(extensions[entry.key], entry.value.$1, reason: entry.value.$2);
+      }
+      if (!profileLimiterBaselineEncoding) {
+        expect(
+          extensions[1]!.sublist(0, 2),
+          extensions[0]!.sublist(0, 2),
+          reason: 'HOLD and plain pressure steps share the limiter bytes',
+        );
+      }
+
+      final steps = stepFramesOf(payloads, 10);
+      expect(
+        extensions[0],
+        profileLimiterBaselineEncoding ? null : limiterFrame(80, 10),
+        reason: 'plain pressure step, no limiter',
+      );
+      for (var i = 1; i < 10; i++) {
+        expect(
+          steps[i]![1] & 0x01,
+          0,
+          reason:
+              'step $i: CtrlF stays clear, so the firmware reads a flow '
+              'limit',
+        );
+        expect(steps[i]![2], 0, reason: 'step $i: HOLD SetVal pinned to 0');
+      }
+    });
+
+    test(
+      'serial transport emits the same HOLD pressure frames as BLE',
+      () async {
+        await bengle.setProfile(_bengleHoldPressureBattery);
+        final bleExtensions = extensionFramesOf(bleProfilePayloads(transport));
+
+        final serial = ProfileUploadSerialTransport();
+        addTearDown(serial.dispose);
+        serial.mmrValues[MMRItem.v13Model.address] = 128;
+        serial.mmrValues[MMRItem.profileModeCaps.address] = 0x7;
+        final serialBengle = Bengle(transport: serial);
+        await serialBengle.onConnect();
+        serial.writes.clear();
+        await serialBengle.setProfile(_bengleHoldPressureBattery);
+
+        expect(extensionFramesOf(serialProfilePayloads(serial)), bleExtensions);
+      },
+    );
   });
 
   group('internal maintenance uploads', () {
