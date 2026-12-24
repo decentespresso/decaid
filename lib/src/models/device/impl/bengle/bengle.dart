@@ -20,6 +20,7 @@ class Bengle extends UnifiedDe1
         ScaleCalibrationCapability,
         CupWarmerCapability,
         WakeScheduleCapability,
+        PuckEstimatorCapability,
         PistonPurgeDevice
     implements BengleInterface {
   Bengle({required super.transport});
@@ -122,6 +123,13 @@ class Bengle extends UnifiedDe1
     }
     try {
       await enableBengleShotSample();
+      if (!identical(currentPistonPurgeSessionOwner, owner)) {
+        throw const PistonPurgeSessionChangedException();
+      }
+      // Optional: only firmware that registers the characteristic has it, and on
+      // serial it is already subscribed at connect. A false here is normal, not
+      // an error -- the puck-estimator sensor simply never registers.
+      await enableEstimator();
       if (!identical(currentPistonPurgeSessionOwner, owner)) {
         throw const PistonPurgeSessionChangedException();
       }

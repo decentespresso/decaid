@@ -15,6 +15,8 @@ import 'package:reaprime/src/models/device/transport/logical_endpoint.dart';
 import 'package:reaprime/src/models/errors.dart';
 import 'package:reaprime/src/models/device/transport/serial_port.dart';
 import 'package:reaprime/src/models/device/impl/de1/unified_de1/serial_response_correlator.dart';
+import 'package:reaprime/src/models/device/impl/de1/unified_de1/bengle_est_sample.dart'
+    show bengleEstSampleBytes;
 import 'package:rxdart/rxdart.dart';
 
 const _defaultShotSettingsFrame = <int>[
@@ -74,6 +76,7 @@ class UnifiedDe1Transport {
   ReplaySubject<ByteData?> _bengleShotSampleSubject = ReplaySubject(maxSize: 1);
   PublishSubject<ByteData> _calibrationSubject = PublishSubject();
   bool _bengleShotSampleEnabled = false;
+  bool _estimatorFoundOnLink = false;
 
   Stream<ByteData> get state => _stateSubject.stream.whereType<ByteData>();
   ByteData? get latestStateInfo => _stateSubject.valueOrNull;
@@ -106,6 +109,29 @@ class UnifiedDe1Transport {
   Stream<ByteData> get bengleShotSample =>
       _bengleShotSampleSubject.stream.whereType<ByteData>();
   Stream<ByteData> get calibration => _calibrationSubject.stream;
+  // Bengle 0xA014 fused puck-estimator sample (16 bytes, +5-byte Rev-2 tail).
+  // Fed by the `[T]` dispatch on serial (subscribed via the `<+T>` in
+  // `_serialConnect`) and by [subscribeEstimator] on BLE. Seeded with a ZERO-LENGTH frame on
+  // purpose: `parseBengleEstSample` drops anything under 16 bytes, so before
+  // any real `[T]` arrives the snapshot merge sees "no estimator data" and
+  // every fused key stays absent. A 16-zero seed would instead decode to fused
+  // fields pinned at 0.0.
+  BehaviorSubject<ByteData> _estimatorSubject = BehaviorSubject.seeded(
+    ByteData(0),
+  );
+
+  // 0xA014 fused puck-estimator frames (serial `[T]` or BLE).
+  Stream<ByteData> get estimator => _estimatorSubject.asBroadcastStream();
+
+  final BehaviorSubject<bool> _estimatorAvailableSubject = BehaviorSubject();
+
+  Stream<bool> get estimatorAvailable => _estimatorAvailableSubject.stream;
+
+  void _setEstimatorAvailable(bool available) {
+    if (_estimatorAvailableSubject.isClosed) return;
+    if (_estimatorAvailableSubject.valueOrNull == available) return;
+    _estimatorAvailableSubject.add(available);
+  }
 
   String _currentBuffer = "";
 
@@ -259,6 +285,55 @@ class UnifiedDe1Transport {
     );
   }
 
+  /// Subscribe the BengleEstSample stream, when the machine actually offers it.
+  ///
+  /// On BLE this is CONDITIONAL and must stay that way. Firmware predating the
+  /// characteristic's GATT registration does not expose it, and a CCCD write
+  /// against a characteristic the peripheral never registered stalls the
+  /// command queue — so the presence check is a safety gate, not an
+  /// optimisation. A transport that cannot enumerate characteristics returns an
+  /// empty list and we skip, which is the fail-closed outcome.
+  ///
+  /// On serial nothing to do: `_serialConnect` already sends the unconditional
+  /// `<+T>`, where no such stall hazard exists and a machine without the
+  /// observer simply never emits a frame.
+  Future<bool> subscribeEstimator() async {
+    if (transportType != TransportType.ble) {
+      _setEstimatorAvailable(true);
+      return true;
+    }
+    final generation = _notificationGeneration;
+    final t = _transport;
+    if (t is! BLETransport) {
+      _setEstimatorAvailable(false);
+      return false;
+    }
+
+    // Normalise BOTH sides: this is a safety gate, so it must not depend on a
+    // transport honouring a casing convention.
+    final present = await t.discoverCharacteristics(de1ServiceUUID);
+    final wanted = BleServiceIdentifier.parse(Endpoint.estimator.uuid);
+    if (!wanted.matchesAny(present)) {
+      if (generation == _notificationGeneration) _setEstimatorAvailable(false);
+      _log.info(
+        'BengleEstSample characteristic not present on this machine; '
+        'skipping the estimator subscribe (firmware predates it, or the '
+        'transport cannot enumerate characteristics)',
+      );
+      return false;
+    }
+
+    await t.subscribe(de1ServiceUUID, Endpoint.estimator.uuid, (data) {
+      if (generation != _notificationGeneration) return;
+      _estimatorNotification(ByteData.sublistView(Uint8List.fromList(data)));
+    });
+    if (generation == _notificationGeneration) {
+      _estimatorFoundOnLink = true;
+      _setEstimatorAvailable(true);
+    }
+    return true;
+  }
+
   Future<void> subscribeBengleShotSample() async {
     switch (transportType) {
       case TransportType.ble:
@@ -307,6 +382,12 @@ class UnifiedDe1Transport {
     await _transport.writeCommand("<+${Endpoint.readFromMMR.representation}>");
     await _transport.writeCommand("<+${Endpoint.fwMapRequest.representation}>");
     await _transport.writeCommand("<+${Endpoint.calibration.representation}>");
+    // Bengle 0xA014 estimator stream. Serial-only and unconditional: the
+    // serial parser has no missing-characteristic stall hazard, and a plain
+    // DE1 or an older Bengle firmware simply never emits `[T]`. Deliberately
+    // NOT subscribed over BLE. (0xA013 `<+S>` is no longer subscribed here --
+    // upstream moved it into the gated subscribeBengleShotSample path.)
+    await _transport.writeCommand("<+${Endpoint.estimator.representation}>");
 
     await _transport.writeCommand("<B>02");
 
@@ -335,6 +416,10 @@ class UnifiedDe1Transport {
       _bengleShotSampleSubject.close();
     }
     if (!_calibrationSubject.isClosed) _calibrationSubject.close();
+    if (!_estimatorSubject.isClosed) _estimatorSubject.close();
+    if (!_estimatorAvailableSubject.isClosed) {
+      _estimatorAvailableSubject.close();
+    }
 
     await _transport.dispose();
   }
@@ -378,6 +463,9 @@ class UnifiedDe1Transport {
             '<-${Endpoint.bengleShotSample.representation}>',
           );
         }
+        await _transport.writeCommand(
+          "<-${Endpoint.estimator.representation}>",
+        );
         break;
       case TransportType.ble:
         break;
@@ -415,6 +503,10 @@ class UnifiedDe1Transport {
     _bengleShotSampleSubject = ReplaySubject(maxSize: 1);
     _calibrationSubject = PublishSubject();
     _bengleShotSampleEnabled = false;
+    _estimatorFoundOnLink = false;
+    _setEstimatorAvailable(false);
+    _estimatorSubject.close();
+    _estimatorSubject = BehaviorSubject.seeded(ByteData(0));
   }
 
   static final _messagePattern = RegExp(
@@ -517,6 +609,8 @@ class UnifiedDe1Transport {
         case "S":
           _bengleShotSampleNotification(data);
           onNotification?.call(Endpoint.bengleShotSample, payload);
+        case "T":
+          _estimatorNotification(data);
         default:
           if (!_serialResponses.complete(representation, data)) {
             _log.warning("unhandled de1 message: $input");
@@ -571,6 +665,30 @@ class UnifiedDe1Transport {
     }
     _bengleShotSampleSubject.add(data);
   }
+
+  // Route a 0xA014 `[T]` estimator frame to the subject, dropping a truncated
+  // frame (< 16 bytes) so the downstream decoder never hits a RangeError.
+  void _estimatorNotification(ByteData d) {
+    if (d.lengthInBytes < bengleEstSampleBytes) {
+      _log.warning(
+        'Dropping short estimator frame '
+        '(${d.lengthInBytes} < $bengleEstSampleBytes bytes)',
+      );
+      return;
+    }
+    _estimatorSubject.add(d);
+  }
+
+  void _clearEstimatorSample() {
+    if (!_estimatorSubject.isClosed) _estimatorSubject.add(ByteData(0));
+  }
+
+  /// Test seam behind [UnifiedDe1.debugInjectEstimator]: push a raw 0xA014
+  /// frame into the pipeline exactly as the serial `[T]` dispatch would.
+  /// Production only ever feeds this subject over serial; the snapshot-merge
+  /// pipeline test runs a Bengle over BLE (where identity gating is
+  /// straightforward) and injects estimator frames without a live serial link.
+  void debugInjectEstimator(ByteData frame) => _estimatorNotification(frame);
 
   void _stateNotification(ByteData d) {
     if (d.lengthInBytes < _minStateBytes) {
@@ -708,6 +826,8 @@ class UnifiedDe1Transport {
         return _latestSerialFrame(e, shotSample, timeout);
       case Endpoint.bengleShotSample:
         return _latestSerialFrame(e, bengleShotSample, timeout);
+      case Endpoint.estimator:
+        return _latestSerialFrame(e, _estimatorSubject, timeout);
       case Endpoint.stateInfo:
         return _latestSerialFrame(e, state, timeout);
       case Endpoint.calibration:
@@ -989,6 +1109,7 @@ class UnifiedDe1Transport {
     final token = ++_recoveryToken;
     onSessionRecoveryStarted?.call(token);
     final restoreBengleShotSample = _bengleShotSampleEnabled;
+    final restoreEstimator = _estimatorFoundOnLink;
     try {
       _notificationGeneration++;
       clearRawStateInfoEvidence();
@@ -1002,11 +1123,16 @@ class UnifiedDe1Transport {
       ]) {
         if (!subject.isClosed) subject.add(null);
       }
+      _clearEstimatorSample();
       await _transport.disconnect();
       await _transport.connect();
       await _bleConnect();
       if (restoreBengleShotSample) {
         await subscribeBengleShotSample();
+      }
+      if (restoreEstimator) {
+        final estimatorLive = await subscribeEstimator();
+        if (!estimatorLive) _clearEstimatorSample();
       }
       _log.info('BLE reconnect successful after timeout');
       onSessionRecovered?.call(token);
@@ -1014,6 +1140,7 @@ class UnifiedDe1Transport {
     } catch (reconnectError) {
       _log.severe('BLE reconnect failed, disconnecting', reconnectError);
       _recovering = false;
+      _setEstimatorAvailable(false);
       try {
         _transport.disconnect();
       } catch (e, st) {

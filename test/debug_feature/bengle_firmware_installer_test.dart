@@ -11,6 +11,7 @@ import 'package:reaprime/src/models/device/bengle_interface.dart';
 import 'package:reaprime/src/models/device/cup_warmer.dart';
 import 'package:reaprime/src/models/device/de1_interface.dart';
 import 'package:reaprime/src/models/device/impl/bengle/mock_bengle.dart';
+import 'package:reaprime/src/models/device/impl/de1/unified_de1/bengle_est_sample.dart';
 import 'package:reaprime/src/models/device/led_strip.dart';
 import 'package:reaprime/src/models/device/machine.dart';
 import 'package:reaprime/src/models/device/managed_firmware_upload.dart';
@@ -150,6 +151,12 @@ final class _FakeBengle extends TestDe1
 
   @override
   Stream<ScaleSnapshot> get weightSnapshot => const Stream.empty();
+
+  @override
+  Stream<BengleEstSample> get puckEstimator => const Stream.empty();
+
+  @override
+  Stream<bool> get puckEstimatorAvailable => const Stream.empty();
 
   @override
   Future<void> tareIntegratedScale() => throw UnimplementedError();
