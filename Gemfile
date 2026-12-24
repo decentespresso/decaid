@@ -4,4 +4,4 @@ source "https://rubygems.org"
 
 # gem "rails"
 
-gem "fastlane", "~> 2.231"
+gem "fastlane", "~> 2.243"
