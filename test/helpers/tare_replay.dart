@@ -129,14 +129,22 @@ class LoadCellScale extends _ReplayScale {
 
   @override
   Future<void> tare() async {
-    final request = ++tareCallCount;
-    for (var write = 0; write < writesPerTare; write++) {
-      writeTimesMs.add(_nowMs());
-      if (!droppedTares.contains(request)) {
-        Timer(tareLatency, () => _zero = load(_nowMs()));
-      }
-      if (write < writesPerTare - 1) await Future<void>.delayed(writeSpacing);
+    final dropped = droppedTares.contains(++tareCallCount);
+    _write(dropped);
+    if (writesPerTare == 1) return;
+    final finished = Completer<void>();
+    for (var write = 1; write < writesPerTare; write++) {
+      Timer(writeSpacing * write, () {
+        _write(dropped);
+        if (write == writesPerTare - 1) finished.complete();
+      });
     }
+    await finished.future;
+  }
+
+  void _write(bool dropped) {
+    writeTimesMs.add(_nowMs());
+    if (!dropped) Timer(tareLatency, () => _zero = load(_nowMs()));
   }
 
   final List<int> writeTimesMs = [];
