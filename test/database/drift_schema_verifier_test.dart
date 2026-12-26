@@ -6,8 +6,8 @@ import 'generated_migrations/schema.dart';
 
 // v1 migration is excluded: the from<2 path in onUpgrade calls
 // _createSteamIndices() before steam_records is created by the from<3 step.
-// That is a pre-existing migration-code issue (no production database is known
-// to be at v1 without having already migrated). Fixing it is a separate change
+// That is a pre-existing migration-code issue affecting databases last opened
+// by v0.5.0, the only release with schema v1. Fixing it is a separate change
 // from adopting SchemaVerifier.
 const _excludedVersions = {1};
 

@@ -822,7 +822,13 @@ and failure handling.
 
 v1 migration is excluded from the verifier because the from<2 upgrade path
 calls `_createSteamIndices()` before the `steam_records` table is created.
-No production database is known to be at v1.
+v0.5.0 is the only release with schema v1; a database last opened by it fails
+to upgrade until that path is fixed.
+
+The historical snapshots were produced by running `drift_dev schema dump` on
+the `lib/` tree of a release at each version: v1 from v0.5.0, v2 from v0.7.0,
+v3 from v0.7.9, v4 from v0.8.4 and v5 from v0.8.7-beta.1. Never edit a snapshot
+by hand.
 
 ## Focused Tests
 
