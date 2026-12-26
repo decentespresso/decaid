@@ -76,16 +76,25 @@ updates `websocket_v1.yml`, `Api.md` and `DeviceManagement.md` in the same PR.
 - **No plugin change** for baselines, software tare, recovery or the shot-state
   fields. The host owns those, and the plugin already publishes raw weight.
 
-## Open questions for the maintainer
+## Recommendations awaiting a maintainer decision
 
 Asked in [#1260](https://github.com/decentespresso/decaid/issues/1260#issuecomment-8098978634).
+The numbers come from one Lunar and need checking on other scales.
 
-1. Should stability also limit the slope, or require three samples, for scales
-   that report slowly? Three samples over 400 ms would still accept a 0.5 g/s
-   drift in #1478, so a slope limit is the stronger option.
-2. Is the fallback warning the intended result for #1478? Its 1.2 g displacement
-   is 0.4% of a 295 g target, but 3% of a 36 g one.
-3. Is `cancelPendingTare()` acceptable as the driver and plugin contract?
+1. **Stability.** Require at least three samples over 400 ms, a slope of at most
+   0.3 g/s and at most 0.5 g peak-to-peak. This changes the accepted 200 ms,
+   two-sample default. It rejects every window during the #1478 preheat. With
+   two samples 224 ms apart, a single 0.1 g flicker already looks like 0.45 g/s.
+   Apply it only when accepting a software baseline or skipping a tare.
+   Confirming a hardware zero keeps the +/-0.5 g check, because a short preheat
+   may not leave 400 ms after the tare lands.
+2. **#1478.** Keep the fallback and send the new event immediately. The scale was
+   still moving when flow began, so the true zero is unknown. Do not widen the
+   tolerance for large targets in 0.9.6.
+3. **Cancellation.** Add the optional `cancelPendingTare()` and an equivalent
+   optional plugin member. It stops only unsent writes. Sent writes stay
+   outstanding for late-tare detection. If a driver does not support it, assume
+   its repeats may still arrive after flow starts.
 
 ## Test harness
 
