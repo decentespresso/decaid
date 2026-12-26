@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:drift_dev/api/migrations_native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/services/database/database.dart';
 
@@ -20,6 +21,25 @@ void main() {
           'lib/src/services/database/database.dart drift_schemas/ '
           '&& dart run drift_dev schema generate drift_schemas/ '
           'test/database/generated_migrations/',
+    );
+  });
+
+  test('current table definitions match the checked-in snapshot', () async {
+    final verifier = SchemaVerifier(GeneratedHelper());
+    final connection = await verifier.startAt(AppDatabase.currentSchemaVersion);
+    final db = AppDatabase(connection);
+    addTearDown(db.close);
+
+    await expectLater(
+      db.validateDatabaseSchema(
+        options: const ValidationOptions(validateDropped: true),
+      ),
+      completes,
+      reason:
+          'The table definitions differ from the '
+          'v${AppDatabase.currentSchemaVersion} snapshot. Bump '
+          'AppDatabase.currentSchemaVersion, add a migration and follow the '
+          'schema snapshot workflow in doc/AI_STORAGE_NOTES.md.',
     );
   });
 

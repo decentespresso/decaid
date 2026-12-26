@@ -811,7 +811,9 @@ flutter test test/database/drift_schema_verifier_test.dart test/database/drift_s
 
 The freshness test (`drift_schema_freshness_test.dart`) fails when the
 checked-in snapshot does not cover `currentSchemaVersion`, catching
-schema-only bumps that omit the snapshot update.
+schema-only bumps that omit the snapshot update. It also builds a database from
+the current snapshot and validates it against the current table definitions, so
+a table change without a version bump fails too.
 
 The structural verifier (`drift_schema_verifier_test.dart`) runs every
 retained historical version through `AppDatabase`'s real `onUpgrade` path and
