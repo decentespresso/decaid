@@ -56,4 +56,6 @@ class DataTransferLimits {
   static const int maxZip32 = 0xFFFFFFFF;
 
   static const int defaultExportPageSize = 200;
+
+  static const int shotExportPageSize = 20;
 }

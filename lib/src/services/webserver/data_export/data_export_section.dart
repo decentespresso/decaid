@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:reaprime/src/util/incremental_json_parser.dart';
 
@@ -54,6 +55,8 @@ class SectionImportErrors {
 
 abstract class JsonSink {
   void writeRaw(String fragment);
+
+  void writeBytes(Uint8List fragment);
 }
 
 abstract class SectionJsonInput {
@@ -83,6 +86,12 @@ class JsonArrayEmitter {
   void add(Object? value) {
     _sink.writeRaw(_first ? '' : ',');
     _sink.writeRaw(jsonEncode(value));
+    _first = false;
+  }
+
+  void addEncoded(Uint8List value) {
+    _sink.writeRaw(_first ? '' : ',');
+    _sink.writeBytes(value);
     _first = false;
   }
 

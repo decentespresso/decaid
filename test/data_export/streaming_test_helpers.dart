@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:reaprime/src/services/webserver/data_export/data_export_section.dart';
 import 'package:reaprime/src/services/webserver/data_export/data_transfer_limits.dart';
 import 'package:reaprime/src/util/incremental_json_parser.dart';
@@ -7,6 +10,9 @@ class CapturingJsonSink implements JsonSink {
 
   @override
   void writeRaw(String fragment) => _buffer.write(fragment);
+
+  @override
+  void writeBytes(Uint8List fragment) => _buffer.write(utf8.decode(fragment));
 
   String get json => _buffer.toString();
 }

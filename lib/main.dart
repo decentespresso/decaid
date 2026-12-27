@@ -54,8 +54,7 @@ import 'package:reaprime/src/services/github_credentials.dart';
 import 'package:reaprime/src/services/github_rate_limit.dart';
 import 'package:reaprime/src/services/wifi/wifi_scale_discovery_service.dart';
 import 'package:reaprime/src/services/database/database.dart' hide Workflow;
-import 'package:reaprime/src/models/data/shot_record.dart' as domain;
-import 'package:reaprime/src/services/database/mappers/shot_mapper.dart';
+import 'package:reaprime/src/services/database/shot_export_encoder.dart';
 import 'package:reaprime/src/services/database/mappers/steam_mapper.dart';
 import 'package:reaprime/src/services/database/mappers/bean_mapper.dart';
 import 'package:reaprime/src/services/database/mappers/grinder_mapper.dart';
@@ -103,6 +102,7 @@ import 'package:reaprime/src/services/storage/database_recovery.dart';
 import 'package:reaprime/src/services/universal_ble_discovery_service.dart';
 import 'package:reaprime/src/services/simulated_device_service.dart';
 import 'package:reaprime/src/services/webserver/data_export/backup_data_sources.dart';
+import 'package:reaprime/src/services/webserver/data_export/encoded_shot.dart';
 import 'package:reaprime/src/services/webserver_service.dart';
 import 'package:reaprime/src/services/webserver/port_binding.dart';
 import 'package:reaprime/src/services/webserver/api_listener.dart';
@@ -241,14 +241,14 @@ bool isStartupRelevantDiscoveryService(DeviceDiscoveryService service) {
   return true;
 }
 
-Future<List<domain.ShotRecord>> pageShotsForExport(
+Future<List<EncodedShot>> pageShotsForExport(
   AppDatabase appDatabase,
   int limit, {
   DateTime? afterTimestamp,
   DateTime? afterCreatedAt,
   String? afterId,
 }) async {
-  final result = <domain.ShotRecord>[];
+  final result = <EncodedShot>[];
   DateTime? cursorTimestamp = afterTimestamp;
   String? cursorId = afterId;
   while (result.length < limit) {
@@ -260,7 +260,7 @@ Future<List<domain.ShotRecord>> pageShotsForExport(
     if (rows.isEmpty) break;
     cursorTimestamp = rows.last.timestamp;
     cursorId = rows.last.id;
-    result.addAll(ShotMapper.fromRows(rows));
+    result.addAll(await encodeShotRows(rows));
   }
   return result;
 }

@@ -1346,15 +1346,17 @@ class _EntryJsonSink implements JsonSink {
   _EntryJsonSink(this._entry, this._limits);
 
   @override
-  void writeRaw(String fragment) {
-    final encoded = utf8.encode(fragment);
-    if (encoded.length > _limits.maxRecordBytes) {
+  void writeRaw(String fragment) => writeBytes(utf8.encode(fragment));
+
+  @override
+  void writeBytes(Uint8List fragment) {
+    if (fragment.length > _limits.maxRecordBytes) {
       throw DataExportException(
         message: 'A data record exceeds the maximum size limit.',
         failedSections: const {},
       );
     }
-    _entry.write(encoded);
+    _entry.write(fragment);
   }
 }
 

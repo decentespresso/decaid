@@ -4,17 +4,18 @@ import 'package:reaprime/src/models/data/shot_record.dart';
 import 'package:reaprime/src/services/webserver/data_export/backup_data_sources.dart';
 import 'package:reaprime/src/services/webserver/data_export/data_export_section.dart';
 import 'package:reaprime/src/services/webserver/data_export/data_transfer_limits.dart';
+import 'package:reaprime/src/services/webserver/data_export/encoded_shot.dart';
 import 'package:reaprime/src/util/incremental_json_parser.dart';
 
 class ShotExportSection implements DataExportSection {
   final PersistenceController _controller;
-  final PageCursor<ShotRecord> _pageShots;
+  final PageCursor<EncodedShot> _pageShots;
   final int pageSize;
 
   ShotExportSection({
     required this._controller,
     required this._pageShots,
-    this.pageSize = DataTransferLimits.defaultExportPageSize,
+    this.pageSize = DataTransferLimits.shotExportPageSize,
   });
 
   @override
@@ -33,9 +34,10 @@ class ShotExportSection implements DataExportSection {
       );
       if (page.isEmpty) break;
       for (final shot in page) {
-        emitter.add(shot.toJson());
+        emitter.addEncoded(shot.json);
         cursorTimestamp = shot.timestamp;
         cursorId = shot.id;
+        await Future<void>.delayed(Duration.zero);
       }
       if (page.length < pageSize) break;
     }
