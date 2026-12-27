@@ -5,6 +5,7 @@ import 'package:logging/logging.dart';
 import 'package:reaprime/src/models/data/shot_record.dart' as domain;
 import 'package:reaprime/src/services/database/database.dart' as db;
 import 'package:reaprime/src/services/database/mappers/shot_mapper.dart';
+import 'package:reaprime/src/services/export/deflated_segment.dart';
 import 'package:reaprime/src/services/webserver/data_export/encoded_shot.dart';
 
 typedef _EncodedRows = ({
@@ -41,5 +42,5 @@ _EncodedRows _encodeRows(List<db.ShotRecord> rows) {
 EncodedShot encodeShot(domain.ShotRecord shot) => (
   id: shot.id,
   timestamp: shot.timestamp,
-  json: utf8.encode(jsonEncode(shot.toJson())),
+  json: DeflatedSegment.compress(utf8.encode(jsonEncode(shot.toJson()))),
 );

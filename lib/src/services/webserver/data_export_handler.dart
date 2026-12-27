@@ -16,6 +16,7 @@ import 'package:reaprime/src/services/webserver/data_export/data_transfer_limits
 import 'package:reaprime/src/services/webserver/data_export/kv_store_export_section.dart';
 import 'package:reaprime/src/services/webserver/data_export/settings_export_section.dart';
 import 'package:reaprime/src/services/webserver/extension_management_auth.dart';
+import 'package:reaprime/src/services/export/deflated_segment.dart';
 import 'package:reaprime/src/services/export/streaming_zip_writer.dart';
 import 'package:reaprime/src/services/webserver/data_export/streaming_zip_reader.dart';
 import 'package:reaprime/src/services/webserver/json_response.dart';
@@ -1346,17 +1347,25 @@ class _EntryJsonSink implements JsonSink {
   _EntryJsonSink(this._entry, this._limits);
 
   @override
-  void writeRaw(String fragment) => writeBytes(utf8.encode(fragment));
+  void writeRaw(String fragment) {
+    final encoded = utf8.encode(fragment);
+    _checkRecordSize(encoded.length);
+    _entry.write(encoded);
+  }
 
   @override
-  void writeBytes(Uint8List fragment) {
-    if (fragment.length > _limits.maxRecordBytes) {
+  void writeDeflated(DeflatedSegment segment) {
+    _checkRecordSize(segment.uncompressedLength);
+    _entry.writeDeflated(segment);
+  }
+
+  void _checkRecordSize(int length) {
+    if (length > _limits.maxRecordBytes) {
       throw DataExportException(
         message: 'A data record exceeds the maximum size limit.',
         failedSections: const {},
       );
     }
-    _entry.write(fragment);
   }
 }
 

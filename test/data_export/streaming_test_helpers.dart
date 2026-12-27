@@ -1,9 +1,17 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:reaprime/src/services/export/deflated_segment.dart';
 import 'package:reaprime/src/services/webserver/data_export/data_export_section.dart';
 import 'package:reaprime/src/services/webserver/data_export/data_transfer_limits.dart';
 import 'package:reaprime/src/util/incremental_json_parser.dart';
+
+Uint8List inflateSegment(DeflatedSegment segment) {
+  final filter = RawZLibFilter.inflateFilter(raw: true)
+    ..process(segment.bytes, 0, segment.bytes.length);
+  return DeflatedSegment.drainFilter(filter);
+}
 
 class CapturingJsonSink implements JsonSink {
   final StringBuffer _buffer = StringBuffer();
@@ -12,7 +20,8 @@ class CapturingJsonSink implements JsonSink {
   void writeRaw(String fragment) => _buffer.write(fragment);
 
   @override
-  void writeBytes(Uint8List fragment) => _buffer.write(utf8.decode(fragment));
+  void writeDeflated(DeflatedSegment segment) =>
+      _buffer.write(utf8.decode(inflateSegment(segment)));
 
   String get json => _buffer.toString();
 }

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart' show getCrc32;
+import 'package:reaprime/src/services/export/deflated_segment.dart';
 
 class ZipWriteException implements Exception {
   final String message;
@@ -295,37 +296,66 @@ class _CdEntry {
 }
 
 class ZipEntrySink {
+  static final _emptyFinalBlock = Uint8List.fromList(const [0x03, 0x00]);
+
   final StreamingZipWriter _writer;
   final _EntryState _entry;
 
-  late final _DeflateFileSink _deflateSink;
-  late final ByteConversionSink _inSink;
+  RawZLibFilter? _filter;
 
   bool _closed = false;
 
-  ZipEntrySink._(StreamingZipWriter writer, _EntryState entry)
-    : _writer = writer,
-      _entry = entry {
-    final encoder = ZLibCodec(
-      raw: true,
-      level: writer._compressionLevel,
-    ).encoder;
-    _deflateSink = _DeflateFileSink(
-      writer,
-      entry,
-      onFinish: () {
-        _writer._registerEntry(entry, compressedSize: entry.compressedSize);
-        _writer._writeDescriptor(entry);
-      },
-    );
-    _inSink = encoder.startChunkedConversion(_deflateSink);
-  }
+  ZipEntrySink._(this._writer, this._entry);
 
   void write(Uint8List bytes) {
+    _admit(bytes.length);
+    if (bytes.isEmpty) return;
+    _entry.crc32 = getCrc32(bytes, _entry.crc32);
+    final filter = _filter ??= _newFilter();
+    filter.process(bytes, 0, bytes.length);
+    while (true) {
+      final chunk = filter.processed(flush: false);
+      if (chunk == null) break;
+      _writeCompressed(chunk);
+    }
+  }
+
+  void writeDeflated(DeflatedSegment segment) {
+    _admit(segment.uncompressedLength);
+    _entry.crc32 = combineCrc32(
+      _entry.crc32,
+      segment.crc32,
+      segment.uncompressedLength,
+    );
+    final filter = _filter;
+    if (filter != null) {
+      _writeCompressed(DeflatedSegment.drainFilter(filter));
+      _filter = null;
+    }
+    _writeCompressed(segment.bytes);
+  }
+
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    final filter = _filter;
+    _writeCompressed(
+      filter == null
+          ? _emptyFinalBlock
+          : DeflatedSegment.drainFilter(filter, end: true),
+    );
+    _writer._registerEntry(_entry, compressedSize: _entry.compressedSize);
+    _writer._writeDescriptor(_entry);
+  }
+
+  RawZLibFilter _newFilter() =>
+      RawZLibFilter.deflateFilter(raw: true, level: _writer._compressionLevel);
+
+  void _admit(int length) {
     if (_closed) {
       throw const ZipWriteException('The ZIP entry is already closed.');
     }
-    _entry.uncompressedSize += bytes.length;
+    _entry.uncompressedSize += length;
     if (_entry.uncompressedSize > StreamingZipWriter.maxZip32) {
       throw const ZipWriteException('ZIP entry exceeds the size limit.');
     }
@@ -334,33 +364,16 @@ class ZipEntrySink {
         _entry.uncompressedSize > maxEntryUncompressedBytes) {
       throw const ZipWriteException('ZIP entry exceeds the size limit.');
     }
-    _writer._totalUncompressed += bytes.length;
+    _writer._totalUncompressed += length;
     if (_writer._maxTotalUncompressedBytes != null &&
         _writer._totalUncompressed > _writer._maxTotalUncompressedBytes) {
       throw const ZipWriteException(
         'Export exceeds the total uncompressed size limit.',
       );
     }
-    _entry.crc32 = getCrc32(bytes, _entry.crc32);
-    _inSink.add(bytes);
   }
 
-  void close() {
-    if (_closed) return;
-    _closed = true;
-    _inSink.close();
-  }
-}
-
-class _DeflateFileSink implements Sink<List<int>> {
-  final StreamingZipWriter _writer;
-  final _EntryState _entry;
-  final void Function() onFinish;
-
-  _DeflateFileSink(this._writer, this._entry, {required this.onFinish});
-
-  @override
-  void add(List<int> chunk) {
+  void _writeCompressed(List<int> chunk) {
     _entry.compressedSize += chunk.length;
     if (_entry.compressedSize > StreamingZipWriter.maxZip32) {
       throw const ZipWriteException('ZIP entry exceeds the size limit.');
@@ -370,11 +383,6 @@ class _DeflateFileSink implements Sink<List<int>> {
         'Export exceeds the 4 GiB ZIP limit; use selected-section export.',
       );
     }
-    _writer._writeBytes(Uint8List.fromList(chunk));
-  }
-
-  @override
-  void close() {
-    onFinish();
+    _writer._writeBytes(chunk is Uint8List ? chunk : Uint8List.fromList(chunk));
   }
 }

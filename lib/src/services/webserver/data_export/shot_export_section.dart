@@ -34,7 +34,7 @@ class ShotExportSection implements DataExportSection {
       );
       if (page.isEmpty) break;
       for (final shot in page) {
-        emitter.addEncoded(shot.json);
+        emitter.addDeflated(shot.json);
         cursorTimestamp = shot.timestamp;
         cursorId = shot.id;
         await Future<void>.delayed(Duration.zero);

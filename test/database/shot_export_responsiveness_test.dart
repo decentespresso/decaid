@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -12,9 +11,12 @@ import 'package:reaprime/src/models/data/shot_snapshot.dart';
 import 'package:reaprime/src/models/device/machine.dart';
 import 'package:reaprime/src/services/database/database.dart';
 import 'package:reaprime/src/services/storage/drift_storage_service.dart';
+import 'package:reaprime/src/services/export/deflated_segment.dart';
 import 'package:reaprime/src/services/webserver/data_export/data_export_section.dart';
 import 'package:reaprime/src/services/webserver/data_export/encoded_shot.dart';
 import 'package:reaprime/src/services/webserver/data_export/shot_export_section.dart';
+
+import '../data_export/streaming_test_helpers.dart';
 
 class _TurnRecordingSink implements JsonSink {
   _TurnRecordingSink(this._turn);
@@ -26,7 +28,9 @@ class _TurnRecordingSink implements JsonSink {
   void writeRaw(String fragment) {}
 
   @override
-  void writeBytes(Uint8List fragment) => shotTurns.add(_turn());
+  void writeDeflated(DeflatedSegment segment) {
+    if (segment.uncompressedLength > 1) shotTurns.add(_turn());
+  }
 }
 
 void main() {
@@ -102,7 +106,10 @@ void main() {
 
     expect(turns, greaterThan(20));
     expect(
-      [for (final shot in page) jsonDecode(utf8.decode(shot.json))],
+      [
+        for (final shot in page)
+          jsonDecode(utf8.decode(inflateSegment(shot.json))),
+      ],
       [
         for (final shot in shots.reversed)
           jsonDecode(jsonEncode((await storage.getShot(shot.id))!.toJson())),
