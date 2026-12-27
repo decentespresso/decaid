@@ -113,6 +113,7 @@ tasks.configureEach {
     }
 }
 
-
-
-
+tasks.configureEach {
+    val variant = Regex("package(.+)UnitTestForUnitTest").matchEntire(name)?.groupValues?.get(1)
+    if (variant != null) mustRunAfter("copyFlutterAssets$variant")
+}
