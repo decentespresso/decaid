@@ -10,7 +10,6 @@ import 'package:reaprime/src/models/data/workflow.dart';
 import 'package:reaprime/src/models/data/workflow_context.dart';
 import 'package:reaprime/src/models/data/profile.dart';
 import 'package:reaprime/src/models/device/machine.dart';
-import 'package:reaprime/src/services/database/shot_export_encoder.dart';
 import 'package:reaprime/src/services/storage/storage_service.dart';
 import 'package:reaprime/src/services/webserver/data_export/data_export_section.dart';
 import 'package:reaprime/src/services/webserver/data_export/shot_export_section.dart';
@@ -219,7 +218,7 @@ void main() {
         final exporting = ShotExportSection(
           controller: PersistenceController(storageService: source.service),
           pageShots: (limit, {afterTimestamp, afterCreatedAt, afterId}) async =>
-              afterTimestamp == null ? [encodeShot(original)] : [],
+              afterTimestamp == null ? [shotRow(original)] : [],
         );
         final sink = CapturingJsonSink();
         await exporting.exportJson(sink);
@@ -425,7 +424,7 @@ void main() {
                 (s.timestamp == afterTimestamp && s.id.compareTo(afterId!) < 0),
           );
           final from = start < 0 ? all.length : start;
-          return all.skip(from).take(limit).map(encodeShot).toList();
+          return all.skip(from).take(limit).map(shotRow).toList();
         },
         pageSize: 100,
       );
@@ -451,7 +450,7 @@ void main() {
         pageShots: (limit, {afterTimestamp, afterCreatedAt, afterId}) async {
           calls++;
           if (afterTimestamp == null) {
-            return List.generate(limit, (i) => encodeShot(makeShot(i)));
+            return List.generate(limit, (i) => shotRow(makeShot(i)));
           }
           return [];
         },

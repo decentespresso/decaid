@@ -1,15 +1,21 @@
+import 'dart:collection';
+
 import 'package:collection/collection.dart';
 import 'package:reaprime/src/controllers/persistence_controller.dart';
 import 'package:reaprime/src/models/data/shot_record.dart';
+import 'package:reaprime/src/services/database/database.dart' as db;
+import 'package:reaprime/src/services/database/shot_export_encoder.dart';
+import 'package:reaprime/src/services/export/deflated_segment.dart';
 import 'package:reaprime/src/services/webserver/data_export/backup_data_sources.dart';
 import 'package:reaprime/src/services/webserver/data_export/data_export_section.dart';
 import 'package:reaprime/src/services/webserver/data_export/data_transfer_limits.dart';
-import 'package:reaprime/src/services/webserver/data_export/encoded_shot.dart';
 import 'package:reaprime/src/util/incremental_json_parser.dart';
 
 class ShotExportSection implements DataExportSection {
+  static const encoderCount = 2;
+
   final PersistenceController _controller;
-  final PageCursor<EncodedShot> _pageShots;
+  final PageCursor<db.ShotRecord> _pageShots;
   final int pageSize;
 
   ShotExportSection({
@@ -24,6 +30,15 @@ class ShotExportSection implements DataExportSection {
   @override
   Future<void> exportJson(JsonSink output) async {
     final emitter = JsonArrayEmitter(output);
+    final encoding = Queue<Future<List<DeflatedSegment>>>();
+
+    Future<void> writeNextPage() async {
+      for (final shot in await encoding.removeFirst()) {
+        emitter.addDeflated(shot);
+        await Future<void>.delayed(Duration.zero);
+      }
+    }
+
     DateTime? cursorTimestamp;
     String? cursorId;
     while (true) {
@@ -33,13 +48,14 @@ class ShotExportSection implements DataExportSection {
         afterId: cursorId,
       );
       if (page.isEmpty) break;
-      for (final shot in page) {
-        emitter.addDeflated(shot.json);
-        cursorTimestamp = shot.timestamp;
-        cursorId = shot.id;
-        await Future<void>.delayed(Duration.zero);
-      }
+      cursorTimestamp = page.last.timestamp;
+      cursorId = page.last.id;
+      encoding.add(encodeShotRows(page)..ignore());
       if (page.length < pageSize) break;
+      if (encoding.length == encoderCount) await writeNextPage();
+    }
+    while (encoding.isNotEmpty) {
+      await writeNextPage();
     }
     emitter.end();
   }

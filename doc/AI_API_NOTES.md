@@ -798,7 +798,9 @@ of records and one JSON record, never with backup size. Rationale and traps:
   functions from `main.dart`, and tests inject instrumented paging seams.
 - **Shots are mapped, encoded and compressed on a worker isolate**
   (`encodeShotRows` in `services/database/shot_export_encoder.dart`), 20 rows
-  at a time. A shot is roughly 340 KB of JSON, so doing this for a 200-shot
+  at a time with two pages in progress. Pages are read and written in order,
+  so only the encoding overlaps. More workers gained little on a Mac and would
+  compete with the UI, Bluetooth and plugins on a tablet. A shot is roughly 340 KB of JSON, so doing this for a 200-shot
   page on the main isolate blocked it for 12 to 18 seconds on a Teclast tablet
   and dropped the Bluetooth connections. Send the database rows to the worker,
   not mapped `ShotRecord`s: strings are shared between isolates, while a mapped

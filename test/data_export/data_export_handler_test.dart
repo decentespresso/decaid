@@ -17,7 +17,6 @@ import 'package:reaprime/src/models/data/workflow_context.dart';
 import 'package:reaprime/src/services/storage/storage_operation_coordinator.dart';
 import 'package:reaprime/src/services/device_operation_admission.dart';
 import 'package:reaprime/src/services/account/proxy_token_service.dart';
-import 'package:reaprime/src/services/database/shot_export_encoder.dart';
 import 'package:reaprime/src/services/webserver/data_export/data_export_section.dart';
 import 'package:reaprime/src/services/webserver/data_export/shot_export_section.dart';
 import 'package:reaprime/src/services/webserver/data_export/data_transfer_limits.dart';
@@ -550,7 +549,7 @@ void main() {
               afterTimestamp,
               afterCreatedAt,
               afterId,
-            }) async => afterTimestamp == null ? [encodeShot(original)] : [],
+            }) async => afterTimestamp == null ? [shotRow(original)] : [],
           );
 
           final destinationStorage = ShotEventStorage();
