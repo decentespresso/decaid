@@ -11,6 +11,7 @@ import 'package:reaprime/src/models/device/transport/data_transport.dart';
 import 'package:reaprime/src/models/device/scan_filter.dart' as domain;
 import 'package:reaprime/src/services/ble/ble_discovery_service.dart';
 import 'package:reaprime/src/services/ble/ble_lifecycle_gate.dart';
+import 'package:reaprime/src/services/ble/ble_native_query.dart';
 import 'package:reaprime/src/services/ble/ble_admission_transport.dart';
 import 'package:reaprime/src/plugins/plugin_ble_registry.dart';
 import 'package:reaprime/src/plugins/plugin_ble_service.dart';
@@ -696,7 +697,7 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
       _logWatchInterval();
       bool alive;
       try {
-        alive = await UniversalBle.isScanning();
+        alive = await BleNativeQuery.isScanning();
       } catch (e, st) {
         log.fine('Watch liveness probe failed', e, st);
         alive = true;
@@ -833,7 +834,7 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
     Object? nativeIsScanning;
     String? nativeScanError;
     try {
-      nativeIsScanning = await UniversalBle.isScanning().timeout(
+      nativeIsScanning = await BleNativeQuery.isScanning().timeout(
         const Duration(seconds: 2),
       );
     } catch (e) {
@@ -922,12 +923,12 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
     });
     UniversalBle.queueType = QueueType.perDevice;
 
-    var initialState = await UniversalBle.getBluetoothAvailabilityState();
+    var initialState = await BleNativeQuery.availability();
 
     if (Platform.isIOS && initialState == AvailabilityState.unknown) {
       log.info('iOS adapter state is unknown; requesting BLE permissions');
       await UniversalBle.requestPermissions();
-      initialState = await UniversalBle.getBluetoothAvailabilityState();
+      initialState = await BleNativeQuery.availability();
     }
 
     final mappedInitialState = _mapAvailabilityState(initialState);
@@ -1131,9 +1132,7 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
       );
 
       try {
-        final systemDevices = await UniversalBle.getSystemDevices(
-          withServices: [],
-        );
+        final systemDevices = await BleNativeQuery.systemDevices();
         for (var d in systemDevices) {
           await _deviceScanned(
             d,
@@ -1183,7 +1182,7 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
 
   Future<BleConnectionState?> _nativeLinkState(String deviceId) async {
     try {
-      return await UniversalBle.getConnectionState(
+      return await BleNativeQuery.connectionState(
         deviceId,
         timeout: const Duration(seconds: 2),
       );
@@ -1620,9 +1619,7 @@ class UniversalBleDiscoveryService extends BleDiscoveryService
 
   Future<BleDevice?> _findSystemDevice(String deviceId) async {
     try {
-      final systemDevices = await UniversalBle.getSystemDevices(
-        withServices: [],
-      );
+      final systemDevices = await BleNativeQuery.systemDevices();
       for (final d in systemDevices) {
         if (normalizeBleDeviceId(d.deviceId) ==
             normalizeBleDeviceId(deviceId)) {

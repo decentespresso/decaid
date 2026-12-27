@@ -10,6 +10,7 @@ import 'package:reaprime/src/models/device/transport/data_transport.dart';
 import 'package:reaprime/src/models/errors.dart';
 import 'package:reaprime/src/services/ble/ble_exception_mapper.dart';
 import 'package:reaprime/src/services/ble/ble_lifecycle_gate.dart';
+import 'package:reaprime/src/services/ble/ble_native_query.dart';
 import 'package:rxdart/subjects.dart';
 import 'package:universal_ble/universal_ble.dart';
 
@@ -35,6 +36,7 @@ class UniversalBleTransport extends BLETransport {
 
   static const Duration _linkProbeTimeout = Duration(seconds: 2);
   static const Duration _faultRecoveryPollInterval = Duration(milliseconds: 50);
+  static const Duration _faultRecoveryMaxRetryDelay = Duration(seconds: 30);
   static const Duration _notificationResetSettle = Duration(milliseconds: 100);
 
   static const Duration _advertProbeThrottle = Duration(seconds: 5);
@@ -172,7 +174,7 @@ class UniversalBleTransport extends BLETransport {
   Future<void> _confirmDisconnect(int generation, String? error) async {
     BleConnectionState state;
     try {
-      state = await UniversalBle.getConnectionState(
+      state = await BleNativeQuery.connectionState(
         _device.deviceId,
         timeout: _linkProbeTimeout,
       );
@@ -329,7 +331,7 @@ class UniversalBleTransport extends BLETransport {
 
   @override
   Future<device.ConnectionState> getConnectionState() async {
-    final state = await UniversalBle.getConnectionState(
+    final state = await BleNativeQuery.connectionState(
       _device.deviceId,
       timeout: const Duration(seconds: 2),
     );
@@ -369,7 +371,7 @@ class UniversalBleTransport extends BLETransport {
     }
     while (true) {
       try {
-        final state = await UniversalBle.getConnectionState(
+        final state = await BleNativeQuery.connectionState(
           _device.deviceId,
           timeout: _linkProbeTimeout,
         );
@@ -542,7 +544,7 @@ class UniversalBleTransport extends BLETransport {
     final deadline = DateTime.now().add(_faultRecoveryDisconnectTimeout);
     while (DateTime.now().isBefore(deadline)) {
       _checkMaintenanceGeneration(generation);
-      final state = await UniversalBle.getConnectionState(
+      final state = await BleNativeQuery.connectionState(
         _device.deviceId,
         timeout: const Duration(seconds: 2),
       );
@@ -603,8 +605,8 @@ class UniversalBleTransport extends BLETransport {
   }
 
   Future<void> _recoverFaultedQueue(int generation, String context) async {
-    final deadline = DateTime.now().add(_faultRecoveryGrace);
-    var disconnectAttempted = false;
+    var retryDelay = _faultRecoveryGrace;
+    var nextDisconnectAt = DateTime.now().add(retryDelay);
     try {
       while (true) {
         if (_recoveringQueueGeneration != generation) return;
@@ -614,11 +616,10 @@ class UniversalBleTransport extends BLETransport {
           _clearQueue(UniversalBleErrorCode.operationCancelled);
           return;
         }
-        if (!disconnectAttempted && !DateTime.now().isBefore(deadline)) {
-          disconnectAttempted = true;
+        if (!_disposed && !DateTime.now().isBefore(nextDisconnectAt)) {
           _log.warning(
             '$context native operation remained unresolved for '
-            '${_faultRecoveryGrace.inMilliseconds}ms — disconnecting',
+            '${retryDelay.inMilliseconds}ms — disconnecting',
           );
           try {
             await _disconnectNative();
@@ -629,6 +630,8 @@ class UniversalBleTransport extends BLETransport {
               stackTrace,
             );
           }
+          if (retryDelay < _faultRecoveryMaxRetryDelay) retryDelay *= 2;
+          nextDisconnectAt = DateTime.now().add(retryDelay);
         }
         await Future<void>.delayed(_faultRecoveryPollInterval);
       }
@@ -682,7 +685,7 @@ class UniversalBleTransport extends BLETransport {
   Future<void> _probeAndDeclareIfDead(String context, int generation) async {
     final BleConnectionState state;
     try {
-      state = await UniversalBle.getConnectionState(
+      state = await BleNativeQuery.connectionState(
         _device.deviceId,
         timeout: _linkProbeTimeout,
       );
