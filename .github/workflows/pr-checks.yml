@@ -148,7 +148,15 @@ jobs:
           node-version: 22
 
       - name: Run Node plugin tests
-        run: node --test test/plugins/*_test.cjs
+        shell: bash
+        run: |
+          shopt -s nullglob
+          suites=(test/plugins/*_test.cjs)
+          if (( ${#suites[@]} == 0 )); then
+            echo "::error::No Node plugin test suites match test/plugins/*_test.cjs"
+            exit 1
+          fi
+          node --test "${suites[@]}"
 
   changes:
     name: Detect relevant changes
