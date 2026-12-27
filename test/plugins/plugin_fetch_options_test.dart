@@ -74,14 +74,16 @@ void main() {
             onLoad() {
               fetch("http://127.0.0.1:${server.port}/start", { redirect: "error" })
                 .then((res) => host.emit("result", "unexpected:" + res.status))
-                .catch((e) => host.emit("result", "err:" + e.name + ":" + e.message));
+                .catch((e) => host.emit("result",
+                  "err:" + e.name + ":" + (e instanceof TypeError) + ":" + e.message));
             }
           };
         }
       ''');
 
-      expect(result, startsWith('err:'));
-      expect(result, contains('TypeError'));
+      expect(result, startsWith('err:TypeError:true:'));
+      expect(result, contains('redirect'));
+      expect(result, isNot(contains('Instance of')));
       expect(targetHit, isFalse);
       expect(manager.activePendingOpCount, 0);
     });
@@ -255,6 +257,129 @@ void main() {
       expect(value, contains('aborted'));
       await pumpEventQueue();
       expect(manager.activePendingOpCount, 0);
+    });
+
+    test('abort before the connection opens sends nothing', () async {
+      final paths = <String>[];
+      final server = await startServer((req) async {
+        paths.add(req.uri.path);
+        await req.drain<void>();
+      });
+      addTearDown(() => server.close(force: true));
+
+      final result = await runPlugin('''
+        function createPlugin(host) {
+          return {
+            id: "fetch.plugin",
+            onLoad() {
+              var abort;
+              var signal = {
+                aborted: false,
+                addEventListener: function(type, fn) { abort = fn; }
+              };
+              var base = "http://127.0.0.1:${server.port}";
+              var name;
+              var upload = fetch(base + "/upload", {
+                method: "POST", body: "private", signal: signal
+              }).catch((e) => { name = e.name; });
+              abort();
+              upload
+                .then(() => fetch(base + "/after"))
+                .then(() => host.emit("result", name));
+            }
+          };
+        }
+      ''');
+
+      expect(result, 'AbortError');
+      expect(paths, ['/after']);
+      expect(manager.activePendingOpCount, 0);
+    });
+
+    test('abort while the body downloads closes the connection', () async {
+      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final headersSent = Completer<void>();
+      final closed = Completer<void>();
+      server.listen((socket) {
+        socket.listen(
+          (_) async {
+            socket.write(
+              'HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\npartial',
+            );
+            await socket.flush();
+            headersSent.complete();
+          },
+          onDone: () {
+            if (!closed.isCompleted) closed.complete();
+            socket.destroy();
+          },
+          onError: (_) {
+            if (!closed.isCompleted) closed.complete();
+          },
+        );
+      });
+      addTearDown(server.close);
+
+      final result = await runPlugin('''
+        function createPlugin(host) {
+          return {
+            id: "fetch.plugin",
+            onLoad() {
+              var abort;
+              var signal = {
+                aborted: false,
+                addEventListener: function(type, fn) { abort = fn; }
+              };
+              fetch("http://127.0.0.1:${server.port}/large", { signal: signal })
+                .catch((e) => host.emit("result", e.name));
+              setTimeout(function() { abort(); }, 200);
+            }
+          };
+        }
+      ''');
+
+      expect(headersSent.isCompleted, isTrue);
+      expect(result, 'AbortError');
+      await closed.future.timeout(const Duration(seconds: 2));
+      expect(manager.activePendingOpCount, 0);
+    });
+
+    test('a settled fetch removes its abort listener', () async {
+      final server = await startServer((req) async {
+        req.response.write('ok');
+      });
+      addTearDown(server.close);
+
+      final result = await runPlugin('''
+        function createPlugin(host) {
+          return {
+            id: "fetch.plugin",
+            onLoad() {
+              var listeners = [];
+              var signal = {
+                aborted: false,
+                addEventListener: function(type, fn) { listeners.push(fn); },
+                removeEventListener: function(type, fn) {
+                  listeners = listeners.filter((other) => other !== fn);
+                }
+              };
+              var url = "http://127.0.0.1:${server.port}/data";
+              var during;
+              var first = fetch(url, { signal: signal });
+              during = listeners.length;
+              first.then(() => {
+                var completed = listeners.length;
+                var second = fetch(url, { signal: signal });
+                listeners[0]();
+                second.catch(() => host.emit("result",
+                  during + ":" + completed + ":" + listeners.length));
+              });
+            }
+          };
+        }
+      ''');
+
+      expect(result, '1:0:0');
     });
 
     test('abort does not affect other plugins', () async {
