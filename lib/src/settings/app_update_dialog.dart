@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:reaprime/build_info.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../services/app_update_state.dart';
@@ -32,23 +33,25 @@ Future<void> showAppUpdateDialog(
             builder: (_, _) {
               final current = service.availableUpdate;
               return AlertDialog(
-                title: const Text('Update Available'),
+                title: Text(dialogContext.l10n.updateAvailable),
                 content: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     if (current == null)
-                      const Text('This update is no longer available.')
+                      Text(dialogContext.l10n.thisUpdateIsNoLongerAvailable)
                     else
-                      Text('Version ${current.version} is available'),
+                      Text(
+                        dialogContext.l10n.versionIsAvailable(current.version),
+                      ),
                     const SizedBox(height: 8),
-                    Text('Current version: ${BuildInfo.version}'),
+                    Text(dialogContext.l10n.currentVersion(BuildInfo.version)),
                   ],
                 ),
                 actions: [
                   TextButton(
                     onPressed: () => Navigator.of(dialogContext).pop(),
-                    child: const Text('Later'),
+                    child: Text(dialogContext.l10n.later),
                   ),
                   if (current != null)
                     ElevatedButton(
@@ -56,7 +59,7 @@ Future<void> showAppUpdateDialog(
                         Navigator.of(dialogContext).pop();
                         viewReleaseNotes();
                       },
-                      child: const Text("What's new"),
+                      child: Text(dialogContext.l10n.whatsNew),
                     ),
                 ],
               );
@@ -104,8 +107,10 @@ class _AppUpdatePromptState extends State<AppUpdatePrompt> {
         SnackBar(
           content: Text(
             service.currentState.phase == AppUpdatePhase.error
-                ? service.currentState.error ?? 'Could not check for updates'
-                : 'You are on the latest version',
+                ? context.l10n.message(
+                    service.currentState.error ?? 'Could not check for updates',
+                  )
+                : context.l10n.onLatestVersion,
           ),
         ),
       );

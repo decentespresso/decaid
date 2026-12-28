@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/services/github_credentials.dart';
 import 'package:reaprime/src/services/github_token_verifier.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -85,7 +86,7 @@ class _GithubTokenSectionState extends State<GithubTokenSection> {
     final token = _tokenController.text.trim();
     if (token.isEmpty) {
       setState(() {
-        _error = 'Enter a GitHub personal access token before saving.';
+        _error = context.l10n.enterAGithubPersonalAccessTokenBefore;
       });
       return;
     }
@@ -160,13 +161,16 @@ class _GithubTokenSectionState extends State<GithubTokenSection> {
         return;
       }
       final source = draft.isNotEmpty
-          ? 'Pasted token (not saved)'
-          : 'Saved token';
-      setState(() => _verificationMessage = '$source: ${result.message}');
+          ? context.l10n.pastedTokenNotSaved
+          : context.l10n.savedToken;
+      setState(
+        () => _verificationMessage =
+            '$source: ${context.l10n.message(result.message)}',
+      );
     } catch (_) {
       if (mounted && generation == _verificationGeneration) {
         setState(() {
-          _verificationMessage = 'Could not test token. Try again.';
+          _verificationMessage = context.l10n.couldNotTestTokenTryAgain;
         });
       }
     } finally {
@@ -181,12 +185,12 @@ class _GithubTokenSectionState extends State<GithubTokenSection> {
   @override
   Widget build(BuildContext context) {
     final status = _loading
-        ? 'Checking secure storage…'
+        ? context.l10n.checkingSecureStorage
         : _unreadable
-        ? 'Stored token cannot be read'
+        ? context.l10n.storedTokenCannotBeRead
         : !_storageAvailable
-        ? 'Unknown (storage unavailable)'
-        : (_configured ? 'Configured' : 'Not configured');
+        ? context.l10n.unknownStorageUnavailable
+        : (_configured ? context.l10n.configured : context.l10n.notConfigured);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       child: Card(
@@ -196,17 +200,13 @@ class _GithubTokenSectionState extends State<GithubTokenSection> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'GitHub personal access token',
+                context.l10n.githubPersonalAccessToken,
                 style: Theme.of(context).textTheme.titleMedium,
               ),
               const SizedBox(height: 8),
-              const Text(
-                'Optional. Stored securely on this device and used for all '
-                'Decaid GitHub API requests. Feedback issues and attachment '
-                'gists will be attributed to the token owner.',
-              ),
+              Text(context.l10n.optionalStoredSecurelyOnThisDeviceAnd),
               const SizedBox(height: 8),
-              Text('Status: $status'),
+              Text(context.l10n.status(status)),
               const SizedBox(height: 12),
               TextField(
                 controller: _tokenController,
@@ -216,9 +216,9 @@ class _GithubTokenSectionState extends State<GithubTokenSection> {
                 keyboardType: TextInputType.visiblePassword,
                 enableIMEPersonalizedLearning: false,
                 enabled: !_loading && !_testing,
-                decoration: const InputDecoration(
-                  labelText: 'Personal access token',
-                  hintText: 'Paste a token; it will not be shown again',
+                decoration: InputDecoration(
+                  labelText: context.l10n.personalAccessToken,
+                  hintText: context.l10n.pasteATokenItWillNotBe,
                 ),
               ),
               const SizedBox(height: 8),
@@ -229,13 +229,15 @@ class _GithubTokenSectionState extends State<GithubTokenSection> {
                   FilledButton(
                     onPressed: _loading || _testing ? null : _save,
                     child: Text(
-                      _configured || _unreadable ? 'Replace' : 'Save',
+                      _configured || _unreadable
+                          ? context.l10n.replace
+                          : context.l10n.save,
                     ),
                   ),
                   if (_configured || _unreadable)
                     OutlinedButton(
                       onPressed: _loading || _testing ? null : _remove,
-                      child: const Text('Remove'),
+                      child: Text(context.l10n.remove2),
                     ),
                   OutlinedButton.icon(
                     onPressed:
@@ -251,7 +253,11 @@ class _GithubTokenSectionState extends State<GithubTokenSection> {
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Icon(Icons.verified_user_outlined),
-                    label: Text(_testing ? 'Testing token...' : 'Test token'),
+                    label: Text(
+                      _testing
+                          ? context.l10n.testingToken
+                          : context.l10n.testToken,
+                    ),
                   ),
                 ],
               ),
@@ -262,27 +268,17 @@ class _GithubTokenSectionState extends State<GithubTokenSection> {
               if (_error != null) ...[
                 const SizedBox(height: 8),
                 Text(
-                  _error!,
+                  context.l10n.message(_error!),
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
                 if (_loading == false &&
                     _error ==
                         'GitHub credential storage failed. Check device secure storage and try again.')
-                  TextButton(onPressed: _load, child: const Text('Retry')),
+                  TextButton(onPressed: _load, child: Text(context.l10n.retry)),
               ],
               const SizedBox(height: 8),
               Text(
-                'For Decaid feedback, create a personal access token (classic) '
-                'with public_repo for public issues, plus gist only for '
-                'logs/screenshots. The broader repo scope also works but grants '
-                'private-repository access and is not needed for Decaid. '
-                'GitHub limits fine-grained token writes to public organization '
-                'repositories when you are not a member. Such tokens can '
-                'authenticate and read metadata, but are not generally suitable '
-                'for external contributors creating Decaid issues. '
-                'A token is optional for public app, skin and plugin update checks. '
-                'Feedback is posted as your GitHub account. Set an expiry and '
-                'keep your token private.',
+                context.l10n.forDecaidFeedbackCreateAPersonalAccess,
                 style: Theme.of(context).textTheme.bodySmall,
               ),
               Wrap(
@@ -291,13 +287,13 @@ class _GithubTokenSectionState extends State<GithubTokenSection> {
                   TextButton(
                     onPressed: () =>
                         _open('https://github.com/settings/tokens/new'),
-                    child: const Text('Create classic token'),
+                    child: Text(context.l10n.createClassicToken),
                   ),
                   TextButton(
                     onPressed: () => _open(
                       'https://docs.github.com/authentication/keeping-your-account-and-data-secure/creating-a-personal-access-token',
                     ),
-                    child: const Text('Token documentation'),
+                    child: Text(context.l10n.tokenDocumentation),
                   ),
                 ],
               ),

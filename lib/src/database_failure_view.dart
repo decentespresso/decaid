@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/widget_previews.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/services/export/archive_export.dart';
 import 'package:reaprime/src/services/storage/database_recovery.dart';
 import 'package:reaprime/src/ui/startup_failure_shell.dart';
@@ -39,7 +40,7 @@ class _DatabaseFailureViewState extends State<DatabaseFailureView> {
       if (outcome == DeliveryOutcome.saved) {
         setState(() {
           _savedThisSession = true;
-          _status = 'Recovery package saved.';
+          _status = context.l10n.recoveryPackageSaved;
         });
       } else {
         setState(() => _status = null);
@@ -47,7 +48,7 @@ class _DatabaseFailureViewState extends State<DatabaseFailureView> {
     } catch (error) {
       if (mounted) {
         setState(() {
-          _status = 'Could not save the recovery package: $error';
+          _status = context.l10n.couldNotSaveTheRecoveryPackage(error);
         });
       }
     } finally {
@@ -62,29 +63,26 @@ class _DatabaseFailureViewState extends State<DatabaseFailureView> {
       final confirmed = await showShadDialog<bool>(
         context: context,
         builder: (context) => ShadDialog(
-          title: const Text('Reset local database?'),
+          title: Text(context.l10n.resetLocalDatabase),
           description: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             spacing: 12,
             children: [
-              const Text(
-                'This will remove the local database, its WAL and SHM files, '
-                'and the local Hive store.',
-              ),
+              Text(context.l10n.thisWillRemoveTheLocalDatabaseIts),
               if (!_savedThisSession)
-                const Text(
-                  'No recovery package has been saved this session. This '
-                  'data may not be recoverable.',
-                ),
+                Text(context.l10n.noRecoveryPackageHasBeenSavedThis),
             ],
           ),
           actions: [
             ShadButton.outline(
               onPressed: () => Navigator.of(context).pop(false),
-              child: const SizedBox(
+              child: SizedBox(
                 width: 80,
-                child: FittedBox(fit: BoxFit.scaleDown, child: Text('Cancel')),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(context.l10n.cancel),
+                ),
               ),
             ),
             ShadButton.destructive(
@@ -95,8 +93,8 @@ class _DatabaseFailureViewState extends State<DatabaseFailureView> {
                   fit: BoxFit.scaleDown,
                   child: Text(
                     _savedThisSession
-                        ? 'Reset local database'
-                        : 'Reset without a saved copy',
+                        ? context.l10n.resetLocalDatabase2
+                        : context.l10n.resetWithoutASavedCopy,
                   ),
                 ),
               ),
@@ -109,12 +107,14 @@ class _DatabaseFailureViewState extends State<DatabaseFailureView> {
       if (!mounted) return;
       setState(() {
         _status = report.isClean
-            ? 'Data cleared. Close and reopen Decaid.'
+            ? context.l10n.dataClearedCloseAndReopenDecaid
             : _resetFailureStatus(report);
       });
     } catch (error) {
       if (mounted) {
-        setState(() => _status = 'Could not reset the local database: $error');
+        setState(
+          () => _status = context.l10n.couldNotResetTheLocalDatabase(error),
+        );
       }
     } finally {
       if (mounted) setState(() => _operationInFlight = false);
@@ -124,12 +124,14 @@ class _DatabaseFailureViewState extends State<DatabaseFailureView> {
   String _resetFailureStatus(ResetReport report) {
     final details = <String>[];
     if (report.renameFailures.isNotEmpty) {
-      details.add('could not rename: ${report.renameFailures.join(', ')}');
+      details.add(
+        context.l10n.couldNotRename(report.renameFailures.join(', ')),
+      );
     }
     if (report.leftovers.isNotEmpty) {
-      details.add('could not delete: ${report.leftovers.join(', ')}');
+      details.add(context.l10n.couldNotDelete(report.leftovers.join(', ')));
     }
-    return 'Could not clear all data: ${details.join('; ')}';
+    return context.l10n.couldNotClearAllData(details.join('; '));
   }
 
   @override
@@ -145,30 +147,24 @@ class _DatabaseFailureViewState extends State<DatabaseFailureView> {
               constraints: const BoxConstraints(maxWidth: 560),
               child: ShadAlert.destructive(
                 icon: const Icon(LucideIcons.databaseZap, size: 16),
-                title: const Text(
-                  'The local database could not be safely opened or updated',
-                ),
+                title: Text(context.l10n.theLocalDatabaseCouldNotBeSafely),
                 description: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   spacing: 12,
                   children: [
-                    const Text(
-                      'Decaid stopped because its local database could not be '
-                      'opened or updated. Your existing data has been left in '
-                      'place.',
+                    Text(
+                      context.l10n.decaidStoppedBecauseItsLocalDatabaseCould,
                     ),
                     if (detail != null)
-                      Text('Diagnostic: $detail', style: textTheme.muted),
+                      Text(
+                        context.l10n.diagnostic(detail),
+                        style: textTheme.muted,
+                      ),
                     Text(
-                      'Log file: ${widget.logFilePath}',
+                      context.l10n.logFile(widget.logFilePath),
                       style: textTheme.muted,
                     ),
-                    const Text(
-                      'Please preserve your data and share your logs (and a '
-                      'data package if one is available) with Decent support, '
-                      'then use an updated Decaid build or assisted repair '
-                      'before trying again.',
-                    ),
+                    Text(context.l10n.pleasePreserveYourDataAndShareYour),
                     SizedBox(
                       width: double.infinity,
                       child: Builder(
@@ -176,11 +172,11 @@ class _DatabaseFailureViewState extends State<DatabaseFailureView> {
                           enabled: !_operationInFlight,
                           onPressed: () =>
                               _savePackage(() => shareOriginFor(context)),
-                          child: const SizedBox(
+                          child: SizedBox(
                             width: 100,
                             child: FittedBox(
                               fit: BoxFit.scaleDown,
-                              child: Text('Save recovery package'),
+                              child: Text(context.l10n.saveRecoveryPackage),
                             ),
                           ),
                         ),
@@ -191,11 +187,11 @@ class _DatabaseFailureViewState extends State<DatabaseFailureView> {
                       child: ShadButton.destructive(
                         enabled: !_operationInFlight,
                         onPressed: _resetDatabase,
-                        child: const SizedBox(
+                        child: SizedBox(
                           width: 100,
                           child: FittedBox(
                             fit: BoxFit.scaleDown,
-                            child: Text('Reset local database'),
+                            child: Text(context.l10n.resetLocalDatabase2),
                           ),
                         ),
                       ),

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:logging/logging.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:saf_stream/saf_stream.dart';
 import 'package:saf_util/saf_util.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
@@ -208,18 +209,18 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Plugins'),
+        title: Text(context.l10n.plugins),
         actions: [
           PageActionMenu(
-            tooltip: 'Plugin actions',
-            checkingLabel: 'Checking for plugin updates',
+            tooltip: context.l10n.pluginActions,
+            checkingLabel: context.l10n.checkingForPluginUpdates,
             enabled: !_isLoading && !_isInstalling,
             onCheckForUpdates: _loadError == null
                 ? () => _checkForPluginUpdates(context)
                 : null,
             updateCheck: _sourceService.updateCheck,
             onUpdatesChecked: _refreshPlugins,
-            installLabel: 'Install plugin',
+            installLabel: context.l10n.installPlugin,
             showInstall: widget.allowInstall,
             includeFolder: true,
             onInstall: _loadError == null
@@ -228,7 +229,7 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
             leadingAction: MenuItemButton(
               leadingIcon: const Icon(LucideIcons.refreshCw),
               onPressed: _isLoading ? null : _refreshPlugins,
-              child: const Text('Refresh plugins'),
+              child: Text(context.l10n.refreshPlugins),
             ),
           ),
         ],
@@ -249,12 +250,15 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
           spacing: 12,
           children: [
             const Icon(Icons.error_outline, size: 48),
-            const Text(
-              'Plugins unavailable',
+            Text(
+              context.l10n.pluginsUnavailable,
               style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
             ),
             Text(_loadError!, textAlign: TextAlign.center),
-            ShadButton(onPressed: _refreshPlugins, child: const Text('Retry')),
+            ShadButton(
+              onPressed: _refreshPlugins,
+              child: Text(context.l10n.retry),
+            ),
           ],
         ),
       );
@@ -267,7 +271,10 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
           children: [
             const Icon(LucideIcons.puzzle, size: 64),
             const SizedBox(height: 16),
-            const Text('No plugins installed', style: TextStyle(fontSize: 18)),
+            Text(
+              context.l10n.noPluginsInstalled,
+              style: TextStyle(fontSize: 18),
+            ),
           ],
         ),
       );
@@ -334,11 +341,11 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                       _confirmRemovePlugin(context, plugin.id);
                     }
                   },
-                  itemBuilder: (context) => const [
+                  itemBuilder: (context) => [
                     PopupMenuItem<String>(
                       value: 'remove',
                       child: Text(
-                        'Remove',
+                        context.l10n.remove2,
                         style: TextStyle(color: Colors.red),
                       ),
                     ),
@@ -392,11 +399,11 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                         ),
                       ),
                       Text(
-                        'by ${plugin.author} • v${plugin.version}',
+                        context.l10n.byV(plugin.author, plugin.version),
                         style: TextStyle(color: Colors.grey[600]),
                       ),
                       Text(
-                        plugin.description,
+                        context.l10n.message(plugin.description),
                         style: Theme.of(context).textTheme.bodyMedium,
                       ),
                     ],
@@ -417,20 +424,22 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                       itemBuilder: (context) => [
                         PopupMenuItem<String>(
                           value: isLoaded ? 'unload' : 'load',
-                          child: Text(isLoaded ? 'Unload' : 'Load'),
+                          child: Text(
+                            isLoaded ? context.l10n.unload : context.l10n.load,
+                          ),
                         ),
-                        const PopupMenuItem<String>(
+                        PopupMenuItem<String>(
                           value: 'settings',
-                          child: Text('Settings'),
+                          child: Text(context.l10n.settings),
                         ),
-                        const PopupMenuItem<String>(
+                        PopupMenuItem<String>(
                           value: 'reload',
-                          child: Text('Reload'),
+                          child: Text(context.l10n.reload),
                         ),
-                        const PopupMenuItem<String>(
+                        PopupMenuItem<String>(
                           value: 'remove',
                           child: Text(
-                            'Remove',
+                            context.l10n.remove2,
                             style: TextStyle(color: Colors.red),
                           ),
                         ),
@@ -446,7 +455,7 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Permissions:',
+                    context.l10n.permissions2,
                     style: Theme.of(context).textTheme.labelMedium,
                   ),
                   const SizedBox(height: 4),
@@ -500,8 +509,8 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                           _showSnackBar(
                             context,
                             value
-                                ? 'Plugin will auto-load on startup'
-                                : 'Plugin will not auto-load on startup',
+                                ? context.l10n.pluginWillAutoLoadOnStartup
+                                : context.l10n.pluginWillNotAutoLoadOnStartup,
                           );
                           setState(() {});
                         } catch (e, st) {
@@ -510,7 +519,7 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                           if (mounted) {
                             _showSnackBar(
                               context,
-                              'Failed to set auto-load: $e',
+                              context.l10n.failedToSetAutoLoad(e),
                               isError: true,
                             );
                           }
@@ -518,7 +527,7 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                       },
                     ),
                     const SizedBox(width: 8),
-                    const Text('Auto-load on startup'),
+                    Text(context.l10n.autoLoadOnStartup),
                   ],
                 );
               },
@@ -551,8 +560,8 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                 _showSnackBar(
                   context,
                   value
-                      ? '${plugin.name} may now control the machine'
-                      : '${plugin.name} can no longer control the machine',
+                      ? context.l10n.mayNowControlTheMachine(plugin.name)
+                      : context.l10n.canNoLongerControlTheMachine(plugin.name),
                 );
                 setState(() {});
               } catch (e, st) {
@@ -561,7 +570,7 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                 if (context.mounted) {
                   _showSnackBar(
                     context,
-                    'Failed to change machine control: $e',
+                    context.l10n.failedToChangeMachineControl(e),
                     isError: true,
                   );
                 }
@@ -569,11 +578,8 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
             },
           ),
           const SizedBox(width: 8),
-          const Expanded(
-            child: Text(
-              'Allow machine control (start/stop shots, change machine '
-              'settings and calibration)',
-            ),
+          Expanded(
+            child: Text(context.l10n.allowMachineControlStartStopShotsChange),
           ),
         ],
       ),
@@ -591,21 +597,21 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
         case 'load':
           await widget.pluginLoaderService.loadPlugin(pluginId);
           if (context.mounted) {
-            _showSnackBar(context, 'Plugin loaded successfully');
+            _showSnackBar(context, context.l10n.pluginLoadedSuccessfully);
           }
           _refreshPlugins();
           break;
         case 'unload':
           await widget.pluginLoaderService.unloadPlugin(pluginId);
           if (context.mounted) {
-            _showSnackBar(context, 'Plugin unloaded');
+            _showSnackBar(context, context.l10n.pluginUnloaded);
           }
           _refreshPlugins();
           break;
         case 'reload':
           await widget.pluginLoaderService.reloadPlugin(pluginId);
           if (context.mounted) {
-            _showSnackBar(context, 'Plugin reloaded');
+            _showSnackBar(context, context.l10n.pluginReloaded);
           }
           _refreshPlugins();
           break;
@@ -619,7 +625,11 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
     } catch (e, st) {
       logger.warning('Failed to $action plugin $pluginId', e, st);
       if (context.mounted) {
-        _showSnackBar(context, 'Failed to $action plugin: $e', isError: true);
+        _showSnackBar(
+          context,
+          context.l10n.failedToPlugin(context.l10n.message(action), e),
+          isError: true,
+        );
       }
     }
   }
@@ -651,19 +661,23 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
     if (source == null) return const SizedBox.shrink();
 
     final description = switch (source.kind) {
-      PluginSourceKind.githubRelease =>
-        'GitHub release ${source.repo} @ ${source.releaseTag}',
-      PluginSourceKind.githubBranch =>
-        'GitHub branch ${source.repo}@${source.branch} '
-            '(${_shortCommit(source.commit)})',
-      PluginSourceKind.localZip => 'Local ZIP snapshot',
-      PluginSourceKind.localFolder => 'Local folder snapshot',
-      PluginSourceKind.localSource => 'Local source write',
+      PluginSourceKind.githubRelease => context.l10n.githubRelease3(
+        source.repo ?? '--',
+        source.releaseTag ?? '--',
+      ),
+      PluginSourceKind.githubBranch => context.l10n.githubBranch3(
+        source.repo ?? '--',
+        source.branch ?? '--',
+        _shortCommit(source.commit),
+      ),
+      PluginSourceKind.localZip => context.l10n.localZipSnapshot,
+      PluginSourceKind.localFolder => context.l10n.localFolderSnapshot,
+      PluginSourceKind.localSource => context.l10n.localSourceWrite,
     };
 
     final checked = source.lastChecked;
     final suffix = source.kind.isManaged && checked != null
-        ? ' • checked ${checked.toLocal()}'
+        ? context.l10n.checked(checked.toLocal())
         : '';
 
     return Padding(
@@ -677,7 +691,9 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
           ),
           if (source.lastError != null)
             Text(
-              'Last update failed: ${source.lastError}',
+              context.l10n.lastUpdateFailed(
+                context.l10n.message(source.lastError!),
+              ),
               style: Theme.of(context).textTheme.labelSmall
                   ?.copyWith(color: Colors.red),
             ),
@@ -708,8 +724,10 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
     return Padding(
       padding: const EdgeInsets.only(top: 12),
       child: Text(
-        'Update to ${update.version ?? 'a newer version'} is unavailable: '
-        '$message',
+        context.l10n.updateToIsUnavailable(
+          update.version ?? context.l10n.aNewerVersion,
+          context.l10n.message(message),
+        ),
         style: Theme.of(context).textTheme.labelMedium
             ?.copyWith(color: Theme.of(context).colorScheme.error),
       ),
@@ -726,8 +744,10 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
     return Padding(
       padding: const EdgeInsets.only(top: 12),
       child: Text(
-        'Bundled update to ${update.bundledVersion} is unavailable: '
-        '${update.message}',
+        context.l10n.bundledUpdateToIsUnavailable(
+          update.bundledVersion,
+          context.l10n.message(update.message),
+        ),
         style: Theme.of(context).textTheme.labelMedium
             ?.copyWith(color: Theme.of(context).colorScheme.error),
       ),
@@ -744,15 +764,17 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
         children: [
           Expanded(
             child: Text(
-              'Update to ${pending.version} needs approval: '
-              '${_pendingReasons(pending)}',
+              context.l10n.updateToNeedsApproval(
+                pending.version,
+                _pendingReasons(pending),
+              ),
               style: Theme.of(context).textTheme.labelMedium,
             ),
           ),
           const SizedBox(width: 8),
           ShadButton.outline(
             onPressed: () => _approvePendingUpdate(context, plugin, pending),
-            child: const Text('Review'),
+            child: Text(context.l10n.review),
           ),
         ],
       ),
@@ -761,9 +783,8 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
 
   String _pendingReasons(PluginPendingUpdate pending) => [
     if (pending.addedPermissions.isNotEmpty)
-      'adds ${pending.addedPermissions.join(', ')}',
-    if (pending.handsOverSecureSettings)
-      'the plugin holds stored passwords or tokens',
+      context.l10n.addsPermissions(pending.addedPermissions.join(', ')),
+    if (pending.handsOverSecureSettings) context.l10n.pluginHoldsSecrets,
   ].join('; ');
 
   Future<void> _approvePendingUpdate(
@@ -774,13 +795,13 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
     final keepSecureSettings = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text('Update ${plugin.name} to ${pending.version}?'),
+        title: Text(context.l10n.updateTo(plugin.name, pending.version)),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (pending.addedPermissions.isNotEmpty) ...[
-              const Text('This update requests new permissions:'),
+              Text(context.l10n.thisUpdateRequestsNewPermissions),
               const SizedBox(height: 8),
               ...pending.addedPermissions.map((p) => Text('• $p')),
             ],
@@ -792,15 +813,16 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
               const _SecureSettingsChoiceNote(),
             const SizedBox(height: 12),
             Text(
-              'Current permissions: '
-              '${plugin.permissions.map((p) => p.wireName).join(', ')}',
+              context.l10n.currentPermissions(
+                plugin.permissions.map((p) => p.wireName).join(', '),
+              ),
               style: Theme.of(context).textTheme.labelSmall,
             ),
           ],
         ),
         actions: _replacementActions(
           context,
-          approve: 'Approve and update',
+          approve: context.l10n.approveAndUpdate,
           choosesSecureSettings: pending.handsOverSecureSettings,
         ),
       ),
@@ -818,7 +840,7 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
             ? keepSecureSettings
             : null,
       ),
-      successMessage: 'Plugin updated',
+      successMessage: context.l10n.pluginUpdated,
       action: 'update the plugin',
       retry: () async {
         if (!mounted || !context.mounted) return;
@@ -843,7 +865,9 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
     ScaffoldMessenger.of(context).clearSnackBars();
     try {
       await _sourceService.updateAllPlugins();
-      if (context.mounted) _showSnackBar(context, 'Plugin update check done');
+      if (context.mounted) {
+        _showSnackBar(context, context.l10n.pluginUpdateCheckDone);
+      }
     } catch (e, st) {
       Logger('PluginsSettingsView')
           .warning('Plugin update check failed', e, st);
@@ -905,8 +929,8 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
       builder: (context) => AlertDialog(
         title: Text(
           release
-              ? 'Install from GitHub Release'
-              : 'Install from GitHub Branch',
+              ? context.l10n.installFromGithubRelease
+              : context.l10n.installFromGithubBranch,
         ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -914,15 +938,17 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
             TextField(
               controller: _repoController,
               autofocus: true,
-              decoration: const InputDecoration(
-                labelText: 'Repository',
+              decoration: InputDecoration(
+                labelText: context.l10n.repository,
                 hintText: 'owner/repo',
               ),
             ),
             TextField(
               controller: _detailController,
               decoration: InputDecoration(
-                labelText: release ? 'Asset name (optional)' : 'Branch',
+                labelText: release
+                    ? context.l10n.assetNameOptional
+                    : context.l10n.branch,
                 hintText: release ? 'plugin.zip' : 'main',
               ),
             ),
@@ -931,11 +957,11 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
+            child: Text(context.l10n.cancel),
           ),
           TextButton(
             onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Install'),
+            child: Text(context.l10n.install),
           ),
         ],
       ),
@@ -966,7 +992,7 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
               approveReplacement: (replacement) =>
                   _approveReplacement(context, replacement, removed),
             ),
-      successMessage: 'Plugin installed',
+      successMessage: context.l10n.pluginInstalled,
     );
   }
 
@@ -987,7 +1013,7 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
         approveReplacement: (replacement) =>
             _approveReplacement(context, replacement, removed),
       ),
-      successMessage: 'Plugin installed',
+      successMessage: context.l10n.pluginInstalled,
     );
   }
 
@@ -1106,7 +1132,11 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
       );
 
       if (context.mounted) {
-        _showInstallResult(context, 'Plugin installed successfully', removed);
+        _showInstallResult(
+          context,
+          context.l10n.pluginInstalledSuccessfully,
+          removed,
+        );
       }
       _refreshPlugins();
     } on PluginInstallDeclinedException {
@@ -1136,17 +1166,17 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
     final approved = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text('Allow ${candidate.name} to manage plugins and skins?'),
+        title: Text(context.l10n.allowToManagePluginsAndSkins(candidate.name)),
         content: const ExtensionManagementWarning(),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
+            child: Text(context.l10n.cancel),
           ),
           TextButton(
             key: const Key('approve-extension-management'),
             onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Allow and install'),
+            child: Text(context.l10n.allowAndInstall),
           ),
         ],
       ),
@@ -1168,11 +1198,11 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
       builder: (context) => AlertDialog(
         title: Text(message),
         scrollable: true,
-        content: Text('Removed settings: ${removed.join(', ')}'),
+        content: Text(context.l10n.removedSettings(removed.join(', '))),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text('OK'),
+            child: Text(context.l10n.ok),
           ),
         ],
       ),
@@ -1193,28 +1223,26 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
             context: context,
             builder: (context) => AlertDialog(
               title: Text(
-                'Replace ${installed.name} ${installed.version} with '
-                '${candidate.version}?',
+                context.l10n.replaceWith(
+                  installed.name,
+                  installed.version,
+                  candidate.version,
+                ),
               ),
               content: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   if (replacement.sourceChanged)
-                    const Text(
-                      'This version comes from a different source than the '
-                      'installed one.',
-                    ),
+                    Text(context.l10n.thisVersionComesFromADifferentSource),
                   if (added.isNotEmpty) ...[
                     const SizedBox(height: 8),
-                    const Text('It requests new permissions:'),
+                    Text(context.l10n.itRequestsNewPermissions),
                     const SizedBox(height: 8),
                     ...added.map((p) => Text('• $p')),
                   ],
                   if (replacement.requiresSettingsReset)
-                    const Text(
-                      'The installed manifest cannot be read. Repair it or clear all settings, including passwords, to replace this plugin.',
-                    )
+                    Text(context.l10n.theInstalledManifestCannotBeReadRepair)
                   else if (choosesSecureSettings)
                     const _SecureSettingsChoiceNote(),
                 ],
@@ -1222,8 +1250,8 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
               actions: _replacementActions(
                 context,
                 approve: replacement.requiresSettingsReset
-                    ? 'Replace and clear all settings'
-                    : 'Replace',
+                    ? context.l10n.replaceAndClearAllSettings
+                    : context.l10n.replace,
                 choosesSecureSettings:
                     choosesSecureSettings && !replacement.requiresSettingsReset,
               ),
@@ -1251,18 +1279,18 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
   }) => [
     TextButton(
       onPressed: () => Navigator.of(context).pop(),
-      child: const Text('Cancel'),
+      child: Text(context.l10n.cancel),
     ),
     if (choosesSecureSettings) ...[
       TextButton(
         key: const Key('clear-secure-settings'),
         onPressed: () => Navigator.of(context).pop(false),
-        child: Text('$approve, clear passwords'),
+        child: Text(context.l10n.clearPasswords(approve)),
       ),
       TextButton(
         key: const Key('keep-secure-settings'),
         onPressed: () => Navigator.of(context).pop(true),
-        child: Text('$approve, keep passwords'),
+        child: Text(context.l10n.keepPasswords(approve)),
       ),
     ] else
       TextButton(
@@ -1279,16 +1307,19 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Remove Plugin'),
-        content: Text('Are you sure you want to remove plugin "$pluginId"?'),
+        title: Text(context.l10n.removePlugin),
+        content: Text(context.l10n.areYouSureYouWantToRemove(pluginId)),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
+            child: Text(context.l10n.cancel),
           ),
           TextButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Remove', style: TextStyle(color: Colors.red)),
+            child: Text(
+              context.l10n.remove2,
+              style: TextStyle(color: Colors.red),
+            ),
           ),
         ],
       ),
@@ -1298,7 +1329,7 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
       try {
         await widget.pluginLoaderService.removePlugin(pluginId);
         if (context.mounted) {
-          _showSnackBar(context, 'Plugin removed successfully');
+          _showSnackBar(context, context.l10n.pluginRemovedSuccessfully);
         }
         _refreshPlugins();
       } catch (e, st) {
@@ -1328,7 +1359,10 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
 
     if (settingsSchema.isEmpty && !usesDecentAccount) {
       if (context.mounted) {
-        _showSnackBar(context, 'This plugin has no configurable settings');
+        _showSnackBar(
+          context,
+          context.l10n.thisPluginHasNoConfigurableSettings,
+        );
       }
       return;
     }
@@ -1379,7 +1413,7 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
             title: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('${manifest.name} Settings'),
+                Text(context.l10n.settings2(manifest.name)),
                 if (accountStatus != null)
                   _buildDecentAccountStatus(accountStatus),
               ],
@@ -1417,7 +1451,7 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          pluginSettingLabel(key, schema),
+                          context.l10n.message(pluginSettingLabel(key, schema)),
                           style: const TextStyle(
                             fontWeight: FontWeight.bold,
                             fontSize: 14,
@@ -1427,7 +1461,7 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                           Padding(
                             padding: const EdgeInsets.only(bottom: 8),
                             child: Text(
-                              schema['description']!,
+                              context.l10n.message(schema['description']!),
                               style: TextStyle(
                                 color: Colors.grey[600],
                                 fontSize: 12,
@@ -1439,8 +1473,8 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                           ShadInput(
                             placeholder: Text(
                               secureValueIsSet
-                                  ? 'Value saved'
-                                  : 'Enter secure value...',
+                                  ? context.l10n.valueSaved
+                                  : context.l10n.enterSecureValue,
                             ),
                             initialValue: '',
                             keyboardType: schema['type'] == 'number'
@@ -1462,7 +1496,7 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                                       LucideIcons.trash2,
                                       size: 18,
                                     ),
-                                    tooltip: 'Clear saved value',
+                                    tooltip: context.l10n.clearSavedValue,
                                     onPressed: () {
                                       setState(() {
                                         secureDrafts[key]!.clearRequested =
@@ -1487,15 +1521,15 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                               const SizedBox(width: 8),
                               Text(
                                 currentValue ?? defaultValue ?? false
-                                    ? 'Enabled'
-                                    : 'Disabled',
+                                    ? context.l10n.enabled
+                                    : context.l10n.disabled,
                                 style: const TextStyle(fontSize: 14),
                               ),
                             ],
                           )
                         else if (schema['type'] == 'number')
                           ShadInput(
-                            placeholder: Text('Enter a number...'),
+                            placeholder: Text(context.l10n.enterANumber),
                             initialValue: getDisplayValue(
                               currentValue ?? defaultValue,
                             ),
@@ -1513,7 +1547,7 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                           ShadSelect<String>(
                             initialValue: selectedEnumValue,
                             enabled: enumValues.isNotEmpty,
-                            placeholder: const Text('Select a value...'),
+                            placeholder: Text(context.l10n.selectAValue),
                             selectedOptionBuilder: (context, value) =>
                                 Text(value),
                             onChanged: (value) {
@@ -1534,7 +1568,7 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                           )
                         else
                           ShadInput(
-                            placeholder: Text('Enter value...'),
+                            placeholder: Text(context.l10n.enterValue),
                             initialValue: getDisplayValue(
                               currentValue ?? defaultValue,
                             ),
@@ -1547,7 +1581,9 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                         const SizedBox(height: 4),
                         if (defaultValue != null)
                           Text(
-                            'Default: ${getDisplayValue(defaultValue)}',
+                            context.l10n.defaultLabel(
+                              getDisplayValue(defaultValue),
+                            ),
                             style: TextStyle(
                               color: Colors.grey[500],
                               fontSize: 11,
@@ -1563,7 +1599,11 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
             actions: [
               ShadButton.secondary(
                 onPressed: () => Navigator.pop(context),
-                child: Text(settingsSchema.isEmpty ? 'Close' : 'Cancel'),
+                child: Text(
+                  settingsSchema.isEmpty
+                      ? context.l10n.close
+                      : context.l10n.cancel,
+                ),
               ),
               if (settingsSchema.isNotEmpty)
                 ShadButton(
@@ -1589,7 +1629,7 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                       if (context.mounted == false) {
                         return;
                       }
-                      _showSnackBar(context, 'Settings saved');
+                      _showSnackBar(context, context.l10n.settingsSaved);
                       Navigator.pop(context);
                     } catch (e, st) {
                       Logger('PluginsSettingsView')
@@ -1597,13 +1637,13 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                       if (context.mounted) {
                         _showSnackBar(
                           context,
-                          'Failed to save settings: $e',
+                          context.l10n.failedToSaveSettings(e),
                           isError: true,
                         );
                       }
                     }
                   },
-                  child: const Text('Save'),
+                  child: Text(context.l10n.save),
                 ),
             ],
           );
@@ -1622,20 +1662,20 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
             snapshot.data == DecentAccountStatus.indeterminate;
         final loggedIn = snapshot.data == DecentAccountStatus.authenticated;
         final label = checking
-            ? 'Checking account status'
+            ? context.l10n.checkingAccountStatus
             : unavailable
-            ? 'Account status unavailable'
+            ? context.l10n.accountStatusUnavailable
             : loggedIn
-            ? 'Logged In'
-            : 'Not Logged In';
+            ? context.l10n.loggedIn
+            : context.l10n.notLoggedIn;
 
         return Padding(
           padding: const EdgeInsets.only(top: 12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'Decent account',
+              Text(
+                context.l10n.decentAccount,
                 style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
               ),
               const SizedBox(height: 8),
@@ -1671,12 +1711,12 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                   onPressed: () =>
                       Navigator.of(context)
                           .popAndPushNamed(AccountPage.routeName),
-                  child: const Row(
+                  child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Icon(LucideIcons.settings, size: 16),
                       SizedBox(width: 6),
-                      Text('Account settings'),
+                      Text(context.l10n.accountSettings),
                     ],
                   ),
                 ),
@@ -1707,12 +1747,9 @@ class _SecureSettingsChoiceNote extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const Padding(
+    return Padding(
       padding: EdgeInsets.only(top: 8),
-      child: Text(
-        'The plugin holds stored passwords or tokens. Keep them for the new '
-        'version, or clear them and set the plugin up again.',
-      ),
+      child: Text(context.l10n.thePluginHoldsStoredPasswordsOrTokens),
     );
   }
 }

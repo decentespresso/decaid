@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/models/scan_report.dart';
 import 'package:reaprime/src/widgets/accessible_button.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
@@ -65,7 +66,7 @@ class ScanResultsSummary extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   AccessibleButton(
-                    label: 'Scan Again',
+                    label: context.l10n.scanAgain,
                     onTap: onScanAgain,
                     child: ShadButton(
                       onPressed: onScanAgain,
@@ -74,13 +75,13 @@ class ScanResultsSummary extends StatelessWidget {
                         spacing: 8,
                         children: [
                           Icon(LucideIcons.refreshCw, size: 16),
-                          Text('Scan Again'),
+                          Text(context.l10n.scanAgain),
                         ],
                       ),
                     ),
                   ),
                   AccessibleButton(
-                    label: 'Try Demo Mode',
+                    label: context.l10n.tryDemoMode,
                     onTap: onTryDemoMode,
                     child: ShadButton.outline(
                       onPressed: onTryDemoMode,
@@ -89,7 +90,7 @@ class ScanResultsSummary extends StatelessWidget {
                         spacing: 8,
                         children: [
                           Icon(LucideIcons.gamepad2, size: 16),
-                          Text('Try Demo Mode'),
+                          Text(context.l10n.tryDemoMode),
                         ],
                       ),
                     ),
@@ -99,7 +100,7 @@ class ScanResultsSummary extends StatelessWidget {
                     children: [
                       Expanded(
                         child: AccessibleButton(
-                          label: 'Troubleshoot',
+                          label: context.l10n.troubleshoot,
                           onTap: onTroubleshoot,
                           child: ShadButton.outline(
                             onPressed: onTroubleshoot,
@@ -108,7 +109,7 @@ class ScanResultsSummary extends StatelessWidget {
                               spacing: 8,
                               children: [
                                 Icon(LucideIcons.wrench, size: 16),
-                                Text('Troubleshoot'),
+                                Text(context.l10n.troubleshoot),
                               ],
                             ),
                           ),
@@ -116,7 +117,7 @@ class ScanResultsSummary extends StatelessWidget {
                       ),
                       Expanded(
                         child: AccessibleButton(
-                          label: 'Export Logs',
+                          label: context.l10n.exportLogs2,
                           onTap: onExportLogs,
                           child: ShadButton.outline(
                             onPressed: onExportLogs,
@@ -125,7 +126,7 @@ class ScanResultsSummary extends StatelessWidget {
                               spacing: 8,
                               children: [
                                 Icon(LucideIcons.fileText, size: 16),
-                                Text('Export Logs'),
+                                Text(context.l10n.exportLogs2),
                               ],
                             ),
                           ),
@@ -134,11 +135,11 @@ class ScanResultsSummary extends StatelessWidget {
                     ],
                   ),
                   AccessibleButton(
-                    label: exitLabel,
+                    label: context.l10n.message(exitLabel),
                     onTap: onContinueToDashboard,
                     child: ShadButton.outline(
                       onPressed: onContinueToDashboard,
-                      child: Text(exitLabel),
+                      child: Text(context.l10n.message(exitLabel)),
                     ),
                   ),
                 ],

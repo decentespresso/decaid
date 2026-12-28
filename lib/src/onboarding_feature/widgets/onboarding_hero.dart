@@ -1,3 +1,4 @@
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:flutter/material.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
@@ -29,7 +30,7 @@ class OnboardingHero extends StatelessWidget {
     return ClipRRect(
       borderRadius: BorderRadius.circular(borderRadius),
       child: art == null
-          ? _HeroFallback(label: fallbackLabel)
+          ? _HeroFallback(label: context.l10n.message(fallbackLabel))
           : Image.asset(
               art.assetFor(variant),
               key: imageKey,
@@ -37,9 +38,9 @@ class OnboardingHero extends StatelessWidget {
               width: double.infinity,
               height: double.infinity,
               alignment: art.focalPointFor(variant),
-              semanticLabel: art.semanticsLabel,
+              semanticLabel: context.l10n.message(art.semanticsLabel),
               errorBuilder: (context, error, stackTrace) =>
-                  _HeroFallback(label: fallbackLabel),
+                  _HeroFallback(label: context.l10n.message(fallbackLabel)),
             ),
     );
   }

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/services/account/shot_publication_grant_store.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
@@ -33,14 +34,12 @@ class ShotPublicationGrantsSection extends StatelessWidget {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('Shot publishing', style: theme.titleMedium),
+                  Text(context.l10n.shotPublishing, style: theme.titleMedium),
                   const SizedBox(height: 4),
                   Text(
                     grants.isEmpty
-                        ? 'No skin can publish shots without asking. Each '
-                              'publication asks for confirmation.'
-                        : 'These skins can make your shots public on '
-                              'decentespresso.com without asking.',
+                        ? context.l10n.noSkinCanPublishShotsWithoutAsking
+                        : context.l10n.theseSkinsCanMakeYourShotsPublic,
                     style: theme.bodySmall,
                   ),
                   if (store.persistenceError != null) ...[
@@ -83,8 +82,8 @@ class ShotPublicationGrantsSection extends StatelessWidget {
                                     grant.skinKey,
                                     accountId ?? '',
                                   )
-                                  ? 'Retry'
-                                  : 'Revoke',
+                                  ? context.l10n.retry
+                                  : context.l10n.revoke,
                             ),
                           ),
                         ],

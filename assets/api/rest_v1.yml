@@ -9905,6 +9905,12 @@ components:
           type: string
           enum: [system, light, dark]
           nullable: true
+        language:
+          description: >
+            Native app display language. `system` follows the device language,
+            falling back to English when it is not supported.
+          type: string
+          enum: [system, en, de, zh-Hans, zh-Hant]
 
     ReaSettings:
       type: object
@@ -10018,6 +10024,12 @@ components:
           description: App theme mode
           type: string
           enum: [system, light, dark]
+        language:
+          description: >
+            Native app display language. `system` follows the device language,
+            falling back to English when it is not supported.
+          type: string
+          enum: [system, en, de, zh-Hans, zh-Hant]
         chargingState:
           $ref: '#/components/schemas/ChargingState'
 

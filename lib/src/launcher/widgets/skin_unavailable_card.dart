@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/widget_previews.dart';
+import 'package:reaprime/src/localization/app_localizations.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
 class SkinUnavailableCard extends StatelessWidget {
@@ -18,14 +20,15 @@ class SkinUnavailableCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     return ShadAlert(
       icon: const Icon(LucideIcons.info, size: 16),
-      title: Text(_title),
+      title: Text(_title(l10n)),
       description: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         spacing: 12,
         children: [
-          Text(_description),
+          Text(_description(l10n)),
           Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -35,19 +38,19 @@ class SkinUnavailableCard extends StatelessWidget {
                 ShadButton.outline(
                   size: ShadButtonSize.sm,
                   onPressed: onPickSkin,
-                  child: const Text('Pick a skin'),
+                  child: Text(l10n.pickASkin),
                 ),
               if (onExportLogs != null)
                 ShadButton.outline(
                   size: ShadButtonSize.sm,
                   onPressed: onExportLogs,
-                  child: const Text('Export logs'),
+                  child: Text(l10n.exportLogs),
                 ),
               if (onSendFeedback != null)
                 ShadButton.outline(
                   size: ShadButtonSize.sm,
                   onPressed: onSendFeedback,
-                  child: const Text('Send feedback'),
+                  child: Text(l10n.sendFeedback),
                 ),
             ],
           ),
@@ -56,30 +59,17 @@ class SkinUnavailableCard extends StatelessWidget {
     );
   }
 
-  String get _title {
-    switch (reason) {
-      case SkinUnavailableReason.notServing:
-        return 'WebUI is not running';
-      case SkinUnavailableReason.noWebView:
-        return 'WebView not available';
-      case SkinUnavailableReason.skinError:
-        return 'Skin failed to load';
-    }
-  }
+  String _title(AppLocalizations l10n) => switch (reason) {
+    SkinUnavailableReason.notServing => l10n.webUiNotRunning,
+    SkinUnavailableReason.noWebView => l10n.webViewNotAvailable,
+    SkinUnavailableReason.skinError => l10n.skinFailedToLoad,
+  };
 
-  String get _description {
-    switch (reason) {
-      case SkinUnavailableReason.notServing:
-        return 'No skin is currently serving. Pick a skin to get started, '
-            'or use a browser to connect.';
-      case SkinUnavailableReason.noWebView:
-        return 'This platform does not support in-app WebView. '
-            'Use a browser on another device to access the full UI.';
-      case SkinUnavailableReason.skinError:
-        return 'Something went wrong loading the skin. '
-            'Try picking a different skin, or export logs for troubleshooting.';
-    }
-  }
+  String _description(AppLocalizations l10n) => switch (reason) {
+    SkinUnavailableReason.notServing => l10n.webUiNotRunningDescription,
+    SkinUnavailableReason.noWebView => l10n.webViewNotAvailableDescription,
+    SkinUnavailableReason.skinError => l10n.skinFailedToLoadDescription,
+  };
 }
 
 enum SkinUnavailableReason { notServing, noWebView, skinError }

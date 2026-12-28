@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:logging/logging.dart';
 import 'package:reaprime/src/account/app_log_upload_section.dart';
 import 'package:reaprime/src/account/decent_login_form.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/onboarding_feature/onboarding_controller.dart';
 import 'package:reaprime/src/onboarding_feature/widgets/onboarding_scaffold.dart';
 import 'package:reaprime/src/services/account/decent_account_service.dart';
@@ -115,8 +116,8 @@ class _LoginStepWidgetState extends State<LoginStepWidget> {
   }
 
   Widget _buildChecking() {
-    return const OnboardingScaffold(
-      semanticsLabel: 'Checking internet connection',
+    return OnboardingScaffold(
+      semanticsLabel: context.l10n.checkingInternetConnection,
       body: [Center(child: SizedBox(width: 200, child: ShadProgress()))],
     );
   }
@@ -125,8 +126,8 @@ class _LoginStepWidgetState extends State<LoginStepWidget> {
     final theme = ShadTheme.of(context);
 
     return OnboardingScaffold(
-      title: 'Link Your Decent Account',
-      semanticsLabel: 'Link your Decent account',
+      title: context.l10n.linkYourDecentAccount,
+      semanticsLabel: context.l10n.linkYourDecentAccount2,
       body: [
         Icon(
           Icons.account_circle_outlined,
@@ -135,7 +136,7 @@ class _LoginStepWidgetState extends State<LoginStepWidget> {
         ),
         const SizedBox(height: 16),
         Text(
-          'Sync your profiles, beans, and shots across devices.',
+          context.l10n.syncYourProfilesBeansAndShotsAcross,
           style: theme.textTheme.muted,
           textAlign: TextAlign.center,
         ),
@@ -145,8 +146,8 @@ class _LoginStepWidgetState extends State<LoginStepWidget> {
             key: const Key('onboarding-app-log-upload'),
             value: _shareLogs,
             onChanged: (value) => setState(() => _shareLogs = value),
-            label: const Text(appLogUploadLabel),
-            sublabel: const Text(appLogUploadCopy),
+            label: Text(context.l10n.message(appLogUploadLabel)),
+            sublabel: Text(context.l10n.message(appLogUploadCopy)),
           ),
         ],
         const SizedBox(height: 32),
@@ -155,7 +156,7 @@ class _LoginStepWidgetState extends State<LoginStepWidget> {
           onSuccess: _onSignedIn,
           onLoginStart: widget.onBeginLogin,
           onLoginEnd: widget.onEndLogin,
-          secondaryLabel: 'Skip for now',
+          secondaryLabel: context.l10n.skipForNow,
           onSecondary: widget.onComplete,
         ),
       ],
@@ -166,34 +167,32 @@ class _LoginStepWidgetState extends State<LoginStepWidget> {
     final theme = ShadTheme.of(context);
 
     return OnboardingScaffold(
-      title: 'Connect to the internet',
-      semanticsLabel: 'Internet connection unavailable',
+      title: context.l10n.connectToTheInternet,
+      semanticsLabel: context.l10n.internetConnectionUnavailable,
       body: [
         Icon(LucideIcons.wifiOff, size: 64, color: theme.colorScheme.primary),
         const SizedBox(height: 16),
         Text(
-          'Account login, cloud sync, and skin downloads need an internet '
-          'connection. Machine control and installed skins remain available '
-          'offline.',
+          context.l10n.accountLoginCloudSyncAndSkinDownloads,
           style: theme.textTheme.muted,
           textAlign: TextAlign.center,
         ),
       ],
       primaryAction: AccessibleButton(
-        label: 'Check again',
+        label: context.l10n.checkAgain,
         onTap: _checkAgain,
         child: ShadButton(
           onPressed: _checkAgain,
           leading: const Icon(LucideIcons.refreshCw, size: 16),
-          child: const Text('Check again'),
+          child: Text(context.l10n.checkAgain),
         ),
       ),
       secondaryAction: AccessibleButton(
-        label: 'Continue offline',
+        label: context.l10n.continueOffline,
         onTap: widget.onComplete,
         child: ShadButton.outline(
           onPressed: widget.onComplete,
-          child: const Text('Continue offline'),
+          child: Text(context.l10n.continueOffline),
         ),
       ),
     );

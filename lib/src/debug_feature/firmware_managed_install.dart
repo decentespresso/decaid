@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:reaprime/src/debug_feature/firmware_upload_progress.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/models/device/de1_interface.dart';
 import 'package:reaprime/src/services/firmware/bengle_firmware_release.dart';
 import 'package:reaprime/src/services/firmware/firmware_managed_apply.dart';
@@ -324,7 +325,7 @@ class _FirmwareManagedInstallDialogState
       if (!mounted || _closed) return;
       setState(() {
         _preparing = false;
-        _prepareRefusal = 'The install could not be prepared.';
+        _prepareRefusal = context.l10n.theInstallCouldNotBePrepared;
       });
       return;
     }
@@ -339,7 +340,7 @@ class _FirmwareManagedInstallDialogState
       setState(() {
         _preparing = false;
         _selected = null;
-        _prepareRefusal = 'Could not prepare this update. Nothing was written.';
+        _prepareRefusal = context.l10n.couldNotPrepareThisUpdateNothingWas;
       });
       return;
     }
@@ -382,9 +383,7 @@ class _FirmwareManagedInstallDialogState
       if (targetMoved) {
         _targetChanged = true;
       } else {
-        _prepareRefusal =
-            'No install was started. The prepared release did not match this '
-            'machine.';
+        _prepareRefusal = context.l10n.noInstallWasStartedThePreparedRelease;
       }
     });
   }
@@ -470,18 +469,20 @@ class _FirmwareManagedInstallDialogState
         !_confirmSubmitted &&
         (!needsAcknowledgement || _acknowledged);
     return ShadDialog(
-      title: Text(widget.isBeta ? 'Beta firmware' : 'Stable firmware'),
+      title: Text(
+        widget.isBeta ? context.l10n.betaFirmware : context.l10n.stableFirmware,
+      ),
       actions: [
         ShadButton.outline(
           key: managedFirmwareCloseKey,
           onPressed: _close,
-          child: const Text('Close'),
+          child: Text(context.l10n.close),
         ),
         if (preview != null && !_confirmSubmitted)
           ShadButton(
             key: managedFirmwareConfirmKey,
             onPressed: installable ? _confirm : null,
-            child: const Text('Install now'),
+            child: Text(context.l10n.installNow),
           ),
       ],
       child: SizedBox(
@@ -508,11 +509,14 @@ class _FirmwareManagedInstallDialogState
         if (preview != null)
           _caption(
             theme,
-            'Release ${preview.candidate.releaseVersion} · build '
-            '${preview.expectedBuild} · ${preview.model} '
-            '(${preview.family.wireName})',
+            context.l10n.releaseBuild(
+              preview.candidate.releaseVersion,
+              preview.expectedBuild,
+              preview.model,
+              preview.family.wireName,
+            ),
           ),
-        _caption(theme, 'Closing this does not cancel the upload.'),
+        _caption(theme, context.l10n.closingThisDoesNotCancelTheUpload),
       ],
     );
   }
@@ -520,20 +524,14 @@ class _FirmwareManagedInstallDialogState
   List<Widget> _content(ShadThemeData theme) {
     if (_targetChanged) {
       return [
-        _line('The machine changed. Nothing was prepared or installed on it.'),
-        _caption(
-          theme,
-          'Close this and open it again on the machine you mean.',
-        ),
+        _line(context.l10n.theMachineChangedNothingWasPreparedOr),
+        _caption(theme, context.l10n.closeThisAndOpenItAgainOn),
       ];
     }
     if (_targetUnknown) {
       return [
-        _line(
-          'This machine has not reported which machine it is yet. Nothing was '
-          'prepared or installed on it.',
-        ),
-        _caption(theme, 'Reconnect it, then open this again.'),
+        _line(context.l10n.thisMachineHasNotReportedWhichMachine),
+        _caption(theme, context.l10n.reconnectItThenOpenThisAgain),
       ];
     }
     final preview = _preview;
@@ -547,15 +545,16 @@ class _FirmwareManagedInstallDialogState
           key: managedFirmwareCheckKey,
           size: ShadButtonSize.sm,
           onPressed: _busy ? null : _startCheck,
-          child: const Text('Check for firmware'),
+          child: Text(context.l10n.checkForFirmware),
         ),
-        _caption(theme, 'Checks for a release without downloading it.'),
+        _caption(theme, context.l10n.checksForAReleaseWithoutDownloadingIt),
       ],
-      if (_checking) _busyRow('Checking for published firmware…'),
-      if (_checkFailed) _line('The firmware check could not run.'),
+      if (_checking) _busyRow(context.l10n.checkingForPublishedFirmware),
+      if (_checkFailed) _line(context.l10n.theFirmwareCheckCouldNotRun),
       ..._checkOutcome(theme),
-      if (_preparing) _busyRow('Downloading and checking the firmware…'),
-      if (_prepareRefusal != null) _line(_prepareRefusal!),
+      if (_preparing) _busyRow(context.l10n.downloadingAndCheckingTheFirmware),
+      if (_prepareRefusal != null)
+        _line(context.l10n.message(_prepareRefusal!)),
       if (preview != null) ..._previewDetails(theme, preview),
       if (preview != null && !_confirmSubmitted)
         Padding(
@@ -564,7 +563,7 @@ class _FirmwareManagedInstallDialogState
             key: managedFirmwareCancelPreviewKey,
             size: ShadButtonSize.sm,
             onPressed: _busy ? null : _cancelPreview,
-            child: const Text('Cancel preparation'),
+            child: Text(context.l10n.cancelPreparation),
           ),
         ),
     ];
@@ -586,27 +585,29 @@ class _FirmwareManagedInstallDialogState
       if (serial != null || build != null)
         _line(
           [
-            if (serial != null) 'Serial $serial',
-            if (build != null) 'installed build $build',
+            if (serial != null) context.l10n.serialNumberValue(serial),
+            if (build != null) context.l10n.installedBuildValue(build),
           ].join(' · '),
         ),
       if (serial != null && bound != null && serial != bound)
-        _line(
-          'This screen is bound to serial $bound, but the machine reports '
-          'serial $serial.',
-        ),
+        _line(context.l10n.thisScreenIsBoundToSerialBut(bound, serial)),
       if (verified != null)
         _line(
-          'Verified running: ${verified.releaseTag} · build '
-          '${verified.build} · source ${verified.sourceCommit} '
-          '(${verified.sourceClean ? 'clean' : 'dirty'}) '
-          '${switch (verified.afterRestart) {
-            true => 'after a restart.',
-            false => 'after a reconnect.',
-            null => 'in an earlier verification.',
-          }}',
+          context.l10n.verifiedRunningBuildSource(
+            verified.releaseTag,
+            verified.build,
+            verified.sourceCommit,
+            verified.sourceClean
+                ? context.l10n.wordClean
+                : context.l10n.wordDirty,
+            switch (verified.afterRestart) {
+              true => context.l10n.afterARestart,
+              false => context.l10n.afterAReconnect,
+              null => context.l10n.inAnEarlierVerification,
+            },
+          ),
         ),
-      if (note != null) _caption(theme, note),
+      if (note != null) _caption(theme, context.l10n.message(note)),
     ];
   }
 
@@ -619,7 +620,9 @@ class _FirmwareManagedInstallDialogState
       case FirmwareReleaseCheckStatus.available:
         final candidate = checked.candidate;
         if (candidate == null) {
-          return [_line('The firmware source returned an unreadable answer.')];
+          return [
+            _line(context.l10n.theFirmwareSourceReturnedAnUnreadableAnswer),
+          ];
         }
         return [
           _candidateTile(candidate),
@@ -630,23 +633,23 @@ class _FirmwareManagedInstallDialogState
                 key: managedFirmwarePrepareKey,
                 size: ShadButtonSize.sm,
                 onPressed: _busy ? null : _prepare,
-                child: const Text('Prepare install'),
+                child: Text(context.l10n.prepareInstall),
               ),
             ),
             _caption(
               theme,
-              'Downloads and verifies the update. Installation comes next.',
+              context.l10n.downloadsAndVerifiesTheUpdateInstallationComes,
             ),
           ],
         ];
       case FirmwareReleaseCheckStatus.nonePublished:
-        return [_line('No firmware is published for this machine.')];
+        return [_line(context.l10n.noFirmwareIsPublishedForThisMachine)];
       case FirmwareReleaseCheckStatus.incomplete:
-        return [_line('The check did not finish.')];
+        return [_line(context.l10n.theCheckDidNotFinish)];
       case FirmwareReleaseCheckStatus.unavailable:
-        return [_line('The firmware source is unavailable.')];
+        return [_line(context.l10n.theFirmwareSourceIsUnavailable)];
       case FirmwareReleaseCheckStatus.failed:
-        return [_line('The newest published release could not be read.')];
+        return [_line(context.l10n.theNewestPublishedReleaseCouldNotBe)];
     }
   }
 
@@ -671,11 +674,11 @@ class _FirmwareManagedInstallDialogState
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text('Release ${candidate.releaseVersion}'),
+            Text(context.l10n.release(candidate.releaseVersion)),
             Text(
               candidate.isPrerelease
-                  ? 'Firmware build $build · prerelease'
-                  : 'Firmware build $build',
+                  ? context.l10n.firmwareBuildPrerelease(build)
+                  : context.l10n.firmwareBuild(build),
             ),
           ],
         ),
@@ -688,22 +691,33 @@ class _FirmwareManagedInstallDialogState
     FirmwareOnlinePreview preview,
   ) {
     final installed = preview.installedBuild;
-    final warnings = preview.warningCodes.map(_warningText);
+    final warnings = preview.warningCodes.map(
+      (code) => context.l10n.message(_warningText(code)),
+    );
     return [
       const Divider(height: 20),
-      _line('Build ${installed ?? 'unknown'} → ${preview.expectedBuild}'),
+      _line(
+        context.l10n.build2(
+          installed ?? context.l10n.unknownValue,
+          preview.expectedBuild,
+        ),
+      ),
       _line(
         [
           preview.model,
-          if (_boundTarget?.serial case final serial?) 'Serial $serial',
+          if (_boundTarget?.serial case final serial?)
+            context.l10n.serialNumberValue(serial),
         ].join(' · '),
       ),
       _line(
         warnings.isEmpty
-            ? 'Warnings: none reported'
-            : 'Warnings: ${warnings.join(', ')}',
+            ? context.l10n.warningsNoneReported
+            : context.l10n.warnings(warnings.join(', ')),
       ),
-      _caption(theme, 'Preview valid until ${_formatTime(preview.expiresAt)}.'),
+      _caption(
+        theme,
+        context.l10n.previewValidUntil(_formatTime(preview.expiresAt)),
+      ),
       if (warnings.isNotEmpty)
         Padding(
           padding: const EdgeInsets.only(top: 8),
@@ -714,12 +728,10 @@ class _FirmwareManagedInstallDialogState
             onChanged: (value) => setState(() {
               _acknowledged = value;
             }),
-            label: const Text(
-              'I understand these warnings and want to install this release.',
-            ),
+            label: Text(context.l10n.iUnderstandTheseWarningsAndWantTo),
           ),
         ),
-      _caption(theme, 'Restart the machine after the transfer finishes.'),
+      _caption(theme, context.l10n.restartTheMachineAfterTheTransferFinishes),
     ];
   }
 
@@ -732,36 +744,33 @@ class _FirmwareManagedInstallDialogState
       case FirmwareOnlineConfirmStatus.refused:
         return [
           const Divider(height: 20),
-          _line('Could not start the install.'),
-          _caption(theme, 'Nothing was written to the machine.'),
+          _line(context.l10n.couldNotStartTheInstall),
+          _caption(theme, context.l10n.nothingWasWrittenToTheMachine),
         ];
       case FirmwareOnlineConfirmStatus.notStarted:
         return [
           const Divider(height: 20),
-          _line('The transfer did not start.'),
-          _caption(theme, 'Nothing was written to the machine.'),
+          _line(context.l10n.theTransferDidNotStart),
+          _caption(theme, context.l10n.nothingWasWrittenToTheMachine),
         ];
       case FirmwareOnlineConfirmStatus.indeterminate:
         return _unknownOutcome(theme);
       case FirmwareOnlineConfirmStatus.staged:
         return [
-          _line('Firmware staged. Restart the machine to finish.'),
-          if (preview != null) _line('Staged build: ${preview.expectedBuild}'),
+          _line(context.l10n.firmwareStagedRestartTheMachineToFinish),
+          if (preview != null)
+            _line(context.l10n.stagedBuild(preview.expectedBuild)),
           _caption(
             theme,
-            'After restarting, reconnect to check the running build.',
+            context.l10n.afterRestartingReconnectToCheckTheRunning,
           ),
         ];
     }
   }
 
   List<Widget> _unknownOutcome(ShadThemeData theme) => [
-    _line('The install outcome is unknown.'),
-    _caption(
-      theme,
-      'Firmware may have been erased or only partially written. '
-      'Do not retry until you check the machine.',
-    ),
+    _line(context.l10n.theInstallOutcomeIsUnknown),
+    _caption(theme, context.l10n.firmwareMayHaveBeenErasedOrOnly),
   ];
 
   Widget _line(String text) =>
@@ -776,13 +785,13 @@ class _FirmwareManagedInstallDialogState
     padding: const EdgeInsets.only(top: 8),
     child: Row(
       children: [
-        const SizedBox(
+        SizedBox(
           width: 16,
           height: 16,
           child: CircularProgressIndicator(
             key: managedFirmwareBusyKey,
             strokeWidth: 2,
-            semanticsLabel: 'Managed firmware install in progress',
+            semanticsLabel: context.l10n.managedFirmwareInstallInProgress,
           ),
         ),
         const SizedBox(width: 8),

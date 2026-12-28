@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widget_previews.dart';
 import 'package:pretty_qr_code/pretty_qr_code.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -33,13 +34,11 @@ class BrowserHeroCard extends StatelessWidget {
                 size: 20,
                 color: theme.colorScheme.primary,
               ),
-              Text('Open in your browser', style: theme.textTheme.h4),
+              Text(context.l10n.openInYourBrowser, style: theme.textTheme.h4),
             ],
           ),
           Text(
-            "This device's built-in web view is unreliable, so the interface "
-            "isn't shown inside the app. Open it in a browser instead — tap "
-            'Open Browser below, or scan the code from a phone or laptop.',
+            context.l10n.browserHeroDescription,
             style: theme.textTheme.muted,
           ),
           Row(
@@ -47,7 +46,7 @@ class BrowserHeroCard extends StatelessWidget {
             spacing: 16,
             children: [
               Semantics(
-                label: 'QR code to open WebUI at $_displayUrl',
+                label: context.l10n.webUiQrLabel(_displayUrl),
                 excludeSemantics: true,
                 child: SizedBox(
                   width: 120,
@@ -82,13 +81,13 @@ class BrowserHeroCard extends StatelessWidget {
                         ShadButton.outline(
                           size: ShadButtonSize.sm,
                           leading: const Icon(LucideIcons.copy, size: 14),
-                          child: const Text('Copy URL'),
+                          child: Text(context.l10n.copyUrl),
                           onPressed: () {
                             Clipboard.setData(ClipboardData(text: _url));
                             ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('URL copied'),
-                                duration: Duration(seconds: 2),
+                              SnackBar(
+                                content: Text(context.l10n.urlCopied),
+                                duration: const Duration(seconds: 2),
                               ),
                             );
                           },
@@ -99,7 +98,7 @@ class BrowserHeroCard extends StatelessWidget {
                             LucideIcons.externalLink,
                             size: 14,
                           ),
-                          child: const Text('Open Browser'),
+                          child: Text(context.l10n.openBrowser),
                           onPressed: () {
                             launchUrl(Uri.parse(_url));
                           },

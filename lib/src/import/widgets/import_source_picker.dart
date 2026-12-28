@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:saf_util/saf_util.dart';
 import 'package:reaprime/src/services/security_scoped_file.dart';
 import 'package:reaprime/src/widgets/accessible_button.dart';
@@ -30,7 +31,7 @@ class ImportSourcePicker extends StatelessWidget {
       }
     } else {
       final path = await FilePicker.getDirectoryPath(
-        dialogTitle: 'Select your de1plus folder',
+        dialogTitle: context.l10n.selectYourDe1plusFolder,
       );
       if (path != null) {
         if (Platform.isIOS) {
@@ -47,7 +48,7 @@ class ImportSourcePicker extends StatelessWidget {
     final result = await FilePicker.pickFiles(
       type: FileType.custom,
       allowedExtensions: ['zip'],
-      dialogTitle: 'Select a .zip backup file',
+      dialogTitle: context.l10n.selectAZipBackupFile,
     );
     if (result != null &&
         result.files.isNotEmpty &&
@@ -71,39 +72,42 @@ class ImportSourcePicker extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                'Import Your Data',
+                context.l10n.importYourData,
                 style: theme.textTheme.h3,
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 8),
               Text(
-                'Bring your data from De1App or restore a Decaid backup.',
+                context.l10n.bringYourDataFromDe1appOrRestore,
                 style: theme.textTheme.muted,
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 24),
               _SourceCard(
                 icon: LucideIcons.folder,
-                title: 'Import from De1App',
-                subtitle: 'Select your de1plus folder',
+                title: context.l10n.importFromDe1app,
+                subtitle: context.l10n.selectYourDe1plusFolder,
                 onTap: () => _pickFolder(context),
               ),
               const SizedBox(height: 12),
               _SourceCard(
                 icon: LucideIcons.archiveRestore,
-                title: 'Import Decaid backup',
-                subtitle: 'Select a .zip backup file',
+                title: context.l10n.importDecaidBackup,
+                subtitle: context.l10n.selectAZipBackupFile,
                 onTap: () => _pickZipFile(context),
               ),
               if (onSkip != null) ...[
                 const SizedBox(height: 24),
                 Center(
                   child: AccessibleButton(
-                    label: 'Skip for now',
+                    label: context.l10n.skipForNow,
                     onTap: onSkip,
                     child: ShadButton.ghost(
                       onPressed: onSkip,
-                      child: Text('Skip for now', style: theme.textTheme.muted),
+                      child: Text(
+                        context.l10n.skipForNow,
+                        style: theme.textTheme.muted,
+                      ),
                     ),
                   ),
                 ),

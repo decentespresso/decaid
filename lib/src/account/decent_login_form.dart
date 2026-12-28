@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:logging/logging.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/services/account/decent_account_service.dart';
 import 'package:reaprime/src/services/account/decent_oauth_client.dart';
 import 'package:reaprime/src/services/account/decent_oauth_session_provider.dart';
@@ -77,12 +78,12 @@ class _DecentLoginFormState extends State<DecentLoginForm> {
       case DecentLegacySignInAvailability.retired:
         return _legacyUnavailable(
           context,
-          'Password sign-in is no longer available for this account.',
+          context.l10n.passwordSignInIsNoLongerAvailable,
         );
       case DecentLegacySignInAvailability.unverified:
         return _legacyUnavailable(
           context,
-          'Sign-in is temporarily unavailable. Restart Decaid and try again.',
+          context.l10n.signInIsTemporarilyUnavailableRestartDecaid,
         );
       case DecentLegacySignInAvailability.available:
         break;
@@ -94,14 +95,14 @@ class _DecentLoginFormState extends State<DecentLoginForm> {
       children: [
         ShadInput(
           controller: _emailController,
-          placeholder: const Text('Email'),
+          placeholder: Text(context.l10n.email),
           keyboardType: TextInputType.emailAddress,
           textInputAction: TextInputAction.next,
         ),
         const SizedBox(height: 12),
         ShadInput(
           controller: _passwordController,
-          placeholder: const Text('Password'),
+          placeholder: Text(context.l10n.password),
           obscureText: true,
           textInputAction: TextInputAction.done,
           onSubmitted: (_) => _login(),
@@ -134,7 +135,7 @@ class _DecentLoginFormState extends State<DecentLoginForm> {
                             .primaryForeground,
                       ),
                     )
-                  : const Text('Login'),
+                  : Text(context.l10n.login),
             ),
           ],
         ),
@@ -200,7 +201,7 @@ class _DecentLoginFormState extends State<DecentLoginForm> {
                             .primaryForeground,
                       ),
                     )
-                  : const Text('Sign in with Decent'),
+                  : Text(context.l10n.signInWithDecent),
             ),
           ],
         ),
@@ -238,6 +239,7 @@ class _DecentLoginFormState extends State<DecentLoginForm> {
       _notice = null;
     });
 
+    final l10n = context.l10n;
     DecentSignInOutcome? outcome;
     String? failure;
     try {
@@ -248,7 +250,8 @@ class _DecentLoginFormState extends State<DecentLoginForm> {
     } on DecentOAuthSessionException catch (e) {
       _log.warning('Decent sign-in failed (session.${e.kind.name})');
       failure = switch (e.kind) {
-        DecentOAuthSessionErrorKind.storageFailure => 'Decaid could not securely save your sign-in. Check the app installation.',
+        DecentOAuthSessionErrorKind.storageFailure =>
+          l10n.decaidCouldNotSecurelySaveYourSign,
         DecentOAuthSessionErrorKind.superseded => _oauthErrorMessage(
           DecentOAuthErrorKind.superseded,
         ),
@@ -273,10 +276,9 @@ class _DecentLoginFormState extends State<DecentLoginForm> {
       _oauthAttemptActive = false;
       _error = succeeded || cancelled
           ? null
-          : (failure ?? _oauthOutcomeMessage(outcome!));
+          : l10n.message(failure ?? _oauthOutcomeMessage(outcome!));
       _notice = pendingCleanup
-          ? 'Signed in. Some previous account credentials could not be removed '
-                'yet, so Decaid retries this the next time it starts.'
+          ? context.l10n.signedInSomePreviousAccountCredentialsCould
           : null;
     });
     widget.onLoginEnd?.call();
@@ -345,7 +347,7 @@ class _DecentLoginFormState extends State<DecentLoginForm> {
         await widget.onSuccess();
       } else if (mounted) {
         setState(() {
-          _error = 'Login failed. Check your email and password.';
+          _error = context.l10n.loginFailedCheckYourEmailAndPassword;
           _loading = false;
         });
       }
@@ -353,7 +355,7 @@ class _DecentLoginFormState extends State<DecentLoginForm> {
       _log.warning('failed to perform login', e, st);
       if (mounted) {
         setState(() {
-          _error = 'Network error. Check your connection and try again.';
+          _error = context.l10n.networkErrorCheckYourConnectionAndTry;
           _loading = false;
         });
       }

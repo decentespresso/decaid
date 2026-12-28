@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:logging/logging.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/services/security_scoped_file.dart';
 import 'package:reaprime/src/services/storage/app_directories.dart';
 import 'package:reaprime/src/util/rot13.dart';
@@ -82,7 +83,7 @@ class _DataManagementPageState extends State<DataManagementPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Data Management')),
+      appBar: AppBar(title: Text(context.l10n.dataManagement)),
       body: ListenableBuilder(
         listenable: widget.controller,
         builder: (context, _) {
@@ -118,7 +119,7 @@ class _DataManagementPageState extends State<DataManagementPage> {
               const Icon(Icons.cloud_download_outlined, size: 20),
               const SizedBox(width: 8),
               Text(
-                'Export & Backup',
+                context.l10n.exportBackup,
                 style: Theme.of(context).textTheme.titleMedium
                     ?.copyWith(fontWeight: FontWeight.bold),
               ),
@@ -126,7 +127,7 @@ class _DataManagementPageState extends State<DataManagementPage> {
           ),
           const SizedBox(height: 4),
           Text(
-            'Create backups of your data or export specific items',
+            context.l10n.createBackupsOfYourDataOrExport,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
               color: Theme.of(context).colorScheme.onSurface
                   .withValues(alpha: 0.7),
@@ -141,16 +142,16 @@ class _DataManagementPageState extends State<DataManagementPage> {
                 builder: (context) => ShadButton.outline(
                   onPressed: () =>
                       _exportFullBackup(() => shareOriginFor(context)),
-                  child: const Text('Export Full Backup'),
+                  child: Text(context.l10n.exportFullBackup),
                 ),
               ),
               ShadButton.outline(
                 onPressed: _exportLogs,
-                child: const Text('Export Logs'),
+                child: Text(context.l10n.exportLogs2),
               ),
               ShadButton.outline(
                 onPressed: _exportShots,
-                child: const Text('Export Shots'),
+                child: Text(context.l10n.exportShots),
               ),
             ],
           ),
@@ -170,7 +171,7 @@ class _DataManagementPageState extends State<DataManagementPage> {
               const Icon(Icons.cloud_upload_outlined, size: 20),
               const SizedBox(width: 8),
               Text(
-                'Import & Restore',
+                context.l10n.importRestore,
                 style: Theme.of(context).textTheme.titleMedium
                     ?.copyWith(fontWeight: FontWeight.bold),
               ),
@@ -178,7 +179,7 @@ class _DataManagementPageState extends State<DataManagementPage> {
           ),
           const SizedBox(height: 4),
           Text(
-            'Restore data from a previous backup',
+            context.l10n.restoreDataFromAPreviousBackup,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
               color: Theme.of(context).colorScheme.onSurface
                   .withValues(alpha: 0.7),
@@ -191,22 +192,22 @@ class _DataManagementPageState extends State<DataManagementPage> {
             children: [
               ShadButton.outline(
                 onPressed: _importFullBackup,
-                child: const Text('Import Full Backup'),
+                child: Text(context.l10n.importFullBackup),
               ),
               ShadButton.outline(
                 onPressed: _importLegacyShots,
-                child: const Text('Import Shots (JSON)'),
+                child: Text(context.l10n.importShotsJson),
               ),
               if (_canImportFromDe1app)
                 ShadButton.outline(
                   onPressed: _importFromDe1app,
-                  child: const Text('Import from De1App'),
+                  child: Text(context.l10n.importFromDe1app),
                 ),
             ],
           ),
           const SizedBox(height: 8),
           Text(
-            'Use "Import Shots (JSON)" for legacy shot exports — single JSON files or arrays of shot records.',
+            context.l10n.useImportShotsJsonForLegacyShot,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
               color: Theme.of(context).colorScheme.onSurface
                   .withValues(alpha: 0.5),
@@ -228,7 +229,7 @@ class _DataManagementPageState extends State<DataManagementPage> {
               const Icon(Icons.shield_outlined, size: 20),
               const SizedBox(width: 8),
               Text(
-                'Privacy & Feedback',
+                context.l10n.privacyFeedback,
                 style: Theme.of(context).textTheme.titleMedium
                     ?.copyWith(fontWeight: FontWeight.bold),
               ),
@@ -236,7 +237,7 @@ class _DataManagementPageState extends State<DataManagementPage> {
           ),
           const SizedBox(height: 4),
           Text(
-            'Control data sharing and send feedback',
+            context.l10n.controlDataSharingAndSendFeedback,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
               color: Theme.of(context).colorScheme.onSurface
                   .withValues(alpha: 0.7),
@@ -248,9 +249,9 @@ class _DataManagementPageState extends State<DataManagementPage> {
             onChanged: (v) async {
               await widget.controller.setTelemetryConsent(v);
             },
-            label: const Text("Anonymous crash reporting"),
-            sublabel: const Text(
-              "Share anonymized crash reports and diagnostics to help fix connectivity issues",
+            label: Text(context.l10n.anonymousCrashReporting),
+            sublabel: Text(
+              context.l10n.shareAnonymizedCrashReportsAndDiagnosticsTo,
             ),
           ),
           const SizedBox(height: 12),
@@ -307,7 +308,10 @@ class _DataManagementPageState extends State<DataManagementPage> {
                 onWriteStarted: () {
                   if (!mounted) return;
                   progressShown = true;
-                  _showProgressDialog(context, 'Preparing full backup...');
+                  _showProgressDialog(
+                    context,
+                    context.l10n.preparingFullBackup,
+                  );
                 },
                 writeArchiveStream: (writeChunk) =>
                     transfer.downloadExportZipToSink(exportUrl, writeChunk),
@@ -337,7 +341,9 @@ class _DataManagementPageState extends State<DataManagementPage> {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
-                shared ? 'Backup shared' : 'Full backup exported successfully',
+                shared
+                    ? context.l10n.backupShared
+                    : context.l10n.fullBackupExportedSuccessfully,
               ),
               backgroundColor: Colors.green,
             ),
@@ -349,9 +355,13 @@ class _DataManagementPageState extends State<DataManagementPage> {
     } catch (e) {
       _log.severe("Failed to export full backup", e);
       if (mounted) {
-        final message = e is BackupTransferException ? e.message : '$e';
+        final message = e is BackupTransferException
+            ? context.l10n.message(e.message)
+            : '$e';
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to export full backup: $message')),
+          SnackBar(
+            content: Text(context.l10n.failedToExportFullBackup(message)),
+          ),
         );
       }
     }
@@ -361,10 +371,8 @@ class _DataManagementPageState extends State<DataManagementPage> {
     return showShadDialog<String>(
       context: context,
       builder: (context) => ShadDialog(
-        title: const Text('Export Full Backup'),
-        description: const Text(
-          'Save the backup to this device or share it with another app',
-        ),
+        title: Text(context.l10n.exportFullBackup),
+        description: Text(context.l10n.saveTheBackupToThisDeviceOr),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -374,12 +382,12 @@ class _DataManagementPageState extends State<DataManagementPage> {
               children: [
                 ShadButton.secondary(
                   onPressed: () => Navigator.of(context).pop('share'),
-                  child: const Text('Share…'),
+                  child: Text(context.l10n.share),
                 ),
                 const SizedBox(width: 8),
                 ShadButton(
                   onPressed: () => Navigator.of(context).pop('save'),
-                  child: const Text('Save to device'),
+                  child: Text(context.l10n.saveToDevice),
                 ),
               ],
             ),
@@ -398,9 +406,9 @@ class _DataManagementPageState extends State<DataManagementPage> {
     return deliverArchive(
       fileName: fileName,
       sharePositionOrigin: sharePositionOrigin,
-      dialogTitle: 'Choose where to save backup',
+      dialogTitle: context.l10n.chooseWhereToSaveBackup,
       writeArchive: (dest) async {
-        _showProgressDialog(context, 'Preparing full backup...');
+        _showProgressDialog(context, context.l10n.preparingFullBackup);
         try {
           await transfer.downloadExportZipTo(exportUrl, File(dest.outputPath));
         } finally {
@@ -412,7 +420,7 @@ class _DataManagementPageState extends State<DataManagementPage> {
 
   Future<void> _exportLogs() async {
     if (!mounted) return;
-    _showProgressDialog(context, 'Preparing logs...');
+    _showProgressDialog(context, context.l10n.preparingLogs);
 
     final Uint8List zipBytes;
     try {
@@ -429,7 +437,7 @@ class _DataManagementPageState extends State<DataManagementPage> {
         if (mounted) {
           ScaffoldMessenger.of(
             context,
-          ).showSnackBar(const SnackBar(content: Text('No log files found')));
+          ).showSnackBar(SnackBar(content: Text(context.l10n.noLogFilesFound)));
         }
         return;
       }
@@ -446,8 +454,9 @@ class _DataManagementPageState extends State<DataManagementPage> {
       _log.severe("Failed to export logs", e);
       _dismissProgressDialog();
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Failed to export logs: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(context.l10n.failedToExportLogs(e))),
+        );
       }
       return;
     }
@@ -458,14 +467,14 @@ class _DataManagementPageState extends State<DataManagementPage> {
     try {
       final saved = await saveArchiveBytes(
         fileName: "R1-logs.zip",
-        dialogTitle: "Choose where to save logs",
+        dialogTitle: context.l10n.chooseWhereToSaveLogs,
         bytes: zipBytes,
       );
       if (saved) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Logs exported successfully'),
+            SnackBar(
+              content: Text(context.l10n.logsExportedSuccessfully),
               backgroundColor: Colors.green,
             ),
           );
@@ -474,15 +483,16 @@ class _DataManagementPageState extends State<DataManagementPage> {
     } catch (e) {
       _log.severe("Failed to export logs", e);
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Failed to export logs: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(context.l10n.failedToExportLogs(e))),
+        );
       }
     }
   }
 
   Future<void> _exportShots() async {
     if (!mounted) return;
-    _showProgressDialog(context, 'Preparing shots export...');
+    _showProgressDialog(context, context.l10n.preparingShotsExport);
 
     final Uint8List zipBytes;
     try {
@@ -496,9 +506,9 @@ class _DataManagementPageState extends State<DataManagementPage> {
       _log.severe("Failed to export shots", e, st);
       _dismissProgressDialog();
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Failed to export shots: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(context.l10n.failedToExportShots(e))),
+        );
       }
       return;
     }
@@ -509,14 +519,14 @@ class _DataManagementPageState extends State<DataManagementPage> {
     try {
       final saved = await saveArchiveBytes(
         fileName: "R1_shots.zip",
-        dialogTitle: "Choose where to save shots",
+        dialogTitle: context.l10n.chooseWhereToSaveShots,
         bytes: zipBytes,
       );
       if (saved) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Shots exported successfully'),
+            SnackBar(
+              content: Text(context.l10n.shotsExportedSuccessfully),
               backgroundColor: Colors.green,
             ),
           );
@@ -525,9 +535,9 @@ class _DataManagementPageState extends State<DataManagementPage> {
     } catch (e, st) {
       _log.severe("Failed to export shots", e, st);
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Failed to export shots: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(context.l10n.failedToExportShots(e))),
+        );
       }
     }
   }
@@ -536,10 +546,8 @@ class _DataManagementPageState extends State<DataManagementPage> {
     final strategy = await showShadDialog<String>(
       context: context,
       builder: (context) => ShadDialog(
-        title: const Text('Import Backup'),
-        description: const Text(
-          'Choose how to handle data that already exists',
-        ),
+        title: Text(context.l10n.importBackup),
+        description: Text(context.l10n.chooseHowToHandleDataThatAlready),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -549,12 +557,12 @@ class _DataManagementPageState extends State<DataManagementPage> {
               children: [
                 ShadButton(
                   onPressed: () => Navigator.of(context).pop('skip'),
-                  child: const Text('Skip existing'),
+                  child: Text(context.l10n.skipExisting),
                 ),
                 const SizedBox(width: 8),
                 ShadButton.secondary(
                   onPressed: () => Navigator.of(context).pop('overwrite'),
-                  child: const Text('Overwrite existing'),
+                  child: Text(context.l10n.overwriteExisting),
                 ),
               ],
             ),
@@ -574,7 +582,7 @@ class _DataManagementPageState extends State<DataManagementPage> {
 
     if (!mounted) return;
 
-    _showProgressDialog(context, 'Importing backup...');
+    _showProgressDialog(context, context.l10n.importingBackup);
 
     final transfer = BackupTransferService();
     try {
@@ -617,15 +625,15 @@ class _DataManagementPageState extends State<DataManagementPage> {
       if (mounted) {
         Navigator.of(context).pop();
         ScaffoldMessenger.of(context)
-            .showSnackBar(backupImportErrorSnackBar(e));
+            .showSnackBar(backupImportErrorSnackBar(context, e));
       }
     } catch (e) {
       _log.severe("Failed to import backup", e);
       if (mounted) {
         Navigator.of(context).pop();
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Failed to import backup: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(context.l10n.failedToImportBackup(e))),
+        );
       }
     } finally {
       transfer.close();
@@ -636,7 +644,7 @@ class _DataManagementPageState extends State<DataManagementPage> {
     final result = await FilePicker.pickFiles(
       type: FileType.custom,
       allowedExtensions: ['json'],
-      dialogTitle: 'Select shots JSON file',
+      dialogTitle: context.l10n.selectShotsJsonFile,
     );
 
     if (result == null || result.files.isEmpty) return;
@@ -644,15 +652,15 @@ class _DataManagementPageState extends State<DataManagementPage> {
     final filePath = result.files.single.path;
     if (filePath == null) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('Failed to access file')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(context.l10n.failedToAccessFile)),
+        );
       }
       return;
     }
 
     if (!mounted) return;
-    _showProgressDialog(context, 'Importing shots...');
+    _showProgressDialog(context, context.l10n.importingShots);
 
     try {
       final importer = ShotImporter(controller: widget.persistenceController);
@@ -666,9 +674,7 @@ class _DataManagementPageState extends State<DataManagementPage> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(
-              'Successfully imported $count shot${count == 1 ? '' : 's'}',
-            ),
+            content: Text(context.l10n.successfullyImportedShots(count)),
             backgroundColor: Colors.green,
           ),
         );
@@ -679,7 +685,7 @@ class _DataManagementPageState extends State<DataManagementPage> {
         Navigator.of(context).pop();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Import failed: $e'),
+            content: Text(context.l10n.importFailed(e)),
             backgroundColor: Colors.red,
           ),
         );
@@ -712,21 +718,21 @@ class _DataManagementPageState extends State<DataManagementPage> {
                     filesCopied % (filesToCopy ~/ 4).clamp(1, filesToCopy) ==
                         0);
             return ShadDialog(
-              title: const Text('Copying files...'),
+              title: Text(ctx.l10n.copyingFiles2),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   const SizedBox(height: 16),
                   if (filesToCopy > 0)
                     Semantics(
-                      label: 'Copying files from selected folder',
+                      label: ctx.l10n.copyingFilesFromSelectedFolder,
                       child: LinearProgressIndicator(
                         value: filesCopied / filesToCopy,
                       ),
                     )
                   else
                     Semantics(
-                      label: 'Preparing import',
+                      label: ctx.l10n.preparingImport,
                       child: const CircularProgressIndicator(),
                     ),
                   const SizedBox(height: 8),
@@ -734,8 +740,8 @@ class _DataManagementPageState extends State<DataManagementPage> {
                     liveRegion: isMilestone,
                     child: Text(
                       filesToCopy > 0
-                          ? 'Copying files... $filesCopied / $filesToCopy'
-                          : 'Preparing import...',
+                          ? ctx.l10n.copyingFiles(filesCopied, filesToCopy)
+                          : ctx.l10n.preparingImport2,
                     ),
                   ),
                 ],
@@ -760,15 +766,15 @@ class _DataManagementPageState extends State<DataManagementPage> {
 
       if (folderPath == null) {
         if (mounted) {
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(const SnackBar(content: Text('No De1App data found')));
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(context.l10n.noDe1appDataFound)),
+          );
         }
         return;
       }
     } else {
       folderPath = await FilePicker.getDirectoryPath(
-        dialogTitle: 'Select the De1App folder',
+        dialogTitle: context.l10n.selectTheDe1appFolder,
       );
     }
     if (folderPath == null) return;
@@ -779,7 +785,7 @@ class _DataManagementPageState extends State<DataManagementPage> {
     if (!mounted) return;
 
     try {
-      _showProgressDialog(context, 'Scanning folder...');
+      _showProgressDialog(context, context.l10n.scanningFolder2);
 
       final ScanResult scanResult;
       try {
@@ -788,8 +794,9 @@ class _DataManagementPageState extends State<DataManagementPage> {
         _log.severe('De1app scan failed', e);
         if (mounted) {
           Navigator.of(context).pop();
-          ScaffoldMessenger.of(context)
-              .showSnackBar(SnackBar(content: Text('Scan failed: $e')));
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text(context.l10n.scanFailed(e))));
         }
         return;
       }
@@ -800,9 +807,7 @@ class _DataManagementPageState extends State<DataManagementPage> {
       if (scanResult.isEmpty) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('No De1App data found in this folder'),
-            ),
+            SnackBar(content: Text(context.l10n.noDe1appDataFoundInThisFolder)),
           );
         }
         return;
@@ -812,7 +817,7 @@ class _DataManagementPageState extends State<DataManagementPage> {
       final confirmed = await showShadDialog<bool>(
         context: context,
         builder: (ctx) => ShadDialog(
-          title: const Text('Import from De1App'),
+          title: Text(ctx.l10n.importFromDe1app),
           child: ImportSummaryView(
             scanResult: scanResult,
             onImportAll: () => Navigator.of(ctx).pop(true),
@@ -842,7 +847,7 @@ class _DataManagementPageState extends State<DataManagementPage> {
           builder: (ctx, setState) {
             setDialogState = setState;
             return ShadDialog(
-              title: const Text('Importing...'),
+              title: Text(ctx.l10n.importing),
               child: ImportProgressView(
                 progress: progress,
                 shotsImported: shotsImported,
@@ -878,8 +883,9 @@ class _DataManagementPageState extends State<DataManagementPage> {
         _log.severe('De1app import failed', e);
         if (mounted) {
           Navigator.of(context).pop();
-          ScaffoldMessenger.of(context)
-              .showSnackBar(SnackBar(content: Text('Import failed: $e')));
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text(context.l10n.importFailed(e))));
         }
         return;
       }
@@ -890,7 +896,7 @@ class _DataManagementPageState extends State<DataManagementPage> {
       await showShadDialog(
         context: context,
         builder: (ctx) => ShadDialog(
-          title: const Text('Import Complete'),
+          title: Text(ctx.l10n.importComplete),
           child: ImportResultView(
             result: importResult!,
             onContinue: () => Navigator.of(ctx).pop(),
@@ -912,13 +918,13 @@ class _DataManagementPageState extends State<DataManagementPage> {
       barrierDismissible: false,
       builder: (context) => ShadDialog(
         title: Text(message),
-        child: const Column(
+        child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             SizedBox(height: 16),
             CircularProgressIndicator(),
             SizedBox(height: 16),
-            Text('Please wait...'),
+            Text(context.l10n.pleaseWait),
           ],
         ),
       ),
@@ -949,7 +955,7 @@ class _DataManagementPageState extends State<DataManagementPage> {
 
         sections.add(
           Text(
-            '${entry.key}: $imported imported, $skipped skipped',
+            context.l10n.importedSkipped(entry.key, imported, skipped),
             style: Theme.of(context).textTheme.bodyMedium,
           ),
         );
@@ -957,7 +963,7 @@ class _DataManagementPageState extends State<DataManagementPage> {
         for (final error in errors) {
           sections.add(
             Text(
-              '  Error: $error',
+              context.l10n.error2(error),
               style: Theme.of(context).textTheme.bodySmall
                   ?.copyWith(color: Theme.of(context).colorScheme.error),
             ),
@@ -965,7 +971,7 @@ class _DataManagementPageState extends State<DataManagementPage> {
         }
 
         for (final warning in warnings) {
-          sections.add(Text('  Warning: $warning'));
+          sections.add(Text(context.l10n.warning2(warning)));
         }
       }
     }
@@ -973,11 +979,13 @@ class _DataManagementPageState extends State<DataManagementPage> {
     await showShadDialog(
       context: context,
       builder: (context) => ShadDialog(
-        title: Text(backupImportDialogTitle(response.status)),
+        title: Text(
+          context.l10n.message(backupImportDialogTitle(response.status)),
+        ),
         actions: [
           ShadButton(
             onPressed: () => Navigator.of(context).pop(),
-            child: const Text('OK'),
+            child: Text(context.l10n.ok),
           ),
         ],
         child: Column(

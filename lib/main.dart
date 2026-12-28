@@ -15,6 +15,7 @@ import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:logging/logging.dart';
 import 'package:logging_appenders/logging_appenders.dart';
 import 'package:reaprime/build_info.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:reaprime/src/account/account_consent_prompter.dart';
 import 'package:reaprime/src/controllers/battery_controller.dart';
@@ -595,19 +596,16 @@ class _NativePluginAdmissionFailureApp extends StatelessWidget {
                   spacing: 12,
                   children: [
                     Text(
-                      'Decaid could not start its services',
+                      context.l10n.decaidCouldNotStartItsServices,
                       style: theme.textTheme.headlineSmall,
                     ),
                     Text(
-                      'The native plugins this app runs on were not '
-                      'registered, so Decaid stopped instead of starting in a '
-                      'reduced state. Restart Decaid; if this repeats, send '
-                      'the log file below.',
+                      context.l10n.theNativePluginsThisAppRunsOn,
                       style: theme.textTheme.bodyMedium,
                     ),
                     SelectableText(detail),
                     Text(
-                      'Log file: $logFilePath',
+                      context.l10n.logFile(logFilePath),
                       style: theme.textTheme.bodySmall,
                     ),
                   ],
@@ -1939,13 +1937,16 @@ class _AppRootState extends State<AppRoot> {
         menus: [
           PlatformMenuItemGroup(
             members: [
-              PlatformMenuItem(label: 'About Decaid', onSelected: null),
+              PlatformMenuItem(
+                label: context.l10n.aboutDecaid,
+                onSelected: null,
+              ),
             ],
           ),
           PlatformMenuItemGroup(
             members: [
               PlatformMenuItem(
-                label: 'Quit Decaid',
+                label: context.l10n.quitDecaid,
                 shortcut: const SingleActivator(
                   LogicalKeyboardKey.keyQ,
                   meta: true,
@@ -1961,10 +1962,10 @@ class _AppRootState extends State<AppRoot> {
         ],
       ),
       PlatformMenu(
-        label: 'View',
+        label: context.l10n.view,
         menus: [
           PlatformMenuItem(
-            label: 'Back to Dashboard',
+            label: context.l10n.backToDashboard,
             shortcut: const SingleActivator(
               LogicalKeyboardKey.keyD,
               meta: true,
@@ -1973,7 +1974,7 @@ class _AppRootState extends State<AppRoot> {
           ),
           if (widget.settingsController.enableSimulatedWebViews) ...[
             PlatformMenuItem(
-              label: 'Use Native macOS WebView',
+              label: context.l10n.useNativeMacosWebview,
               shortcut: const SingleActivator(
                 LogicalKeyboardKey.digit0,
                 alt: true,

@@ -11,8 +11,10 @@ import 'package:reaprime/src/launcher/launcher_view.dart';
 import 'package:reaprime/src/launcher/widgets/browser_hero_card.dart';
 import 'package:reaprime/src/launcher/widgets/connect_device_hero_card.dart';
 import 'package:reaprime/src/launcher/widgets/skin_unavailable_card.dart';
+import 'package:reaprime/src/localization/app_localizations.dart';
 import 'package:reaprime/src/models/device/device.dart' as device;
 import 'package:reaprime/src/settings/security_page.dart';
+import 'package:reaprime/src/settings/app_language.dart';
 import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:reaprime/src/settings/settings_view.dart';
 import 'package:reaprime/src/skin_feature/skin_view.dart';
@@ -38,6 +40,12 @@ class _FakeWebUIService extends WebUIService {
 }
 
 void main() {
+  setUpAll(() async {
+    for (final language in ['de', 'zh']) {
+      await GlobalShadLocalizations.delegate.load(Locale(language));
+    }
+  });
+
   late DeviceController deviceController;
   late MockDe1Controller de1Controller;
   late MockScaleController scaleController;
@@ -75,8 +83,12 @@ void main() {
     bool isDegradedAndroid = false,
     List<String>? routeNames,
     Map<String, WidgetBuilder> routes = const {},
+    Locale? locale,
   }) {
     return ShadApp(
+      locale: locale,
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
       onGenerateRoute: (settings) {
         routeNames?.add(settings.name ?? '<unnamed>');
         return MaterialPageRoute<void>(
@@ -119,6 +131,24 @@ void main() {
       semantics.getSemanticsData().hasAction(ui.SemanticsAction.tap),
       isTrue,
     );
+  }
+
+  for (final (language, scanLabel) in [
+    (AppLanguage.german, 'Nach Geräten suchen'),
+    (AppLanguage.simplifiedChinese, '扫描设备'),
+    (AppLanguage.traditionalChinese, '掃描裝置'),
+  ]) {
+    testWidgets('launcher fits a narrow screen in ${language.tag}', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(320, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(buildSubject(locale: language.locale));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump();
+      expect(find.text(scanLabel), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
   }
 
   testWidgets('disconnected serving launcher makes scan primary', (
@@ -342,6 +372,8 @@ void main() {
     expect(find.byType(SkinUnavailableCard), findsOneWidget);
 
     await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Security'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Security'));
     await tester.pumpAndSettle();

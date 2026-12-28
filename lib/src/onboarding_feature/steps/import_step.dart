@@ -10,6 +10,7 @@ import 'package:reaprime/src/import/widgets/import_progress_view.dart';
 import 'package:reaprime/src/import/widgets/import_result_view.dart';
 import 'package:reaprime/src/import/widgets/import_source_picker.dart';
 import 'package:reaprime/src/import/widgets/import_summary_view.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/onboarding_feature/onboarding_controller.dart';
 import 'package:reaprime/src/services/storage/bean_storage_service.dart';
 import 'package:reaprime/src/services/storage/grinder_storage_service.dart';
@@ -156,9 +157,9 @@ class _ImportStepViewState extends State<_ImportStepView> {
       if (localPath == null) {
         if (mounted) {
           setState(() => _phase = _ImportPhase.pickSource);
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(const SnackBar(content: Text('No De1App data found')));
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(context.l10n.noDe1appDataFound)),
+          );
         }
         return;
       }
@@ -178,8 +179,9 @@ class _ImportStepViewState extends State<_ImportStepView> {
       setState(() {
         _phase = _ImportPhase.pickSource;
       });
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('No De1App data found')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(context.l10n.noDe1appDataFound)));
       return;
     }
 
@@ -214,14 +216,14 @@ class _ImportStepViewState extends State<_ImportStepView> {
       if (mounted) {
         final guidance =
             e is BackupImportException && e.reason == 'too_many_entries'
-            ? e.userMessage
+            ? context.l10n.message(e.userMessage)
             : null;
         setState(() {
           _importResult = ImportResult(
             errors: [
               ImportError(
                 filename: filePath.split('/').last,
-                reason: guidance ?? 'ZIP import failed',
+                reason: guidance ?? context.l10n.zipImportFailed,
                 details: guidance == null ? e.toString() : null,
               ),
             ],
@@ -229,9 +231,9 @@ class _ImportStepViewState extends State<_ImportStepView> {
           _phase = _ImportPhase.result;
         });
         if (guidance != null) {
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(backupImportErrorSnackBar(e as BackupImportException));
+          ScaffoldMessenger.of(context).showSnackBar(
+            backupImportErrorSnackBar(context, e as BackupImportException),
+          );
         }
       }
     }
@@ -304,7 +306,7 @@ class _ImportStepViewState extends State<_ImportStepView> {
             errors: [
               ImportError(
                 filename: 'import',
-                reason: 'Fatal error',
+                reason: context.l10n.fatalError,
                 details: e.toString(),
               ),
             ],
@@ -338,7 +340,7 @@ class _ImportStepViewState extends State<_ImportStepView> {
             children: [
               if (_filesToCopy > 0)
                 Semantics(
-                  label: 'Copying files from selected folder',
+                  label: context.l10n.copyingFilesFromSelectedFolder,
                   child: SizedBox(
                     width: 200,
                     child: LinearProgressIndicator(
@@ -348,7 +350,7 @@ class _ImportStepViewState extends State<_ImportStepView> {
                 )
               else
                 Semantics(
-                  label: 'Preparing import',
+                  label: context.l10n.preparingImport,
                   child: CircularProgressIndicator(),
                 ),
               Semantics(
@@ -361,8 +363,8 @@ class _ImportStepViewState extends State<_ImportStepView> {
                             0),
                 child: Text(
                   _filesToCopy > 0
-                      ? 'Copying files... $_filesCopied / $_filesToCopy'
-                      : 'Preparing import...',
+                      ? context.l10n.copyingFiles(_filesCopied, _filesToCopy)
+                      : context.l10n.preparingImport2,
                 ),
               ),
             ],
@@ -374,12 +376,12 @@ class _ImportStepViewState extends State<_ImportStepView> {
             spacing: 16,
             children: [
               Semantics(
-                label: 'Scanning folder',
+                label: context.l10n.scanningFolder,
                 child: CircularProgressIndicator(),
               ),
               Semantics(
                 liveRegion: true,
-                child: const Text('Scanning folder...'),
+                child: Text(context.l10n.scanningFolder2),
               ),
             ],
           ),

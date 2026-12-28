@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/models/wake_schedule.dart';
 import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
@@ -78,7 +79,7 @@ class _PresenceSettingsPageState extends State<PresenceSettingsPage> {
       if (!mounted) return;
 
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Enter a number of minutes')),
+        SnackBar(content: Text(context.l10n.enterANumberOfMinutes)),
       );
       return;
     }
@@ -109,7 +110,7 @@ class _PresenceSettingsPageState extends State<PresenceSettingsPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Sleep & Wake')),
+      appBar: AppBar(title: Text(context.l10n.sleepAndWake)),
       body: ListenableBuilder(
         listenable: widget.controller,
         builder: (context, _) {
@@ -147,10 +148,8 @@ class _PresenceSettingsPageState extends State<PresenceSettingsPage> {
             onChanged: (v) {
               widget.controller.setUserPresenceEnabled(v);
             },
-            label: const Text('Auto sleep & wake'),
-            sublabel: const Text(
-              'Let the machine sleep when idle and wake on a schedule.',
-            ),
+            label: Text(context.l10n.autoSleepWake),
+            sublabel: Text(context.l10n.letTheMachineSleepWhenIdleAnd),
           ),
         ],
       ),
@@ -164,14 +163,13 @@ class _PresenceSettingsPageState extends State<PresenceSettingsPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Sleep',
+            context.l10n.sleep,
             style: Theme.of(context).textTheme.titleMedium
                 ?.copyWith(fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 4),
           Text(
-            'Put the machine to sleep after a period of inactivity (0 = disabled). '
-            'The timer resets whenever the machine is used.',
+            context.l10n.putTheMachineToSleepAfterA,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
               color: Theme.of(context).colorScheme.onSurface
                   .withValues(alpha: 0.7),
@@ -189,8 +187,8 @@ class _PresenceSettingsPageState extends State<PresenceSettingsPage> {
                     signed: true,
                     decimal: false,
                   ),
-                  decoration: const InputDecoration(
-                    suffixText: 'min',
+                  decoration: InputDecoration(
+                    suffixText: context.l10n.unitMinutes,
                     isDense: true,
                     contentPadding: EdgeInsets.symmetric(
                       horizontal: 8,
@@ -212,7 +210,7 @@ class _PresenceSettingsPageState extends State<PresenceSettingsPage> {
                 onPressed: () {
                   _commitSleepTimeout();
                 },
-                child: const Text('Set'),
+                child: Text(context.l10n.setLabel),
               ),
             ],
           ),
@@ -230,14 +228,13 @@ class _PresenceSettingsPageState extends State<PresenceSettingsPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Wake schedule',
+            context.l10n.wakeSchedule,
             style: Theme.of(context).textTheme.titleMedium
                 ?.copyWith(fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 4),
           Text(
-            'Schedule times for the machine to automatically wake up. '
-            'Useful for having the machine ready when you start your day.',
+            context.l10n.scheduleTimesForTheMachineToAutomatically,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
               color: Theme.of(context).colorScheme.onSurface
                   .withValues(alpha: 0.7),
@@ -260,7 +257,10 @@ class _PresenceSettingsPageState extends State<PresenceSettingsPage> {
                   ),
                   const SizedBox(width: 8),
                   Text(
-                    'Keeping awake until ${TimeOfDay.fromDateTime(widget.keepAwakeUntil!).format(context)}',
+                    context.l10n.keepingAwakeUntil(
+                      TimeOfDay.fromDateTime(widget.keepAwakeUntil!)
+                          .format(context),
+                    ),
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                       color: Theme.of(context).colorScheme.onPrimaryContainer,
                     ),
@@ -278,7 +278,7 @@ class _PresenceSettingsPageState extends State<PresenceSettingsPage> {
           const SizedBox(height: 16),
           ShadButton.outline(
             onPressed: () => _addSchedule(schedules),
-            child: const Text('Add Schedule'),
+            child: Text(context.l10n.addSchedule),
           ),
         ],
       ),
@@ -335,7 +335,7 @@ class _PresenceSettingsPageState extends State<PresenceSettingsPage> {
               if (schedule.daysOfWeek.isEmpty)
                 Chip(
                   label: Text(
-                    'Every day',
+                    context.l10n.everyDay,
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                   visualDensity: VisualDensity.compact,
@@ -344,7 +344,7 @@ class _PresenceSettingsPageState extends State<PresenceSettingsPage> {
                 for (int day = 1; day <= 7; day++)
                   FilterChip(
                     label: Text(
-                      _dayLabels[day - 1],
+                      context.l10n.message(_dayLabels[day - 1]),
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                     selected: schedule.daysOfWeek.contains(day),
@@ -360,7 +360,7 @@ class _PresenceSettingsPageState extends State<PresenceSettingsPage> {
             child: Row(
               children: [
                 Text(
-                  'Keep awake for',
+                  context.l10n.keepAwakeFor,
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 const SizedBox(width: 8),
@@ -383,8 +383,10 @@ class _PresenceSettingsPageState extends State<PresenceSettingsPage> {
                       final minutes = int.tryParse(value);
                       if (minutes != null && minutes > 720) {
                         ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Maximum is 720 minutes (12 hours)'),
+                          SnackBar(
+                            content: Text(
+                              context.l10n.maximumIs720Minutes12Hours,
+                            ),
                           ),
                         );
                         return;
@@ -408,9 +410,7 @@ class _PresenceSettingsPageState extends State<PresenceSettingsPage> {
           Padding(
             padding: const EdgeInsets.only(top: 4, left: 4),
             child: Text(
-              'How long to keep the machine on after waking up, '
-              'even if nobody uses it. After this time, the '
-              'regular timeout decides when it goes to sleep.',
+              context.l10n.howLongToKeepTheMachineOn,
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
@@ -430,7 +430,7 @@ class _PresenceSettingsPageState extends State<PresenceSettingsPage> {
                   _saveSchedules(updated);
                 },
                 child: Text(
-                  'Tap to select specific days',
+                  context.l10n.tapToSelectSpecificDays,
                   style: Theme.of(context).textTheme.bodySmall
                       ?.copyWith(color: Theme.of(context).colorScheme.primary),
                 ),

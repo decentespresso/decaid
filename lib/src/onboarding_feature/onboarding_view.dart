@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/widgets/accessible_button.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
@@ -194,12 +195,12 @@ class _Back extends StatelessWidget {
       padding: const EdgeInsets.all(4),
       child: AccessibleButton(
         key: OnboardingView.backButtonKey,
-        label: 'Back',
+        label: context.l10n.back,
         onTap: controller.back,
         child: ShadButton.ghost(
           onPressed: controller.back,
           leading: const Icon(LucideIcons.arrowLeft, size: 16),
-          child: Text('Back', style: theme.textTheme.small),
+          child: Text(context.l10n.back, style: theme.textTheme.small),
         ),
       ),
     );
@@ -223,18 +224,18 @@ class _Recovery extends StatelessWidget {
           Semantics(
             liveRegion: true,
             child: Text(
-              'Setup could not continue. Try again.',
+              context.l10n.setupCouldNotContinueTryAgain,
               style: theme.textTheme.p,
               textAlign: TextAlign.center,
             ),
           ),
           AccessibleButton(
             key: OnboardingView.retryButtonKey,
-            label: 'Retry',
+            label: context.l10n.retry,
             onTap: controller.retry,
             child: ShadButton(
               onPressed: controller.retry,
-              child: const Text('Retry'),
+              child: Text(context.l10n.retry),
             ),
           ),
         ],

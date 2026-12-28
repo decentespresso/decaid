@@ -4,6 +4,7 @@ import 'package:reaprime/src/account/decent_login_form.dart';
 import 'package:reaprime/src/account/account_tokens_section.dart';
 import 'package:reaprime/src/account/shot_publication_grants_section.dart';
 import 'package:reaprime/src/controllers/account_tokens_controller.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/services/account/decent_account_service.dart';
 import 'package:reaprime/src/services/account/shot_publication_grant_store.dart';
 import 'package:reaprime/src/services/app_log_upload_service.dart';
@@ -92,20 +93,14 @@ class _AccountPageState extends State<AccountPage> {
     final websiteSignOut = _websiteSignOut;
     if (!incomplete && !_unlinked) return null;
     final message = incomplete
-        ? 'Decaid could not confirm this account was removed from the device. '
-              'Try again before linking an account.'
+        ? context.l10n.decaidCouldNotConfirmThisAccountWas
         : websiteSignOut == DecentWebsiteSignOut.opened
-        ? 'Account unlinked from Decaid. Sign out of the Decent website in the '
-              'browser Decaid opened, then return here. Decaid cannot confirm '
-              'the website sign-out.'
+        ? context.l10n.accountUnlinkedFromDecaidSignOutOf
         : websiteSignOut == DecentWebsiteSignOut.unavailable
-        ? 'Account unlinked from Decaid, but no browser opened the Decent '
-              'website sign-out page, so the website may still be signed in.'
+        ? context.l10n.accountUnlinkedFromDecaidButNoBrowser
         : widget.accountService.oauthEnabled
-        ? 'Account unlinked from Decaid. Your Decent website session has not '
-              'been changed. You can sign out of the website separately. '
-              'Your next Decaid sign-in will require fresh authentication.'
-        : 'Account unlinked from Decaid.';
+        ? context.l10n.accountUnlinkedFromDecaidYourDecentWebsite
+        : context.l10n.accountUnlinkedFromDecaid;
     return ShadCard(
       key: const Key('account-unlink-notice'),
       child: Padding(
@@ -119,14 +114,14 @@ class _AccountPageState extends State<AccountPage> {
               ShadButton.outline(
                 key: const Key('account-unlink-retry'),
                 onPressed: _unlinkBusy ? null : _unlink,
-                child: const Text('Retry unlink'),
+                child: Text(context.l10n.retryUnlink),
               ),
             ] else if (widget.accountService.oauthEnabled) ...[
               const SizedBox(height: 12),
               ShadButton.outline(
                 key: const Key('account-website-sign-out'),
                 onPressed: _unlinkBusy ? null : _openWebsiteSignOut,
-                child: const Text('Sign out of Decent website'),
+                child: Text(context.l10n.signOutOfDecentWebsite),
               ),
             ],
           ],
@@ -144,7 +139,7 @@ class _AccountPageState extends State<AccountPage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'Account needs signing in again',
+              context.l10n.accountNeedsSigningInAgain,
               style: Theme.of(context).textTheme.titleMedium
                   ?.copyWith(fontWeight: FontWeight.bold),
             ),
@@ -154,7 +149,7 @@ class _AccountPageState extends State<AccountPage> {
             ShadButton.destructive(
               key: const Key('account-retained-unlink'),
               onPressed: _unlinkBusy ? null : _unlink,
-              child: const Text('Unlink Account'),
+              child: Text(context.l10n.unlinkAccount),
             ),
           ],
         ),
@@ -191,15 +186,13 @@ class _AccountPageState extends State<AccountPage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'Browser sign-in',
+              context.l10n.browserSignIn,
               style: Theme.of(context).textTheme.titleMedium
                   ?.copyWith(fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 4),
             Text(
-              'Move this account to browser sign-in. Signing in for the same '
-              'account keeps your registered machines. Until then your '
-              'existing session keeps working.',
+              context.l10n.moveThisAccountToBrowserSignIn,
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                 color: Theme.of(context).colorScheme.onSurface
                     .withValues(alpha: 0.7),
@@ -251,7 +244,7 @@ class _AccountPageState extends State<AccountPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Decent Account')),
+      appBar: AppBar(title: Text(context.l10n.decentAccount2)),
       body: SafeArea(
         top: false,
         child: SingleChildScrollView(
@@ -290,7 +283,7 @@ class _AccountPageState extends State<AccountPage> {
                                                 CrossAxisAlignment.start,
                                             children: [
                                               Text(
-                                                'Logged In',
+                                                context.l10n.loggedIn,
                                                 style: Theme.of(context)
                                                     .textTheme
                                                     .titleMedium,
@@ -310,7 +303,7 @@ class _AccountPageState extends State<AccountPage> {
                                     ShadButton.destructive(
                                       key: const Key('account-unlink'),
                                       onPressed: _unlinkBusy ? null : _unlink,
-                                      child: const Text('Unlink Account'),
+                                      child: Text(context.l10n.unlinkAccount),
                                     ),
                                   ],
                                 ),
@@ -341,13 +334,13 @@ class _AccountPageState extends State<AccountPage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Link Your Account',
+                        context.l10n.linkYourAccount,
                         style: Theme.of(context).textTheme.titleMedium
                             ?.copyWith(fontWeight: FontWeight.bold),
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Link your Decent Espresso account to verify your machine serial number and access additional features.',
+                        context.l10n.linkYourDecentEspressoAccountToVerify,
                         style: Theme.of(context).textTheme.bodySmall?.copyWith(
                           color: Theme.of(context).colorScheme.onSurface
                               .withValues(alpha: 0.7),
@@ -358,7 +351,7 @@ class _AccountPageState extends State<AccountPage> {
                         accountService: widget.accountService,
                         onSuccess: _onLinked,
                         onLoginStart: () => !_unlinkBusy && !_unlinkIncomplete,
-                        secondaryLabel: 'Cancel',
+                        secondaryLabel: context.l10n.cancel,
                         onSecondary: () => Navigator.of(context).pop(),
                       ),
                     ],

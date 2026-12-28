@@ -16,6 +16,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:logging/logging.dart';
 import 'package:reaprime/src/controllers/display_controller.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/services/account/shot_publication_authorizer.dart';
 import 'package:reaprime/src/services/account/shot_publication_service.dart';
 import 'package:reaprime/src/home_feature/widgets/quick_settings_widget.dart';
@@ -186,7 +187,8 @@ class _SkinViewHostState extends State<SkinViewHost> {
   }
 
   void _reportFailure() {
-    final message = widget.failure?.value;
+    final failure = widget.failure?.value;
+    final message = failure == null ? null : context.l10n.message(failure);
     if (message == null || !mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(message), duration: const Duration(seconds: 5)),
@@ -449,7 +451,7 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
       if (!mounted || !identical(attempt, _resumeAttempt)) return;
       setState(() {
         _isLoading = false;
-        _errorMessage = 'Failed to recover skin server: $error';
+        _errorMessage = context.l10n.failedToRecoverSkinServer(error);
       });
     }
   }
@@ -490,7 +492,7 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
         if (!mounted || !identical(attempt, _resumeAttempt)) return;
         setState(() {
           _isLoading = false;
-          _errorMessage = 'Failed to reload skin: $error';
+          _errorMessage = context.l10n.failedToReloadSkin(error);
         });
       }
     }
@@ -592,7 +594,7 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
       if (!mounted || !identical(attempt, _webViewAttempt)) return;
       setState(() {
         _isLoading = false;
-        _errorMessage = 'Failed to recover skin server: $error';
+        _errorMessage = context.l10n.failedToRecoverSkinServer(error);
       });
       return;
     }
@@ -611,13 +613,18 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
   void _showExitInstructions() {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(skinExitInstructions(defaultTargetPlatform)),
+        content: Text(
+          skinExitInstructions(
+            defaultTargetPlatform,
+            localize: context.l10n.message,
+          ),
+        ),
         duration: const Duration(seconds: 10),
         behavior: SnackBarBehavior.floating,
         margin: const EdgeInsets.all(16),
         showCloseIcon: true,
         action: SnackBarAction(
-          label: "Don't show again",
+          label: context.l10n.dontShowAgain,
           onPressed: () {
             ScaffoldMessenger.of(context).hideCurrentSnackBar();
             unawaited(
@@ -758,7 +765,7 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
       if (!mounted || !identical(attempt, _webViewAttempt)) return;
       setState(() {
         _isLoading = false;
-        _errorMessage = 'Failed to load skin: $error';
+        _errorMessage = context.l10n.failedToLoadSkin(error);
       });
     }
   }
@@ -850,43 +857,45 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
       case CompatibilityIssue.knownProblematicDevice:
         icon = Icons.tablet_android;
         iconColor = Colors.orange;
-        title = 'WebView Not Supported';
-        description =
-            'Your device has known compatibility issues with the embedded web view.\n\n${result.reason}';
+        title = context.l10n.webviewNotSupported;
+        description = context.l10n.yourDeviceHasKnownCompatibilityIssuesWith(
+          result.reason,
+        );
         break;
       case CompatibilityIssue.oldAndroidVersion:
         icon = Icons.phone_android;
         iconColor = Colors.orange;
-        title = 'Android Version Too Old';
-        description =
-            'Your Android version does not support the required WebView features.\n\n${result.reason}';
+        title = context.l10n.androidVersionTooOld;
+        description = context.l10n.yourAndroidVersionDoesNotSupportThe(
+          result.reason,
+        );
         break;
       case CompatibilityIssue.webViewRenderingFailed:
         icon = Icons.warning;
         iconColor = Colors.red;
-        title = 'WebView Test Failed';
-        description =
-            'The WebView compatibility test failed on your device.\n\n${result.reason}';
+        title = context.l10n.webviewTestFailed;
+        description = context.l10n.theWebviewCompatibilityTestFailedOnYour(
+          result.reason,
+        );
         break;
       case CompatibilityIssue.webViewNotAvailable:
         icon = Icons.error;
         iconColor = Colors.red;
-        title = 'WebView Not Available';
-        description =
-            'Unable to initialize WebView on your device.\n\n${result.reason}';
+        title = context.l10n.webviewNotAvailable;
+        description = context.l10n.unableToInitializeWebviewOnYourDevice(
+          result.reason,
+        );
         break;
       case CompatibilityIssue.webView2RuntimeMissing:
         icon = Icons.download;
         iconColor = Colors.orange;
-        title = 'WebView2 Runtime Missing';
-        description =
-            'Microsoft Edge WebView2 Runtime is required to display the '
-            'skin on Windows. Install it and restart the app.';
+        title = context.l10n.webview2RuntimeMissing;
+        description = context.l10n.microsoftEdgeWebview2RuntimeIsRequiredTo;
         break;
       default:
         icon = Icons.info;
         iconColor = Colors.blue;
-        title = 'Compatibility Issue';
+        title = context.l10n.compatibilityIssue;
         description = result.reason;
     }
 
@@ -911,7 +920,7 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
             const SizedBox(height: 8),
             const Divider(),
             Text(
-              'You can use an external browser instead:',
+              context.l10n.youCanUseAnExternalBrowserInstead,
               style: Theme.of(context).textTheme.bodyMedium
                   ?.copyWith(fontWeight: FontWeight.w500),
             ),
@@ -922,7 +931,7 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
                 ElevatedButton.icon(
                   onPressed: _openInExternalBrowser,
                   icon: const Icon(Icons.open_in_browser),
-                  label: const Text('Open in Browser'),
+                  label: Text(context.l10n.openInBrowser),
                   style: ElevatedButton.styleFrom(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 24,
@@ -933,11 +942,11 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
                 OutlinedButton.icon(
                   onPressed: _exitToDashboard,
                   icon: const Icon(Icons.dashboard),
-                  label: const Text('Dashboard'),
+                  label: Text(context.l10n.dashboard),
                 ),
                 ElevatedButton.icon(
                   icon: const Icon(Icons.qr_code),
-                  label: const Text('Show address'),
+                  label: Text(context.l10n.showAddress),
                   onPressed: () {
                     QuickSettingsWidget.showQRCodeDialog(
                       context,
@@ -948,7 +957,7 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
                 if (result.issue == CompatibilityIssue.webView2RuntimeMissing)
                   ElevatedButton.icon(
                     icon: const Icon(Icons.download),
-                    label: const Text('Install WebView2'),
+                    label: Text(context.l10n.installWebview2),
                     onPressed: () => launchUrl(
                       Uri.parse(
                         'https://go.microsoft.com/fwlink/p/?LinkId=2124703',
@@ -972,7 +981,7 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
                     WebViewCompatibilityChecker.clearCache();
                     await _checkCompatibilityAndInit();
                   },
-                  child: const Text('Retry Compatibility Check'),
+                  child: Text(context.l10n.retryCompatibilityCheck),
                 ),
                 TextButton(
                   onPressed: () {
@@ -981,7 +990,7 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
                     });
                     unawaited(_prepareListeners(_webViewAttempt));
                   },
-                  child: const Text('Ignore and load anyway'),
+                  child: Text(context.l10n.ignoreAndLoadAnyway),
                 ),
               ],
             ),
@@ -1019,7 +1028,7 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
-                'Unable to open browser. Please open $url manually.',
+                context.l10n.unableToOpenBrowserPleaseOpenManually(url),
               ),
               duration: const Duration(seconds: 5),
             ),
@@ -1031,7 +1040,7 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Error opening browser: $e'),
+            content: Text(context.l10n.errorOpeningBrowser(e)),
             duration: const Duration(seconds: 5),
           ),
         );
@@ -1048,7 +1057,7 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
           children: [
             const CircularProgressIndicator(),
             Text(
-              'Checking device compatibility...',
+              context.l10n.checkingDeviceCompatibility,
               style: Theme.of(context).textTheme.bodyLarge,
             ),
           ],
@@ -1083,7 +1092,7 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
                       : () => unawaited(
                           _retryListeners(widget.onRetryListeners!),
                         ),
-                  child: const Text('Retry'),
+                  child: Text(context.l10n.retry),
                 ),
               ),
             ),
@@ -1103,7 +1112,7 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
           children: [
             const CircularProgressIndicator(),
             Text(
-              'Reloading skin...',
+              context.l10n.reloadingSkin,
               style: Theme.of(context).textTheme.bodyLarge,
             ),
           ],
@@ -1241,7 +1250,7 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
         if (!isCurrentView()) return;
         setState(() {
           _isLoading = false;
-          _errorMessage = 'Failed to load skin: ${error.description}';
+          _errorMessage = context.l10n.failedToLoadSkin(error.description);
         });
       },
       onReceivedHttpError: (controller, request, errorResponse) {
@@ -1391,7 +1400,9 @@ class _SkinViewState extends State<SkinView> with WidgetsBindingObserver {
           !identical(resumeAttempt, _resumeAttempt)) {
         return;
       }
-      setState(() => _errorMessage = 'Failed to recover skin server: $error');
+      setState(
+        () => _errorMessage = context.l10n.failedToRecoverSkinServer(error),
+      );
     } finally {
       if (mounted) setState(() => _retryInProgress = false);
     }

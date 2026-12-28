@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:reaprime/build_info.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/plugins/plugin_manager.dart';
 import 'package:reaprime/src/settings/common.dart';
 import 'package:reaprime/src/settings/feature_flags.dart';
@@ -41,7 +42,7 @@ class AdvancedPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Advanced')),
+      appBar: AppBar(title: Text(context.l10n.advanced)),
       body: ListenableBuilder(
         listenable: controller,
         builder: (context, _) {
@@ -54,20 +55,26 @@ class AdvancedPage extends StatelessWidget {
                 ),
                 child: Row(
                   children: [
-                    const Expanded(child: Text('Log Level')),
+                    Expanded(child: Text(context.l10n.logLevel)),
                     DropdownButton<String>(
                       value: controller.logLevel,
                       onChanged: controller.updateLogLevel,
-                      items: const [
+                      items: [
                         DropdownMenuItem(
                           value: 'WARNING',
-                          child: Text('Warning'),
+                          child: Text(context.l10n.warning),
                         ),
-                        DropdownMenuItem(value: 'INFO', child: Text('Info')),
-                        DropdownMenuItem(value: 'FINE', child: Text('Fine')),
+                        DropdownMenuItem(
+                          value: 'INFO',
+                          child: Text(context.l10n.info),
+                        ),
+                        DropdownMenuItem(
+                          value: 'FINE',
+                          child: Text(context.l10n.fine),
+                        ),
                         DropdownMenuItem(
                           value: 'FINEST',
-                          child: Text('Finest'),
+                          child: Text(context.l10n.finest),
                         ),
                       ],
                     ),
@@ -86,9 +93,9 @@ class AdvancedPage extends StatelessWidget {
                       onChanged: (enabled) => setState(() {
                         manager.dispatchMetricsEnabled = enabled;
                       }),
-                      label: const Text('Plugin dispatch timing'),
-                      sublabel: const Text(
-                        'Shares timing statistics via the local API until disabled or restarted.',
+                      label: Text(context.l10n.pluginDispatchTiming),
+                      sublabel: Text(
+                        context.l10n.sharesTimingStatisticsViaTheLocalApi,
                       ),
                     ),
                   ),
@@ -96,8 +103,12 @@ class AdvancedPage extends StatelessWidget {
               const SettingsDivider(),
               SettingsTile(
                 icon: Icons.settings_remote_outlined,
-                label: 'Gateway Mode',
-                trailing: Text(_gatewayModeLabel(controller.gatewayMode)),
+                label: context.l10n.gatewayMode,
+                trailing: Text(
+                  context.l10n.message(
+                    _gatewayModeLabel(controller.gatewayMode),
+                  ),
+                ),
                 onTap: () => _showGatewayModePicker(context),
               ),
               const SettingsDivider(),
@@ -109,8 +120,8 @@ class AdvancedPage extends StatelessWidget {
                     vertical: 8,
                   ),
                   child: InputDecorator(
-                    decoration: const InputDecoration(
-                      labelText: 'Skin composition (diagnostic)',
+                    decoration: InputDecoration(
+                      labelText: context.l10n.skinCompositionDiagnostic,
                     ),
                     child: DropdownButtonHideUnderline(
                       child: DropdownButton<bool>(
@@ -119,14 +130,14 @@ class AdvancedPage extends StatelessWidget {
                         ),
                         isExpanded: true,
                         isDense: true,
-                        items: const [
+                        items: [
                           DropdownMenuItem(
                             value: false,
-                            child: Text('HC (default)'),
+                            child: Text(context.l10n.hcDefault),
                           ),
                           DropdownMenuItem(
                             value: true,
-                            child: Text('TLHC (HC fallback)'),
+                            child: Text(context.l10n.tlhcHcFallback),
                           ),
                         ],
                         onChanged: (value) async {
@@ -139,9 +150,11 @@ class AdvancedPage extends StatelessWidget {
                           } catch (_) {
                             if (context.mounted) {
                               ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
+                                SnackBar(
                                   content: Text(
-                                    'Composition setting could not be saved.',
+                                    context
+                                        .l10n
+                                        .compositionSettingCouldNotBeSaved,
                                   ),
                                 ),
                               );
@@ -161,7 +174,7 @@ class AdvancedPage extends StatelessWidget {
                   vertical: 8,
                 ),
                 child: Text(
-                  'Experimental Features',
+                  context.l10n.experimentalFeatures,
                   style: Theme.of(context).textTheme.titleSmall,
                 ),
               ),
@@ -180,15 +193,13 @@ class AdvancedPage extends StatelessWidget {
                       v,
                     );
                   },
-                  label: const Text('Smart Step Advance'),
+                  label: Text(context.l10n.smartStepAdvance),
                 ),
               ),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: Text(
-                  'When a profile step has both a weight and firmware exit condition, '
-                  'defer the weight-based advance to avoid racing the DE1 and skipping '
-                  'a step. Disable if you experience unexpected step behavior.',
+                  context.l10n.whenAProfileStepHasBothA,
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ),
@@ -209,14 +220,13 @@ class AdvancedPage extends StatelessWidget {
                         v,
                       );
                     },
-                    label: const Text('Use MTU value of 517'),
+                    label: Text(context.l10n.useMtuValueOf517),
                   ),
                 ),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: Text(
-                    'Will try to negotiate a larger MTU value '
-                    'for Bluetooth connections. ',
+                    context.l10n.willTryToNegotiateALargerMtu,
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ),
@@ -231,7 +241,7 @@ class AdvancedPage extends StatelessWidget {
                     vertical: 8,
                   ),
                   child: Text(
-                    'Firmware',
+                    context.l10n.firmware2,
                     style: Theme.of(context).textTheme.titleSmall,
                   ),
                 ),
@@ -243,7 +253,7 @@ class AdvancedPage extends StatelessWidget {
                   vertical: 8,
                 ),
                 child: Text(
-                  'Simulated Devices',
+                  context.l10n.simulatedDevices,
                   style: Theme.of(context).textTheme.titleSmall,
                 ),
               ),
@@ -267,7 +277,9 @@ class AdvancedPage extends StatelessWidget {
                       await controller.setSimulatedDevices(current);
                     },
                     label: Text(
-                      type.name[0].toUpperCase() + type.name.substring(1),
+                      context.l10n.message(
+                        type.name[0].toUpperCase() + type.name.substring(1),
+                      ),
                     ),
                   ),
                 ),
@@ -279,7 +291,7 @@ class AdvancedPage extends StatelessWidget {
                 child: ShadSwitch(
                   value: controller.mockDe1GhcPresent,
                   onChanged: controller.setMockDe1GhcPresent,
-                  label: const Text('Mock DE1: GHC on'),
+                  label: Text(context.l10n.mockDe1GhcOn),
                 ),
               ),
               if (Platform.isMacOS ||
@@ -299,7 +311,7 @@ class AdvancedPage extends StatelessWidget {
                         await setSimulatedWebViewDevice(null);
                       }
                     },
-                    label: const Text('Simulated WebViews'),
+                    label: Text(context.l10n.simulatedWebviews),
                   ),
                 ),
                 if (controller.enableSimulatedWebViews)
@@ -308,8 +320,10 @@ class AdvancedPage extends StatelessWidget {
                     builder: (context, selected, _) {
                       return SettingsTile(
                         icon: Icons.devices_outlined,
-                        label: 'Simulated Device',
-                        trailing: Text(selected?.name ?? 'Native WebView'),
+                        label: context.l10n.simulatedDevice,
+                        trailing: Text(
+                          selected?.name ?? context.l10n.nativeWebview,
+                        ),
                         onTap: () =>
                             _showSimulatedWebViewPicker(context, selected),
                       );
@@ -320,7 +334,7 @@ class AdvancedPage extends StatelessWidget {
 
               ListTile(
                 leading: const Icon(LucideIcons.bug),
-                title: const Text('Debug view'),
+                title: Text(context.l10n.debugView),
                 trailing: const Icon(Icons.chevron_right, size: 20),
                 onTap: () =>
                     Navigator.pushNamed(context, DebugItemListView.routeName),
@@ -334,7 +348,7 @@ class AdvancedPage extends StatelessWidget {
                     color: Theme.of(context).colorScheme.error,
                   ),
                   title: Text(
-                    'Exit Decaid',
+                    context.l10n.exitDecaid,
                     style: TextStyle(
                       color: Theme.of(context).colorScheme.error,
                     ),
@@ -358,11 +372,8 @@ class AdvancedPage extends StatelessWidget {
               ListTile(
                 key: const Key('advanced-reset-onboarding'),
                 leading: const Icon(Icons.restart_alt),
-                title: const Text('Reset onboarding'),
-                subtitle: const Text(
-                  'Run the setup screens again on the next cold launch. Your '
-                  'account, consent, plugins, devices, skins and data are kept.',
-                ),
+                title: Text(context.l10n.resetOnboarding),
+                subtitle: Text(context.l10n.runTheSetupScreensAgainOnThe),
                 onTap: () => _confirmOnboardingReset(context),
               ),
               if (credentials != null) ...[
@@ -380,22 +391,18 @@ class AdvancedPage extends StatelessWidget {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Reset onboarding?'),
-        content: const Text(
-          'Setup screens will run on the next cold launch of Decaid. Your '
-          'account, consent choices, plugins, devices, skins, profiles and data '
-          'are kept, and this session keeps running until you close the app.',
-        ),
+        title: Text(dialogContext.l10n.resetOnboarding2),
+        content: Text(dialogContext.l10n.setupScreensWillRunOnTheNext),
         actions: [
           TextButton(
             key: const Key('advanced-reset-onboarding-cancel'),
             onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Cancel'),
+            child: Text(dialogContext.l10n.cancel),
           ),
           TextButton(
             key: const Key('advanced-reset-onboarding-confirm'),
             onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('Reset onboarding'),
+            child: Text(dialogContext.l10n.resetOnboarding),
           ),
         ],
       ),
@@ -406,17 +413,13 @@ class AdvancedPage extends StatelessWidget {
     } catch (_) {
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Could not save the onboarding reset. Try again.'),
-        ),
+        SnackBar(content: Text(context.l10n.couldNotSaveTheOnboardingResetTry)),
       );
       return;
     }
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Setup screens will run on the next cold launch.'),
-      ),
+      SnackBar(content: Text(context.l10n.setupScreensWillRunOnTheNext2)),
     );
   }
 
@@ -428,10 +431,9 @@ class AdvancedPage extends StatelessWidget {
       context: context,
       builder: (dialogContext) {
         return ShadDialog(
-          title: const Text('Simulated Device'),
-          description: const Text(
-            'Resize the window and spoof viewport/touch APIs to preview skins '
-            'as they appear on Decent tablets.',
+          title: Text(dialogContext.l10n.simulatedDevice),
+          description: Text(
+            dialogContext.l10n.resizeTheWindowAndSpoofViewportTouch,
           ),
           child: Material(
             type: MaterialType.transparency,
@@ -439,9 +441,9 @@ class AdvancedPage extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 ListTile(
-                  title: const Text('Native WebView'),
+                  title: Text(dialogContext.l10n.nativeWebview),
                   subtitle: Text(
-                    'Use this machine\'s real WebView, no spoofing.',
+                    dialogContext.l10n.useThisMachinesRealWebviewNoSpoofing,
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                   trailing: selected == null ? const Icon(Icons.check) : null,
@@ -492,9 +494,9 @@ class AdvancedPage extends StatelessWidget {
       context: context,
       builder: (dialogContext) {
         return ShadDialog(
-          title: const Text('Gateway Mode'),
-          description: const Text(
-            'Control how external skins interact with the machine',
+          title: Text(dialogContext.l10n.gatewayMode),
+          description: Text(
+            dialogContext.l10n.controlHowExternalSkinsInteractWithThe,
           ),
           actions: [
             TextButton.icon(
@@ -503,7 +505,7 @@ class AdvancedPage extends StatelessWidget {
                 showGatewayModeInfoDialog(context);
               },
               icon: const Icon(Icons.info_outline, size: 16),
-              label: const Text('Learn more'),
+              label: Text(dialogContext.l10n.learnMore),
             ),
           ],
           child: Material(
@@ -519,18 +521,17 @@ class AdvancedPage extends StatelessWidget {
                   String subtitle;
                   switch (mode) {
                     case GatewayMode.tracking:
-                      subtitle =
-                          'External skins control the machine. This app adds '
-                          'weight tracking and stops the shot at your target. '
-                          '(Used by most skins.)';
+                      subtitle = dialogContext
+                          .l10n
+                          .externalSkinsControlTheMachineThisApp;
                     case GatewayMode.full:
-                      subtitle =
-                          'External skins fully control the machine, including '
-                          'stopping the shot. This app only displays status.';
+                      subtitle = dialogContext
+                          .l10n
+                          .externalSkinsFullyControlTheMachineIncluding;
                     case GatewayMode.disabled:
-                      subtitle =
-                          'This app controls the machine directly. External '
-                          'skins can\'t. (Legacy.)';
+                      subtitle = dialogContext
+                          .l10n
+                          .thisAppControlsTheMachineDirectlyExternal;
                   }
                   return ListTile(
                     title: Text(

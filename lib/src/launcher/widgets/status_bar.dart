@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/widget_previews.dart';
+import 'package:reaprime/src/localization/app_localizations.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/controllers/battery_controller.dart';
 import 'package:reaprime/src/controllers/charging_logic.dart';
 import 'package:reaprime/src/controllers/de1_controller.dart';
@@ -114,7 +116,7 @@ class _MachineStatus extends StatelessWidget {
         if (de1 == null) {
           return _StatusChip(
             icon: LucideIcons.coffee,
-            label: 'No machine',
+            label: context.l10n.noMachine,
             color: ShadTheme.of(context).colorScheme.mutedForeground,
           );
         }
@@ -124,8 +126,8 @@ class _MachineStatus extends StatelessWidget {
           builder: (context, snapshot) {
             final state = snapshot.data?.state.state;
             final stateLabel = state != null
-                ? _machineStateLabel(state)
-                : 'connecting';
+                ? _machineStateLabel(context.l10n, state)
+                : context.l10n.machineStateConnecting;
             final color = _machineStateColor(context, state);
 
             return _StatusChip(
@@ -139,18 +141,19 @@ class _MachineStatus extends StatelessWidget {
     );
   }
 
-  static String _machineStateLabel(MachineState state) {
+  static String _machineStateLabel(AppLocalizations l10n, MachineState state) {
     return switch (state) {
-      MachineState.idle || MachineState.schedIdle => 'idle',
-      MachineState.heating || MachineState.preheating => 'heating',
-      MachineState.sleeping => 'sleep',
-      MachineState.espresso => 'espresso',
-      MachineState.hotWater => 'hot water',
-      MachineState.flush => 'flush',
-      MachineState.steam => 'steam',
-      MachineState.steamRinse => 'steam rinse',
-      MachineState.needsWater => 'needs water',
-      MachineState.error => 'error',
+      MachineState.idle || MachineState.schedIdle => l10n.machineStateIdle,
+      MachineState.heating ||
+      MachineState.preheating => l10n.machineStateHeating,
+      MachineState.sleeping => l10n.machineStateSleep,
+      MachineState.espresso => l10n.machineStateEspresso,
+      MachineState.hotWater => l10n.machineStateHotWater,
+      MachineState.flush => l10n.machineStateFlush,
+      MachineState.steam => l10n.machineStateSteam,
+      MachineState.steamRinse => l10n.machineStateSteamRinse,
+      MachineState.needsWater => l10n.machineStateNeedsWater,
+      MachineState.error => l10n.machineStateError,
       _ => state.name,
     };
   }
@@ -195,14 +198,14 @@ class _ScaleStatus extends StatelessWidget {
             label = scaleController.connectedScale().name;
             color = Colors.green;
           } catch (_) {
-            label = 'Connected';
+            label = context.l10n.connected;
             color = Colors.green;
           }
         } else if (state == device.ConnectionState.connecting) {
-          label = 'Connecting';
+          label = context.l10n.connecting;
           color = Colors.orange;
         } else {
-          label = 'No scale';
+          label = context.l10n.noScale;
           color = ShadTheme.of(context).colorScheme.mutedForeground;
         }
 
@@ -289,7 +292,7 @@ class _QrButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return Semantics(
       button: true,
-      label: 'Show QR code for WebUI',
+      label: context.l10n.showWebUiQr,
       child: ExcludeSemantics(
         child: ShadIconButton.ghost(
           icon: const Icon(LucideIcons.qrCode, size: 18),
@@ -307,11 +310,11 @@ class _QrButton extends StatelessWidget {
     showShadDialog(
       context: context,
       builder: (context) => ShadDialog(
-        title: const Text('Scan to connect'),
+        title: Text(context.l10n.scanToConnect),
         description: Text(url),
         actions: [
           ShadButton.outline(
-            child: const Text('Close'),
+            child: Text(context.l10n.close),
             onPressed: () => Navigator.of(context).pop(),
           ),
         ],

@@ -17,14 +17,13 @@ void main() {
         'Could not read backup ZIP',
         reason: reason,
       );
-      final snackBar = backupImportErrorSnackBar(error);
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
             body: Builder(
               builder: (context) => TextButton(
-                onPressed: () =>
-                    ScaffoldMessenger.of(context).showSnackBar(snackBar),
+                onPressed: () => ScaffoldMessenger.of(context)
+                    .showSnackBar(backupImportErrorSnackBar(context, error)),
                 child: const Text('Show error'),
               ),
             ),

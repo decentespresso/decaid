@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:logging/logging.dart';
+import 'package:reaprime/src/localization/app_localizations.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/services/security_scoped_file.dart';
 import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:reaprime/src/skin_feature/skin_view.dart';
@@ -83,16 +85,16 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Web Interface'),
+        title: Text(context.l10n.webInterface),
         actions: [
           PageActionMenu(
             enabled: !_isInstalling,
-            tooltip: 'Skin actions',
-            checkingLabel: 'Checking for skin updates',
+            tooltip: context.l10n.skinActions,
+            checkingLabel: context.l10n.checkingForSkinUpdates,
             onCheckForUpdates: () => _checkForSkinUpdates(context),
             updateCheck: widget.webUIStorage.updateCheck,
             onUpdatesChecked: () => setState(() {}),
-            installLabel: 'Install skin',
+            installLabel: context.l10n.installSkin,
             onInstall: (action) => _handleInstallAction(context, action),
           ),
         ],
@@ -119,7 +121,9 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
                 Align(
                   alignment: Alignment.centerLeft,
                   child: _ActionButton(
-                    label: Platform.isLinux ? 'Open in Browser' : 'Go to skin',
+                    label: Platform.isLinux
+                        ? context.l10n.openInBrowser
+                        : context.l10n.goToSkin,
                     icon: Platform.isLinux ? Icons.open_in_browser : Icons.web,
                     onPressed: _goToSkin,
                   ),
@@ -151,13 +155,13 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Active Skin',
+                context.l10n.activeSkin,
                 style: Theme.of(context).textTheme.titleMedium
                     ?.copyWith(fontWeight: FontWeight.bold),
               ),
               const SizedBox(height: 4),
               Text(
-                'Choose and manage your skins',
+                context.l10n.chooseAndManageYourSkins,
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                   color: Theme.of(context).colorScheme.onSurface
                       .withValues(alpha: 0.7),
@@ -189,7 +193,9 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
         const SizedBox(width: 8),
         Flexible(
           child: Text(
-            serving ? 'Skin server running' : 'Skin server stopped',
+            serving
+                ? context.l10n.skinServerRunning
+                : context.l10n.skinServerStopped,
             overflow: TextOverflow.ellipsis,
             style: Theme.of(context).textTheme.bodySmall
                 ?.copyWith(color: muted),
@@ -203,7 +209,7 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
       if (!Platform.isLinux) {
         actions.add(
           _ActionButton.ghost(
-            label: 'Open in browser',
+            label: context.l10n.openInBrowser2,
             icon: Icons.open_in_browser,
             size: ShadButtonSize.sm,
             foregroundColor: muted,
@@ -215,7 +221,7 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
       }
       actions.add(
         _ActionButton.ghost(
-          label: 'Stop server',
+          label: context.l10n.stopServer,
           icon: Icons.stop,
           size: ShadButtonSize.sm,
           foregroundColor: ShadTheme.of(context).colorScheme.destructive,
@@ -228,7 +234,7 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
     } else {
       actions.add(
         _ActionButton.ghost(
-          label: 'Start server',
+          label: context.l10n.startServer,
           icon: Icons.play_arrow,
           size: ShadButtonSize.sm,
           foregroundColor: muted,
@@ -290,7 +296,11 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
             },
             items: [
               ...installedSkins.map((skin) {
-                final detail = _installationDetail(skin, installedSkins);
+                final detail = _installationDetail(
+                  context.l10n,
+                  skin,
+                  installedSkins,
+                );
                 return DropdownMenuItem(
                   value: skin.id,
                   child: Row(
@@ -346,7 +356,7 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
                           child: IconButton(
                             padding: EdgeInsets.zero,
                             iconSize: 16,
-                            tooltip: 'Remove ${skin.name}',
+                            tooltip: context.l10n.remove(skin.name),
                             icon: const Icon(Icons.delete_outline),
                             onPressed: () async {
                               Navigator.of(context).pop();
@@ -365,7 +375,7 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
                   (Platform.isAndroid &&
                       (_storagePermissionGranted ||
                           _selectedSkinId == _liveEditSkinId)))
-                const DropdownMenuItem(
+                DropdownMenuItem(
                   value: _liveEditSkinId,
                   child: Row(
                     children: [
@@ -373,7 +383,7 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
                       SizedBox(width: 8),
                       Flexible(
                         child: Text(
-                          'Live-edit from folder...',
+                          context.l10n.liveEditFromFolder,
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
@@ -413,18 +423,19 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
 
   Future<void> _removeSkin(WebUISkin skin) async {
     final detail = _installationDetail(
+      context.l10n,
       skin,
       widget.webUIStorage.installedSkins,
     );
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Remove skin?'),
+        title: Text(dialogContext.l10n.removeSkin),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Remove "${skin.name}"? This cannot be undone.'),
+            Text(dialogContext.l10n.removeThisCannotBeUndone(skin.name)),
             const SizedBox(height: 8),
             Text(detail),
           ],
@@ -432,11 +443,11 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Cancel'),
+            child: Text(dialogContext.l10n.cancel),
           ),
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('Remove'),
+            child: Text(dialogContext.l10n.remove2),
           ),
         ],
       ),
@@ -479,9 +490,9 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
               );
               if (mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
+                  SnackBar(
                     content: Text(
-                      'Skin removed, but the skin server could not restart',
+                      context.l10n.skinRemovedButTheSkinServerCould,
                     ),
                   ),
                 );
@@ -492,8 +503,9 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Failed to remove skin: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(context.l10n.failedToRemoveSkin(e))),
+        );
       }
     }
 
@@ -510,7 +522,7 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
         children: [
           Icon(Icons.check_circle, color: Colors.green, size: 20),
           const SizedBox(width: 8),
-          const Text('Full storage access granted'),
+          Text(context.l10n.fullStorageAccessGranted),
         ],
       );
     }
@@ -519,12 +531,12 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'Grant full storage access to live-edit skins from external folders without copying.',
+          context.l10n.grantFullStorageAccessToLiveEdit,
           style: Theme.of(context).textTheme.bodySmall,
         ),
         const SizedBox(height: 8),
         _ActionButton.outline(
-          label: 'Grant Storage Access',
+          label: context.l10n.grantStorageAccess,
           icon: Icons.folder_open,
           onPressed: () async {
             final result = await Permission.manageExternalStorage.request();
@@ -550,14 +562,16 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
       if (mounted) {
         final savedDefault = widget.webUIStorage.defaultSkin;
         final savedState = savedDefault == null
-            ? 'no default skin is saved'
-            : '${savedDefault.name} is still the saved default';
+            ? context.l10n.noDefaultSkinIsSaved
+            : context.l10n.isStillTheSavedDefault(savedDefault.name);
         setState(() => _selectedSkinId = savedDefault?.id);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              '$servedMessage, but saving it as the default skin failed; '
-              '$savedState',
+              context.l10n.butSavingItAsTheDefaultSkin(
+                servedMessage,
+                savedState,
+              ),
             ),
           ),
         );
@@ -573,6 +587,7 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
   }
 
   Future<void> _restartServerWithSkin(String skinId) async {
+    final l10n = context.l10n;
     try {
       final skin = widget.webUIStorage.getSkin(skinId);
       if (skin == null) throw Exception('Selected skin not found');
@@ -584,22 +599,23 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
 
       await _saveServedSkin(
         skin,
-        servedMessage: 'Skin server restarted with ${skin.name}',
+        servedMessage: l10n.skinServerRestartedWith(skin.name),
       );
     } catch (e) {
       _log.severe('Failed to restart WebUI server', e);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to restart skin server: $e')),
+          SnackBar(content: Text(context.l10n.failedToRestartSkinServer(e))),
         );
       }
     }
   }
 
   Future<void> _startSelectedSkin() async {
+    final l10n = context.l10n;
     if (_selectedSkinId == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please select a skin first')),
+        SnackBar(content: Text(context.l10n.pleaseSelectASkinFirst)),
       );
       return;
     }
@@ -617,12 +633,12 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
 
       await _saveServedSkin(
         skin,
-        servedMessage: 'Skin server started with ${skin.name}',
+        servedMessage: l10n.skinServerStartedWith(skin.name),
       );
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to start skin server: $e')),
+          SnackBar(content: Text(context.l10n.failedToStartSkinServer(e))),
         );
       }
     }
@@ -666,17 +682,17 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: isNewCopy
-                ? const Text('Custom skin installed')
+                ? Text(context.l10n.customSkinInstalled)
                 : Row(
                     children: [
-                      const Expanded(
-                        child: Text('Custom skin installed and loaded'),
+                      Expanded(
+                        child: Text(context.l10n.customSkinInstalledAndLoaded),
                       ),
                       ShadButton.outline(
                         onPressed: () async {
                           await _openWebUIInBrowser();
                         },
-                        child: const Text("Open"),
+                        child: Text(context.l10n.open),
                       ),
                     ],
                   ),
@@ -720,8 +736,8 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
         builder: (context, setDialogState) => AlertDialog(
           title: Text(
             release
-                ? 'Install from GitHub Release'
-                : 'Install from GitHub Branch',
+                ? context.l10n.installFromGithubRelease
+                : context.l10n.installFromGithubBranch,
           ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -729,38 +745,40 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
               TextField(
                 controller: _repoController,
                 autofocus: true,
-                decoration: const InputDecoration(
-                  labelText: 'Repository',
+                decoration: InputDecoration(
+                  labelText: context.l10n.repository,
                   hintText: 'owner/repo',
                 ),
               ),
               TextField(
                 controller: _detailController,
                 decoration: InputDecoration(
-                  labelText: release ? 'Asset name (optional)' : 'Branch',
+                  labelText: release
+                      ? context.l10n.assetNameOptional
+                      : context.l10n.branch,
                   hintText: release ? 'skin.zip' : 'main',
                 ),
               ),
               if (adoptionTargets.isNotEmpty) ...[
                 const SizedBox(height: 12),
                 InputDecorator(
-                  decoration: const InputDecoration(
-                    labelText: 'Installation target',
+                  decoration: InputDecoration(
+                    labelText: context.l10n.installationTarget,
                   ),
                   child: DropdownButtonHideUnderline(
                     child: DropdownButton<String>(
                       isExpanded: true,
                       value: adoptInstallationId ?? _newCopyTarget,
                       items: [
-                        const DropdownMenuItem(
+                        DropdownMenuItem(
                           value: _newCopyTarget,
-                          child: Text('Install as a new copy'),
+                          child: Text(context.l10n.installAsANewCopy),
                         ),
                         ...adoptionTargets.map(
                           (skin) => DropdownMenuItem(
                             value: skin.id,
                             child: Text(
-                              'Adopt ${skin.name} (${skin.id})',
+                              context.l10n.adopt(skin.name, skin.id),
                               overflow: TextOverflow.ellipsis,
                             ),
                           ),
@@ -780,11 +798,11 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
           actions: [
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('Cancel'),
+              child: Text(context.l10n.cancel),
             ),
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('Install'),
+              child: Text(context.l10n.install),
             ),
           ],
         ),
@@ -823,8 +841,8 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Skin installed from GitHub'),
+          SnackBar(
+            content: Text(context.l10n.skinInstalledFromGithub),
             backgroundColor: Colors.green,
           ),
         );
@@ -864,12 +882,16 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
             SnackBar(
               content: Row(
                 children: [
-                  Expanded(child: Text('Live-editing from $selectedDirectory')),
+                  Expanded(
+                    child: Text(
+                      context.l10n.liveEditingFrom(selectedDirectory),
+                    ),
+                  ),
                   ShadButton.outline(
                     onPressed: () async {
                       await _openWebUIInBrowser();
                     },
-                    child: const Text("Open"),
+                    child: Text(context.l10n.open),
                   ),
                 ],
               ),
@@ -879,8 +901,8 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
       } else {
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('index.html not found in selected folder'),
+            SnackBar(
+              content: Text(context.l10n.indexHtmlNotFoundInSelectedFolder),
             ),
           );
         }
@@ -923,8 +945,8 @@ class _SkinSelectorPageState extends State<SkinSelectorPage>
 
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Skin updates completed'),
+        SnackBar(
+          content: Text(context.l10n.skinUpdatesCompleted),
           backgroundColor: Colors.green,
         ),
       );
@@ -986,14 +1008,21 @@ String _sourceLabel(WebUISkin skin) {
   return redacted.isEmpty ? 'URL' : 'URL $redacted';
 }
 
-String _installationDetail(WebUISkin skin, List<WebUISkin> installedSkins) {
+String _installationDetail(
+  AppLocalizations l10n,
+  WebUISkin skin,
+  List<WebUISkin> installedSkins,
+) {
   final duplicate = installedSkins.any(
     (other) =>
         other.id != skin.id &&
         (other.name == skin.name || other.manifestId == skin.manifestId),
   );
   final status = skin.isBundled ? 'Bundled' : 'User-installed';
-  final parts = <String>[_sourceLabel(skin), status];
+  final parts = <String>[
+    l10n.message(_sourceLabel(skin)),
+    l10n.message(status),
+  ];
   if (duplicate) parts.add(skin.id);
   return parts.join(' · ');
 }
