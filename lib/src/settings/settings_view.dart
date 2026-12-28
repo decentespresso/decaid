@@ -395,6 +395,16 @@ class SettingsView extends StatelessWidget {
                       Navigator.of(dialogContext).pop();
                     },
                   ),
+                const Divider(),
+                SwitchListTile(
+                  title: Text(l10n.flagWrongTranslations),
+                  subtitle: Text(l10n.flagWrongTranslationsHelp),
+                  value: controller.flagTranslations,
+                  onChanged: (enabled) {
+                    controller.setFlagTranslations(enabled);
+                    Navigator.of(dialogContext).pop();
+                  },
+                ),
               ],
             ),
           ),

@@ -8826,8 +8826,8 @@ components:
           description: Description of the feedback
         type:
           type: string
-          enum: [bug, feature, question, other]
-          description: Type of feedback
+          enum: [bug, feature, question, translation, other]
+          description: Type of feedback. `translation` is used by the native translation reports.
         includeLogs:
           type: boolean
           default: true

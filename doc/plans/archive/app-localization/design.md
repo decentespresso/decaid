@@ -31,3 +31,23 @@ when they are shown, and returns unknown text unchanged.
 In English on purpose: import report files, logs, product, device and plugin
 names, plugin permission codes, and option values users must type exactly. Skins
 and plugin pages carry their own translations.
+
+## Reporting a wrong translation
+
+The Language picker in Settings has a "Flag Wrong Translations" switch, off by
+default and off again after a restart. It shows a draggable flag button above every page. The user
+taps it, taps the wrong text, and enters a better one.
+
+The tap is hit-tested against the rendered page, so it works on every native
+page without tagging each `Text`. `TranslationCatalog` matches the text against
+the bundled ARB files to find its key and English source. When it finds a match,
+the report carries the template with its placeholders, not the values filled in
+on screen. Otherwise it carries the shown text, which the dialog displays first.
+
+Reports reuse `FeedbackService`: a verified Decent account is required, one
+public GitHub issue labelled `translation` is created per report, and no logs or
+system information are attached. A maintainer applies accepted wording to the
+sheet and the ARB files; reports never change the app directly.
+
+Texts inside skins and plugin pages cannot be selected because they are web
+content.

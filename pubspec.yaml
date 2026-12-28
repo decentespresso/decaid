@@ -195,6 +195,10 @@ flutter:
     - assets/web/
     - assets/ble-reconnect-diagnostics/
     - assets/api/
+    - lib/src/localization/app_en.arb
+    - lib/src/localization/app_de.arb
+    - lib/src/localization/app_zh.arb
+    - lib/src/localization/app_zh_Hant.arb
     - assets/plugins/time-to-ready.reaplugin/
     - assets/plugins/visualizer.reaplugin/
     - assets/plugins/settings.reaplugin/

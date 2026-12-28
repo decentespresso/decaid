@@ -4213,6 +4213,46 @@ class AppLocalizationsZh extends AppLocalizations {
   String feedbackAttachmentsFailed(Object advice) {
     return '无法上传附件。请检查 Gists 写入权限，然后重试，或取消勾选日志/移除截图。$advice';
   }
+
+  @override
+  String get translation => '翻译';
+
+  @override
+  String get flagWrongTranslations => '标记错误翻译';
+
+  @override
+  String get flagWrongTranslationsHelp =>
+      '在每个画面上显示标记按钮。点击按钮，再点击要更正的文字。按钮挡住内容时可以拖动。关闭应用后自动关闭。';
+
+  @override
+  String get tapTheWrongText => '请点击有误的文字';
+
+  @override
+  String get thatTextCantBeSelected => '无法选择该文字。皮肤或插件页面中的文字不属于本应用，请使用“发送反馈”。';
+
+  @override
+  String get suggestATranslation => '建议更好的翻译';
+
+  @override
+  String get suggestATranslationNotice =>
+      '将作为公开的 GitHub 问题发送：以下显示的全部内容都会公开。您必须登录 Decent 账户。';
+
+  @override
+  String get englishText => '英文原文';
+
+  @override
+  String get currentTranslation => '当前文字';
+
+  @override
+  String get betterTranslation => '更好的文字';
+
+  @override
+  String get enterADifferentTranslation => '请输入与当前不同的文字。';
+
+  @override
+  String keepThesePartsUnchanged(String parts) {
+    return '请保留这些部分不变：$parts';
+  }
 }
 
 /// The translations for Chinese, using the Han script (`zh_Hant`).
@@ -8424,5 +8464,45 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
   @override
   String feedbackAttachmentsFailed(Object advice) {
     return '無法上傳附件。請檢查 Gists 寫入權限，然後重試，或取消勾選日誌/移除截圖。$advice';
+  }
+
+  @override
+  String get translation => '翻譯';
+
+  @override
+  String get flagWrongTranslations => '標記錯誤翻譯';
+
+  @override
+  String get flagWrongTranslationsHelp =>
+      '在每個畫面上顯示標記按鈕。點擊按鈕，再點擊要更正的文字。按鈕擋住內容時可以拖動。關閉應用程式後自動關閉。';
+
+  @override
+  String get tapTheWrongText => '請點擊有誤的文字';
+
+  @override
+  String get thatTextCantBeSelected => '無法選擇該文字。皮膚或外掛頁面中的文字不屬於本應用程式，請使用「傳送回饋」。';
+
+  @override
+  String get suggestATranslation => '建議更好的翻譯';
+
+  @override
+  String get suggestATranslationNotice =>
+      '將作為公開的 GitHub 問題傳送：以下顯示的全部內容都會公開。您必須登入 Decent 帳戶。';
+
+  @override
+  String get englishText => '英文原文';
+
+  @override
+  String get currentTranslation => '目前文字';
+
+  @override
+  String get betterTranslation => '更好的文字';
+
+  @override
+  String get enterADifferentTranslation => '請輸入與目前不同的文字。';
+
+  @override
+  String keepThesePartsUnchanged(String parts) {
+    return '請保留這些部分不變：$parts';
   }
 }

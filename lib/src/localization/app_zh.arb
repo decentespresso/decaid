@@ -1190,5 +1190,17 @@
   "feedbackLinkCannotRead": "反馈已创建，但关联 Decent 支持团队时无法读取该问题。请检查 GitHub Issues 权限；问题可在 GitHub 上查看。",
   "feedbackLinkCannotUpdate": "反馈已创建，但关联 Decent 支持团队时无法更新该问题。请检查 GitHub Issues 权限；问题可在 GitHub 上查看。",
   "feedbackInvalidAttachment": "GitHub 返回的附件网址无效。请重试，或取消勾选日志/移除截图。",
-  "feedbackAttachmentsFailed": "无法上传附件。请检查 Gists 写入权限，然后重试，或取消勾选日志/移除截图。{advice}"
+  "feedbackAttachmentsFailed": "无法上传附件。请检查 Gists 写入权限，然后重试，或取消勾选日志/移除截图。{advice}",
+  "translation": "翻译",
+  "flagWrongTranslations": "标记错误翻译",
+  "flagWrongTranslationsHelp": "在每个画面上显示标记按钮。点击按钮，再点击要更正的文字。按钮挡住内容时可以拖动。关闭应用后自动关闭。",
+  "tapTheWrongText": "请点击有误的文字",
+  "thatTextCantBeSelected": "无法选择该文字。皮肤或插件页面中的文字不属于本应用，请使用“发送反馈”。",
+  "suggestATranslation": "建议更好的翻译",
+  "suggestATranslationNotice": "将作为公开的 GitHub 问题发送：以下显示的全部内容都会公开。您必须登录 Decent 账户。",
+  "englishText": "英文原文",
+  "currentTranslation": "当前文字",
+  "betterTranslation": "更好的文字",
+  "enterADifferentTranslation": "请输入与当前不同的文字。",
+  "keepThesePartsUnchanged": "请保留这些部分不变：{parts}"
 }

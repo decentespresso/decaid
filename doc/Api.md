@@ -1887,6 +1887,10 @@ checks stay quiet; retries are manual.
 Failure to persist a plugin's diagnostic `lastError` is logged without stopping
 the remaining updates or replacing the original failure in the aggregate.
 
+The feedback `type` is `bug`, `feature`, `question`, `translation` or `other`.
+The native Flag Wrong Translations switch sends `translation` feedback without
+logs or system information.
+
 Feedback verifies the stored Decent credentials before uploading attachments,
 creating an issue, or contacting Support. Missing, rejected, or unverifiable
 credentials return `400` with `success: false`, `error: "Decent account required"`,
