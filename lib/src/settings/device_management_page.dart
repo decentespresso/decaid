@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:reaprime/src/controllers/device_controller.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/models/device/device.dart';
 import 'package:reaprime/src/models/device/scale_preference.dart';
 import 'package:reaprime/src/plugins/plugin_device_contract.dart';
@@ -85,7 +86,7 @@ class _DeviceManagementPageState extends State<DeviceManagementPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Devices')),
+      appBar: AppBar(title: Text(context.l10n.devices)),
       body: ListenableBuilder(
         listenable: widget.settingsController,
         builder: (context, _) {
@@ -99,7 +100,7 @@ class _DeviceManagementPageState extends State<DeviceManagementPage> {
                 spacing: 16,
                 children: [
                   _buildSection(
-                    title: 'Auto-connect Machine',
+                    title: context.l10n.autoConnectMachine,
                     icon: Icons.coffee_outlined,
                     devices: _machines,
                     selectedId: widget.settingsController.preferredMachineId,
@@ -110,7 +111,7 @@ class _DeviceManagementPageState extends State<DeviceManagementPage> {
                     },
                   ),
                   _buildSection(
-                    title: 'Auto-connect Scale',
+                    title: context.l10n.autoConnectScale,
                     icon: Icons.scale_outlined,
                     devices: _scales,
                     selectedId: widget.settingsController.preferredScaleId,
@@ -122,15 +123,17 @@ class _DeviceManagementPageState extends State<DeviceManagementPage> {
                         _showSavedSnackbar();
                       } else {
                         ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Unable to save scale preference.'),
+                          SnackBar(
+                            content: Text(
+                              context.l10n.unableToSaveScalePreference,
+                            ),
                           ),
                         );
                       }
                     },
                   ),
                   _buildSection(
-                    title: 'Auto-connect Grinder',
+                    title: context.l10n.autoConnectGrinder,
                     icon: Icons.coffee_maker_outlined,
                     devices: _grinders,
                     selectedId:
@@ -144,7 +147,7 @@ class _DeviceManagementPageState extends State<DeviceManagementPage> {
                   ),
                   if (_otherSettingsDevices.isNotEmpty)
                     _buildSection(
-                      title: 'Other device settings',
+                      title: context.l10n.otherDeviceSettings,
                       icon: Icons.settings_outlined,
                       devices: _otherSettingsDevices,
                       selectedId: null,
@@ -191,8 +194,8 @@ class _DeviceManagementPageState extends State<DeviceManagementPage> {
           const SizedBox(height: 12),
           if (selectable)
             _buildDeviceRadio(
-              name: 'None',
-              subtitle: 'No auto-connect',
+              name: context.l10n.optionNone,
+              subtitle: context.l10n.noAutoConnect,
               isSelected: selectedId == null,
               onTap: () => onSelected(null),
             ),
@@ -202,7 +205,7 @@ class _DeviceManagementPageState extends State<DeviceManagementPage> {
               ))
             _buildDeviceRadio(
               name: 'Half Decent Scale (USB)',
-              subtitle: 'No USB serial number',
+              subtitle: context.l10n.noUsbSerialNumber,
               isSelected: selectedId == usbHdsScalePreference,
               onTap: () => onSelected(usbHdsScalePreference),
             ),
@@ -210,7 +213,9 @@ class _DeviceManagementPageState extends State<DeviceManagementPage> {
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
               child: Text(
-                'No $emptyLabel currently known. Connect to devices first, then return here to set a preference.',
+                context.l10n.noCurrentlyKnownConnectToDevicesFirst(
+                  context.l10n.message(emptyLabel),
+                ),
                 style: Theme.of(context).textTheme.bodySmall
                     ?.copyWith(fontStyle: FontStyle.italic),
               ),
@@ -253,15 +258,15 @@ class _DeviceManagementPageState extends State<DeviceManagementPage> {
   }
 
   String _deviceSubtitle(Device device) {
-    final lines = <String>['ID: ${device.deviceId}'];
+    final lines = <String>[context.l10n.id(device.deviceId)];
     if (device case DeviceInformationCapable capable) {
       final firmwareVersion = capable.currentDeviceInformation?.firmwareVersion;
       if (firmwareVersion != null) {
-        lines.add('Firmware: $firmwareVersion');
+        lines.add(context.l10n.firmware(firmwareVersion));
       }
       final batteryLevel = capable.currentDeviceInformation?.batteryLevel;
       if (batteryLevel != null) {
-        lines.add('Battery: $batteryLevel% (device-reported)');
+        lines.add(context.l10n.batteryDeviceReported(batteryLevel));
       }
     }
     return lines.join(' · ');
@@ -339,7 +344,7 @@ class _DeviceManagementPageState extends State<DeviceManagementPage> {
       return null;
     }
     return IconButton(
-      tooltip: 'Device settings',
+      tooltip: context.l10n.deviceSettings,
       icon: const Icon(Icons.settings_outlined),
       onPressed: () => _openDeviceSettings(device),
     );
@@ -374,7 +379,7 @@ class _DeviceManagementPageState extends State<DeviceManagementPage> {
     ScaffoldMessenger.of(context)
       ..clearSnackBars()
       ..showSnackBar(
-        const SnackBar(content: Text('Unable to open device settings.')),
+        SnackBar(content: Text(context.l10n.unableToOpenDeviceSettings)),
       );
   }
 
@@ -382,8 +387,8 @@ class _DeviceManagementPageState extends State<DeviceManagementPage> {
     ScaffoldMessenger.of(context)
       ..clearSnackBars()
       ..showSnackBar(
-        const SnackBar(
-          content: Text('Preference saved. Takes effect on next app start.'),
+        SnackBar(
+          content: Text(context.l10n.preferenceSavedTakesEffectOnNextApp),
           duration: Duration(seconds: 3),
         ),
       );

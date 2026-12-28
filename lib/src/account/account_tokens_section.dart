@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:reaprime/src/controllers/account_tokens_controller.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/services/account/proxy_token_service.dart';
 
 const _extensionManagementWarning =
@@ -37,7 +38,7 @@ class _AccountTokensSectionState extends State<AccountTokensSection> {
           context: context,
           builder: (ctx) => StatefulBuilder(
             builder: (ctx, setDialogState) => AlertDialog(
-              title: const Text('New API token'),
+              title: Text(ctx.l10n.newApiToken),
               content: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -45,17 +46,17 @@ class _AccountTokensSectionState extends State<AccountTokensSection> {
                   TextField(
                     controller: controllerText,
                     autofocus: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Name',
-                      hintText: 'e.g. my-laptop',
+                    decoration: InputDecoration(
+                      labelText: ctx.l10n.name,
+                      hintText: ctx.l10n.eGMyLaptop,
                     ),
                   ),
                   SwitchListTile(
                     key: const Key('token-extensions-toggle'),
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('Manage plugins and skins'),
-                    subtitle: const Text(
-                      'Instead of account proxy access (extensions:manage).',
+                    title: Text(ctx.l10n.managePluginsAndSkins),
+                    subtitle: Text(
+                      ctx.l10n.insteadOfAccountProxyAccessExtensionsManage,
                     ),
                     value: manageExtensions,
                     onChanged: (v) =>
@@ -63,7 +64,7 @@ class _AccountTokensSectionState extends State<AccountTokensSection> {
                   ),
                   if (manageExtensions)
                     Text(
-                      _extensionManagementWarning,
+                      context.l10n.message(_extensionManagementWarning),
                       key: const Key('token-extensions-warning'),
                       style: TextStyle(color: Theme.of(ctx).colorScheme.error),
                     )
@@ -71,10 +72,8 @@ class _AccountTokensSectionState extends State<AccountTokensSection> {
                     SwitchListTile(
                       key: const Key('token-write-toggle'),
                       contentPadding: EdgeInsets.zero,
-                      title: const Text('Allow write access'),
-                      subtitle: const Text(
-                        'Permit POST/PUT through the proxy.',
-                      ),
+                      title: Text(ctx.l10n.allowWriteAccess),
+                      subtitle: Text(ctx.l10n.permitPostPutThroughTheProxy),
                       value: write,
                       onChanged: (v) => setDialogState(() => write = v),
                     ),
@@ -83,7 +82,7 @@ class _AccountTokensSectionState extends State<AccountTokensSection> {
               actions: [
                 TextButton(
                   onPressed: () => Navigator.of(ctx).pop(),
-                  child: const Text('Cancel'),
+                  child: Text(ctx.l10n.cancel),
                 ),
                 TextButton(
                   onPressed: () {
@@ -96,7 +95,7 @@ class _AccountTokensSectionState extends State<AccountTokensSection> {
                       ));
                     }
                   },
-                  child: const Text('Create'),
+                  child: Text(ctx.l10n.create),
                 ),
               ],
             ),
@@ -119,14 +118,12 @@ class _AccountTokensSectionState extends State<AccountTokensSection> {
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Copy your token now'),
+        title: Text(ctx.l10n.copyYourTokenNow),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              "This is the only time the token is shown. Store it securely.",
-            ),
+            Text(ctx.l10n.thisIsTheOnlyTimeTheToken),
             const SizedBox(height: 12),
             SelectableText(
               token,
@@ -140,11 +137,11 @@ class _AccountTokensSectionState extends State<AccountTokensSection> {
             onPressed: () async {
               await Clipboard.setData(ClipboardData(text: token));
             },
-            child: const Text('Copy'),
+            child: Text(ctx.l10n.copy),
           ),
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Done'),
+            child: Text(ctx.l10n.done),
           ),
         ],
       ),
@@ -155,16 +152,16 @@ class _AccountTokensSectionState extends State<AccountTokensSection> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('Revoke "$label"?'),
-        content: const Text('Clients using this token will stop working.'),
+        title: Text(ctx.l10n.revoke2(label)),
+        content: Text(ctx.l10n.clientsUsingThisTokenWillStopWorking),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
+            child: Text(ctx.l10n.cancel),
           ),
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Revoke'),
+            child: Text(ctx.l10n.revoke),
           ),
         ],
       ),
@@ -185,7 +182,7 @@ class _AccountTokensSectionState extends State<AccountTokensSection> {
           children: [
             Expanded(
               child: Text(
-                'API access tokens',
+                context.l10n.apiAccessTokens,
                 style: Theme.of(context).textTheme.titleMedium,
               ),
             ),
@@ -193,21 +190,20 @@ class _AccountTokensSectionState extends State<AccountTokensSection> {
               key: const Key('create-token'),
               onPressed: _createToken,
               icon: const Icon(Icons.add),
-              label: const Text('Create'),
+              label: Text(context.l10n.create),
             ),
           ],
         ),
         const SizedBox(height: 4),
         Text(
-          'Named tokens let scripts and external tools call the account proxy '
-          'without seeing your credentials, or manage plugins and skins.',
+          context.l10n.namedTokensLetScriptsAndExternalTools,
           style: Theme.of(context).textTheme.bodySmall,
         ),
         const SizedBox(height: 8),
         if (tokens.isEmpty)
-          const Padding(
+          Padding(
             padding: EdgeInsets.symmetric(vertical: 8),
-            child: Text('No tokens yet.'),
+            child: Text(context.l10n.noTokensYet),
           )
         else
           ...tokens.map(
@@ -215,7 +211,7 @@ class _AccountTokensSectionState extends State<AccountTokensSection> {
               dense: true,
               contentPadding: EdgeInsets.zero,
               title: Text(t.label),
-              subtitle: Text(_scopeSummary(t.scopes)),
+              subtitle: Text(context.l10n.message(_scopeSummary(t.scopes))),
               trailing: IconButton(
                 key: Key('revoke-${t.label}'),
                 icon: const Icon(Icons.delete_outline),

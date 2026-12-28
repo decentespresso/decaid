@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/models/device/de1_interface.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
@@ -44,9 +45,9 @@ class _CalibrationDebugCardState extends State<CalibrationDebugCard>
     return ShadCard(
       title: Row(
         children: [
-          const Expanded(child: Text('Calibration')),
+          Expanded(child: Text(context.l10n.calibration)),
           Tooltip(
-            message: 'Refresh calibration',
+            message: context.l10n.refreshCalibration,
             child: ShadButton.ghost(
               size: ShadButtonSize.sm,
               onPressed: _loading || _writing.isNotEmpty ? null : _refreshAll,
@@ -87,15 +88,21 @@ class _CalibrationDebugCardState extends State<CalibrationDebugCard>
       children: [
         Text(_targetLabel(target), style: theme.textTheme.small),
         const SizedBox(height: 6),
-        Text(_valueLabel('Current', current), style: theme.textTheme.muted),
-        Text(_valueLabel('Factory', factory), style: theme.textTheme.muted),
+        Text(
+          _valueLabel(context.l10n.current, current),
+          style: theme.textTheme.muted,
+        ),
+        Text(
+          _valueLabel(context.l10n.factoryLabel, factory),
+          style: theme.textTheme.muted,
+        ),
         const SizedBox(height: 8),
         Row(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
             Expanded(
               child: _buildInput(
-                label: 'Reported',
+                label: context.l10n.reported,
                 controller: _reportedControllers[target]!,
                 key: Key('calibration-reported-${target.name}'),
                 enabled: !busy,
@@ -104,7 +111,7 @@ class _CalibrationDebugCardState extends State<CalibrationDebugCard>
             const SizedBox(width: 8),
             Expanded(
               child: _buildInput(
-                label: 'Measured',
+                label: context.l10n.measured,
                 controller: _measuredControllers[target]!,
                 key: Key('calibration-measured-${target.name}'),
                 enabled: !busy,
@@ -112,8 +119,9 @@ class _CalibrationDebugCardState extends State<CalibrationDebugCard>
             ),
             const SizedBox(width: 8),
             Tooltip(
-              message:
-                  'Write ${_targetLabel(target).toLowerCase()} calibration',
+              message: context.l10n.writeCalibration(
+                _targetLabel(target).toLowerCase(),
+              ),
               child: ShadButton(
                 key: Key('calibration-write-${target.name}'),
                 size: ShadButtonSize.sm,
@@ -193,7 +201,7 @@ class _CalibrationDebugCardState extends State<CalibrationDebugCard>
         _factory = const {};
         _loading = false;
       });
-      _showFailure('Calibration read failed', error);
+      _showFailure(context.l10n.calibrationReadFailed, error);
     }
   }
 
@@ -204,7 +212,7 @@ class _CalibrationDebugCardState extends State<CalibrationDebugCard>
         measured == null ||
         !reported.isFinite ||
         !measured.isFinite) {
-      _showStatus('Enter valid reported and measured values');
+      _showStatus(context.l10n.enterValidReportedAndMeasuredValues);
       return;
     }
     setState(() => _writing = {target});
@@ -219,7 +227,7 @@ class _CalibrationDebugCardState extends State<CalibrationDebugCard>
     } catch (error) {
       if (!mounted) return;
       setState(() => _writing = const {});
-      _showFailure('Calibration write failed', error);
+      _showFailure(context.l10n.calibrationWriteFailed, error);
       return;
     }
 
@@ -231,7 +239,7 @@ class _CalibrationDebugCardState extends State<CalibrationDebugCard>
         _writing = const {};
       });
       _setInputValues(current);
-      _showStatus('${_targetLabel(target)} calibration updated');
+      _showStatus(context.l10n.calibrationUpdated(_targetLabel(target)));
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -241,7 +249,7 @@ class _CalibrationDebugCardState extends State<CalibrationDebugCard>
         };
         _writing = const {};
       });
-      _showFailure('Calibration refresh failed', error);
+      _showFailure(context.l10n.calibrationRefreshFailed, error);
     }
   }
 
@@ -266,7 +274,7 @@ class _CalibrationDebugCardState extends State<CalibrationDebugCard>
         actions: [
           ShadButton(
             onPressed: () => Navigator.of(context).pop(),
-            child: const Text('OK'),
+            child: Text(context.l10n.ok),
           ),
         ],
         child: Text(error.toString()),
@@ -275,14 +283,17 @@ class _CalibrationDebugCardState extends State<CalibrationDebugCard>
   }
 
   String _valueLabel(String source, De1Calibration? value) => value == null
-      ? '$source: unavailable'
-      : '$source: reported ${value.de1ReportedValue.toStringAsFixed(4)}, '
-            'measured ${value.measuredValue.toStringAsFixed(4)}';
+      ? context.l10n.unavailable(source)
+      : context.l10n.reportedMeasured(
+          source,
+          value.de1ReportedValue.toStringAsFixed(4),
+          value.measuredValue.toStringAsFixed(4),
+        );
 
   String _targetLabel(De1CalibrationTarget target) => switch (target) {
-    De1CalibrationTarget.flow => 'Flow',
-    De1CalibrationTarget.pressure => 'Pressure',
-    De1CalibrationTarget.temperature => 'Temperature',
+    De1CalibrationTarget.flow => context.l10n.flow,
+    De1CalibrationTarget.pressure => context.l10n.pressure,
+    De1CalibrationTarget.temperature => context.l10n.temperature,
   };
 
   @override

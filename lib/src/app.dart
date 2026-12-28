@@ -15,6 +15,8 @@ import 'package:reaprime/src/controllers/presence_navigator_observer.dart';
 import 'package:reaprime/src/controllers/shot_sequencer.dart';
 import 'package:reaprime/src/controllers/workflow_controller.dart';
 import 'package:reaprime/src/history_feature/history_feature.dart';
+import 'package:reaprime/src/localization/app_localizations.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/models/data/profile.dart';
 import 'package:reaprime/src/models/data/workflow.dart';
 import 'package:reaprime/src/controllers/scan_state_guardian.dart';
@@ -537,7 +539,10 @@ class _MyAppState extends State<MyApp> {
           return ShadApp(
             restorationScopeId: null,
 
-            supportedLocales: const [Locale('en', '')],
+            locale: widget.settingsController.language.locale,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            localeListResolutionCallback: resolveAppLocale,
 
             onGenerateTitle: (BuildContext context) => "Decaid",
             theme: ShadThemeData(
@@ -603,7 +608,7 @@ class _MyAppState extends State<MyApp> {
                       }
                       return Scaffold(
                         body: ShadButton.link(
-                          child: Text("No mapping for ${device.name}"),
+                          child: Text(context.l10n.noMappingFor(device.name)),
                           onPressed: () {
                             if (context.mounted) {
                               Navigator.of(context).pop();
@@ -756,7 +761,9 @@ class _MyAppState extends State<MyApp> {
                       if (widget.decentAccountService == null) {
                         return Scaffold(
                           body: Center(
-                            child: Text('Account service not available'),
+                            child: Text(
+                              context.l10n.accountServiceNotAvailable,
+                            ),
                           ),
                         );
                       }

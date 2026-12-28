@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:logging/logging.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 
 class SkinWebViewStartup extends StatefulWidget {
   final TargetPlatform platform;
@@ -118,8 +119,8 @@ class _SkinWebViewStartupState extends State<SkinWebViewStartup> {
             color: Theme.of(context).colorScheme.surface,
             child: SkinWebViewError(
               message: widget.isCreated
-                  ? 'The skin did not finish loading within 30 seconds.'
-                  : 'The embedded browser did not start within 30 seconds.',
+                  ? context.l10n.theSkinDidNotFinishLoadingWithin
+                  : context.l10n.theEmbeddedBrowserDidNotStartWithin,
               onOpenInBrowser: widget.onOpenInBrowser,
               onDashboard: widget.onDashboard,
             ),
@@ -153,7 +154,7 @@ class SkinWebViewError extends StatelessWidget {
         children: [
           const Icon(Icons.error_outline, size: 48, color: Colors.red),
           Text(
-            'WebView Error',
+            context.l10n.webviewError,
             style: Theme.of(context).textTheme.headlineSmall,
           ),
           Semantics(
@@ -173,12 +174,12 @@ class SkinWebViewError extends StatelessWidget {
                 ElevatedButton.icon(
                   onPressed: onOpenInBrowser,
                   icon: const Icon(Icons.open_in_browser),
-                  label: const Text('Open in Browser'),
+                  label: Text(context.l10n.openInBrowser),
                 ),
               ElevatedButton.icon(
                 onPressed: onDashboard,
                 icon: const Icon(Icons.dashboard),
-                label: const Text('Go to Dashboard'),
+                label: Text(context.l10n.goToDashboard),
               ),
             ],
           ),

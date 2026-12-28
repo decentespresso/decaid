@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/widget_previews.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/widgets/accessible_button.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
@@ -79,22 +80,21 @@ Widget onboardingScaffoldPreview() {
       builder: (context) {
         final theme = ShadTheme.of(context);
         return OnboardingScaffold(
-          title: 'Welcome to Decaid',
-          semanticsLabel: 'Welcome screen',
+          title: context.l10n.welcomeToDecaid,
+          semanticsLabel: context.l10n.welcomeScreen,
           body: [
             Text(
-              'Control your Decent espresso machine, manage profiles, and '
-              'track your shots.',
+              context.l10n.controlYourDecentEspressoMachineManageProfiles2,
               style: theme.textTheme.p,
               textAlign: TextAlign.center,
             ),
           ],
           primaryAction: AccessibleButton(
-            label: 'Get Started',
+            label: context.l10n.getStarted,
             onTap: () {},
             child: ShadButton(
               onPressed: () {},
-              child: const Text('Get Started'),
+              child: Text(context.l10n.getStarted),
             ),
           ),
         );

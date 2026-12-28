@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widget_previews.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/services/webserver/port_binding.dart';
 import 'package:reaprime/src/ui/startup_failure_shell.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
@@ -75,20 +76,15 @@ class _WebServerPortConflictScreenState
                   children: [
                     ShadAlert.destructive(
                       icon: const Icon(LucideIcons.triangleAlert, size: 16),
-                      title: const Text('Another Decaid app is running'),
+                      title: Text(context.l10n.anotherDecaidAppIsRunning),
                       description: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         spacing: 12,
                         children: [
                           Text(
-                            'Port ${widget.port} is already in use. Only one '
-                            'Decaid app can run at a time, because they share '
-                            'the same port.',
+                            context.l10n.portIsAlreadyInUseOnlyOne(widget.port),
                           ),
-                          const Text(
-                            'Close the other Decaid app, then open this one '
-                            'again.',
-                          ),
+                          Text(context.l10n.closeTheOtherDecaidAppThenOpen),
                         ],
                       ),
                     ),
@@ -97,9 +93,10 @@ class _WebServerPortConflictScreenState
                         icon: const Icon(LucideIcons.info, size: 16),
                         description: Text(
                           _free!
-                              ? 'Port ${widget.port} is free now. Close this '
-                                    'app and open it again.'
-                              : 'Port ${widget.port} is still in use.',
+                              ? context.l10n.portIsFreeNowCloseThisApp(
+                                  widget.port,
+                                )
+                              : context.l10n.portIsStillInUse(widget.port),
                         ),
                       ),
                     Wrap(
@@ -108,11 +105,15 @@ class _WebServerPortConflictScreenState
                       children: [
                         ShadButton(
                           onPressed: _checking ? null : _checkAgain,
-                          child: Text(_checking ? 'Checking…' : 'Check again'),
+                          child: Text(
+                            _checking
+                                ? context.l10n.checking
+                                : context.l10n.checkAgain,
+                          ),
                         ),
                         ShadButton.outline(
                           onPressed: () => SystemNavigator.pop(),
-                          child: const Text('Close this app'),
+                          child: Text(context.l10n.closeThisApp),
                         ),
                       ],
                     ),

@@ -745,7 +745,7 @@ void main() {
     });
 
     test('the admission failure text is not Android-specific', () {
-      final source = File(_mainPath).readAsStringSync();
+      final source = File('lib/src/localization/app_en.arb').readAsStringSync();
 
       expect(source, isNot(contains('The Android plugins this app runs on')));
       expect(source, contains('native plugins this app runs on were not'));

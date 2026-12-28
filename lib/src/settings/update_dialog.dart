@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:logging/logging.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/services/android_updater.dart';
 import 'package:reaprime/src/services/app_update_state.dart';
 import 'package:reaprime/src/services/update_check_service.dart';
@@ -50,7 +51,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
         final busy = downloading || installing;
         final update = widget.service.availableUpdate;
         final error =
-            state.error ??
+            (state.error == null ? null : context.l10n.message(state.error!)) ??
             (update == null ||
                     _actionRelease == (update.version, update.downloadUrl)
                 ? _actionError
@@ -62,7 +63,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
         return PopScope(
           canPop: !installing,
           child: AlertDialog(
-            title: Text('Update Available'),
+            title: Text(context.l10n.updateAvailable),
             content: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -70,18 +71,18 @@ class _UpdateDialogState extends State<UpdateDialog> {
                 children: [
                   if (update != null)
                     Text(
-                      'Version ${update.version}',
+                      context.l10n.version2(update.version),
                       style: Theme.of(context).textTheme.titleMedium,
                     ),
                   SizedBox(height: 8),
                   Text(
-                    'Current version: ${widget.currentVersion}',
+                    context.l10n.currentVersion(widget.currentVersion),
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                   if (update?.isPrerelease ?? false) ...[
                     SizedBox(height: 8),
                     Chip(
-                      label: Text('Pre-release'),
+                      label: Text(context.l10n.preRelease),
                       backgroundColor: Colors.orange.withValues(alpha: 0.2),
                     ),
                   ],
@@ -90,15 +91,13 @@ class _UpdateDialogState extends State<UpdateDialog> {
                     TextButton.icon(
                       onPressed: widget.onViewReleaseNotes,
                       icon: const Icon(Icons.open_in_new),
-                      label: const Text("What's new"),
+                      label: Text(context.l10n.whatsNew),
                     )
                   else
-                    const Text('This update is no longer available.'),
+                    Text(context.l10n.thisUpdateIsNoLongerAvailable),
                   if (permissionRequired) ...[
                     SizedBox(height: 16),
-                    const Text(
-                      'Installation is not authorized. Allow Decaid to install apps, then retry.',
-                    ),
+                    Text(context.l10n.installationIsNotAuthorizedAllowDecaidTo),
                   ],
                   if (error != null) ...[
                     SizedBox(height: 16),
@@ -117,19 +116,21 @@ class _UpdateDialogState extends State<UpdateDialog> {
                     SizedBox(height: 8),
                     Text(
                       state.progress == null
-                          ? 'Downloading update…'
-                          : 'Downloading update… ${(state.progress! * 100).round()}%',
+                          ? context.l10n.downloadingUpdate
+                          : context.l10n.downloadingUpdate2(
+                              (state.progress! * 100).round(),
+                            ),
                     ),
                   ],
                   if (installing) ...[
                     SizedBox(height: 16),
                     LinearProgressIndicator(),
                     SizedBox(height: 8),
-                    Text('Installing update...'),
+                    Text(context.l10n.installingUpdate),
                   ],
                   if (widget.service.installationStarted)
-                    const Text(
-                      'Update installation started. Follow the on-screen prompts.',
+                    Text(
+                      context.l10n.updateInstallationStartedFollowTheOnScreen,
                     ),
                 ],
               ),
@@ -139,14 +140,16 @@ class _UpdateDialogState extends State<UpdateDialog> {
                 onPressed: installing
                     ? null
                     : () => Navigator.of(context).pop(),
-                child: Text('Cancel'),
+                child: Text(context.l10n.cancel),
               ),
               if (update != null && widget.service.downloadedPath == null)
                 ElevatedButton(
                   onPressed: busy || checking
                       ? null
                       : () => _handleDownload(update),
-                  child: Text(error == null ? 'Download' : 'Retry'),
+                  child: Text(
+                    error == null ? context.l10n.download : context.l10n.retry,
+                  ),
                 )
               else if (update != null && !widget.service.installationStarted)
                 ElevatedButton(
@@ -154,7 +157,9 @@ class _UpdateDialogState extends State<UpdateDialog> {
                       ? null
                       : () => _handleInstall(context, update),
                   child: Text(
-                    error == null && !permissionRequired ? 'Install' : 'Retry',
+                    error == null && !permissionRequired
+                        ? context.l10n.install
+                        : context.l10n.retry,
                   ),
                 ),
             ],
@@ -203,7 +208,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
-                'Update installation started. Please follow the on-screen prompts.',
+                context.l10n.updateInstallationStartedPleaseFollowTheOn,
               ),
             ),
           );
@@ -227,7 +232,9 @@ class _UpdateDialogState extends State<UpdateDialog> {
   }) {
     if (!mounted || widget.service.currentState.error != null) return;
     setState(() {
-      _actionError = remoteErrorMessage(error, action: action);
+      _actionError = context.l10n.message(
+        remoteErrorMessage(error, action: action),
+      );
       _actionRelease = (update.version, update.downloadUrl);
     });
   }
@@ -287,9 +294,9 @@ class _AndroidQuickUpdateDialogState extends State<AndroidQuickUpdateDialog> {
       if (outcome == ApkInstallOutcome.installerLaunched) {
         Navigator.of(context).pop();
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
+          SnackBar(
             content: Text(
-              'Update installation started. Follow the on-screen prompts.',
+              context.l10n.updateInstallationStartedFollowTheOnScreen,
             ),
           ),
         );
@@ -304,7 +311,7 @@ class _AndroidQuickUpdateDialogState extends State<AndroidQuickUpdateDialog> {
       if (!mounted) return;
       setState(() {
         if (e is InvalidApkException) _downloadedPath = null;
-        _error = remoteErrorMessage(e, action: action);
+        _error = context.l10n.message(remoteErrorMessage(e, action: action));
         _isDownloading = false;
         _isInstalling = false;
       });
@@ -318,7 +325,7 @@ class _AndroidQuickUpdateDialogState extends State<AndroidQuickUpdateDialog> {
     return PopScope(
       canPop: !_isDownloading && !_isInstalling,
       child: AlertDialog(
-        title: Text('Update ${widget.updateInfo.version}'),
+        title: Text(context.l10n.update(widget.updateInfo.version)),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -327,14 +334,16 @@ class _AndroidQuickUpdateDialogState extends State<AndroidQuickUpdateDialog> {
               const SizedBox(height: 12),
               Text(
                 _downloadProgress == null
-                    ? 'Downloading update…'
-                    : 'Downloading update… ${(_downloadProgress! * 100).round()}%',
+                    ? context.l10n.downloadingUpdate
+                    : context.l10n.downloadingUpdate2(
+                        (_downloadProgress! * 100).round(),
+                      ),
               ),
             ],
             if (_isInstalling) ...[
               const LinearProgressIndicator(),
               const SizedBox(height: 12),
-              const Text('Installing update…'),
+              Text(context.l10n.installingUpdate2),
             ],
             if (_error != null) ...[
               const SizedBox(height: 12),
@@ -348,9 +357,7 @@ class _AndroidQuickUpdateDialogState extends State<AndroidQuickUpdateDialog> {
               ),
             ],
             if (_permissionRequired)
-              const Text(
-                'Installation is not authorized. Allow Decaid to install apps, then retry.',
-              ),
+              Text(context.l10n.installationIsNotAuthorizedAllowDecaidTo),
           ],
         ),
         actions: [
@@ -358,7 +365,7 @@ class _AndroidQuickUpdateDialogState extends State<AndroidQuickUpdateDialog> {
             onPressed: _isDownloading || _isInstalling
                 ? null
                 : () => Navigator.of(context).pop(),
-            child: const Text('Close'),
+            child: Text(context.l10n.close),
           ),
           if (_error != null || _permissionRequired)
             ElevatedButton(
@@ -371,7 +378,7 @@ class _AndroidQuickUpdateDialogState extends State<AndroidQuickUpdateDialog> {
                 });
                 _startDownload();
               },
-              child: const Text('Retry'),
+              child: Text(context.l10n.retry),
             ),
         ],
       ),

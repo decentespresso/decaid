@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/widget_previews.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
 class ConnectDeviceHeroCard extends StatelessWidget {
@@ -26,21 +27,20 @@ class ConnectDeviceHeroCard extends StatelessWidget {
                 color: theme.colorScheme.primary,
               ),
               Flexible(
-                child: Text('Connect your machine', style: theme.textTheme.h4),
+                child: Text(
+                  context.l10n.connectYourMachine,
+                  style: theme.textTheme.h4,
+                ),
               ),
             ],
           ),
-          Text(
-            'No machine connected. Scan to find and connect your '
-            'Decent machine.',
-            style: theme.textTheme.muted,
-          ),
+          Text(context.l10n.noMachineConnected, style: theme.textTheme.muted),
           ShadButton(
             size: ShadButtonSize.lg,
             padding: const EdgeInsets.symmetric(horizontal: 8),
             leading: const Icon(LucideIcons.radar, size: 18),
             onPressed: onScan,
-            child: const Flexible(child: Text('Scan for devices')),
+            child: Flexible(child: Text(context.l10n.scanForDevices)),
           ),
         ],
       ),

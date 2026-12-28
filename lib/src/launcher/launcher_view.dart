@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/account/account_page.dart';
 import 'package:reaprime/src/controllers/battery_controller.dart';
 import 'package:reaprime/src/controllers/connection_manager.dart';
@@ -180,41 +181,42 @@ class LauncherView extends StatelessWidget {
   }
 
   Widget _buildGrid(BuildContext context) {
+    final l10n = context.l10n;
     final destinations = <_Destination>[
       _Destination(
         icon: LucideIcons.settings,
-        label: 'Settings',
+        label: l10n.settings,
         route: SettingsView.routeName,
       ),
       _Destination(
         icon: LucideIcons.bluetooth,
-        label: 'Devices',
+        label: l10n.devices,
         route: DeviceManagementPage.routeName,
       ),
       _Destination(
         icon: LucideIcons.database,
-        label: 'Data',
+        label: l10n.data,
         route: DataManagementPage.routeName,
       ),
       _Destination(
         icon: LucideIcons.palette,
-        label: 'Skins',
+        label: l10n.skins,
         route: SkinSelectorPage.routeName,
       ),
       if (decentAccountService != null)
         _Destination(
           icon: LucideIcons.user,
-          label: 'Account',
+          label: l10n.account,
           route: AccountPage.routeName,
         ),
       _Destination(
         icon: LucideIcons.puzzle,
-        label: 'Plugins',
+        label: l10n.plugins,
         route: '/plugins',
       ),
       _Destination(
         icon: LucideIcons.wrench,
-        label: 'Advanced',
+        label: l10n.advanced,
         route: AdvancedPage.routeName,
       ),
     ];
@@ -279,10 +281,12 @@ class _ReturnToSkinButton extends StatelessWidget {
             size: ShadButtonSize.lg,
             leading: const Icon(LucideIcons.arrowLeft, size: 18),
             onPressed: onTap,
-            child: Text(
-              'Return to Skin',
-              style: theme.textTheme.p.copyWith(
-                color: theme.colorScheme.primaryForeground,
+            child: Flexible(
+              child: Text(
+                context.l10n.returnToSkin,
+                style: theme.textTheme.p.copyWith(
+                  color: theme.colorScheme.primaryForeground,
+                ),
               ),
             ),
           )
@@ -290,7 +294,7 @@ class _ReturnToSkinButton extends StatelessWidget {
             size: ShadButtonSize.lg,
             padding: const EdgeInsets.symmetric(horizontal: 8),
             onPressed: onTap,
-            child: const Text('Return to Skin'),
+            child: Flexible(child: Text(context.l10n.returnToSkin)),
           );
     return button;
   }

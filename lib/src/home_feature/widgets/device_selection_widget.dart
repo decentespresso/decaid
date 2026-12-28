@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:reaprime/src/controllers/device_controller.dart';
 import 'package:reaprime/src/home_feature/widgets/device_connecting_indicator.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/models/device/device.dart' as dev;
 import 'package:reaprime/src/models/device/scale_preference.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
@@ -78,7 +79,7 @@ class _DeviceSelectionWidgetState extends State<DeviceSelectionWidget> {
         padding: const EdgeInsets.all(8.0),
         child: Center(
           child: Text(
-            'No $label found.',
+            context.l10n.noFound(context.l10n.message(label)),
             style: Theme.of(context).textTheme.bodySmall,
           ),
         ),
@@ -122,7 +123,7 @@ class _DeviceSelectionWidgetState extends State<DeviceSelectionWidget> {
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                     subtitle: Text(
-                      "ID: ${device.deviceId}",
+                      context.l10n.id(device.deviceId),
                       style: Theme.of(context).textTheme.labelSmall,
                     ),
                     leading: isPreferred
@@ -157,7 +158,7 @@ class _DeviceSelectionWidgetState extends State<DeviceSelectionWidget> {
             spacing: 4,
             children: [
               Text(
-                widget.headerText ?? "Select a machine from the list",
+                widget.headerText ?? context.l10n.selectAMachineFromTheList,
                 style: Theme.of(context).textTheme.bodySmall
                     ?.copyWith(fontWeight: FontWeight.w600),
               ),

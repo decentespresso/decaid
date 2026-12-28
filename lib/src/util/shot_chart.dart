@@ -1,5 +1,6 @@
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/models/data/shot_snapshot.dart';
 
 class ShotChart extends StatefulWidget {
@@ -80,8 +81,8 @@ class _ShotChartState extends State<ShotChart> {
   List<_LineInfo> get _allLineInfo {
     final info = List<_LineInfo>.from(_lineInfo);
     if (widget.shotSnapshots.firstOrNull?.scale != null) {
-      info.add(const _LineInfo('Weight', 'g'));
-      info.add(const _LineInfo('Weight flow', 'g/s'));
+      info.add(_LineInfo(context.l10n.weight, 'g'));
+      info.add(_LineInfo(context.l10n.weightFlow, 'g/s'));
     }
     return info;
   }
@@ -105,7 +106,7 @@ class _ShotChartState extends State<ShotChart> {
                   ? (spot.y / _tempScale).toStringAsFixed(1)
                   : spot.y.toStringAsFixed(1);
               return LineTooltipItem(
-                '${info.label}: $value ${info.unit}',
+                '${context.l10n.message(info.label)}: $value ${info.unit}',
                 TextStyle(
                   color: color,
                   fontSize: 12,

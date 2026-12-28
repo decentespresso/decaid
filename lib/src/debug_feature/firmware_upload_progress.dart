@@ -1,3 +1,4 @@
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
@@ -116,7 +117,7 @@ class FirmwareUploadProgressView extends StatelessWidget {
           Text('${estimate.percent}%', key: firmwareUploadPercentKey),
           const SizedBox(height: 8),
           Text(
-            _label(estimate),
+            context.l10n.message(_label(estimate)),
             key: firmwareUploadEstimateKey,
             style: theme.textTheme.muted,
           ),

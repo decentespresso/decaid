@@ -3,6 +3,7 @@ import 'package:reaprime/src/controllers/connection_manager.dart';
 import 'package:reaprime/src/controllers/device_controller.dart';
 import 'package:reaprime/src/controllers/scan_state_guardian.dart';
 import 'package:reaprime/src/device_discovery_feature/scan_flow_view.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/settings/settings_controller.dart';
 
 class LauncherScanPage extends StatelessWidget {
@@ -31,7 +32,7 @@ class LauncherScanPage extends StatelessWidget {
       initialConnectionIntent: () => connectionManager.scanAndConnect(),
       onConnected: () => Navigator.of(context).pop(),
       onExit: () => Navigator.of(context).pop(),
-      exitLabel: 'Cancel',
+      exitLabel: context.l10n.cancel,
     );
   }
 }

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/services/account/decent_account_service.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
@@ -22,11 +23,11 @@ class FeedbackButton extends StatelessWidget {
           if (snapshot.connectionState != ConnectionState.done ||
               snapshot.data != true ||
               snapshot.hasError) {
-            return const Text('Sign in under Decent Account to send feedback.');
+            return Text(context.l10n.signInUnderDecentAccountToSend);
           }
           return ShadButton.outline(
             onPressed: onPressed,
-            child: const Text('Send Feedback'),
+            child: Text(context.l10n.sendFeedback2),
           );
         },
       ),

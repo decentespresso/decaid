@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/widget_previews.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/onboarding_feature/widgets/onboarding_scaffold.dart';
 import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:reaprime/src/widgets/accessible_button.dart';
@@ -67,26 +68,28 @@ class _AndroidWarningStepView extends StatelessWidget {
     final theme = ShadTheme.of(context);
 
     return OnboardingScaffold(
-      title: 'Heads up',
-      semanticsLabel: 'Android compatibility warning',
+      title: context.l10n.headsUp,
+      semanticsLabel: context.l10n.androidCompatibilityWarning,
       body: [
         Text(
-          'Your Android version may have reduced performance and WebView '
-          'issues. The full experience works best on Android 12 and newer.',
+          context.l10n.yourAndroidVersionMayHaveReducedPerformance,
           style: theme.textTheme.p,
           textAlign: TextAlign.center,
         ),
         const SizedBox(height: 12),
         Text(
-          'You can keep going — some screens may just feel slower.',
+          context.l10n.youCanKeepGoingSomeScreensMay,
           style: theme.textTheme.muted,
           textAlign: TextAlign.center,
         ),
       ],
       primaryAction: AccessibleButton(
-        label: 'Continue',
+        label: context.l10n.continueLabel,
         onTap: _continue,
-        child: ShadButton(onPressed: _continue, child: const Text('Continue')),
+        child: ShadButton(
+          onPressed: _continue,
+          child: Text(context.l10n.continueLabel),
+        ),
       ),
     );
   }
@@ -99,25 +102,24 @@ Widget androidWarningStepPreview() {
       builder: (context) {
         final theme = ShadTheme.of(context);
         return OnboardingScaffold(
-          title: 'Heads up',
-          semanticsLabel: 'Android compatibility warning',
+          title: context.l10n.headsUp,
+          semanticsLabel: context.l10n.androidCompatibilityWarning,
           body: [
             Text(
-              'Your Android version may have reduced performance and WebView '
-              'issues. The full experience works best on Android 12 and newer.',
+              context.l10n.yourAndroidVersionMayHaveReducedPerformance,
               style: theme.textTheme.p,
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 12),
             Text(
-              'You can keep going — some screens may just feel slower.',
+              context.l10n.youCanKeepGoingSomeScreensMay,
               style: theme.textTheme.muted,
               textAlign: TextAlign.center,
             ),
           ],
           primaryAction: ShadButton(
             onPressed: () {},
-            child: const Text('Continue'),
+            child: Text(context.l10n.continueLabel),
           ),
         );
       },

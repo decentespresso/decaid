@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
 import '../onboarding_controller.dart';
@@ -81,8 +82,8 @@ class _OnboardingProgressHeaderState extends State<OnboardingProgressHeader> {
       (step) => step.id == controller.currentStepId,
     );
     final label = index < 0
-        ? '${steps.length} steps'
-        : 'Step ${index + 1} of ${steps.length}';
+        ? context.l10n.steps(steps.length)
+        : context.l10n.stepOf(index + 1, steps.length);
     final value = steps.length <= 1 || index < 0
         ? 0.0
         : index / (steps.length - 1);
@@ -98,7 +99,7 @@ class _OnboardingProgressHeaderState extends State<OnboardingProgressHeader> {
             key: OnboardingProgressHeader.progressKey,
             value: value,
             minHeight: 8,
-            semanticsLabel: 'Setup progress',
+            semanticsLabel: context.l10n.setupProgress,
             semanticsValue: label,
           ),
         ),
@@ -131,14 +132,16 @@ class _StepRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = ShadTheme.of(context);
     final canJump = controller.canGoToStepId(step.id);
-    final status = onboardingStepStatusLabel(controller.statusOf(step.id).name);
+    final status = context.l10n.message(
+      onboardingStepStatusLabel(controller.statusOf(step.id).name),
+    );
     const padding = EdgeInsets.symmetric(horizontal: 8, vertical: 12);
     Widget label(Color? color) => Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       spacing: 4,
       children: [
         Text(
-          onboardingStepLabel(step.id),
+          context.l10n.message(onboardingStepLabel(step.id)),
           style: theme.textTheme.small.copyWith(color: color),
         ),
         Wrap(
@@ -153,7 +156,7 @@ class _StepRow extends StatelessWidget {
             ),
             if (isCurrent)
               Text(
-                'Current',
+                context.l10n.current,
                 style: theme.textTheme.small.copyWith(
                   color: theme.colorScheme.primary,
                 ),

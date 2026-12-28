@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/settings/charging_mode.dart';
 import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
@@ -18,7 +19,7 @@ class _BatteryChargingSettingsPageState
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Battery & Charging')),
+      appBar: AppBar(title: Text(context.l10n.batteryAndCharging)),
       body: ListenableBuilder(
         listenable: widget.controller,
         builder: (context, _) {
@@ -50,15 +51,13 @@ class _BatteryChargingSettingsPageState
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Charging Mode',
+            context.l10n.chargingMode,
             style: Theme.of(context).textTheme.titleMedium
                 ?.copyWith(fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 4),
           Text(
-            'Smart charging manages the battery level to extend its lifespan. '
-            'Instead of always charging to 100%, it keeps the battery within a '
-            'target range.',
+            context.l10n.smartChargingManagesTheBatteryLevelTo,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
               color: Theme.of(context).colorScheme.onSurface
                   .withValues(alpha: 0.7),
@@ -73,22 +72,22 @@ class _BatteryChargingSettingsPageState
                 widget.controller.setChargingMode(mode);
               }
             },
-            items: const [
+            items: [
               DropdownMenuItem(
                 value: ChargingMode.disabled,
-                child: Text('Always charge'),
+                child: Text(context.l10n.chargingAlways),
               ),
               DropdownMenuItem(
                 value: ChargingMode.longevity,
-                child: Text('Maximize battery lifespan (45–55%)'),
+                child: Text(context.l10n.maximizeBatteryLifespan4555),
               ),
               DropdownMenuItem(
                 value: ChargingMode.balanced,
-                child: Text('Balanced (40–80%)'),
+                child: Text(context.l10n.balanced4080),
               ),
               DropdownMenuItem(
                 value: ChargingMode.highAvailability,
-                child: Text('Always ready (80–95%)'),
+                child: Text(context.l10n.alwaysReady8095),
               ),
             ],
           ),
@@ -116,16 +115,13 @@ class _BatteryChargingSettingsPageState
             onChanged: (v) {
               widget.controller.setNightModeEnabled(v);
             },
-            label: const Text('Overnight charging'),
-            sublabel: const Text(
-              'Top up before bedtime, then pause charging overnight to reduce '
-              'battery wear.',
-            ),
+            label: Text(context.l10n.overnightCharging),
+            sublabel: Text(context.l10n.topUpBeforeBedtimeThenPauseCharging),
           ),
           if (widget.controller.nightModeEnabled) ...[
             const SizedBox(height: 16),
             _buildTimePicker(
-              label: 'Bedtime',
+              label: context.l10n.bedtime,
               minutesSinceMidnight: widget.controller.nightModeSleepTime,
               onChanged: (minutes) {
                 widget.controller.setNightModeSleepTime(minutes);
@@ -133,7 +129,7 @@ class _BatteryChargingSettingsPageState
             ),
             const SizedBox(height: 8),
             _buildTimePicker(
-              label: 'Wake-up time',
+              label: context.l10n.wakeUpTime,
               minutesSinceMidnight: widget.controller.nightModeMorningTime,
               onChanged: (minutes) {
                 widget.controller.setNightModeMorningTime(minutes);
@@ -141,9 +137,7 @@ class _BatteryChargingSettingsPageState
             ),
             const SizedBox(height: 12),
             Text(
-              '2 hours before sleep: hover at 80%. '
-              '30 minutes before sleep: charge to 95%. '
-              'Sleep to morning: no charging.',
+              context.l10n.n2HoursBeforeSleepHoverAt80,
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                 color: Theme.of(context).colorScheme.onSurface
                     .withValues(alpha: 0.7),
@@ -163,14 +157,13 @@ class _BatteryChargingSettingsPageState
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Low battery protection',
+            context.l10n.lowBatteryProtection,
             style: Theme.of(context).textTheme.titleMedium
                 ?.copyWith(fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 8),
           Text(
-            'If the battery drops to 15% or lower, charging turns on '
-            'automatically — whatever the settings above say.',
+            context.l10n.ifTheBatteryDropsTo15Or,
             style: Theme.of(context).textTheme.bodyMedium,
           ),
         ],
@@ -243,8 +236,7 @@ class _BatteryChargingSettingsPageState
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                'The no-charge window is $hours hours. The tablet battery may '
-                'drain significantly during this period.',
+                context.l10n.theNoChargeWindowIsHoursThe(hours),
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                   color: Theme.of(context).colorScheme.onErrorContainer,
                 ),
@@ -259,17 +251,13 @@ class _BatteryChargingSettingsPageState
   String _chargingModeDescription(ChargingMode mode) {
     switch (mode) {
       case ChargingMode.disabled:
-        return 'The tablet will charge normally whenever connected to power. '
-            'No battery management is applied.';
+        return context.l10n.theTabletWillChargeNormallyWheneverConnected;
       case ChargingMode.longevity:
-        return 'Best for battery lifespan. Keeps the battery between 45% and '
-            '55%, minimizing wear from deep cycles.';
+        return context.l10n.bestForBatteryLifespanKeepsTheBattery;
       case ChargingMode.balanced:
-        return 'A good balance between battery health and availability. '
-            'Charges up to 80% and stops until it drops to 40%.';
+        return context.l10n.aGoodBalanceBetweenBatteryHealthAnd;
       case ChargingMode.highAvailability:
-        return 'Keeps the battery topped up between 80% and 95%. Best when '
-            'the tablet needs to be ready to unplug at any time.';
+        return context.l10n.keepsTheBatteryToppedUpBetween80;
     }
   }
 }

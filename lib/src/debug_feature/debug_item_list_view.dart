@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:reaprime/src/controllers/de1_controller.dart';
 import 'package:reaprime/src/controllers/device_controller.dart';
 import 'package:reaprime/src/debug_feature/firmware_managed_install.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/services/firmware/firmware_release_manifest.dart';
 import 'package:reaprime/src/models/device/de1_interface.dart';
 import 'package:reaprime/src/models/device/device.dart' as dev;
@@ -43,7 +44,7 @@ class DebugItemListView extends StatelessWidget {
                 title: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Text('Debug Devices'),
+                    Text(context.l10n.debugDevices),
                     if (devices.isNotEmpty) ...[
                       const SizedBox(width: 8),
                       ShadBadge(child: Text('${devices.length}')),
@@ -52,7 +53,7 @@ class DebugItemListView extends StatelessWidget {
                 ),
                 actions: [
                   if (isScanning)
-                    const Padding(
+                    Padding(
                       padding: EdgeInsets.symmetric(horizontal: 16),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
@@ -63,14 +64,14 @@ class DebugItemListView extends StatelessWidget {
                             child: CircularProgressIndicator(strokeWidth: 2),
                           ),
                           SizedBox(width: 8),
-                          Text('Scanning…'),
+                          Text(context.l10n.scanning),
                         ],
                       ),
                     )
                   else
                     ShadButton.ghost(
                       leading: const Icon(LucideIcons.radar, size: 16),
-                      child: const Text('Scan'),
+                      child: Text(context.l10n.scan),
                       onPressed: () => controller.scanForDevices(),
                     ),
                 ],
@@ -107,10 +108,10 @@ class DebugItemListView extends StatelessWidget {
               color: theme.colorScheme.mutedForeground,
             ),
             const SizedBox(height: 16),
-            Text('No devices discovered', style: theme.textTheme.p),
+            Text(context.l10n.noDevicesDiscovered, style: theme.textTheme.p),
             const SizedBox(height: 8),
             Text(
-              'Tap Scan to search for nearby devices',
+              context.l10n.tapScanToSearchForNearbyDevices,
               style: theme.textTheme.muted,
             ),
           ],
@@ -133,15 +134,15 @@ class DebugItemListView extends StatelessWidget {
     return ListView(
       children: [
         if (machines.isNotEmpty) ...[
-          _buildSectionHeader(context, 'Machines'),
+          _buildSectionHeader(context, context.l10n.machines),
           ...machines.map((m) => _buildDeviceRow(context, m)),
         ],
         if (scales.isNotEmpty) ...[
-          _buildSectionHeader(context, 'Scales'),
+          _buildSectionHeader(context, context.l10n.scales),
           ...scales.map((s) => _buildDeviceRow(context, s)),
         ],
         if (sensors.isNotEmpty) ...[
-          _buildSectionHeader(context, 'Sensors'),
+          _buildSectionHeader(context, context.l10n.sensors),
           ...sensors.map(
             (s) => _buildDeviceRow(context, s, showConnect: false),
           ),
@@ -223,7 +224,7 @@ class DebugItemListView extends StatelessWidget {
               if (showConnect)
                 ShadButton(
                   size: ShadButtonSize.sm,
-                  child: const Text('Connect'),
+                  child: Text(context.l10n.connect),
                   onPressed: () => _navigateToDebugView(context, device),
                 ),
             ],

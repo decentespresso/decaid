@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
 import '../services/app_update_state.dart';
@@ -24,9 +25,9 @@ class NotificationUpdateCheck extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (snapshot.data?.phase == AppUpdatePhase.error)
-            const Padding(
+            Padding(
               padding: EdgeInsets.only(bottom: 8),
-              child: Text('Could not check for updates. Please try again.'),
+              child: Text(context.l10n.couldNotCheckForUpdatesPleaseTry),
             ),
           ShadButton.outline(
             height: 0,
@@ -35,7 +36,9 @@ class NotificationUpdateCheck extends StatelessWidget {
             onPressed: service?.requestCheck,
             leading: const Icon(LucideIcons.refreshCw, size: 16),
             child: Flexible(
-              child: Text(busy ? 'Checking...' : 'Check for updates'),
+              child: Text(
+                busy ? context.l10n.checking2 : context.l10n.checkForUpdates,
+              ),
             ),
           ),
         ],

@@ -4,6 +4,7 @@ import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'package:reaprime/src/controllers/shot_sequencer.dart';
 import 'package:reaprime/src/controllers/workflow_controller.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/models/data/profile.dart';
 import 'package:reaprime/src/models/data/shot_snapshot.dart';
 import 'package:reaprime/src/models/device/machine.dart';
@@ -36,8 +37,9 @@ class _RealtimeShotFeatureState extends State<RealtimeShotFeature> {
       );
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Unable to skip step: $error')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(context.l10n.unableToSkipStep(error))),
+      );
     }
   }
 
@@ -116,7 +118,19 @@ class _RealtimeShotFeatureState extends State<RealtimeShotFeature> {
           SizedBox(
             width: 200,
             child: Text(
-              "Time: ${_shotSnapshots.lastWhereOrNull((sn) => sn.machine.state.substate == MachineSubstate.pouring)?.machine.timestamp.difference(_shotSequencer.shotStartTime).inSeconds}s",
+              context.l10n.timeS(
+                _shotSnapshots
+                        .lastWhereOrNull(
+                          (sn) =>
+                              sn.machine.state.substate ==
+                              MachineSubstate.pouring,
+                        )
+                        ?.machine
+                        .timestamp
+                        .difference(_shotSequencer.shotStartTime)
+                        .inSeconds ??
+                    '--',
+              ),
             ),
           ),
           Spacer(),
@@ -139,7 +153,11 @@ class _RealtimeShotFeatureState extends State<RealtimeShotFeature> {
           SizedBox(
             width: 150,
             child: Text(
-              "GT: ${_shotSnapshots.lastOrNull?.machine.groupTemperature.toStringAsFixed(1)}℃",
+              context.l10n.gt(
+                _shotSnapshots.lastOrNull?.machine.groupTemperature
+                        .toStringAsFixed(1) ??
+                    '--',
+              ),
               style: TextStyle(color: Colors.red),
             ),
           ),
@@ -157,7 +175,12 @@ class _RealtimeShotFeatureState extends State<RealtimeShotFeature> {
             SizedBox(
               width: 150,
               child: Text(
-                "WF: ${_shotSnapshots.lastOrNull?.scale?.weightFlow.toStringAsFixed(1)}g/s",
+                context.l10n.wfGS(
+                  _shotSnapshots.lastOrNull?.scale?.weightFlow.toStringAsFixed(
+                        1,
+                      ) ??
+                      '--',
+                ),
                 style: TextStyle(color: Colors.purple),
               ),
             ),
@@ -171,15 +194,15 @@ class _RealtimeShotFeatureState extends State<RealtimeShotFeature> {
     if (_shotSnapshots.isEmpty ||
         _shotSnapshots.last.machine.state.substate ==
             MachineSubstate.preparingForShot) {
-      return "Preheat";
+      return context.l10n.preheat;
     }
     Profile profile = widget.workflowController.currentWorkflow.profile;
     var lastFrame = _shotSnapshots.lastOrNull?.machine.profileFrame;
     if (lastFrame == null) {
-      return "Unknown";
+      return context.l10n.unknown;
     }
     if (_gatewayMode || profile.steps.length <= lastFrame) {
-      return "Step ${lastFrame + 1}";
+      return context.l10n.step(lastFrame + 1);
     }
     return profile.steps[lastFrame].name;
   }
@@ -207,7 +230,7 @@ class _RealtimeShotFeatureState extends State<RealtimeShotFeature> {
                     .difference(snapshot.data!.machine.timestamp)
                     .inMilliseconds;
                 lastSnapshot = snapshot.data!.machine.timestamp;
-                return Text("Freq: ${difference}ms");
+                return Text(context.l10n.freqMs(difference));
               }
               return Container();
             },
@@ -215,9 +238,10 @@ class _RealtimeShotFeatureState extends State<RealtimeShotFeature> {
         ),
         Spacer(),
         ShotDataView(
-          firstLine: "Profile: ${_shotSequencer.targetProfile.title}",
-          secondLine:
-              "Target weight: ${_shotSequencer.targetYield.toStringAsFixed(1)}g",
+          firstLine: context.l10n.profile(_shotSequencer.targetProfile.title),
+          secondLine: context.l10n.targetWeightG(
+            _shotSequencer.targetYield.toStringAsFixed(1),
+          ),
         ),
         Spacer(),
         ShadButton.destructive(
@@ -230,13 +254,13 @@ class _RealtimeShotFeatureState extends State<RealtimeShotFeature> {
               MachineState.idle,
             );
           },
-          child: Text('Stop Shot'),
+          child: Text(context.l10n.stopShot),
         ),
         ShadButton.secondary(
           enabled: !backEnabled,
           onPressed: _skipStep,
           trailing: Icon(LucideIcons.fastForward),
-          child: Text('Skip Step'),
+          child: Text(context.l10n.skipStep),
         ),
         Spacer(),
         ShotStateView(
@@ -257,7 +281,12 @@ class ShotStateView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Column(children: [Text("Status: $status"), Text("Step: $step")]);
+    return Column(
+      children: [
+        Text(context.l10n.status(context.l10n.message(status ?? '--'))),
+        Text(context.l10n.step2(step)),
+      ],
+    );
   }
 }
 

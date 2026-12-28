@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:reaprime/src/controllers/feedback_controller.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/models/feedback/feedback_request.dart';
 import 'package:reaprime/src/services/account/decent_account_service.dart';
 import 'package:reaprime/src/services/feedback_service.dart';
@@ -123,7 +124,7 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
     setState(() => _validationMessage = null);
 
     if (_descriptionController.text.trim().isEmpty) {
-      setState(() => _validationMessage = 'Please enter a description.');
+      setState(() => _validationMessage = context.l10n.pleaseEnterADescription);
       return;
     }
 
@@ -143,6 +144,7 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
     final request = _lastRequest;
     if (request == null) return;
 
+    final dialogTitle = context.l10n.saveFeedbackReport;
     setState(() => _exporting = true);
     try {
       final html = await _service.generateHtmlReport(request);
@@ -155,17 +157,19 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
       final fileName = 'feedback_report_$timestamp.html';
 
       final result = await FilePicker.saveFile(
-        dialogTitle: 'Save Feedback Report',
+        dialogTitle: dialogTitle,
         fileName: fileName,
         bytes: Uint8List.fromList(bytes),
       );
 
       if (result != null && mounted) {
-        setState(() => _validationMessage = 'Report saved to: $result');
+        setState(() => _validationMessage = context.l10n.reportSavedTo(result));
       }
     } catch (e) {
       if (mounted) {
-        setState(() => _validationMessage = 'Failed to export report: $e');
+        setState(
+          () => _validationMessage = context.l10n.failedToExportReport(e),
+        );
       }
     } finally {
       if (mounted) setState(() => _exporting = false);
@@ -175,14 +179,8 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
   @override
   Widget build(BuildContext context) {
     return ShadDialog(
-      title: const Text('Send Feedback'),
-      description: const Text(
-        'You must be logged in to your Decent account to submit feedback. '
-        'Sign in under Decent Account. '
-        'Feedback will be submitted as a public GitHub issue. '
-        'Decent Support receives the issue link. '
-        'Only the support message ID, when available, is added to the public issue.',
-      ),
+      title: Text(context.l10n.sendFeedback2),
+      description: Text(context.l10n.youMustBeLoggedInToYour),
       actions: _buildActions(context),
       child: _buildContent(context),
     );
@@ -219,7 +217,7 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
           const SizedBox(height: 8),
         ],
         Text(
-          'Type',
+          context.l10n.type,
           style: Theme.of(context).textTheme.bodyMedium
               ?.copyWith(fontWeight: FontWeight.w500),
         ),
@@ -232,25 +230,28 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
               setState(() => _selectedType = value);
             }
           },
-          selectedOptionBuilder: (context, value) => Text(value.displayName),
+          selectedOptionBuilder: (context, value) =>
+              Text(context.l10n.message(value.displayName)),
           options: FeedbackType.values
               .map(
-                (type) =>
-                    ShadOption(value: type, child: Text(type.displayName)),
+                (type) => ShadOption(
+                  value: type,
+                  child: Text(context.l10n.message(type.displayName)),
+                ),
               )
               .toList(),
-          placeholder: const Text('Select type...'),
+          placeholder: Text(context.l10n.selectType),
         ),
         const SizedBox(height: 12),
         Text(
-          'Description',
+          context.l10n.description,
           style: Theme.of(context).textTheme.bodyMedium
               ?.copyWith(fontWeight: FontWeight.w500),
         ),
         const SizedBox(height: 4),
         ShadInput(
           controller: _descriptionController,
-          placeholder: const Text('Describe your feedback...'),
+          placeholder: Text(context.l10n.describeYourFeedback),
           maxLines: 5,
           minLines: 3,
           enabled: !_controller.isSubmitting,
@@ -261,8 +262,8 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
           onChanged: _controller.isSubmitting
               ? null
               : (v) => setState(() => _includeLogs = v),
-          label: const Text('Include application logs'),
-          sublabel: const Text('Logs will be uploaded as a private Gist'),
+          label: Text(context.l10n.includeApplicationLogs),
+          sublabel: Text(context.l10n.logsWillBeUploadedAsAPrivate),
         ),
         const SizedBox(height: 8),
         ShadSwitch(
@@ -270,15 +271,15 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
           onChanged: _controller.isSubmitting
               ? null
               : (v) => setState(() => _includeSystemInfo = v),
-          label: const Text('Include system information'),
-          sublabel: const Text('App version, platform, and OS version'),
+          label: Text(context.l10n.includeSystemInformation),
+          sublabel: Text(context.l10n.appVersionPlatformAndOsVersion),
         ),
         const SizedBox(height: 12),
         Row(
           children: [
             Expanded(
               child: Text(
-                'Screenshots (${_screenshots.length}/$_maxScreenshots)',
+                context.l10n.screenshots(_screenshots.length, _maxScreenshots),
                 style: Theme.of(context).textTheme.bodyMedium
                     ?.copyWith(fontWeight: FontWeight.w500),
               ),
@@ -287,7 +288,7 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
               ShadButton.outline(
                 size: ShadButtonSize.sm,
                 onPressed: _controller.isSubmitting ? null : _pickScreenshots,
-                child: const Text('Attach'),
+                child: Text(context.l10n.attach),
               ),
           ],
         ),
@@ -345,7 +346,7 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
               borderRadius: BorderRadius.circular(8),
             ),
             child: Text(
-              _controller.lastResult!.errorMessage!,
+              context.l10n.message(_controller.lastResult!.errorMessage!),
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                 color: Theme.of(context).colorScheme.onErrorContainer,
               ),
@@ -361,7 +362,7 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
                     height: 14,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
-                : const Text('Export as HTML instead'),
+                : Text(context.l10n.exportAsHtmlInstead),
           ),
         ],
       ],
@@ -377,12 +378,12 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
         Icon(Icons.check_circle, color: Colors.green, size: 48),
         const SizedBox(height: 16),
         Text(
-          'Feedback submitted!',
+          context.l10n.feedbackSubmitted,
           style: Theme.of(context).textTheme.titleMedium,
         ),
         const SizedBox(height: 8),
         Text(
-          'Issue #${result.issueNumber}',
+          context.l10n.issue(result.issueNumber ?? '--'),
           style: Theme.of(context).textTheme.bodyMedium,
         ),
         if (result.warning != null) ...[
@@ -394,7 +395,7 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
               borderRadius: BorderRadius.circular(8),
             ),
             child: Text(
-              result.warning!,
+              context.l10n.message(result.warning!),
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                 color: Theme.of(context).colorScheme.onErrorContainer,
               ),
@@ -407,7 +408,7 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
             onPressed: () async {
               await launchUrl(Uri.parse(result.issueUrl!));
             },
-            child: const Text('View on GitHub'),
+            child: Text(context.l10n.viewOnGithub),
           ),
       ],
     );
@@ -418,7 +419,7 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
       return [
         ShadButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Done'),
+          child: Text(context.l10n.done),
         ),
       ];
     }
@@ -428,7 +429,7 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
         onPressed: _controller.isSubmitting
             ? null
             : () => Navigator.of(context).pop(),
-        child: const Text('Cancel'),
+        child: Text(context.l10n.cancel),
       ),
       ShadButton(
         onPressed: _controller.isSubmitting ? null : _submit,
@@ -439,7 +440,9 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
                 child: CircularProgressIndicator(strokeWidth: 2),
               )
             : Text(
-                _controller.state == FeedbackState.error ? 'Retry' : 'Submit',
+                _controller.state == FeedbackState.error
+                    ? context.l10n.retry
+                    : context.l10n.submit,
               ),
       ),
     ];

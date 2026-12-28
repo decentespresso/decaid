@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:logging/logging.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/onboarding_feature/widgets/onboarding_scaffold.dart';
 import 'package:reaprime/src/onboarding_feature/widgets/startup_discovery_recovery.dart';
 import 'package:reaprime/src/services/app_startup_coordinator.dart';
@@ -162,7 +163,7 @@ class _InitializationStepViewState extends State<_InitializationStepView> {
       );
     }
     return OnboardingScaffold(
-      semanticsLabel: 'Starting Decaid',
+      semanticsLabel: context.l10n.startingDecaid,
       body: [
         FutureBuilder<void>(
           future: _initFuture,
@@ -173,9 +174,12 @@ class _InitializationStepViewState extends State<_InitializationStepView> {
                 children: [
                   Semantics(
                     liveRegion: true,
-                    child: Text('Error: ${snapshot.error}'),
+                    child: Text(context.l10n.error(snapshot.error!)),
                   ),
-                  TextButton(onPressed: _retry, child: const Text('Retry')),
+                  TextButton(
+                    onPressed: _retry,
+                    child: Text(context.l10n.retry),
+                  ),
                 ],
               );
             }
@@ -185,14 +189,14 @@ class _InitializationStepViewState extends State<_InitializationStepView> {
                 SizedBox(
                   width: 200,
                   child: Semantics(
-                    label: 'Starting Decaid',
+                    label: context.l10n.startingDecaid,
                     child: ShadProgress(),
                   ),
                 ),
                 Semantics(
                   liveRegion: true,
                   child: Text(
-                    'Decaid is starting...',
+                    context.l10n.decaidIsStarting,
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
                 ),

@@ -4,6 +4,7 @@ import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'package:logging/logging.dart';
 import 'package:reaprime/src/controllers/de1_controller.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/models/data/shot_snapshot.dart';
 import 'package:reaprime/src/models/data/workflow.dart';
 import 'package:reaprime/src/models/device/machine.dart';
@@ -121,7 +122,7 @@ class _RealtimeSteamFeatureState extends State<RealtimeSteamFeature> {
       _log.warning('Failed to extend steam duration', e, st);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Failed to extend steam duration')),
+        SnackBar(content: Text(context.l10n.failedToExtendSteamDuration)),
       );
     }
   }
@@ -179,7 +180,7 @@ class _RealtimeSteamFeatureState extends State<RealtimeSteamFeature> {
           SizedBox(
             width: 200,
             child: Text(
-              "Time: ${_remainingTime}s",
+              context.l10n.timeS(_remainingTime),
               style: const TextStyle(color: Colors.blue),
             ),
           ),
@@ -203,7 +204,9 @@ class _RealtimeSteamFeatureState extends State<RealtimeSteamFeature> {
           SizedBox(
             width: 150,
             child: Text(
-              "ST: ${_steamSnapshots.lastOrNull?.machine.steamTemperature}℃",
+              context.l10n.st(
+                _steamSnapshots.lastOrNull?.machine.steamTemperature ?? '--',
+              ),
               style: const TextStyle(color: Colors.red),
             ),
           ),
@@ -221,7 +224,7 @@ class _RealtimeSteamFeatureState extends State<RealtimeSteamFeature> {
           onPressed: () {
             _stopSteam();
           },
-          child: const Text('Stop Steam'),
+          child: Text(context.l10n.stopSteam),
         ),
       ],
     );
@@ -241,7 +244,7 @@ class _RealtimeSteamFeatureState extends State<RealtimeSteamFeature> {
           ),
           const SizedBox(height: 8),
           Text(
-            'Remaining: $_remainingTime seconds',
+            context.l10n.remainingSeconds(_remainingTime),
             style: Theme.of(context).textTheme.bodyMedium,
           ),
         ],
@@ -256,7 +259,7 @@ class _RealtimeSteamFeatureState extends State<RealtimeSteamFeature> {
         spacing: 12.0,
         children: [
           Text(
-            'Steam Flow: ${_steamFlow.toStringAsFixed(1)} ml/s',
+            context.l10n.steamFlowMlS(_steamFlow.toStringAsFixed(1)),
             style: Theme.of(context).textTheme.titleMedium,
           ),
           Padding(
@@ -338,7 +341,7 @@ class _RealtimeSteamFeatureState extends State<RealtimeSteamFeature> {
         children: [
           ShadButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text('Back'),
+            child: Text(context.l10n.back),
           ),
         ],
       ),

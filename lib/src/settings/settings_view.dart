@@ -6,10 +6,13 @@ import 'package:logging/logging.dart';
 import 'package:reaprime/build_info.dart';
 import 'package:reaprime/src/controllers/presence_controller.dart';
 import 'package:reaprime/src/launcher/launcher_view.dart';
+import 'package:reaprime/src/localization/app_localizations.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/services/android_updater.dart';
 import 'package:reaprime/src/services/github_credentials.dart';
 import 'package:reaprime/src/services/macos_updater.dart';
 import 'package:reaprime/src/services/update_check_service.dart';
+import 'package:reaprime/src/settings/app_language.dart';
 import 'package:reaprime/src/settings/battery_charging_settings_page.dart';
 import 'package:reaprime/src/settings/common.dart';
 import 'package:reaprime/src/settings/device_management_page.dart';
@@ -66,8 +69,9 @@ class SettingsView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final view = Scaffold(
-      appBar: AppBar(title: const Text('Settings')),
+      appBar: AppBar(title: Text(l10n.settings)),
       body: ListenableBuilder(
         listenable: controller,
         builder: (context, _) {
@@ -77,10 +81,10 @@ class SettingsView extends StatelessWidget {
           return SafeArea(
             child: ListView(
               children: [
-                const SettingsSectionHeader('General'),
+                SettingsSectionHeader(l10n.general),
                 SettingsTile(
                   icon: Icons.devices_outlined,
-                  label: 'Devices',
+                  label: l10n.devices,
                   trailing: const Icon(Icons.chevron_right, size: 20),
                   onTap: () =>
                       Navigator.of(context)
@@ -89,9 +93,18 @@ class SettingsView extends StatelessWidget {
                 const SettingsDivider(),
                 SettingsTile(
                   icon: Icons.palette_outlined,
-                  label: 'Appearance',
-                  trailing: Text(_themeModeLabel(controller.themeMode)),
+                  label: l10n.appearance,
+                  trailing: Text(_themeModeLabel(l10n, controller.themeMode)),
                   onTap: () => _showThemePicker(context),
+                ),
+                const SettingsDivider(),
+                SettingsTile(
+                  icon: Icons.language_outlined,
+                  label: l10n.language,
+                  trailing: Text(
+                    controller.language.nativeName ?? l10n.systemDefault,
+                  ),
+                  onTap: () => _showLanguagePicker(context),
                 ),
                 const SettingsDivider(),
                 Padding(
@@ -104,20 +117,18 @@ class SettingsView extends StatelessWidget {
                     onChanged: (value) async {
                       await controller.setShowSkinExitInstructions(value);
                     },
-                    label: const Text('Skin navigation guide'),
-                    sublabel: const Text(
-                      'Show how to return to the dashboard when opening a skin',
-                    ),
+                    label: Text(l10n.skinNavigationGuide),
+                    sublabel: Text(l10n.skinNavigationGuideDescription),
                   ),
                 ),
 
-                const SettingsSectionHeader('Updates'),
+                SettingsSectionHeader(l10n.updates),
                 if (!Platform.isIOS && !managedContentOnly) ...[
                   SettingsTile(
                     icon: Icons.science_outlined,
-                    label: 'Update channel',
+                    label: l10n.updateChannel,
                     trailing: Text(
-                      _updateChannelLabel(controller.updateChannel),
+                      _updateChannelLabel(l10n, controller.updateChannel),
                     ),
                     onTap: () => _showUpdateChannelPicker(context),
                   ),
@@ -152,13 +163,13 @@ class SettingsView extends StatelessWidget {
                     },
                     label: Text(
                       managedContentOnly
-                          ? 'Automatic skin and plugin updates'
-                          : 'Automatic update checks',
+                          ? l10n.automaticContentUpdates
+                          : l10n.automaticUpdateChecks,
                     ),
                     sublabel: Text(
                       managedContentOnly
-                          ? 'Check for skin and plugin updates every 12 hours'
-                          : 'Check for updates every 12 hours',
+                          ? l10n.automaticContentUpdatesDescription
+                          : l10n.automaticUpdateChecksDescription,
                     ),
                   ),
                 ),
@@ -166,7 +177,7 @@ class SettingsView extends StatelessWidget {
                   const SettingsDivider(),
                   ListTile(
                     leading: const Icon(LucideIcons.refreshCcwDot),
-                    title: const Text('Check for updates'),
+                    title: Text(l10n.checkForUpdates),
                     trailing: updateCheckService?.hasAvailableUpdate == true
                         ? Chip(
                             label: Text(
@@ -183,12 +194,14 @@ class SettingsView extends StatelessWidget {
                   ),
                 ],
 
-                const SettingsSectionHeader('Power'),
+                SettingsSectionHeader(l10n.power),
                 if (isMobile) ...[
                   SettingsTile(
                     icon: Icons.battery_charging_full_outlined,
-                    label: 'Battery & Charging',
-                    trailing: Text(_chargingModeLabel(controller.chargingMode)),
+                    label: l10n.batteryAndCharging,
+                    trailing: Text(
+                      _chargingModeLabel(l10n, controller.chargingMode),
+                    ),
                     onTap: () {
                       Navigator.of(context).push(
                         MaterialPageRoute(
@@ -203,8 +216,8 @@ class SettingsView extends StatelessWidget {
                 ],
                 SettingsTile(
                   icon: Icons.schedule_outlined,
-                  label: 'Sleep & Wake',
-                  trailing: Text(_presenceSubtitle()),
+                  label: l10n.sleepAndWake,
+                  trailing: Text(_presenceSubtitle(l10n)),
                   onTap: () {
                     Navigator.of(context).push(
                       MaterialPageRoute(
@@ -227,17 +240,15 @@ class SettingsView extends StatelessWidget {
                     onChanged: (value) async {
                       await controller.setKeepAwake(value);
                     },
-                    label: const Text('Keep screen awake'),
-                    sublabel: const Text(
-                      'Prevent the tablet screen from turning off while the app is running',
-                    ),
+                    label: Text(l10n.keepScreenAwake),
+                    sublabel: Text(l10n.keepScreenAwakeDescription),
                   ),
                 ),
 
-                const SettingsSectionHeader('Security'),
+                SettingsSectionHeader(l10n.security),
                 SettingsTile(
                   icon: Icons.shield_outlined,
-                  label: 'Security',
+                  label: l10n.security,
                   onTap: () {
                     Navigator.of(context).push(
                       MaterialPageRoute(
@@ -247,10 +258,10 @@ class SettingsView extends StatelessWidget {
                   },
                 ),
 
-                const SettingsSectionHeader('About'),
+                SettingsSectionHeader(l10n.about),
                 SettingsTile(
                   icon: Icons.info_outline,
-                  label: 'About',
+                  label: l10n.about,
                   trailing: const Icon(Icons.chevron_right, size: 20),
                   onTap: () => _showAboutSection(context),
                 ),
@@ -267,60 +278,64 @@ class SettingsView extends StatelessWidget {
         : view;
   }
 
-  static String _themeModeLabel(ThemeMode mode) {
+  static String _themeModeLabel(AppLocalizations l10n, ThemeMode mode) {
     switch (mode) {
       case ThemeMode.system:
-        return 'System';
+        return l10n.themeSystem;
       case ThemeMode.light:
-        return 'Light';
+        return l10n.themeLight;
       case ThemeMode.dark:
-        return 'Dark';
+        return l10n.themeDark;
     }
   }
 
-  static String _updateChannelLabel(UpdateChannel channel) {
+  static String _updateChannelLabel(
+    AppLocalizations l10n,
+    UpdateChannel channel,
+  ) {
     switch (channel) {
       case UpdateChannel.stable:
-        return 'Stable';
+        return l10n.stable;
       case UpdateChannel.beta:
-        return 'Beta';
+        return l10n.beta;
     }
   }
 
-  String _chargingModeLabel(ChargingMode mode) {
+  String _chargingModeLabel(AppLocalizations l10n, ChargingMode mode) {
     switch (mode) {
       case ChargingMode.disabled:
-        return 'Always charge';
+        return l10n.chargingAlways;
       case ChargingMode.longevity:
-        return 'Lifespan';
+        return l10n.chargingLifespan;
       case ChargingMode.balanced:
-        return 'Balanced';
+        return l10n.chargingBalanced;
       case ChargingMode.highAvailability:
-        return 'Always ready';
+        return l10n.chargingAlwaysReady;
     }
   }
 
-  String _presenceSubtitle() {
+  String _presenceSubtitle(AppLocalizations l10n) {
     final enabled = controller.userPresenceEnabled;
     final timeout = controller.sleepTimeoutMinutes;
-    if (!enabled) return 'Disabled';
-    if (timeout > 0) return 'Sleep after $timeout min';
-    return 'Enabled, no sleep timeout';
+    if (!enabled) return l10n.disabled;
+    if (timeout > 0) return l10n.sleepAfterMinutes(timeout);
+    return l10n.noSleepTimeout;
   }
 
   void _showThemePicker(BuildContext context) {
+    final l10n = context.l10n;
     showShadDialog(
       context: context,
       builder: (dialogContext) {
         return ShadDialog(
-          title: const Text('Appearance'),
+          title: Text(l10n.appearance),
           child: Material(
             type: MaterialType.transparency,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 ListTile(
-                  title: const Text('System Theme'),
+                  title: Text(l10n.systemTheme),
                   trailing: controller.themeMode == ThemeMode.system
                       ? const Icon(Icons.check)
                       : null,
@@ -330,7 +345,7 @@ class SettingsView extends StatelessWidget {
                   },
                 ),
                 ListTile(
-                  title: const Text('Light Theme'),
+                  title: Text(l10n.lightTheme),
                   trailing: controller.themeMode == ThemeMode.light
                       ? const Icon(Icons.check)
                       : null,
@@ -340,7 +355,7 @@ class SettingsView extends StatelessWidget {
                   },
                 ),
                 ListTile(
-                  title: const Text('Dark Theme'),
+                  title: Text(l10n.darkTheme),
                   trailing: controller.themeMode == ThemeMode.dark
                       ? const Icon(Icons.check)
                       : null,
@@ -357,20 +372,52 @@ class SettingsView extends StatelessWidget {
     );
   }
 
-  void _showUpdateChannelPicker(BuildContext context) {
+  void _showLanguagePicker(BuildContext context) {
+    final l10n = context.l10n;
     showShadDialog(
       context: context,
       builder: (dialogContext) {
         return ShadDialog(
-          title: const Text('Update channel'),
+          title: Text(l10n.language),
+          child: Material(
+            type: MaterialType.transparency,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final language in AppLanguage.values)
+                  ListTile(
+                    title: Text(language.nativeName ?? l10n.systemDefault),
+                    trailing: controller.language == language
+                        ? const Icon(Icons.check)
+                        : null,
+                    onTap: () {
+                      controller.updateLanguage(language);
+                      Navigator.of(dialogContext).pop();
+                    },
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  void _showUpdateChannelPicker(BuildContext context) {
+    final l10n = context.l10n;
+    showShadDialog(
+      context: context,
+      builder: (dialogContext) {
+        return ShadDialog(
+          title: Text(l10n.updateChannel),
           child: Material(
             type: MaterialType.transparency,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 ListTile(
-                  title: const Text('Stable'),
-                  subtitle: const Text('Final releases only'),
+                  title: Text(l10n.stable),
+                  subtitle: Text(l10n.stableDescription),
                   trailing: controller.updateChannel == UpdateChannel.stable
                       ? const Icon(Icons.check)
                       : null,
@@ -378,8 +425,8 @@ class SettingsView extends StatelessWidget {
                       _selectUpdateChannel(dialogContext, UpdateChannel.stable),
                 ),
                 ListTile(
-                  title: const Text('Beta'),
-                  subtitle: const Text('Final and prerelease builds'),
+                  title: Text(l10n.beta),
+                  subtitle: Text(l10n.betaDescription),
                   trailing: controller.updateChannel == UpdateChannel.beta
                       ? const Icon(Icons.check)
                       : null,
@@ -412,44 +459,45 @@ class SettingsView extends StatelessWidget {
   }
 
   void _showAboutSection(BuildContext context) {
+    final l10n = context.l10n;
     showShadDialog(
       context: context,
       builder: (dialogContext) {
         return ShadDialog(
-          title: const Text('About'),
+          title: Text(l10n.about),
           actions: [
             ShadButton(
               onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('Close'),
+              child: Text(l10n.close),
             ),
           ],
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              InfoRow('Version', BuildInfo.version),
+              InfoRow(l10n.version, BuildInfo.version),
               const SizedBox(height: 8),
-              InfoRow('Build', BuildInfo.buildNumber),
+              InfoRow(l10n.build, BuildInfo.buildNumber),
               const SizedBox(height: 8),
-              InfoRow('Commit', BuildInfo.commitShort),
+              InfoRow(l10n.commit, BuildInfo.commitShort),
               const SizedBox(height: 8),
-              InfoRow('Branch', BuildInfo.branch),
+              InfoRow(l10n.branch, BuildInfo.branch),
               const SizedBox(height: 16),
               const Divider(),
               const SizedBox(height: 8),
               Text(
-                'License',
+                l10n.license,
                 style: Theme.of(context).textTheme.titleSmall
                     ?.copyWith(fontWeight: FontWeight.bold),
               ),
               const SizedBox(height: 4),
               Text(
-                'Copyright © 2025-2026 Decent Espresso',
+                dialogContext.l10n.copyright20252026DecentEspresso,
                 style: Theme.of(context).textTheme.bodySmall,
               ),
               const SizedBox(height: 2),
               Text(
-                'Licensed under GNU General Public License v3.0',
+                l10n.licensedUnderGpl,
                 style: Theme.of(context).textTheme.bodySmall,
               ),
               const SizedBox(height: 12),
@@ -459,7 +507,7 @@ class SettingsView extends StatelessWidget {
                     Uri.parse('https://www.gnu.org/licenses/gpl-3.0.html'),
                   );
                 },
-                child: const Text('View GPL v3 License'),
+                child: Text(l10n.viewGplLicense),
               ),
             ],
           ),
@@ -470,6 +518,7 @@ class SettingsView extends StatelessWidget {
 
   Future<void> _checkForUpdates(BuildContext context) async {
     if (!context.mounted) return;
+    final l10n = context.l10n;
     ScaffoldMessenger.of(context).clearSnackBars();
     final updater = macosUpdater;
     if (updater != null && updater.isSupported) {
@@ -493,15 +542,12 @@ class SettingsView extends StatelessWidget {
       showDialog(
         context: context,
         builder: (dialogContext) => AlertDialog(
-          title: const Text('Auto-update unavailable'),
-          content: const Text(
-            'The built-in updater could not be configured on this Mac. '
-            'Download the latest Decaid build from GitHub Releases.',
-          ),
+          title: Text(l10n.autoUpdateUnavailable),
+          content: Text(l10n.autoUpdateUnavailableDescription),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('Later'),
+              child: Text(l10n.later),
             ),
             ElevatedButton(
               onPressed: () async {
@@ -512,7 +558,7 @@ class SettingsView extends StatelessWidget {
                   ),
                 );
               },
-              child: const Text('Open Releases'),
+              child: Text(l10n.openReleasesButton),
             ),
           ],
         ),
@@ -522,9 +568,8 @@ class SettingsView extends StatelessWidget {
     final log = Logger('Settings View');
     try {
       if (!context.mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Checking for updates...')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(l10n.checkingForUpdates)));
 
       final service = updateCheckService;
       await service?.checkForUpdate();
@@ -534,9 +579,8 @@ class SettingsView extends StatelessWidget {
       if (service != null && service.availableUpdate != null) {
         await showAppUpdateDialog(context, service);
       } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('You are on the latest version')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(l10n.onLatestVersion)));
       }
 
       if (!context.mounted) return;
@@ -546,18 +590,18 @@ class SettingsView extends StatelessWidget {
       if (!context.mounted) return;
       final rateLimited = e is UpdateCheckException && e.rateLimited;
       final resetAt = e is UpdateCheckException ? e.resetAt?.toLocal() : null;
-      final resumeNote = resetAt == null
-          ? 'Try again later'
-          : 'Update checks resume at ${TimeOfDay.fromDateTime(resetAt).format(context)}';
+      final rateLimitMessage = resetAt == null
+          ? l10n.rateLimitedTryLater
+          : l10n.rateLimitedResumesAt(
+              TimeOfDay.fromDateTime(resetAt).format(context),
+            );
       ScaffoldMessenger.of(context).showSnackBar(
         rateLimited
             ? SnackBar(
-                content: Text(
-                  'GitHub rate limit reached. $resumeNote, or download the update from the releases page.',
-                ),
+                content: Text(rateLimitMessage),
                 duration: const Duration(seconds: 10),
                 action: SnackBarAction(
-                  label: 'Open releases',
+                  label: l10n.openReleases,
                   onPressed: () => launchUrl(
                     Uri.parse(updateCheckService!.getReleasesUrl()),
                     mode: LaunchMode.externalApplication,

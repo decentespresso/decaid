@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
 import '../launcher/widgets/destination_card.dart';
@@ -24,7 +25,7 @@ Future<void> showNotifications(
   unawaited(center.markRead(snapshot).catchError((Object _) {}));
   await showShadDialog<void>(
     context: context,
-    barrierLabel: 'Close notification list',
+    barrierLabel: context.l10n.closeNotificationList,
     builder: (dialogContext) => NotificationOverlay(
       center: center,
       actions: actions,
@@ -72,8 +73,8 @@ class NotificationOverlay extends StatelessWidget {
       ),
       title: Row(
         children: [
-          const Expanded(
-            child: Text('Notifications', textAlign: TextAlign.start),
+          Expanded(
+            child: Text(context.l10n.notifications, textAlign: TextAlign.start),
           ),
           IconButton(
             tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
@@ -93,7 +94,9 @@ class NotificationOverlay extends StatelessWidget {
                 ),
                 onPressed: onOpenCenter,
                 leading: const Icon(LucideIcons.arrowRight, size: 16),
-                child: const Flexible(child: Text('Go to notification center')),
+                child: Flexible(
+                  child: Text(context.l10n.goToNotificationCenter),
+                ),
               ),
             ],
       closeIcon: const SizedBox.shrink(),
@@ -121,7 +124,7 @@ class NotificationOverlay extends StatelessWidget {
                   Padding(
                     padding: const EdgeInsets.only(bottom: 12),
                     child: Text(
-                      center.error!,
+                      context.l10n.message(center.error!),
                       style: TextStyle(
                         color: ShadTheme.of(context).colorScheme.destructive,
                       ),
@@ -129,9 +132,9 @@ class NotificationOverlay extends StatelessWidget {
                   ),
                 Flexible(
                   child: notices.isEmpty
-                      ? const Padding(
+                      ? Padding(
                           padding: EdgeInsets.symmetric(vertical: 32),
-                          child: Text('No notifications'),
+                          child: Text(context.l10n.noNotifications),
                         )
                       : ListView.separated(
                           shrinkWrap: true,
@@ -192,14 +195,14 @@ class _NotificationRow extends StatelessWidget {
               style: ShadTheme.of(context).textTheme.small,
             ),
             const SizedBox(height: 8),
-            Text(notice.message),
+            Text(context.l10n.message(notice.message)),
             if (!compact && !center.isConfirmed(notice))
-              const Padding(
+              Padding(
                 padding: EdgeInsets.only(top: 8),
-                child: Text('Awaiting confirmation'),
+                child: Text(context.l10n.awaitingConfirmation),
               ),
             if (!compact && actions.errorFor(notice) != null)
-              Text(actions.errorFor(notice)!),
+              Text(context.l10n.message(actions.errorFor(notice)!)),
             if (!compact && _isAppUpdate && !center.isConfirmed(notice))
               Padding(
                 padding: const EdgeInsets.only(top: 8),
@@ -247,7 +250,9 @@ class _NotificationRow extends StatelessWidget {
                               NotificationActionType.skipUpdate =>
                                 LucideIcons.skipForward,
                             }, size: 16),
-                            child: Flexible(child: Text(action.label)),
+                            child: Flexible(
+                              child: Text(context.l10n.message(action.label)),
+                            ),
                           ),
                         )
                         .toList(),
@@ -284,7 +289,7 @@ class NotificationBell extends StatelessWidget {
               count: center.unreadCount,
               child: FloatingActionButton(
                 shape: const CircleBorder(),
-                tooltip: 'Notifications (${center.unreadCount} unread)',
+                tooltip: context.l10n.notificationsUnread(center.unreadCount),
                 onPressed: () => showNotifications(
                   context,
                   center,
@@ -314,7 +319,7 @@ class NotificationDestination extends StatelessWidget {
     listenable: center,
     builder: (context, _) => DestinationCard(
       icon: LucideIcons.bell,
-      label: 'Notifications',
+      label: context.l10n.notifications,
       badge: center.unreadCount > 0 ? '${center.unreadCount}' : null,
       onTap: () => showNotifications(context, center, actions),
     ),

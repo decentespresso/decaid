@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_js/quickjs/ffi.dart';
 import 'package:reaprime/src/services/android_updater.dart';
+import 'package:reaprime/src/settings/app_language.dart';
 import 'package:reaprime/src/settings/charging_mode.dart';
 import 'package:reaprime/src/settings/feature_flags.dart';
 import 'package:reaprime/src/settings/gateway_mode.dart';
@@ -12,6 +13,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 abstract class SettingsService {
   Future<ThemeMode> themeMode();
   Future<void> updateThemeMode(ThemeMode theme);
+  Future<AppLanguage> language();
+  Future<void> updateLanguage(AppLanguage language);
   Future<GatewayMode> gatewayMode();
   Future<void> updateGatewayMode(GatewayMode mode);
   Future<String> logLevel();
@@ -135,6 +138,17 @@ class SharedPreferencesSettingsService extends SettingsService {
   @override
   Future<void> updateThemeMode(ThemeMode theme) async {
     await prefs.setString(SettingsKeys.themeMode.name, theme.name);
+  }
+
+  @override
+  Future<AppLanguage> language() async {
+    final stored = await prefs.getString(SettingsKeys.language.name);
+    return AppLanguage.fromTag(stored ?? '') ?? AppLanguage.system;
+  }
+
+  @override
+  Future<void> updateLanguage(AppLanguage language) async {
+    await prefs.setString(SettingsKeys.language.name, language.tag);
   }
 
   @override
@@ -712,6 +726,7 @@ class SharedPreferencesSettingsService extends SettingsService {
 
 enum SettingsKeys {
   themeMode,
+  language,
   gatewayMode,
   logLevel,
   simulateDevices,

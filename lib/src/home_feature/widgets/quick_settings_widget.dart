@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:reaprime/src/controllers/de1_controller.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/models/device/de1_interface.dart';
 import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:reaprime/src/webui_support/webui_service.dart';
@@ -34,18 +35,16 @@ class QuickSettingsWidget extends StatefulWidget {
     showShadDialog(
       context: context,
       builder: (context) => ShadDialog(
-        title: Text("Scan QR code to visit with your device"),
+        title: Text(context.l10n.scanQrCodeToVisitWithYour),
         actions: [
           ShadButton(
-            child: Text("Close"),
+            child: Text(context.l10n.close),
             onPressed: () {
               Navigator.of(context).pop();
             },
           ),
         ],
-        description: const Text(
-          "This will open WebUI in the browser on your device",
-        ),
+        description: Text(context.l10n.thisWillOpenWebuiInTheBrowser),
 
         child: Center(
           child: SizedBox(
@@ -78,10 +77,10 @@ class _QuickSettingsState extends State<QuickSettingsWidget> {
   Widget build(BuildContext context) {
     final theme = ShadTheme.of(context);
     return ShadCard(
-      title: Text('Quick Glance', style: theme.textTheme.h4),
+      title: Text(context.l10n.quickGlance, style: theme.textTheme.h4),
       child: Semantics(
         explicitChildNodes: true,
-        label: 'Quick settings',
+        label: context.l10n.quickSettings,
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 16),
           child: Column(
@@ -93,7 +92,7 @@ class _QuickSettingsState extends State<QuickSettingsWidget> {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Flexible(child: Text("IP Address:")),
+                    Flexible(child: Text(context.l10n.ipAddress)),
                     Flexible(
                       child: Text("${widget.webUIService.deviceIp()}:3000"),
                     ),
@@ -122,7 +121,7 @@ class _QuickSettingsState extends State<QuickSettingsWidget> {
             spacing: 4,
             children: [
               Text(
-                "WebUI Error:",
+                context.l10n.webuiError,
                 style: TextStyle(color: Theme.of(context).colorScheme.error),
               ),
               Text(
@@ -135,7 +134,7 @@ class _QuickSettingsState extends State<QuickSettingsWidget> {
                     _errorMessage = null;
                   });
                 },
-                child: Text("Dismiss"),
+                child: Text(context.l10n.dismiss),
               ),
             ],
           );
@@ -152,14 +151,14 @@ class _QuickSettingsState extends State<QuickSettingsWidget> {
                     spacing: 8,
                     children: [
                       Semantics(
-                        label: 'Starting WebUI',
+                        label: context.l10n.startingWebui,
                         child: SizedBox(
                           width: 16,
                           height: 16,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         ),
                       ),
-                      Text("Starting..."),
+                      Text(context.l10n.starting),
                     ],
                   ),
                 ),
@@ -187,7 +186,10 @@ class _QuickSettingsState extends State<QuickSettingsWidget> {
                 children: [
                   Flexible(
                     child: ShadButton(
-                      child: Text("Open", overflow: TextOverflow.ellipsis),
+                      child: Text(
+                        context.l10n.open,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                       onPressed: () async {
                         if (Platform.isLinux) {
                           final url = Uri.parse(
@@ -203,7 +205,7 @@ class _QuickSettingsState extends State<QuickSettingsWidget> {
                   Flexible(
                     child: Semantics(
                       button: true,
-                      label: 'Show QR code for WebUI',
+                      label: context.l10n.showWebUiQr,
                       child: ExcludeSemantics(
                         child: ShadIconButton(
                           icon: const Icon(Icons.qr_code),
@@ -229,7 +231,7 @@ class _QuickSettingsState extends State<QuickSettingsWidget> {
               Flexible(
                 child: ShadButton(
                   onPressed: _startWebUI,
-                  child: Text("Start WebUI"),
+                  child: Text(context.l10n.startWebui),
                 ),
               ),
             ],

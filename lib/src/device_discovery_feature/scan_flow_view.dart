@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:logging/logging.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/models/device/device_identity.dart';
 import 'package:reaprime/src/controllers/connection_error.dart';
 import 'package:reaprime/src/controllers/connection_manager.dart';
@@ -328,7 +329,7 @@ class ScanFlowViewState extends State<ScanFlowView> {
         )) {
       return null;
     }
-    return error.message;
+    return context.l10n.message(error.message);
   }
 
   bool get _hasDevicesButNotPreferred {
@@ -361,8 +362,8 @@ class ScanFlowViewState extends State<ScanFlowView> {
       }
     }
 
-    addRole(_machineRole, 'Decent machine', _discoveredMachines);
-    addRole(_scaleRole, 'Decent scale', _discoveredScales);
+    addRole(_machineRole, context.l10n.decentMachine, _discoveredMachines);
+    addRole(_scaleRole, context.l10n.decentScale, _discoveredScales);
     return rows;
   }
 
@@ -370,14 +371,12 @@ class ScanFlowViewState extends State<ScanFlowView> {
 
   String _scanningMessage() {
     if (_showTakingTooLong) {
-      return 'Scanning is taking longer than usual. Check that your devices '
-          'are powered on and in range.';
+      return context.l10n.scanningIsTakingLongerThanUsualCheck;
     }
     if (_recognizedDeviceCount == 0) {
-      return 'Scanning for your Decent machine and scale...';
+      return context.l10n.scanningForYourDecentMachineAndScale;
     }
-    final plural = _recognizedDeviceCount == 1 ? '' : 's';
-    return 'Found $_recognizedDeviceCount device$plural. Still scanning...';
+    return context.l10n.foundDevicesStillScanning(_recognizedDeviceCount);
   }
 
   Widget _boundedButtonLabel(String text) {
@@ -411,7 +410,7 @@ class ScanFlowViewState extends State<ScanFlowView> {
                   children: [
                     Semantics(
                       container: true,
-                      label: 'Scanning for devices',
+                      label: context.l10n.scanningForDevices,
                       child: Center(
                         child: SizedBox(width: 200, child: ShadProgress()),
                       ),
@@ -423,13 +422,16 @@ class ScanFlowViewState extends State<ScanFlowView> {
                           ? Column(
                               children: [
                                 Text(
-                                  '$deviceCount device${deviceCount == 1 ? '' : 's'} found, but not your preferred one.',
+                                  context.l10n
+                                      .devicesFoundButNotYourPreferredOne(
+                                        deviceCount,
+                                      ),
                                   style: messageStyle,
                                   textAlign: TextAlign.center,
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  'Still scanning...',
+                                  context.l10n.stillScanning,
                                   style: secondaryMessageStyle,
                                   textAlign: TextAlign.center,
                                 ),
@@ -456,16 +458,16 @@ class ScanFlowViewState extends State<ScanFlowView> {
                             padding: const EdgeInsets.only(top: 16),
                             child: AccessibleButton(
                               label: hasDevicesNotPreferred
-                                  ? 'View found devices'
-                                  : 'This is taking a while...',
+                                  ? context.l10n.viewFoundDevices
+                                  : context.l10n.thisIsTakingAWhile,
                               onTap: _showTakingTooLongSheet,
                               child: ShadButton.outline(
                                 size: ShadButtonSize.sm,
                                 onPressed: _showTakingTooLongSheet,
                                 child: _boundedButtonLabel(
                                   hasDevicesNotPreferred
-                                      ? 'View found devices'
-                                      : 'This is taking a while...',
+                                      ? context.l10n.viewFoundDevices
+                                      : context.l10n.thisIsTakingAWhile,
                                 ),
                               ),
                             ),
@@ -490,7 +492,7 @@ class ScanFlowViewState extends State<ScanFlowView> {
                 children: [
                   if (widget.exitHelp != null) ...[
                     Text(
-                      widget.exitHelp!,
+                      context.l10n.message(widget.exitHelp!),
                       style: theme.textTheme.muted,
                       textAlign: TextAlign.center,
                     ),
@@ -540,13 +542,13 @@ class ScanFlowViewState extends State<ScanFlowView> {
   ) {
     if (devices.isEmpty) return const [];
     return [
-      Text(devices.first.role, style: headerStyle),
+      Text(context.l10n.message(devices.first.role), style: headerStyle),
       for (final device in devices)
         Padding(
           padding: const EdgeInsets.only(top: 4),
           child: Semantics(
             container: true,
-            label: '${device.role} ${device.name}',
+            label: '${context.l10n.message(device.role)} ${device.name}',
             excludeSemantics: true,
             child: Text(
               device.name,
@@ -559,7 +561,7 @@ class ScanFlowViewState extends State<ScanFlowView> {
   }
 
   Widget _exitButton() {
-    final label = widget.exitLabel;
+    final label = context.l10n.message(widget.exitLabel);
     return Semantics(
       container: true,
       child: AccessibleButton(
@@ -575,8 +577,8 @@ class ScanFlowViewState extends State<ScanFlowView> {
 
   Widget _connectingView(BuildContext context) {
     final label = _status.phase == ConnectionPhase.connectingMachine
-        ? 'Connecting to your machine...'
-        : 'Connecting to your scale...';
+        ? context.l10n.connectingToYourMachine
+        : context.l10n.connectingToYourScale;
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
@@ -585,7 +587,7 @@ class ScanFlowViewState extends State<ScanFlowView> {
           spacing: 16,
           children: [
             Semantics(
-              label: 'Connecting to device',
+              label: context.l10n.connectingToDevice,
               child: SizedBox(width: 200, child: ShadProgress()),
             ),
             Semantics(
@@ -597,7 +599,7 @@ class ScanFlowViewState extends State<ScanFlowView> {
             ),
             if (widget.exitHelp != null)
               Text(
-                widget.exitHelp!,
+                context.l10n.message(widget.exitHelp!),
                 style: ShadTheme.of(context).textTheme.muted,
                 textAlign: TextAlign.center,
               ),
@@ -626,8 +628,8 @@ class ScanFlowViewState extends State<ScanFlowView> {
       return _singlePickerView(
         context: context,
         label: preferredMachineNotFound
-            ? "Your preferred machine wasn't found, but we discovered these:"
-            : 'Machines',
+            ? context.l10n.yourPreferredMachineWasntFoundButWe
+            : context.l10n.machines,
         devices: _status.foundMachines,
         selectedId: _selectedMachineId,
         onTapped: (id) => setState(() => _selectedMachineId = id),
@@ -655,8 +657,8 @@ class ScanFlowViewState extends State<ScanFlowView> {
       return _singlePickerView(
         context: context,
         label: preferredScaleNotFound
-            ? "Your preferred scale wasn't found, but we discovered these:"
-            : 'Scales',
+            ? context.l10n.yourPreferredScaleWasntFoundButWe
+            : context.l10n.scales,
         devices: _status.foundScales,
         selectedId: _selectedScaleId,
         onTapped: (id) => setState(() => _selectedScaleId = id),
@@ -702,11 +704,11 @@ class ScanFlowViewState extends State<ScanFlowView> {
     }
 
     final machineHeader = preferredMachineNotFound
-        ? "Your preferred machine wasn't found, but we discovered these:"
-        : 'Machines';
+        ? context.l10n.yourPreferredMachineWasntFoundButWe
+        : context.l10n.machines;
     final scaleHeader = preferredScaleNotFound
-        ? "Your preferred scale wasn't found, but we discovered these:"
-        : 'Scales';
+        ? context.l10n.yourPreferredScaleWasntFoundButWe
+        : context.l10n.scales;
 
     return Material(
       type: MaterialType.transparency,
@@ -782,7 +784,7 @@ class ScanFlowViewState extends State<ScanFlowView> {
               children: [
                 if (!isConnecting)
                   AccessibleButton(
-                    label: 'ReScan',
+                    label: context.l10n.rescan,
                     onTap: () => widget.connectionManager.scanAndConnect(),
                     child: ShadButton.outline(
                       size: ShadButtonSize.sm,
@@ -793,7 +795,7 @@ class ScanFlowViewState extends State<ScanFlowView> {
                         spacing: 4,
                         children: [
                           const Icon(LucideIcons.refreshCw, size: 14),
-                          const Text('ReScan'),
+                          Text(context.l10n.rescan),
                         ],
                       ),
                     ),
@@ -807,16 +809,20 @@ class ScanFlowViewState extends State<ScanFlowView> {
                             connectTarget!,
                           ),
                     child: Text(
-                      connectTarget != null ? 'Connect' : 'Select a machine',
+                      connectTarget != null
+                          ? context.l10n.connect
+                          : context.l10n.selectAMachine,
                     ),
                   ),
                 AccessibleButton(
-                  label: widget.exitLabel,
+                  label: context.l10n.message(widget.exitLabel),
                   onTap: _skipToDashboard,
                   child: ShadButton.outline(
                     size: ShadButtonSize.sm,
                     onPressed: _skipToDashboard,
-                    child: _boundedButtonLabel(widget.exitLabel),
+                    child: _boundedButtonLabel(
+                      context.l10n.message(widget.exitLabel),
+                    ),
                   ),
                 ),
               ],
@@ -922,12 +928,12 @@ class ScanFlowViewState extends State<ScanFlowView> {
                   ShadButton.outline(
                     size: ShadButtonSize.sm,
                     onPressed: () => widget.connectionManager.scanAndConnect(),
-                    child: const Row(
+                    child: Row(
                       mainAxisSize: MainAxisSize.min,
                       spacing: 4,
                       children: [
                         Icon(LucideIcons.refreshCw, size: 14),
-                        Text('ReScan'),
+                        Text(context.l10n.rescan),
                       ],
                     ),
                   ),
@@ -935,7 +941,7 @@ class ScanFlowViewState extends State<ScanFlowView> {
                   size: ShadButtonSize.sm,
                   onPressed: isConnecting || !canConnect ? null : onConnect,
                   child: isConnecting
-                      ? const Row(
+                      ? Row(
                           mainAxisSize: MainAxisSize.min,
                           spacing: 4,
                           children: [
@@ -944,15 +950,17 @@ class ScanFlowViewState extends State<ScanFlowView> {
                               height: 14,
                               child: CircularProgressIndicator(strokeWidth: 2),
                             ),
-                            Text('Connecting...'),
+                            Text(context.l10n.connecting3),
                           ],
                         )
-                      : const Text('Connect'),
+                      : Text(context.l10n.connect),
                 ),
                 ShadButton.outline(
                   size: ShadButtonSize.sm,
                   onPressed: _skipToDashboard,
-                  child: _boundedButtonLabel(widget.exitLabel),
+                  child: _boundedButtonLabel(
+                    context.l10n.message(widget.exitLabel),
+                  ),
                 ),
               ],
             ),
@@ -978,14 +986,16 @@ class ScanFlowViewState extends State<ScanFlowView> {
               color: theme.colorScheme.destructive,
             ),
           ),
-          Text('Connection Error', style: theme.textTheme.h4),
+          Text(context.l10n.connectionError, style: theme.textTheme.h4),
           Text(
-            _status.error?.message ?? 'An unknown error occurred.',
+            _status.error == null
+                ? context.l10n.anUnknownErrorOccurred
+                : context.l10n.message(_status.error!.message),
             style: theme.textTheme.muted,
             textAlign: TextAlign.center,
           ),
           AccessibleButton(
-            label: 'Retry',
+            label: context.l10n.retry,
             onTap: () => widget.connectionManager.scanAndConnect(),
             child: ShadButton(
               onPressed: () => widget.connectionManager.scanAndConnect(),
@@ -994,7 +1004,7 @@ class ScanFlowViewState extends State<ScanFlowView> {
                 spacing: 8,
                 children: [
                   const Icon(LucideIcons.refreshCw, size: 16),
-                  const Text('Retry'),
+                  Text(context.l10n.retry),
                 ],
               ),
             ),
@@ -1009,11 +1019,13 @@ class ScanFlowViewState extends State<ScanFlowView> {
                 ShadButton.outline(
                   onPressed: () =>
                       setState(() => _showDevicePickerOverride = true),
-                  child: const Text('View found devices'),
+                  child: Text(context.l10n.viewFoundDevices),
                 ),
               ShadButton.outline(
                 onPressed: _skipToDashboard,
-                child: _boundedButtonLabel(widget.exitLabel),
+                child: _boundedButtonLabel(
+                  context.l10n.message(widget.exitLabel),
+                ),
               ),
             ],
           ),
@@ -1032,9 +1044,9 @@ class ScanFlowViewState extends State<ScanFlowView> {
             padding: const EdgeInsets.all(12),
             child: ShadAlert(
               icon: const Icon(LucideIcons.bluetoothOff, size: 16),
-              title: const Text('Bluetooth unavailable'),
-              description: const Text(
-                'Bluetooth is unavailable. USB devices remain available.',
+              title: Text(context.l10n.bluetoothUnavailable),
+              description: Text(
+                context.l10n.bluetoothIsUnavailableUsbDevicesRemainAvailable,
               ),
             ),
           ),
@@ -1057,14 +1069,14 @@ class ScanFlowViewState extends State<ScanFlowView> {
               color: theme.colorScheme.destructive,
             ),
           ),
-          Text('Bluetooth Unavailable', style: theme.textTheme.h4),
+          Text(context.l10n.bluetoothUnavailable2, style: theme.textTheme.h4),
           Text(
-            error.message,
+            context.l10n.message(error.message),
             style: theme.textTheme.muted,
             textAlign: TextAlign.center,
           ),
           AccessibleButton(
-            label: 'Try Again',
+            label: context.l10n.tryAgain2,
             onTap: _retry,
             child: ShadButton(
               onPressed: _retry,
@@ -1073,13 +1085,13 @@ class ScanFlowViewState extends State<ScanFlowView> {
                 spacing: 8,
                 children: [
                   const Icon(LucideIcons.refreshCw, size: 16),
-                  const Text('Try Again'),
+                  Text(context.l10n.tryAgain2),
                 ],
               ),
             ),
           ),
           AccessibleButton(
-            label: 'Try Demo Mode',
+            label: context.l10n.tryDemoMode,
             onTap: _tryDemoMode,
             child: ShadButton.outline(
               onPressed: _tryDemoMode,
@@ -1088,7 +1100,7 @@ class ScanFlowViewState extends State<ScanFlowView> {
                 spacing: 8,
                 children: [
                   const Icon(LucideIcons.gamepad2, size: 16),
-                  const Text('Try Demo Mode'),
+                  Text(context.l10n.tryDemoMode),
                 ],
               ),
             ),
@@ -1108,11 +1120,11 @@ class ScanFlowViewState extends State<ScanFlowView> {
           spacing: 16,
           children: [
             AccessibleButton(
-              label: 'Scan Again',
+              label: context.l10n.scanAgain,
               onTap: () => widget.connectionManager.scanAndConnect(),
               child: ShadButton(
                 onPressed: () => widget.connectionManager.scanAndConnect(),
-                child: const Text('Scan Again'),
+                child: Text(context.l10n.scanAgain),
               ),
             ),
             _exitButton(),
@@ -1153,7 +1165,7 @@ class ScanFlowViewState extends State<ScanFlowView> {
               ListTile(
                 leading: const Icon(LucideIcons.list),
                 title: Text(
-                  'View $_recognizedDeviceCount found device${_recognizedDeviceCount == 1 ? '' : 's'}',
+                  context.l10n.viewFoundDevices2(_recognizedDeviceCount),
                 ),
                 onTap: () {
                   Navigator.pop(context);
@@ -1162,7 +1174,7 @@ class ScanFlowViewState extends State<ScanFlowView> {
               ),
             ListTile(
               leading: const Icon(LucideIcons.refreshCw),
-              title: const Text('Re-start scan'),
+              title: Text(context.l10n.reStartScan),
               onTap: () {
                 Navigator.pop(context);
                 widget.connectionManager.scanAndConnect();
@@ -1170,7 +1182,7 @@ class ScanFlowViewState extends State<ScanFlowView> {
             ),
             ListTile(
               leading: const Icon(LucideIcons.wrench),
-              title: const Text('Troubleshoot'),
+              title: Text(context.l10n.troubleshoot),
               onTap: () {
                 Navigator.pop(context);
                 showTroubleshootingWizard(
@@ -1181,7 +1193,7 @@ class ScanFlowViewState extends State<ScanFlowView> {
             ),
             ListTile(
               leading: const Icon(LucideIcons.fileText),
-              title: const Text('Export logs'),
+              title: Text(context.l10n.exportLogs),
               onTap: () {
                 Navigator.pop(context);
                 _exportLogs();
@@ -1189,7 +1201,7 @@ class ScanFlowViewState extends State<ScanFlowView> {
             ),
             ListTile(
               leading: const Icon(LucideIcons.layoutDashboard),
-              title: Text(widget.exitLabel),
+              title: Text(context.l10n.message(widget.exitLabel)),
               onTap: () {
                 Navigator.pop(context);
                 _skipToDashboard();
@@ -1210,15 +1222,15 @@ class ScanFlowViewState extends State<ScanFlowView> {
           showShadDialog(
             context: context,
             builder: (context) => ShadDialog(
-              title: const Text('No Logs Found'),
-              description: const Text('Log file does not exist yet.'),
+              title: Text(context.l10n.noLogsFound),
+              description: Text(context.l10n.logFileDoesNotExistYet),
               actions: [
                 AccessibleButton(
-                  label: 'OK',
+                  label: context.l10n.ok,
                   onTap: () => Navigator.of(context).pop(),
                   child: ShadButton(
                     onPressed: () => Navigator.of(context).pop(),
-                    child: const Text('OK'),
+                    child: Text(context.l10n.ok),
                   ),
                 ),
               ],
@@ -1229,9 +1241,10 @@ class ScanFlowViewState extends State<ScanFlowView> {
       }
 
       final bytes = await logFile.readAsBytes();
+      if (!mounted) return;
       final outputFile = await FilePicker.saveFile(
         fileName: 'R1-logs-${DateTime.now().millisecondsSinceEpoch}.txt',
-        dialogTitle: 'Choose where to save logs',
+        dialogTitle: context.l10n.chooseWhereToSaveLogs,
         bytes: bytes,
       );
 
@@ -1240,17 +1253,17 @@ class ScanFlowViewState extends State<ScanFlowView> {
           showShadDialog(
             context: context,
             builder: (context) => ShadDialog(
-              title: const Text('Logs Exported'),
+              title: Text(context.l10n.logsExported),
               description: Text(
-                'Logs have been successfully exported to:\n$outputFile',
+                context.l10n.logsHaveBeenSuccessfullyExportedTo(outputFile),
               ),
               actions: [
                 AccessibleButton(
-                  label: 'OK',
+                  label: context.l10n.ok,
                   onTap: () => Navigator.of(context).pop(),
                   child: ShadButton(
                     onPressed: () => Navigator.of(context).pop(),
-                    child: const Text('OK'),
+                    child: Text(context.l10n.ok),
                   ),
                 ),
               ],
@@ -1263,15 +1276,15 @@ class ScanFlowViewState extends State<ScanFlowView> {
         showShadDialog(
           context: context,
           builder: (context) => ShadDialog(
-            title: const Text('Export Failed'),
-            description: Text('Failed to export logs: $e'),
+            title: Text(context.l10n.exportFailed),
+            description: Text(context.l10n.failedToExportLogs(e)),
             actions: [
               AccessibleButton(
-                label: 'OK',
+                label: context.l10n.ok,
                 onTap: () => Navigator.of(context).pop(),
                 child: ShadButton(
                   onPressed: () => Navigator.of(context).pop(),
-                  child: const Text('OK'),
+                  child: Text(context.l10n.ok),
                 ),
               ),
             ],

@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
 class PageActionMenu extends StatefulWidget {
@@ -116,18 +117,21 @@ class _PageActionMenuState extends State<PageActionMenu> {
               widget.enabled && !_isBusy && widget.onCheckForUpdates != null
               ? _checkForUpdates
               : null,
-          child: const Text('Check for updates'),
+          child: Text(context.l10n.checkForUpdates),
         ),
         if (widget.showInstall)
           SubmenuButton(
             leadingIcon: const Icon(LucideIcons.plus),
             menuChildren: widget.enabled && widget.onInstall != null
                 ? [
-                    _installSource('github-release', 'GitHub Release'),
-                    _installSource('github-branch', 'GitHub Branch'),
-                    _installSource('zip', 'ZIP file'),
+                    _installSource(
+                      'github-release',
+                      context.l10n.githubRelease,
+                    ),
+                    _installSource('github-branch', context.l10n.githubBranch),
+                    _installSource('zip', context.l10n.zipFile),
                     if (widget.includeFolder)
-                      _installSource('folder', 'Folder snapshot'),
+                      _installSource('folder', context.l10n.folderSnapshot),
                   ]
                 : const [],
             child: Text(widget.installLabel),

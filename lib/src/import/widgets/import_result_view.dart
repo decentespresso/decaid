@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:reaprime/src/import/import_result.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/services/storage/app_directories.dart';
 import 'package:reaprime/src/widgets/accessible_button.dart';
 import 'package:reaprime/src/ui/share_origin.dart';
@@ -61,8 +62,8 @@ class _ImportResultViewState extends State<ImportResultView> {
                   ),
                   Text(
                     hasErrors
-                        ? 'Import Complete (with issues)'
-                        : 'Import Complete',
+                        ? context.l10n.importCompleteWithIssues
+                        : context.l10n.importComplete,
                     style: theme.textTheme.h4,
                     textAlign: TextAlign.center,
                   ),
@@ -78,64 +79,63 @@ class _ImportResultViewState extends State<ImportResultView> {
                   children: [
                     _ResultRow(
                       icon: LucideIcons.coffee,
-                      label:
-                          '${result.shotsImported} shot${result.shotsImported == 1 ? '' : 's'} imported',
+                      label: context.l10n.shotsImported(result.shotsImported),
                     ),
                     if (result.shotsSkipped > 0)
                       _ResultRow(
                         icon: LucideIcons.skipForward,
-                        label:
-                            '${result.shotsSkipped} shot${result.shotsSkipped == 1 ? '' : 's'} skipped',
+                        label: context.l10n.shotsSkipped(result.shotsSkipped),
                         muted: true,
                       ),
                     _ResultRow(
                       icon: LucideIcons.fileText,
-                      label:
-                          '${result.profilesImported} profile${result.profilesImported == 1 ? '' : 's'} imported',
+                      label: context.l10n.profilesImported(
+                        result.profilesImported,
+                      ),
                     ),
                     if (result.profilesSkipped > 0)
                       _ResultRow(
                         icon: LucideIcons.skipForward,
-                        label:
-                            '${result.profilesSkipped} profile${result.profilesSkipped == 1 ? '' : 's'} skipped',
+                        label: context.l10n.profilesSkipped(
+                          result.profilesSkipped,
+                        ),
                         muted: true,
                       ),
                     if (result.beansCreated > 0)
                       _ResultRow(
                         icon: LucideIcons.bean,
-                        label:
-                            '${result.beansCreated} coffee${result.beansCreated == 1 ? '' : 's'} added',
+                        label: context.l10n.coffeesAdded(result.beansCreated),
                       ),
                     if (result.beansSkipped > 0)
                       _ResultRow(
                         icon: LucideIcons.skipForward,
-                        label:
-                            '${result.beansSkipped} coffee${result.beansSkipped == 1 ? '' : 's'} skipped',
+                        label: context.l10n.coffeesSkipped(result.beansSkipped),
                         muted: true,
                       ),
                     if (result.grindersCreated > 0)
                       _ResultRow(
                         icon: LucideIcons.settings,
-                        label:
-                            '${result.grindersCreated} grinder${result.grindersCreated == 1 ? '' : 's'} added',
+                        label: context.l10n.grindersAdded(
+                          result.grindersCreated,
+                        ),
                       ),
                     if (result.grindersSkipped > 0)
                       _ResultRow(
                         icon: LucideIcons.skipForward,
-                        label:
-                            '${result.grindersSkipped} grinder${result.grindersSkipped == 1 ? '' : 's'} skipped',
+                        label: context.l10n.grindersSkipped(
+                          result.grindersSkipped,
+                        ),
                         muted: true,
                       ),
                     if (result.settingsApplied)
-                      const _ResultRow(
+                      _ResultRow(
                         icon: LucideIcons.settings2,
-                        label: 'Settings applied',
+                        label: context.l10n.settingsApplied,
                       ),
                     if (hasErrors)
                       _ResultRow(
                         icon: LucideIcons.circleX,
-                        label:
-                            '${result.errors.length} error${result.errors.length == 1 ? '' : 's'}',
+                        label: context.l10n.errors(result.errors.length),
                         destructive: true,
                       ),
                   ],
@@ -144,7 +144,9 @@ class _ImportResultViewState extends State<ImportResultView> {
 
               if (hasErrors) ...[
                 AccessibleButton(
-                  label: _errorsExpanded ? 'Hide details' : 'Show details',
+                  label: _errorsExpanded
+                      ? context.l10n.hideDetails
+                      : context.l10n.showDetails,
                   onTap: () {
                     setState(() {
                       _errorsExpanded = !_errorsExpanded;
@@ -166,7 +168,11 @@ class _ImportResultViewState extends State<ImportResultView> {
                               : LucideIcons.chevronDown,
                           size: 14,
                         ),
-                        Text(_errorsExpanded ? 'Hide details' : 'Show details'),
+                        Text(
+                          _errorsExpanded
+                              ? context.l10n.hideDetails
+                              : context.l10n.showDetails,
+                        ),
                       ],
                     ),
                   ),
@@ -194,7 +200,7 @@ class _ImportResultViewState extends State<ImportResultView> {
                         const SizedBox(height: 4),
                         Builder(
                           builder: (context) => AccessibleButton(
-                            label: 'Share Report',
+                            label: context.l10n.shareReport,
                             onTap: () =>
                                 _shareReport(() => shareOriginFor(context)),
                             child: ShadButton.outline(
@@ -203,9 +209,9 @@ class _ImportResultViewState extends State<ImportResultView> {
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 spacing: 6,
-                                children: const [
+                                children: [
                                   Icon(LucideIcons.share2, size: 14),
-                                  Text('Share Report'),
+                                  Text(context.l10n.shareReport),
                                 ],
                               ),
                             ),
@@ -217,11 +223,11 @@ class _ImportResultViewState extends State<ImportResultView> {
               ],
 
               AccessibleButton(
-                label: 'Continue',
+                label: context.l10n.continueLabel,
                 onTap: widget.onContinue,
                 child: ShadButton(
                   onPressed: widget.onContinue,
-                  child: const Text('Continue'),
+                  child: Text(context.l10n.continueLabel),
                 ),
               ),
             ],
@@ -232,6 +238,7 @@ class _ImportResultViewState extends State<ImportResultView> {
   }
 
   Future<void> _shareReport(Rect Function() sharePositionOrigin) async {
+    final dialogTitle = context.l10n.saveImportReport;
     try {
       final report = _buildReportText();
       final tempDir = await getTemporaryDirectory();
@@ -261,15 +268,15 @@ class _ImportResultViewState extends State<ImportResultView> {
         final bytes = await reportFile.readAsBytes();
         await FilePicker.saveFile(
           fileName: 'import_report.txt',
-          dialogTitle: 'Save Import Report',
+          dialogTitle: dialogTitle,
           bytes: bytes,
         );
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Failed to share report: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(context.l10n.failedToShareReport(e))),
+        );
       }
     }
   }
@@ -360,7 +367,7 @@ class _ErrorItem extends StatelessWidget {
       spacing: 2,
       children: [
         Text(error.filename, style: theme.textTheme.small),
-        Text(error.reason, style: theme.textTheme.muted),
+        Text(context.l10n.message(error.reason), style: theme.textTheme.muted),
       ],
     );
   }
