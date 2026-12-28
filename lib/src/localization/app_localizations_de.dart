@@ -4418,4 +4418,46 @@ class AppLocalizationsDe extends AppLocalizations {
   String feedbackAttachmentsFailed(Object advice) {
     return 'Could not upload attachments. Check Gists write permission, then retry or uncheck logs/remove screenshots.$advice';
   }
+
+  @override
+  String get translation => 'Übersetzung';
+
+  @override
+  String get flagWrongTranslations => 'Falsche Übersetzungen melden';
+
+  @override
+  String get flagWrongTranslationsHelp =>
+      'Zeigt auf jeder Seite eine Melde-Schaltfläche. Tippen Sie darauf und dann auf den Text, den Sie korrigieren möchten. Die Schaltfläche lässt sich verschieben. Wird beim Schließen der App ausgeschaltet.';
+
+  @override
+  String get tapTheWrongText => 'Tippen Sie auf den falschen Text';
+
+  @override
+  String get thatTextCantBeSelected =>
+      'Dieser Text kann nicht ausgewählt werden. Texte in einer Oberfläche oder Plugin-Seite gehören nicht zur App; nutzen Sie dafür „Feedback senden“.';
+
+  @override
+  String get suggestATranslation => 'Bessere Übersetzung vorschlagen';
+
+  @override
+  String get suggestATranslationNotice =>
+      'Wird als öffentliches GitHub-Issue gesendet: Alles unten Gezeigte ist öffentlich. Sie müssen bei Ihrem Decent-Konto angemeldet sein.';
+
+  @override
+  String get englishText => 'Englischer Text';
+
+  @override
+  String get currentTranslation => 'Aktueller Text';
+
+  @override
+  String get betterTranslation => 'Besserer Text';
+
+  @override
+  String get enterADifferentTranslation =>
+      'Geben Sie einen anderen Text als den aktuellen ein.';
+
+  @override
+  String keepThesePartsUnchanged(String parts) {
+    return 'Diese Teile unverändert lassen: $parts';
+  }
 }

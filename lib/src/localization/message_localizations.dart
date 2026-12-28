@@ -201,6 +201,7 @@ final _messages = <String, String Function(AppLocalizations)>{
       l.checkStorageSpaceAndFilePermissionsThen,
   "Try again.": (l) => l.tryAgain,
   "Bug Report": (l) => l.bugReport,
+  "Translation": (l) => l.translation,
   "Feature Request": (l) => l.featureRequest,
   "Question": (l) => l.question,
   "Other": (l) => l.other,

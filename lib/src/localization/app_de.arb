@@ -126,5 +126,17 @@
   "type": "Art",
   "description": "Beschreibung",
   "submit": "Absenden",
-  "optionNone": "Keine"
+  "optionNone": "Keine",
+  "translation": "Übersetzung",
+  "flagWrongTranslations": "Falsche Übersetzungen melden",
+  "flagWrongTranslationsHelp": "Zeigt auf jeder Seite eine Melde-Schaltfläche. Tippen Sie darauf und dann auf den Text, den Sie korrigieren möchten. Die Schaltfläche lässt sich verschieben. Wird beim Schließen der App ausgeschaltet.",
+  "tapTheWrongText": "Tippen Sie auf den falschen Text",
+  "thatTextCantBeSelected": "Dieser Text kann nicht ausgewählt werden. Texte in einer Oberfläche oder Plugin-Seite gehören nicht zur App; nutzen Sie dafür „Feedback senden“.",
+  "suggestATranslation": "Bessere Übersetzung vorschlagen",
+  "suggestATranslationNotice": "Wird als öffentliches GitHub-Issue gesendet: Alles unten Gezeigte ist öffentlich. Sie müssen bei Ihrem Decent-Konto angemeldet sein.",
+  "englishText": "Englischer Text",
+  "currentTranslation": "Aktueller Text",
+  "betterTranslation": "Besserer Text",
+  "enterADifferentTranslation": "Geben Sie einen anderen Text als den aktuellen ein.",
+  "keepThesePartsUnchanged": "Diese Teile unverändert lassen: {parts}"
 }

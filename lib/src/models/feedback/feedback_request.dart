@@ -4,6 +4,7 @@ enum FeedbackType {
   bug,
   feature,
   question,
+  translation,
   other;
 
   String get displayName {
@@ -14,6 +15,8 @@ enum FeedbackType {
         return 'Feature Request';
       case FeedbackType.question:
         return 'Question';
+      case FeedbackType.translation:
+        return 'Translation';
       case FeedbackType.other:
         return 'Other';
     }
@@ -27,6 +30,8 @@ enum FeedbackType {
         return 'enhancement';
       case FeedbackType.question:
         return 'question';
+      case FeedbackType.translation:
+        return 'translation';
       case FeedbackType.other:
         return 'feedback';
     }

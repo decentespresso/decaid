@@ -27,6 +27,8 @@ class SettingsController with ChangeNotifier {
 
   AppLanguage _language = AppLanguage.system;
 
+  bool _flagTranslations = false;
+
   GatewayMode _gatewayMode = GatewayMode.disabled;
 
   String _logLevel = 'INFO';
@@ -98,6 +100,7 @@ class SettingsController with ChangeNotifier {
 
   ThemeMode get themeMode => _themeMode;
   AppLanguage get language => _language;
+  bool get flagTranslations => _flagTranslations;
   GatewayMode get gatewayMode => _gatewayMode;
   String get logLevel => _logLevel;
   Set<SimulatedDevicesTypes> get simulatedDevices => _simulatedDevices;
@@ -231,6 +234,11 @@ class SettingsController with ChangeNotifier {
     _language = language;
     notifyListeners();
     await _settingsService.updateLanguage(language);
+  }
+
+  void setFlagTranslations(bool enabled) {
+    _flagTranslations = enabled;
+    notifyListeners();
   }
 
   Future<void> updateGatewayMode(GatewayMode mode) async {

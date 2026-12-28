@@ -4417,4 +4417,46 @@ class AppLocalizationsEn extends AppLocalizations {
   String feedbackAttachmentsFailed(Object advice) {
     return 'Could not upload attachments. Check Gists write permission, then retry or uncheck logs/remove screenshots.$advice';
   }
+
+  @override
+  String get translation => 'Translation';
+
+  @override
+  String get flagWrongTranslations => 'Flag Wrong Translations';
+
+  @override
+  String get flagWrongTranslationsHelp =>
+      'Shows a flag button on every screen. Tap it, then tap the text you want to correct. Drag the button if it is in the way. Turns off when the app closes.';
+
+  @override
+  String get tapTheWrongText => 'Tap the text that is wrong';
+
+  @override
+  String get thatTextCantBeSelected =>
+      'That text can\'t be selected. Texts inside a skin or plugin page are separate from the app; use Send Feedback for those.';
+
+  @override
+  String get suggestATranslation => 'Suggest a Better Translation';
+
+  @override
+  String get suggestATranslationNotice =>
+      'Sent as a public GitHub issue: everything shown below will be public. You must be logged in to your Decent account.';
+
+  @override
+  String get englishText => 'English text';
+
+  @override
+  String get currentTranslation => 'Current text';
+
+  @override
+  String get betterTranslation => 'Better text';
+
+  @override
+  String get enterADifferentTranslation =>
+      'Enter a text that differs from the current one.';
+
+  @override
+  String keepThesePartsUnchanged(String parts) {
+    return 'Keep these parts unchanged: $parts';
+  }
 }

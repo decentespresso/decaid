@@ -1190,5 +1190,17 @@
   "feedbackLinkCannotRead": "反饋已建立，但關聯 Decent 支援團隊時無法讀取該問題。請檢查 GitHub Issues 權限；問題可在 GitHub 上檢視。",
   "feedbackLinkCannotUpdate": "反饋已建立，但關聯 Decent 支援團隊時無法更新該問題。請檢查 GitHub Issues 權限；問題可在 GitHub 上檢視。",
   "feedbackInvalidAttachment": "GitHub 返回的附件網址無效。請重試，或取消勾選日誌/移除截圖。",
-  "feedbackAttachmentsFailed": "無法上傳附件。請檢查 Gists 寫入權限，然後重試，或取消勾選日誌/移除截圖。{advice}"
+  "feedbackAttachmentsFailed": "無法上傳附件。請檢查 Gists 寫入權限，然後重試，或取消勾選日誌/移除截圖。{advice}",
+  "translation": "翻譯",
+  "flagWrongTranslations": "標記錯誤翻譯",
+  "flagWrongTranslationsHelp": "在每個畫面上顯示標記按鈕。點擊按鈕，再點擊要更正的文字。按鈕擋住內容時可以拖動。關閉應用程式後自動關閉。",
+  "tapTheWrongText": "請點擊有誤的文字",
+  "thatTextCantBeSelected": "無法選擇該文字。皮膚或外掛頁面中的文字不屬於本應用程式，請使用「傳送回饋」。",
+  "suggestATranslation": "建議更好的翻譯",
+  "suggestATranslationNotice": "將作為公開的 GitHub 問題傳送：以下顯示的全部內容都會公開。您必須登入 Decent 帳戶。",
+  "englishText": "英文原文",
+  "currentTranslation": "目前文字",
+  "betterTranslation": "更好的文字",
+  "enterADifferentTranslation": "請輸入與目前不同的文字。",
+  "keepThesePartsUnchanged": "請保留這些部分不變：{parts}"
 }

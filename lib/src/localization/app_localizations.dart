@@ -7279,6 +7279,78 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Could not upload attachments. Check Gists write permission, then retry or uncheck logs/remove screenshots.{advice}'**
   String feedbackAttachmentsFailed(Object advice);
+
+  /// Translation reporting. Needs native review.
+  ///
+  /// In en, this message translates to:
+  /// **'Translation'**
+  String get translation;
+
+  /// Translation reporting. Needs native review.
+  ///
+  /// In en, this message translates to:
+  /// **'Flag Wrong Translations'**
+  String get flagWrongTranslations;
+
+  /// Translation reporting. Needs native review.
+  ///
+  /// In en, this message translates to:
+  /// **'Shows a flag button on every screen. Tap it, then tap the text you want to correct. Drag the button if it is in the way. Turns off when the app closes.'**
+  String get flagWrongTranslationsHelp;
+
+  /// Translation reporting. Needs native review.
+  ///
+  /// In en, this message translates to:
+  /// **'Tap the text that is wrong'**
+  String get tapTheWrongText;
+
+  /// Translation reporting. Needs native review.
+  ///
+  /// In en, this message translates to:
+  /// **'That text can\'t be selected. Texts inside a skin or plugin page are separate from the app; use Send Feedback for those.'**
+  String get thatTextCantBeSelected;
+
+  /// Translation reporting. Needs native review.
+  ///
+  /// In en, this message translates to:
+  /// **'Suggest a Better Translation'**
+  String get suggestATranslation;
+
+  /// Translation reporting. Needs native review.
+  ///
+  /// In en, this message translates to:
+  /// **'Sent as a public GitHub issue: everything shown below will be public. You must be logged in to your Decent account.'**
+  String get suggestATranslationNotice;
+
+  /// Translation reporting. Needs native review.
+  ///
+  /// In en, this message translates to:
+  /// **'English text'**
+  String get englishText;
+
+  /// Translation reporting. Needs native review.
+  ///
+  /// In en, this message translates to:
+  /// **'Current text'**
+  String get currentTranslation;
+
+  /// Translation reporting. Needs native review.
+  ///
+  /// In en, this message translates to:
+  /// **'Better text'**
+  String get betterTranslation;
+
+  /// Translation reporting. Needs native review.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a text that differs from the current one.'**
+  String get enterADifferentTranslation;
+
+  /// Translation reporting. Needs native review.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep these parts unchanged: {parts}'**
+  String keepThesePartsUnchanged(String parts);
 }
 
 class _AppLocalizationsDelegate

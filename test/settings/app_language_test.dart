@@ -168,4 +168,23 @@ void main() {
     expect(find.text('设定'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('the language dialog turns translation flagging on and off', (
+    tester,
+  ) async {
+    final controller = await pumpSettings(tester);
+    expect(controller.flagTranslations, isFalse);
+    for (final enabled in [true, false]) {
+      await tester.tap(find.text('Language'));
+      await tester.pumpAndSettle();
+      final toggle = find.text('Flag Wrong Translations');
+      await tester.ensureVisible(toggle);
+      await tester.pumpAndSettle();
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(controller.flagTranslations, enabled);
+      expect(toggle, findsNothing);
+    }
+    expect(tester.takeException(), isNull);
+  });
 }

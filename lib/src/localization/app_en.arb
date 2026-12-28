@@ -5939,5 +5939,58 @@
         "type": "Object"
       }
     }
+  },
+  "translation": "Translation",
+  "@translation": {
+    "description": "Translation reporting. Needs native review."
+  },
+  "flagWrongTranslations": "Flag Wrong Translations",
+  "@flagWrongTranslations": {
+    "description": "Translation reporting. Needs native review."
+  },
+  "flagWrongTranslationsHelp": "Shows a flag button on every screen. Tap it, then tap the text you want to correct. Drag the button if it is in the way. Turns off when the app closes.",
+  "@flagWrongTranslationsHelp": {
+    "description": "Translation reporting. Needs native review."
+  },
+  "tapTheWrongText": "Tap the text that is wrong",
+  "@tapTheWrongText": {
+    "description": "Translation reporting. Needs native review."
+  },
+  "thatTextCantBeSelected": "That text can't be selected. Texts inside a skin or plugin page are separate from the app; use Send Feedback for those.",
+  "@thatTextCantBeSelected": {
+    "description": "Translation reporting. Needs native review."
+  },
+  "suggestATranslation": "Suggest a Better Translation",
+  "@suggestATranslation": {
+    "description": "Translation reporting. Needs native review."
+  },
+  "suggestATranslationNotice": "Sent as a public GitHub issue: everything shown below will be public. You must be logged in to your Decent account.",
+  "@suggestATranslationNotice": {
+    "description": "Translation reporting. Needs native review."
+  },
+  "englishText": "English text",
+  "@englishText": {
+    "description": "Translation reporting. Needs native review."
+  },
+  "currentTranslation": "Current text",
+  "@currentTranslation": {
+    "description": "Translation reporting. Needs native review."
+  },
+  "betterTranslation": "Better text",
+  "@betterTranslation": {
+    "description": "Translation reporting. Needs native review."
+  },
+  "enterADifferentTranslation": "Enter a text that differs from the current one.",
+  "@enterADifferentTranslation": {
+    "description": "Translation reporting. Needs native review."
+  },
+  "keepThesePartsUnchanged": "Keep these parts unchanged: {parts}",
+  "@keepThesePartsUnchanged": {
+    "description": "Translation reporting. Needs native review.",
+    "placeholders": {
+      "parts": {
+        "type": "String"
+      }
+    }
   }
 }

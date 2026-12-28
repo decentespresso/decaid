@@ -61,6 +61,10 @@ import 'package:reaprime/src/notifications/notification_actions.dart';
 import 'package:reaprime/src/notifications/update_notifications.dart';
 import 'package:reaprime/src/services/android_updater.dart';
 import 'package:reaprime/src/services/github_credentials.dart';
+import 'package:reaprime/src/feedback_feature/translation_report_dialog.dart';
+import 'package:reaprime/src/feedback_feature/translation_report_overlay.dart';
+import 'package:reaprime/src/services/feedback_service.dart';
+import 'package:reaprime/src/util/rot13.dart';
 import 'package:reaprime/src/debug_feature/scale_debug_view.dart';
 import 'package:reaprime/src/services/storage/bean_storage_service.dart';
 import 'package:reaprime/src/services/storage/grinder_storage_service.dart';
@@ -522,6 +526,25 @@ class _MyAppState extends State<MyApp> {
     super.dispose();
   }
 
+  void _reportTranslation(String shownText) {
+    final context = NavigationService.context;
+    if (context == null) return;
+    unawaited(
+      showTranslationReportDialog(
+        context,
+        shownText: shownText,
+        service: FeedbackService(
+          githubToken: rot13(
+            const String.fromEnvironment('GITHUB_FEEDBACK_TOKEN'),
+          ),
+          currentSerialNumbers: () => widget.de1Controller.seenSerials,
+          accountService: widget.decentAccountService,
+          credentials: widget.credentials,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     _restartTimer?.cancel();
@@ -554,6 +577,12 @@ class _MyAppState extends State<MyApp> {
               brightness: Brightness.dark,
             ),
             themeMode: widget.settingsController.themeMode,
+
+            builder: (context, child) => TranslationReportOverlay(
+              enabled: widget.settingsController.flagTranslations,
+              onTextPicked: _reportTranslation,
+              child: child!,
+            ),
 
             navigatorKey: NavigationService.navigatorKey,
             navigatorObservers: [
