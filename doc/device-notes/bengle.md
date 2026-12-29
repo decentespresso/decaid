@@ -224,6 +224,17 @@ stop command for a run already sent. Decaid never starts or resumes a purge
 automatically. After a timeout, stop or disconnect, check state and status
 before offering another explicit start. Never replay a refused drink.
 
+### Idle evidence after opt-in
+
+A start needs an idle StateInfo observed after the app opts in to purge. An idle
+seen earlier is discarded, and a machine that stays idle sends no new
+notification. Decaid therefore requests StateInfo again after every opt-in: a
+characteristic read on BLE, a repeated `<+N>` subscription on serial. A newer
+notification outranks the reply. If the request fails, a start is refused with
+409 and triggers another request, so a later start can succeed.
+
+The serial reply to a repeated `<+N>` has not been confirmed on a physical Bengle.
+
 ### Simulate a required purge
 
 Use `--dart-define=simulate=bengle --dart-define=simulatePistonPurge=true`.

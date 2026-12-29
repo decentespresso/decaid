@@ -307,7 +307,143 @@ class _HoldPurgeAckTransport extends FakeBleTransport {
   }
 }
 
+class _StateReadTransport extends FakeBleTransport {
+  Completer<void>? holdFreshRead;
+  int stateReads = 0;
+
+  @override
+  Future<Uint8List> read(
+    String serviceUUID,
+    String characteristicUUID, {
+    Duration? timeout,
+  }) async {
+    if (characteristicUUID == Endpoint.stateInfo.uuid && ++stateReads == 2) {
+      await holdFreshRead?.future;
+    }
+    return super.read(serviceUUID, characteristicUUID, timeout: timeout);
+  }
+
+  void queueState(int state, [int substate = 0]) =>
+      queueRead(Endpoint.stateInfo.uuid, Uint8List.fromList([state, substate]));
+}
+
+class _RecoveringIdleTransport extends _RecoveringStartTransport {
+  @override
+  Future<Uint8List> read(
+    String serviceUUID,
+    String characteristicUUID, {
+    Duration? timeout,
+  }) async => characteristicUUID == Endpoint.stateInfo.uuid
+      ? Uint8List.fromList([0x02, 0])
+      : await super.read(serviceUUID, characteristicUUID, timeout: timeout);
+}
+
+class _StateReplyingSerialTransport extends _RespondingSerialTransport {
+  @override
+  Future<void> writeCommand(String command) async {
+    await super.writeCommand(command);
+    if (command == '<+N>') {
+      scheduleMicrotask(() => injectSerial('[N]0200\n'));
+    }
+  }
+}
+
 void main() {
+  group('machine already idle when it connects', () {
+    test('BLE start is accepted without a state change', () async {
+      final transport = _StateReadTransport()
+        ..queueState(0x02)
+        ..queueState(0x02);
+      final bengle = await _connectBengle(transport);
+
+      await bengle.requestState(MachineState.pistonPurge);
+
+      expect(_requestedStateBytes(transport), [0x17]);
+    });
+
+    test('BLE start is accepted after transport recovery', () async {
+      final transport = _RecoveringIdleTransport();
+      final bengle = Bengle(transport: transport);
+      addTearDown(bengle.dispose);
+      await bengle.onConnect();
+      await pumpEventQueue(times: 20);
+      transport.timeoutNextMmrWrite();
+      await bengle.setFanThreshhold(20);
+      expect(transport.reconnectAttempts, 1);
+      await _pumpUntil(() => bengle.pistonPurgeSupported, 'renegotiated');
+      await pumpEventQueue(times: 20);
+      transport.writes.clear();
+
+      await bengle.requestState(MachineState.pistonPurge);
+
+      expect(_requestedStateBytes(transport), [0x17]);
+    });
+
+    test(
+      'BLE state revealed after negotiation replaces the old idle',
+      () async {
+        final transport = _StateReadTransport()
+          ..queueState(0x02)
+          ..queueState(0x17, 3);
+        final bengle = await _connectBengle(transport);
+
+        await expectLater(
+          bengle.requestState(MachineState.pistonPurge),
+          throwsA(isA<PistonPurgeStateConflictException>()),
+        );
+        expect(_requestedStateWrites(transport), isEmpty);
+      },
+    );
+
+    test('BLE notification during the fresh read outranks its reply', () async {
+      final release = Completer<void>();
+      final transport = _StateReadTransport()
+        ..holdFreshRead = release
+        ..queueState(0x02)
+        ..queueState(0x02);
+      final connecting = _connectBengle(transport);
+      await _pumpUntil(() => transport.stateReads == 2, 'fresh state read');
+      transport.emitNotification(Endpoint.stateInfo, [0x04, 0]);
+      release.complete();
+      final bengle = await connecting;
+
+      await expectLater(
+        bengle.requestState(MachineState.pistonPurge),
+        throwsA(isA<PistonPurgeStateConflictException>()),
+      );
+      expect(_requestedStateWrites(transport), isEmpty);
+    });
+
+    test('BLE failed state read keeps the connection and retries', () async {
+      final transport = _StateReadTransport()
+        ..queueState(0x02)
+        ..queueReadError(Endpoint.stateInfo.uuid, StateError('read failed'))
+        ..queueState(0x02);
+      final bengle = await _connectBengle(transport);
+      expect(bengle.pistonPurgeSupported, isTrue);
+
+      await expectLater(
+        bengle.requestState(MachineState.pistonPurge),
+        throwsA(isA<PistonPurgeStateConflictException>()),
+      );
+      expect(_requestedStateWrites(transport), isEmpty);
+      await pumpEventQueue();
+
+      await bengle.requestState(MachineState.pistonPurge);
+      expect(_requestedStateBytes(transport), [0x17]);
+    });
+
+    test('serial start is accepted when the state is reported again', () async {
+      final transport = _StateReplyingSerialTransport();
+      addTearDown(transport.dispose);
+      final bengle = await _connectSerialBengle(transport);
+
+      await bengle.requestState(MachineState.pistonPurge);
+
+      expect(_serialRequestedStateWrites(transport).last, '<B>17');
+    });
+  });
+
   group('direct typed piston purge start on BLE', () {
     for (final substate in [0, 26]) {
       test('DIRECT_BLE_RAW_IDLE_SUBSTATE_${substate}_SINGLE_0x17', () async {

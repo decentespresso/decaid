@@ -44,6 +44,7 @@ class UnifiedDe1Transport {
   int _recoveryToken = 0;
   int? _rawStateInfoStateByte;
   int _rawStateInfoGeneration = -1;
+  int _rawStateInfoSequence = 0;
 
   StreamSubscription<String>? _transportSubscription;
   StreamSubscription<device.ConnectionState>? _connectionStateSubscription;
@@ -81,9 +82,34 @@ class UnifiedDe1Transport {
       _rawStateInfoStateByte == De1StateEnum.idle.hexValue &&
       _rawStateInfoGeneration == _notificationGeneration;
 
+  bool get hasRawStateInfoEvidence =>
+      _rawStateInfoStateByte != null &&
+      _rawStateInfoGeneration == _notificationGeneration;
+
   void clearRawStateInfoEvidence() {
     _rawStateInfoStateByte = null;
     _rawStateInfoGeneration = -1;
+    ++_rawStateInfoSequence;
+  }
+
+  Future<void> refreshRawStateInfo() async {
+    final transport = _transport;
+    final sequence = _rawStateInfoSequence;
+    try {
+      if (transport is BLETransport) {
+        final reply = await transport.read(
+          de1ServiceUUID,
+          Endpoint.stateInfo.uuid,
+          timeout: _stateInfoRefreshTimeout,
+        );
+        if (sequence != _rawStateInfoSequence) return;
+        _stateNotification(ByteData.sublistView(Uint8List.fromList(reply)));
+      } else if (transport is SerialTransport) {
+        await transport.writeCommand('<+${Endpoint.stateInfo.representation}>');
+      }
+    } catch (error, stackTrace) {
+      _log.warning('StateInfo refresh failed: $error', error, stackTrace);
+    }
   }
 
   Stream<ByteData> get shotSample =>
@@ -546,6 +572,7 @@ class UnifiedDe1Transport {
     return result;
   }
 
+  static const _stateInfoRefreshTimeout = Duration(seconds: 2);
   static const _minShotSampleBytes = 19;
   static const _minStateBytes = 2;
   static const _minCalibrationBytes = De1CalibrationCodec.packetLength;
@@ -581,6 +608,7 @@ class UnifiedDe1Transport {
       clearRawStateInfoEvidence();
       return;
     }
+    ++_rawStateInfoSequence;
     _rawStateInfoStateByte = d.getUint8(0);
     _rawStateInfoGeneration = _notificationGeneration;
     onStateInfoIngress?.call(d);

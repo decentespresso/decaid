@@ -99,10 +99,12 @@ Future<Bengle> _connectBengle(
 }) async {
   transport.queueOnConnectResponses(v13Model: 128);
   transport.queuePaletteHydrationResponses();
-  transport.queueRead(
-    Endpoint.stateInfo.uuid,
-    Uint8List.fromList([0x02, 0x00]),
-  );
+  for (var read = 0; read < 2; read++) {
+    transport.queueRead(
+      Endpoint.stateInfo.uuid,
+      Uint8List.fromList([0x02, 0x00]),
+    );
+  }
   transport.queueMmrResponseInt(BengleMmr.featureCaps, featureCaps);
   if (queueStatus && (featureCaps & 0x02) != 0) {
     transport.queueMmrResponseRaw(BengleMmr.pumpPurgeStatus, statusPayload);
