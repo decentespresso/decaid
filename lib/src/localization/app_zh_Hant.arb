@@ -1193,14 +1193,17 @@
   "feedbackAttachmentsFailed": "無法上傳附件。請檢查 Gists 寫入權限，然後重試，或取消勾選日誌/移除截圖。{advice}",
   "translation": "翻譯",
   "flagWrongTranslations": "標記錯誤翻譯",
-  "flagWrongTranslationsHelp": "在每個畫面上顯示標記按鈕。點擊按鈕，再點擊要更正的文字。按鈕擋住內容時可以拖動。關閉應用程式後自動關閉。",
+  "flagWrongTranslationsHelp": "在大多數頁面上顯示標記按鈕。點擊按鈕，再點擊要更正的文字。按鈕擋住內容時可以拖動。在皮膚、萃取、蒸汽和咖啡機偵錯頁面上以及咖啡機運作時隱藏。關閉應用程式後自動關閉。",
   "tapTheWrongText": "請點擊有誤的文字",
-  "thatTextCantBeSelected": "無法選擇該文字。皮膚或外掛頁面中的文字不屬於本應用程式，請使用「傳送回饋」。",
+  "thatTextCantBeSelected": "無法回報該文字。此處只能更正應用程式本身的文字，不包括名稱、帳戶資訊或輸入的內容。",
   "suggestATranslation": "建議更好的翻譯",
   "suggestATranslationNotice": "將作為公開的 GitHub 問題傳送：以下顯示的全部內容都會公開。您必須登入 Decent 帳戶。",
   "englishText": "英文原文",
   "currentTranslation": "目前文字",
   "betterTranslation": "更好的文字",
   "enterADifferentTranslation": "請輸入與目前不同的文字。",
-  "keepThesePartsUnchanged": "請保留這些部分不變：{parts}"
+  "keepThesePartsUnchanged": "請保留這些部分不變：{parts}",
+  "selectYourMachine": "選擇您的咖啡機",
+  "machineNeedsAccountToBeIdentified": "此咖啡機未提供序號或型號。請關聯您的 Decent 帳戶，以便 Decaid 識別它。",
+  "linkAccount": "關聯帳戶"
 }

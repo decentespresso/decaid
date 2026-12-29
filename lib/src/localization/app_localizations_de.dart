@@ -4427,14 +4427,14 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get flagWrongTranslationsHelp =>
-      'Zeigt auf jeder Seite eine Melde-Schaltfläche. Tippen Sie darauf und dann auf den Text, den Sie korrigieren möchten. Die Schaltfläche lässt sich verschieben. Wird beim Schließen der App ausgeschaltet.';
+      'Zeigt auf den meisten Seiten eine Melde-Schaltfläche. Tippen Sie darauf und dann auf den Text, den Sie korrigieren möchten. Die Schaltfläche lässt sich verschieben. Ausgeblendet auf Oberflächen-, Bezugs-, Dampf- und Maschinen-Debug-Seiten und während die Maschine läuft. Wird beim Schließen der App ausgeschaltet.';
 
   @override
   String get tapTheWrongText => 'Tippen Sie auf den falschen Text';
 
   @override
   String get thatTextCantBeSelected =>
-      'Dieser Text kann nicht ausgewählt werden. Texte in einer Oberfläche oder Plugin-Seite gehören nicht zur App; nutzen Sie dafür „Feedback senden“.';
+      'Dieser Text kann nicht gemeldet werden. Hier lassen sich nur Texte der App korrigieren, keine Namen, Kontodaten oder Eingaben.';
 
   @override
   String get suggestATranslation => 'Bessere Übersetzung vorschlagen';
@@ -4460,4 +4460,14 @@ class AppLocalizationsDe extends AppLocalizations {
   String keepThesePartsUnchanged(String parts) {
     return 'Diese Teile unverändert lassen: $parts';
   }
+
+  @override
+  String get selectYourMachine => 'Select your machine';
+
+  @override
+  String get machineNeedsAccountToBeIdentified =>
+      'This machine does not report a serial number or machine model. Link your Decent account so Decaid can identify it.';
+
+  @override
+  String get linkAccount => 'Link account';
 }

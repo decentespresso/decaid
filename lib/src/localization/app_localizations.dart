@@ -7295,7 +7295,7 @@ abstract class AppLocalizations {
   /// Translation reporting. Needs native review.
   ///
   /// In en, this message translates to:
-  /// **'Shows a flag button on every screen. Tap it, then tap the text you want to correct. Drag the button if it is in the way. Turns off when the app closes.'**
+  /// **'Shows a flag button on most pages. Tap it, then tap the text you want to correct. Drag the button if it is in the way. Hidden on skin, shot, steam and machine debug pages, and while the machine is running. Turns off when the app closes.'**
   String get flagWrongTranslationsHelp;
 
   /// Translation reporting. Needs native review.
@@ -7307,7 +7307,7 @@ abstract class AppLocalizations {
   /// Translation reporting. Needs native review.
   ///
   /// In en, this message translates to:
-  /// **'That text can\'t be selected. Texts inside a skin or plugin page are separate from the app; use Send Feedback for those.'**
+  /// **'That text can\'t be reported. Only the app\'s own texts can be corrected here, not names, account details or typed text.'**
   String get thatTextCantBeSelected;
 
   /// Translation reporting. Needs native review.
@@ -7351,6 +7351,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Keep these parts unchanged: {parts}'**
   String keepThesePartsUnchanged(String parts);
+
+  /// Not in the DE1 translation sheet; zh and zh_Hant need native review.
+  ///
+  /// In en, this message translates to:
+  /// **'Select your machine'**
+  String get selectYourMachine;
+
+  /// Not in the DE1 translation sheet; zh and zh_Hant need native review.
+  ///
+  /// In en, this message translates to:
+  /// **'This machine does not report a serial number or machine model. Link your Decent account so Decaid can identify it.'**
+  String get machineNeedsAccountToBeIdentified;
+
+  /// Not in the DE1 translation sheet; zh and zh_Hant need native review.
+  ///
+  /// In en, this message translates to:
+  /// **'Link account'**
+  String get linkAccount;
 }
 
 class _AppLocalizationsDelegate
