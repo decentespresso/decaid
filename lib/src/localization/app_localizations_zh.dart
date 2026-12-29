@@ -4222,13 +4222,14 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get flagWrongTranslationsHelp =>
-      '在每个画面上显示标记按钮。点击按钮，再点击要更正的文字。按钮挡住内容时可以拖动。关闭应用后自动关闭。';
+      '在大多数页面上显示标记按钮。点击按钮，再点击要更正的文字。按钮挡住内容时可以拖动。在皮肤、萃取、蒸汽和咖啡机调试页面上以及咖啡机运行时隐藏。关闭应用后自动关闭。';
 
   @override
   String get tapTheWrongText => '请点击有误的文字';
 
   @override
-  String get thatTextCantBeSelected => '无法选择该文字。皮肤或插件页面中的文字不属于本应用，请使用“发送反馈”。';
+  String get thatTextCantBeSelected =>
+      '无法报告该文字。此处只能更正应用自身的文字，不包括名称、账户信息或输入的内容。';
 
   @override
   String get suggestATranslation => '建议更好的翻译';
@@ -4253,6 +4254,16 @@ class AppLocalizationsZh extends AppLocalizations {
   String keepThesePartsUnchanged(String parts) {
     return '请保留这些部分不变：$parts';
   }
+
+  @override
+  String get selectYourMachine => '选择您的咖啡机';
+
+  @override
+  String get machineNeedsAccountToBeIdentified =>
+      '此咖啡机未提供序列号或型号。请关联您的 Decent 账户，以便 Decaid 识别它。';
+
+  @override
+  String get linkAccount => '关联账户';
 }
 
 /// The translations for Chinese, using the Han script (`zh_Hant`).
@@ -8474,13 +8485,14 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
 
   @override
   String get flagWrongTranslationsHelp =>
-      '在每個畫面上顯示標記按鈕。點擊按鈕，再點擊要更正的文字。按鈕擋住內容時可以拖動。關閉應用程式後自動關閉。';
+      '在大多數頁面上顯示標記按鈕。點擊按鈕，再點擊要更正的文字。按鈕擋住內容時可以拖動。在皮膚、萃取、蒸汽和咖啡機偵錯頁面上以及咖啡機運作時隱藏。關閉應用程式後自動關閉。';
 
   @override
   String get tapTheWrongText => '請點擊有誤的文字';
 
   @override
-  String get thatTextCantBeSelected => '無法選擇該文字。皮膚或外掛頁面中的文字不屬於本應用程式，請使用「傳送回饋」。';
+  String get thatTextCantBeSelected =>
+      '無法回報該文字。此處只能更正應用程式本身的文字，不包括名稱、帳戶資訊或輸入的內容。';
 
   @override
   String get suggestATranslation => '建議更好的翻譯';
@@ -8505,4 +8517,14 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
   String keepThesePartsUnchanged(String parts) {
     return '請保留這些部分不變：$parts';
   }
+
+  @override
+  String get selectYourMachine => '選擇您的咖啡機';
+
+  @override
+  String get machineNeedsAccountToBeIdentified =>
+      '此咖啡機未提供序號或型號。請關聯您的 Decent 帳戶，以便 Decaid 識別它。';
+
+  @override
+  String get linkAccount => '關聯帳戶';
 }

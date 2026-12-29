@@ -4426,14 +4426,14 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get flagWrongTranslationsHelp =>
-      'Shows a flag button on every screen. Tap it, then tap the text you want to correct. Drag the button if it is in the way. Turns off when the app closes.';
+      'Shows a flag button on most pages. Tap it, then tap the text you want to correct. Drag the button if it is in the way. Hidden on skin, shot, steam and machine debug pages, and while the machine is running. Turns off when the app closes.';
 
   @override
   String get tapTheWrongText => 'Tap the text that is wrong';
 
   @override
   String get thatTextCantBeSelected =>
-      'That text can\'t be selected. Texts inside a skin or plugin page are separate from the app; use Send Feedback for those.';
+      'That text can\'t be reported. Only the app\'s own texts can be corrected here, not names, account details or typed text.';
 
   @override
   String get suggestATranslation => 'Suggest a Better Translation';
@@ -4459,4 +4459,14 @@ class AppLocalizationsEn extends AppLocalizations {
   String keepThesePartsUnchanged(String parts) {
     return 'Keep these parts unchanged: $parts';
   }
+
+  @override
+  String get selectYourMachine => 'Select your machine';
+
+  @override
+  String get machineNeedsAccountToBeIdentified =>
+      'This machine does not report a serial number or machine model. Link your Decent account so Decaid can identify it.';
+
+  @override
+  String get linkAccount => 'Link account';
 }
