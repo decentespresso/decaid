@@ -453,6 +453,7 @@ extension UnifiedDe1PistonPurge on UnifiedDe1 {
     } finally {
       _finishPistonPurgeOptIn();
     }
+    await _transport.refreshRawStateInfo();
   }
 
   Future<void> _renegotiatePistonPurgeAfterRecovery(
@@ -484,6 +485,7 @@ extension UnifiedDe1PistonPurge on UnifiedDe1 {
         _pistonPurgeGeneration = generation;
         _pistonPurgeSupportedEpoch = epoch;
         _transport.clearRawStateInfoEvidence();
+        unawaited(_transport.refreshRawStateInfo());
         final initComplete = identical(_pistonPurgeInitOwner, owner);
         final becameReady = initComplete && !_pistonPurgeReady;
         _pistonPurgeReady = initComplete;
@@ -739,6 +741,9 @@ extension UnifiedDe1PistonPurge on UnifiedDe1 {
       throw const PistonPurgeStartPendingException();
     }
     if (!_transport.rawStateInfoIsRawIdle) {
+      if (!_transport.hasRawStateInfoEvidence) {
+        unawaited(_transport.refreshRawStateInfo());
+      }
       throw const PistonPurgeStateConflictException();
     }
     final ticket = _UnifiedDe1PistonPurgeStartTicket(
