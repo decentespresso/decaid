@@ -1,5 +1,7 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:reaprime/src/controllers/feedback_controller.dart';
 import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/localization/translation_catalog.dart';
@@ -7,40 +9,56 @@ import 'package:reaprime/src/models/feedback/feedback_request.dart';
 import 'package:reaprime/src/services/feedback_service.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
-Future<void> showTranslationReportDialog(
+Future<bool> showTranslationReportDialog(
   BuildContext context, {
   required String shownText,
   required FeedbackService service,
+  required ValueListenable<bool> allowed,
 }) async {
   final localeName = context.l10n.localeName;
-  final catalog = await TranslationCatalog.load(rootBundle, localeName);
-  if (!context.mounted) return;
-  await showShadDialog<void>(
-    context: context,
-    builder: (_) => TranslationReportDialog(
-      localeName: localeName,
-      shownText: shownText,
-      entry: catalog.find(shownText),
-      service: service,
+  var interrupted = !allowed.value;
+  void interrupt() => interrupted = true;
+  allowed.addListener(interrupt);
+  final TranslationCatalog catalog;
+  try {
+    catalog = await TranslationCatalog.load(
+      DefaultAssetBundle.of(context),
+      localeName,
+    );
+  } finally {
+    allowed.removeListener(interrupt);
+  }
+  final entry = catalog.find(shownText);
+  if (entry == null) return false;
+  if (interrupted || !context.mounted) return true;
+  unawaited(
+    showShadDialog<void>(
+      context: context,
+      builder: (_) => TranslationReportDialog(
+        localeName: localeName,
+        entry: entry,
+        service: service,
+        allowed: allowed,
+      ),
     ),
   );
+  return true;
 }
 
 FeedbackRequest translationFeedbackRequest({
   required String localeName,
-  required String current,
   required String suggestion,
-  TranslationEntry? entry,
+  required TranslationEntry entry,
 }) => FeedbackRequest(
   type: FeedbackType.translation,
   includeLogs: false,
   includeSystemInfo: false,
   description: [
-    '$localeName: ${entry?.english ?? current}'.replaceAll('\n', ' '),
+    '$localeName: ${entry.english}'.replaceAll('\n', ' '),
     '',
-    '- Key: ${entry?.keys.join(', ') ?? 'not in the translation catalog'}',
-    if (entry != null) '- English: ${entry.english}',
-    '- Current: $current',
+    '- Key: ${entry.keys.join(', ')}',
+    '- English: ${entry.english}',
+    '- Current: ${entry.current}',
     '- Suggested: $suggestion',
   ].join('\n'),
 );
@@ -49,15 +67,15 @@ class TranslationReportDialog extends StatefulWidget {
   const TranslationReportDialog({
     super.key,
     required this.localeName,
-    required this.shownText,
     required this.entry,
     required this.service,
+    required this.allowed,
   });
 
   final String localeName;
-  final String shownText;
-  final TranslationEntry? entry;
+  final TranslationEntry entry;
   final FeedbackService service;
+  final ValueListenable<bool> allowed;
 
   @override
   State<TranslationReportDialog> createState() =>
@@ -65,21 +83,35 @@ class TranslationReportDialog extends StatefulWidget {
 }
 
 class _TranslationReportDialogState extends State<TranslationReportDialog> {
-  late final _current = widget.entry?.current ?? widget.shownText;
+  late final _current = widget.entry.current;
   late final _suggestion = TextEditingController(text: _current);
   late final _controller = FeedbackController(service: widget.service);
   String? _problem;
 
   @override
+  void initState() {
+    super.initState();
+    widget.allowed.addListener(_closeWhenDisallowed);
+  }
+
+  void _closeWhenDisallowed() {
+    if (widget.allowed.value) return;
+    scheduleMicrotask(() {
+      if (!mounted) return;
+      final route = ModalRoute.of(context);
+      if (route != null && route.isActive) route.navigator?.removeRoute(route);
+    });
+  }
+
+  @override
   void dispose() {
+    widget.allowed.removeListener(_closeWhenDisallowed);
     _controller.dispose();
     _suggestion.dispose();
     super.dispose();
   }
 
-  List<String> get _placeholders => widget.entry == null
-      ? const []
-      : TranslationCatalog.placeholders(_current);
+  List<String> get _placeholders => TranslationCatalog.placeholders(_current);
 
   Future<void> _submit() async {
     final l10n = context.l10n;
@@ -96,7 +128,6 @@ class _TranslationReportDialogState extends State<TranslationReportDialog> {
     await _controller.submitFeedback(
       translationFeedbackRequest(
         localeName: widget.localeName,
-        current: _current,
         suggestion: suggestion,
         entry: widget.entry,
       ),
@@ -164,11 +195,9 @@ class _TranslationReportDialogState extends State<TranslationReportDialog> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 4,
       children: [
-        if (widget.entry case final entry?) ...[
-          Text(l10n.englishText, style: theme.textTheme.labelMedium),
-          Text(entry.english),
-          const SizedBox(height: 8),
-        ],
+        Text(l10n.englishText, style: theme.textTheme.labelMedium),
+        Text(widget.entry.english),
+        const SizedBox(height: 8),
         Text(l10n.currentTranslation, style: theme.textTheme.labelMedium),
         Text(_current),
         const SizedBox(height: 8),

@@ -71,7 +71,10 @@ void main() {
     Widget app({bool enabled = true, Widget? body}) => MaterialApp(
       builder: (context, child) => TranslationReportOverlay(
         enabled: enabled,
-        onTextPicked: picked.add,
+        onTextPicked: (text) async {
+          picked.add(text);
+          return text != 'user@example.com';
+        },
         child: child!,
       ),
       home: Scaffold(
@@ -89,6 +92,7 @@ void main() {
                   const AbsorbPointer(child: Text('Absorbed')),
                   const Icon(Icons.close),
                   const TextField(),
+                  const Text('user@example.com'),
                 ],
               ),
         ),
@@ -132,14 +136,23 @@ void main() {
         await tester.pump();
         await tester.tapAt(tester.getCenter(target));
         await tester.pump();
-        expect(find.textContaining("can't be selected"), findsOneWidget);
+        expect(find.textContaining("can't be reported"), findsOneWidget);
       }
       expect(picked, isEmpty);
       await tester.tap(find.text('Wrong text'));
       expect(pressed, 1);
       await tester.tap(find.text('Close'));
       await tester.pump();
-      expect(find.textContaining("can't be selected"), findsNothing);
+      expect(find.textContaining("can't be reported"), findsNothing);
+    });
+
+    testWidgets('explains a text that cannot be reported', (tester) async {
+      await tester.pumpWidget(app());
+      await tester.tap(find.byIcon(Icons.flag_outlined));
+      await tester.pump();
+      await tester.tapAt(tester.getCenter(find.text('user@example.com')));
+      await tester.pump();
+      expect(find.textContaining("can't be reported"), findsOneWidget);
     });
 
     testWidgets('picking can be cancelled', (tester) async {
@@ -186,8 +199,7 @@ void main() {
     Future<void> open(
       WidgetTester tester, {
       DecentAccountStatus status = DecentAccountStatus.authenticated,
-      TranslationEntry? entry,
-      String shown = 'Rancilio 没有对应的页面',
+      required TranslationEntry entry,
     }) async {
       requests = [];
       final service = FeedbackService(
@@ -210,9 +222,9 @@ void main() {
           home: Scaffold(
             body: TranslationReportDialog(
               localeName: 'zh',
-              shownText: shown,
               entry: entry,
               service: service,
+              allowed: ValueNotifier(true),
             ),
           ),
         ),
@@ -264,16 +276,16 @@ void main() {
       await open(
         tester,
         status: DecentAccountStatus.unauthenticated,
-        shown: 'Untracked',
+        entry: entry,
       );
-      await tester.enterText(find.byType(EditableText), '更好');
+      await tester.enterText(find.byType(EditableText), '{name} 更好');
       await tester.tap(find.text('Submit'));
       await tester.pumpAndSettle();
       expect(
         find.textContaining('must be logged in to your Decent account to'),
         findsOneWidget,
       );
-      expect(find.text('更好'), findsOneWidget);
+      expect(find.text('{name} 更好'), findsOneWidget);
       expect(requests, isEmpty);
     });
   });
