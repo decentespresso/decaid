@@ -35,14 +35,24 @@ and plugin pages carry their own translations.
 ## Reporting a wrong translation
 
 The Language picker in Settings has a "Flag Wrong Translations" switch, off by
-default and off again after a restart. It shows a draggable flag button above every page. The user
+default and off again after a restart. It shows a draggable flag button. The user
 taps it, taps the wrong text, and enters a better one.
 
-The tap is hit-tested against the rendered page, so it works on every native
-page without tagging each `Text`. `TranslationCatalog` matches the text against
-the bundled ARB files to find its key and English source. When it finds a match,
-the report carries the template with its placeholders, not the values filled in
-on screen. Otherwise it carries the shown text, which the dialog displays first.
+`TranslationReportGuard` keeps the tool away from machine control, so the first
+Stop or Cancel tap always reaches its button. The flag, picker and hint are
+absent on the skin, realtime shot, realtime steam and machine debug pages, also
+under a dialog there. They disappear, and an open or still loading report
+closes, when a connected machine leaves idle, scheduled idle, sleeping or needs
+water, or when its state is unknown. Without a connected machine they are
+available. A new page that controls the machine must be added to the guard and
+opened under its route name.
+
+The tap is hit-tested against the rendered page, so it works on native
+pages without tagging each `Text`. `TranslationCatalog` matches the text against
+the bundled ARB files to find its key and English source. The report
+carries the template with its placeholders, not the values filled in on screen.
+Text without a match, such as an account email or a device name, cannot be
+reported because the issue is public.
 
 Reports reuse `FeedbackService`: a verified Decent account is required, one
 public GitHub issue labelled `translation` is created per report, and no logs or

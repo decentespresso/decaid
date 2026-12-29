@@ -62,6 +62,7 @@ import 'package:reaprime/src/notifications/update_notifications.dart';
 import 'package:reaprime/src/services/android_updater.dart';
 import 'package:reaprime/src/services/github_credentials.dart';
 import 'package:reaprime/src/feedback_feature/translation_report_dialog.dart';
+import 'package:reaprime/src/feedback_feature/translation_report_guard.dart';
 import 'package:reaprime/src/feedback_feature/translation_report_overlay.dart';
 import 'package:reaprime/src/services/feedback_service.dart';
 import 'package:reaprime/src/util/rot13.dart';
@@ -357,6 +358,9 @@ class _MyAppState extends State<MyApp> {
   bool _deviceSetupSkipped = false;
 
   final _startupNavigationGuard = StartupNavigationGuard();
+  late final _translationReportGuard = TranslationReportGuard(
+    widget.de1Controller.de1,
+  );
 
   @override
   void initState() {
@@ -461,6 +465,7 @@ class _MyAppState extends State<MyApp> {
         de1Controller: widget.de1Controller,
       );
       unawaited(previous?.dispose());
+      _translationReportGuard.watch(widget.de1Controller.de1);
     }
   }
 
@@ -516,6 +521,7 @@ class _MyAppState extends State<MyApp> {
 
   @override
   void dispose() {
+    _translationReportGuard.dispose();
     _de1StateManager?.dispose();
     _onboardingController.dispose();
     _restartTimer?.cancel();
@@ -526,22 +532,21 @@ class _MyAppState extends State<MyApp> {
     super.dispose();
   }
 
-  void _reportTranslation(String shownText) {
+  Future<bool> _reportTranslation(String shownText) async {
     final context = NavigationService.context;
-    if (context == null) return;
-    unawaited(
-      showTranslationReportDialog(
-        context,
-        shownText: shownText,
-        service: FeedbackService(
-          githubToken: rot13(
-            const String.fromEnvironment('GITHUB_FEEDBACK_TOKEN'),
-          ),
-          currentSerialNumbers: () => widget.de1Controller.seenSerials,
-          accountService: widget.decentAccountService,
-          credentials: widget.credentials,
+    if (context == null) return false;
+    return showTranslationReportDialog(
+      context,
+      shownText: shownText,
+      service: FeedbackService(
+        githubToken: rot13(
+          const String.fromEnvironment('GITHUB_FEEDBACK_TOKEN'),
         ),
+        currentSerialNumbers: () => widget.de1Controller.seenSerials,
+        accountService: widget.decentAccountService,
+        credentials: widget.credentials,
       ),
+      allowed: _translationReportGuard.allowed,
     );
   }
 
@@ -578,10 +583,14 @@ class _MyAppState extends State<MyApp> {
             ),
             themeMode: widget.settingsController.themeMode,
 
-            builder: (context, child) => TranslationReportOverlay(
-              enabled: widget.settingsController.flagTranslations,
-              onTextPicked: _reportTranslation,
-              child: child!,
+            builder: (context, child) => ValueListenableBuilder(
+              valueListenable: _translationReportGuard.allowed,
+              child: child,
+              builder: (_, allowed, child) => TranslationReportOverlay(
+                enabled: allowed && widget.settingsController.flagTranslations,
+                onTextPicked: _reportTranslation,
+                child: child!,
+              ),
             ),
 
             navigatorKey: NavigationService.navigatorKey,
@@ -590,6 +599,7 @@ class _MyAppState extends State<MyApp> {
                 presenceController: widget.presenceController,
               ),
               _startupNavigationGuard,
+              _translationReportGuard,
             ],
             onGenerateRoute: (RouteSettings routeSettings) {
               return MaterialPageRoute<void>(

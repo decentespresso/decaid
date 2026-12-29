@@ -1889,7 +1889,7 @@ the remaining updates or replacing the original failure in the aggregate.
 
 The feedback `type` is `bug`, `feature`, `question`, `translation` or `other`.
 The native Flag Wrong Translations switch sends `translation` feedback without
-logs or system information.
+logs or system information, and only for texts from the app's translation files.
 
 Feedback verifies the stored Decent credentials before uploading attachments,
 creating an issue, or contacting Support. Missing, rejected, or unverifiable

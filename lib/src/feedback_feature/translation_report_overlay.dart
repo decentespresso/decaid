@@ -11,7 +11,7 @@ class TranslationReportOverlay extends StatefulWidget {
   });
 
   final bool enabled;
-  final ValueChanged<String> onTextPicked;
+  final Future<bool> Function(String text) onTextPicked;
   final Widget child;
 
   @override
@@ -31,14 +31,13 @@ class _TranslationReportOverlayState extends State<TranslationReportOverlay> {
     if (!widget.enabled) _picking = _missed = false;
   }
 
-  void _pick(TapUpDetails details) {
+  Future<void> _pick(TapUpDetails details) async {
     final box = _childKey.currentContext!.findRenderObject()! as RenderBox;
     final text = visibleTextAt(box, details.globalPosition);
-    setState(() {
-      _picking = false;
-      _missed = text == null;
-    });
-    if (text != null) widget.onTextPicked(text);
+    setState(() => _picking = false);
+    final reportable = text != null && await widget.onTextPicked(text);
+    if (!mounted || reportable || !widget.enabled) return;
+    setState(() => _missed = true);
   }
 
   @override

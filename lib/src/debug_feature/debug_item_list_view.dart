@@ -239,6 +239,7 @@ class DebugItemListView extends StatelessWidget {
       Navigator.push(
         context,
         MaterialPageRoute(
+          settings: const RouteSettings(name: De1DebugView.routeName),
           builder: (_) => De1DebugView(
             machine: device,
             de1Controller: de1Controller,
