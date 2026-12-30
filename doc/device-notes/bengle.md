@@ -246,9 +246,10 @@ checks the client workflow, not physical motion or parking.
 
 ## Pump and front switch substates
 
-A Bengle can report these substates with `idle`. Do not show the machine as
-ready while an `error*` substate or `pumpZeroing` is present. The launcher status
-chip follows this rule: orange for `pumpZeroing`, red for the errors.
+A Bengle can report these substates with `idle` or `busy`. Do not show the
+machine as ready while an `error*` substate or `pumpZeroing` is present. The
+launcher status chip follows this rule: orange for `pumpZeroing`, red for the
+errors.
 
 | Raw value | Substate | Meaning |
 | --- | --- | --- |
@@ -260,9 +261,14 @@ chip follows this rule: orange for `pumpZeroing`, red for the errors.
 | 221 | `errorPumpFault` | A pump board reported a fault. |
 | 222 | `errorPumpSilent` | A pump board does not respond. |
 
-The values follow the decoding in the Decaid-Lab fork (`7a2e9bbc`). They have not
-been captured from a physical machine for this repository. Decaid reports any
-other unknown value as `idle`.
+The values follow the decoding in the Decaid-Lab fork (`7a2e9bbc`). Decaid reports
+any other unknown value as `idle`.
+
+Values 21 and 220 were captured on a Bengle with firmware 1186 over USB. With the
+front switch off, a wake from the app gave `0x02`/220 (`idle`,
+`errorFrontSwitchOff`). Afterwards the machine sent `0x03`/21 (`busy`,
+`pumpZeroing`) for 16 seconds, then `0x02`/0 (`idle`, `idle`). Values 218, 219, 221
+and 222 have not been captured from a physical machine.
 
 Only a Bengle decodes 21 and 218 to 222. Decaid has no evidence that a DE1 uses
 these values, so a DE1 keeps reporting `idle` for them. Both machines report 217

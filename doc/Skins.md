@@ -974,9 +974,10 @@ Useful semantics:
   given up.
 - `pistonPurge` and the `purge*` substates describe piston-purge recovery on
   machines that support it.
-- `idle` does not always mean ready. On a Bengle, an `error*` substate or
-  `pumpZeroing` can report with it, for example `errorFrontSwitchOff` when the
-  front switch is off. Shot and steam records store these as `idle`. See
+- `idle` does not always mean ready. An `error*` substate can report with it, for
+  example `errorFrontSwitchOff` when the front switch of a Bengle is off. A Bengle
+  then reports `pumpZeroing`, usually with `busy`, before it is ready. Shot and
+  steam records store the new Bengle substates as `idle`. See
   [Bengle pump and front switch substates](device-notes/bengle.md#pump-and-front-switch-substates).
 
 #### Request State Change
