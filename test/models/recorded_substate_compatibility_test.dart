@@ -249,7 +249,7 @@ void main() {
       final shotSection = ShotExportSection(
         controller: persistence,
         pageShots: (_, {afterTimestamp, afterCreatedAt, afterId}) async =>
-            afterId == null ? await storage.getAllShots() : const [],
+            afterId == null ? await db.select(db.shotRecords).get() : const [],
       );
       await steamSection.exportJson(steams);
       await shotSection.exportJson(shots);
