@@ -781,12 +781,56 @@ stale cursor left by an interrupted opt-out.
 
 ## Migration Checklist
 
-- [ ] Bump schema version in `@Database` annotation.
+- [ ] Bump `currentSchemaVersion` in `AppDatabase` (also updates `schemaVersion`).
 - [ ] Add migration step in `onUpgrade` callback.
+- [ ] Generate/update the Drift schema snapshot and test helpers (see below).
 - [ ] Test migration from previous schema version.
 - [ ] Test fresh install (no migration needed).
+- [ ] Add behavior-specific migration tests for data transforms/backfills.
 - [ ] Verify DAO and mapper support for new fields/tables.
 - [ ] Update domain models if schema changes affect the public API.
+
+## Schema Snapshot Workflow (issue #825)
+
+Drift schema snapshots under `drift_schemas/` are the canonical historical
+record. `test/database/generated_migrations/` contains generated helpers that
+`SchemaVerifier` uses to structurally validate every supported upgrade path.
+
+After bumping `currentSchemaVersion` and updating the table definitions:
+
+```sh
+# 1. Dump the new schema version.
+dart run drift_dev schema dump lib/src/services/database/database.dart drift_schemas/
+
+# 2. Regenerate test helpers from all snapshots.
+dart run drift_dev schema generate drift_schemas/ test/database/generated_migrations/
+
+# 3. Run the verifier tests.
+flutter test test/database/drift_schema_verifier_test.dart test/database/drift_schema_freshness_test.dart
+```
+
+The freshness test (`drift_schema_freshness_test.dart`) fails when the
+checked-in snapshot does not cover `currentSchemaVersion`, catching
+schema-only bumps that omit the snapshot update. It also builds a database from
+the current snapshot and validates it against the current table definitions, so
+a table change without a version bump fails too.
+
+The structural verifier (`drift_schema_verifier_test.dart`) runs every
+retained historical version through `AppDatabase`'s real `onUpgrade` path and
+compares the result against the generated current schema. These are
+complementary to, not replacements for, behavior-specific migration tests
+that assert data preservation, backfill correctness, partial-state resumability
+and failure handling.
+
+v1 migration is excluded from the verifier because the from<2 upgrade path
+calls `_createSteamIndices()` before the `steam_records` table is created.
+v0.5.0 is the only release with schema v1; a database last opened by it fails
+to upgrade until that path is fixed.
+
+The historical snapshots were produced by running `drift_dev schema dump` on
+the `lib/` tree of a release at each version: v1 from v0.5.0, v2 from v0.7.0,
+v3 from v0.7.9, v4 from v0.8.4 and v5 from v0.8.7-beta.1. Never edit a snapshot
+by hand.
 
 ## Focused Tests
 
