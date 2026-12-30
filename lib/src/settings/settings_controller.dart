@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:logging/logging.dart';
 import 'package:reaprime/src/onboarding_feature/onboarding_progress.dart';
 import 'package:reaprime/src/services/android_updater.dart';
+import 'package:reaprime/src/settings/app_language.dart';
 import 'package:reaprime/src/settings/charging_mode.dart';
 import 'package:reaprime/src/settings/feature_flags.dart';
 import 'package:reaprime/src/settings/gateway_mode.dart';
@@ -23,6 +24,10 @@ class SettingsController with ChangeNotifier {
   OnboardingProgressStore? onboardingProgressStore;
 
   ThemeMode _themeMode = ThemeMode.system;
+
+  AppLanguage _language = AppLanguage.system;
+
+  bool _flagTranslations = false;
 
   GatewayMode _gatewayMode = GatewayMode.disabled;
 
@@ -94,6 +99,8 @@ class SettingsController with ChangeNotifier {
   TelemetryService? _telemetryService;
 
   ThemeMode get themeMode => _themeMode;
+  AppLanguage get language => _language;
+  bool get flagTranslations => _flagTranslations;
   GatewayMode get gatewayMode => _gatewayMode;
   String get logLevel => _logLevel;
   Set<SimulatedDevicesTypes> get simulatedDevices => _simulatedDevices;
@@ -144,6 +151,7 @@ class SettingsController with ChangeNotifier {
   Future<void> loadSettings() async {
     await currentRequireExtensionManagementAuthorization();
     _themeMode = await _settingsService.themeMode();
+    _language = await _settingsService.language();
     _gatewayMode = await _settingsService.gatewayMode();
     _logLevel = await _settingsService.logLevel();
     _simulatedDevices = await _settingsService.simulateDevices();
@@ -219,6 +227,18 @@ class SettingsController with ChangeNotifier {
     notifyListeners();
 
     await _settingsService.updateThemeMode(newThemeMode);
+  }
+
+  Future<void> updateLanguage(AppLanguage language) async {
+    if (language == _language) return;
+    _language = language;
+    notifyListeners();
+    await _settingsService.updateLanguage(language);
+  }
+
+  void setFlagTranslations(bool enabled) {
+    _flagTranslations = enabled;
+    notifyListeners();
   }
 
   Future<void> updateGatewayMode(GatewayMode mode) async {

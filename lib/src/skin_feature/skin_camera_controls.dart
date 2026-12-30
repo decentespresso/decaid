@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/skin_feature/skin_camera_permission.dart';
 
 Future<bool?> promptForSkinCamera(BuildContext context, String skinName) {
@@ -8,16 +9,16 @@ Future<bool?> promptForSkinCamera(BuildContext context, String skinName) {
   final route = DialogRoute<bool>(
     context: context,
     builder: (context) => AlertDialog(
-      title: const Text('Camera access'),
-      content: Text('Allow "$skinName" to receive images from your camera?'),
+      title: Text(context.l10n.cameraAccess),
+      content: Text(context.l10n.allowToReceiveImagesFromYourCamera(skinName)),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context, false),
-          child: const Text('Deny'),
+          child: Text(context.l10n.deny),
         ),
         TextButton(
           onPressed: () => Navigator.pop(context, true),
-          child: const Text('Allow'),
+          child: Text(context.l10n.allow),
         ),
       ],
     ),
@@ -69,9 +70,7 @@ class _SkinCameraConsentSettingState extends State<SkinCameraConsentSetting> {
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Camera permission could not be saved.'),
-          ),
+          SnackBar(content: Text(context.l10n.cameraPermissionCouldNotBeSaved)),
         );
       }
     } finally {
@@ -94,7 +93,7 @@ class _SkinCameraConsentSettingState extends State<SkinCameraConsentSetting> {
           children: [
             const Icon(Icons.camera_alt_outlined, size: 20),
             const SizedBox(width: 8),
-            const Expanded(child: Text('Live camera access')),
+            Expanded(child: Text(context.l10n.liveCameraAccess)),
             DropdownButton<String>(
               value: switch (snapshot.data) {
                 true => 'allow',
@@ -107,16 +106,19 @@ class _SkinCameraConsentSettingState extends State<SkinCameraConsentSetting> {
                       snapshot.connectionState != ConnectionState.done
                   ? null
                   : _save,
-              items: const [
-                DropdownMenuItem(value: 'ask', child: Text('Ask')),
-                DropdownMenuItem(value: 'allow', child: Text('Allow')),
-                DropdownMenuItem(value: 'deny', child: Text('Deny')),
+              items: [
+                DropdownMenuItem(value: 'ask', child: Text(context.l10n.ask)),
+                DropdownMenuItem(
+                  value: 'allow',
+                  child: Text(context.l10n.allow),
+                ),
+                DropdownMenuItem(value: 'deny', child: Text(context.l10n.deny)),
               ],
             ),
           ],
         ),
         if (snapshot.hasError)
-          const Text('Camera permission could not be loaded.'),
+          Text(context.l10n.cameraPermissionCouldNotBeLoaded),
       ],
     ),
   );

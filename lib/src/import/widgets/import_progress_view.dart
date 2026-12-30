@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:reaprime/src/import/import_result.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
 class ImportProgressView extends StatelessWidget {
@@ -39,20 +40,24 @@ class ImportProgressView extends StatelessWidget {
               ),
               const SizedBox(height: 16),
               Text(
-                'Importing Your Data...',
+                context.l10n.importingYourData,
                 style: theme.textTheme.h3,
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 24),
               Semantics(
-                label: 'Import progress',
+                label: context.l10n.importProgress,
                 child: ShadProgress(value: progress.fraction),
               ),
               const SizedBox(height: 12),
               Semantics(
                 liveRegion: true,
                 child: Text(
-                  '${progress.current} of ${progress.total} ${progress.phase}',
+                  context.l10n.ofLabel(
+                    progress.current,
+                    progress.total,
+                    context.l10n.message(progress.phase),
+                  ),
                   style: theme.textTheme.muted,
                   textAlign: TextAlign.center,
                 ),
@@ -60,22 +65,22 @@ class ImportProgressView extends StatelessWidget {
               const SizedBox(height: 16),
               if (shotsImported > 0)
                 Text(
-                  '$shotsImported shot${shotsImported == 1 ? '' : 's'} processed',
+                  context.l10n.shotsProcessed(shotsImported),
                   style: theme.textTheme.muted,
                 ),
               if (profilesImported > 0)
                 Text(
-                  '$profilesImported profile${profilesImported == 1 ? '' : 's'} imported',
+                  context.l10n.profilesImported(profilesImported),
                   style: theme.textTheme.muted,
                 ),
               if (beansCreated > 0)
                 Text(
-                  '$beansCreated coffee${beansCreated == 1 ? '' : 's'} added',
+                  context.l10n.coffeesAdded(beansCreated),
                   style: theme.textTheme.muted,
                 ),
               if (grindersCreated > 0)
                 Text(
-                  '$grindersCreated grinder${grindersCreated == 1 ? '' : 's'} added',
+                  context.l10n.grindersAdded(grindersCreated),
                   style: theme.textTheme.muted,
                 ),
             ],

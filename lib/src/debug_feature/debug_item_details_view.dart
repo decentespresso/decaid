@@ -6,6 +6,7 @@ import 'package:reaprime/src/controllers/de1_controller.dart';
 import 'package:reaprime/src/debug_feature/calibration_debug_card.dart';
 import 'package:reaprime/src/debug_feature/firmware_managed_install.dart';
 import 'package:reaprime/src/debug_feature/firmware_upload_progress.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/models/device/bengle_interface.dart';
 import 'package:reaprime/src/models/device/de1_interface.dart';
 import 'package:reaprime/src/models/device/de1_rawmessage.dart';
@@ -62,7 +63,7 @@ class _De1DebugViewState extends State<De1DebugView> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(debugViewTitle(widget.machine)),
+        title: Text(context.l10n.message(debugViewTitle(widget.machine))),
         leading: IconButton(
           icon: const Icon(LucideIcons.arrowLeft),
           onPressed: () => Navigator.of(context).pop(),
@@ -86,7 +87,7 @@ class _De1DebugViewState extends State<De1DebugView> {
 
   Widget _buildStateDropdown(BuildContext context) {
     return ShadSelect<MachineState>(
-      placeholder: const Text('Set State'),
+      placeholder: Text(context.l10n.setState),
       initialValue: null,
       selectedOptionBuilder: (context, state) => Text(state.name),
       onChanged: (state) {
@@ -94,7 +95,9 @@ class _De1DebugViewState extends State<De1DebugView> {
           final controller = _machineController;
           if (controller == null) {
             ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('Machine controller unavailable')),
+              SnackBar(
+                content: Text(context.l10n.machineControllerUnavailable),
+              ),
             );
             return;
           }
@@ -164,7 +167,7 @@ class _De1DebugViewState extends State<De1DebugView> {
       builder: (context, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
           return ShadCard(
-            title: const Text('Calibration'),
+            title: Text(context.l10n.calibration),
             child: const Center(
               child: SizedBox(
                 width: 18,
@@ -175,9 +178,9 @@ class _De1DebugViewState extends State<De1DebugView> {
           );
         }
         if (snapshot.hasError) {
-          return const ShadCard(
-            title: Text('Calibration'),
-            child: Text('Machine connection failed'),
+          return ShadCard(
+            title: Text(context.l10n.calibration),
+            child: Text(context.l10n.machineConnectionFailed),
           );
         }
         return CalibrationDebugCard(
@@ -190,7 +193,7 @@ class _De1DebugViewState extends State<De1DebugView> {
 
   Widget _buildShotSnapshotCard(ShadThemeData theme) {
     return ShadCard(
-      title: const Text('Shot Snapshot'),
+      title: Text(context.l10n.shotSnapshot),
       child: StreamBuilder<MachineSnapshot>(
         stream: widget.machine.currentSnapshot,
         builder: (context, snapshot) {
@@ -213,11 +216,14 @@ class _De1DebugViewState extends State<De1DebugView> {
                   child: CircularProgressIndicator(strokeWidth: 2),
                 ),
                 const SizedBox(width: 8),
-                Text('Connecting…', style: theme.textTheme.muted),
+                Text(context.l10n.connecting2, style: theme.textTheme.muted),
               ],
             );
           }
-          return Text('Waiting for data', style: theme.textTheme.muted);
+          return Text(
+            context.l10n.waitingForData,
+            style: theme.textTheme.muted,
+          );
         },
       ),
     );
@@ -229,22 +235,34 @@ class _De1DebugViewState extends State<De1DebugView> {
   ) {
     final data = snapshot.data;
     return [
-      _dataRow('State', '${data?.state.state} · ${data?.state.substate}'),
-      _dataRow('Steam temp', '${data?.steamTemperature.toStringAsFixed(2)}°'),
-      _dataRow('Group temp', '${data?.groupTemperature.toStringAsFixed(2)}°'),
-      _dataRow('Flow', data?.flow.toStringAsFixed(2) ?? '—'),
-      _dataRow('Pressure', data?.pressure.toStringAsFixed(2) ?? '—'),
       _dataRow(
-        'Target mix',
+        context.l10n.state,
+        '${data?.state.state} · ${data?.state.substate}',
+      ),
+      _dataRow(
+        context.l10n.steamTemp,
+        '${data?.steamTemperature.toStringAsFixed(2)}°',
+      ),
+      _dataRow(
+        context.l10n.groupTemp,
+        '${data?.groupTemperature.toStringAsFixed(2)}°',
+      ),
+      _dataRow(context.l10n.flow, data?.flow.toStringAsFixed(2) ?? '—'),
+      _dataRow(context.l10n.pressure, data?.pressure.toStringAsFixed(2) ?? '—'),
+      _dataRow(
+        context.l10n.targetMix,
         '${data?.targetMixTemperature.toStringAsFixed(2)}°',
       ),
       _dataRow(
-        'Target head',
+        context.l10n.targetHead,
         '${data?.targetGroupTemperature.toStringAsFixed(2)}°',
       ),
-      _dataRow('Target press.', data?.targetPressure.toStringAsFixed(2) ?? '—'),
-      _dataRow('Target flow', data?.flow.toStringAsFixed(2) ?? '—'),
-      _dataRow('Update freq', '${diff.inMilliseconds}ms'),
+      _dataRow(
+        context.l10n.targetPress,
+        data?.targetPressure.toStringAsFixed(2) ?? '—',
+      ),
+      _dataRow(context.l10n.targetFlow, data?.flow.toStringAsFixed(2) ?? '—'),
+      _dataRow(context.l10n.updateFreq, '${diff.inMilliseconds}ms'),
     ];
   }
 
@@ -265,7 +283,7 @@ class _De1DebugViewState extends State<De1DebugView> {
 
   Widget _buildShotSettingsCard(ShadThemeData theme) {
     return ShadCard(
-      title: const Text('Shot Settings'),
+      title: Text(context.l10n.shotSettings),
       child: StreamBuilder<De1ShotSettings>(
         stream: widget.machine.shotSettings,
         builder: (context, snapshot) {
@@ -275,17 +293,20 @@ class _De1DebugViewState extends State<De1DebugView> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 _dataRow(
-                  'Steam setting',
+                  context.l10n.steamSetting,
                   '0x${snapshot.data!.steamSetting.toRadixString(16).padLeft(2, '0')}',
                 ),
                 _dataRow(
-                  'Target group',
+                  context.l10n.targetGroup,
                   '${snapshot.data!.groupTemp.toStringAsFixed(1)}°',
                 ),
               ],
             );
           }
-          return Text('Waiting for data', style: theme.textTheme.muted);
+          return Text(
+            context.l10n.waitingForData,
+            style: theme.textTheme.muted,
+          );
         },
       ),
     );
@@ -293,7 +314,7 @@ class _De1DebugViewState extends State<De1DebugView> {
 
   Widget _buildWaterLevelsCard(ShadThemeData theme) {
     return ShadCard(
-      title: const Text('Water Levels'),
+      title: Text(context.l10n.waterLevels),
       child: StreamBuilder<De1WaterLevels>(
         stream: widget.machine.waterLevels,
         builder: (context, snapshot) {
@@ -302,12 +323,21 @@ class _De1DebugViewState extends State<De1DebugView> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                _dataRow('Water level', '${snapshot.data!.currentLevel}'),
-                _dataRow('Threshold', '${snapshot.data!.refillLevel}'),
+                _dataRow(
+                  context.l10n.waterLevel,
+                  '${snapshot.data!.currentLevel}',
+                ),
+                _dataRow(
+                  context.l10n.threshold,
+                  '${snapshot.data!.refillLevel}',
+                ),
               ],
             );
           }
-          return Text('Waiting for data', style: theme.textTheme.muted);
+          return Text(
+            context.l10n.waitingForData,
+            style: theme.textTheme.muted,
+          );
         },
       ),
     );
@@ -323,15 +353,15 @@ class _De1DebugViewState extends State<De1DebugView> {
       widget.machine,
     );
     return ShadCard(
-      title: const Text('Machine Info'),
+      title: Text(context.l10n.machineInfo),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text('Firmware: ${widget.machine.machineInfo.version}'),
+          Text(context.l10n.firmware(widget.machine.machineInfo.version)),
           ShadButton.outline(
             size: ShadButtonSize.sm,
-            child: const Text('Update from file'),
+            child: Text(context.l10n.updateFromFile),
             onPressed: () => _startFirmwareUpdate(),
           ),
           if (managedInstall != null) ...[
@@ -339,7 +369,7 @@ class _De1DebugViewState extends State<De1DebugView> {
             ShadButton.outline(
               key: managedFirmwareEntryKey,
               size: ShadButtonSize.sm,
-              child: const Text('Check stable firmware'),
+              child: Text(context.l10n.checkStableFirmware),
               onPressed: () => _openManagedInstall(managedInstall),
             ),
           ],
@@ -347,7 +377,7 @@ class _De1DebugViewState extends State<De1DebugView> {
             const SizedBox(height: 8),
             ShadButton.outline(
               size: ShadButtonSize.sm,
-              child: const Text('Check beta firmware'),
+              child: Text(context.l10n.checkBetaFirmware),
               onPressed: () => _openManagedInstall(betaInstall, isBeta: true),
             ),
           ],
@@ -400,7 +430,7 @@ class _De1DebugViewState extends State<De1DebugView> {
             }
           },
           child: ShadDialog(
-            title: const Text('Updating firmware…'),
+            title: Text(dialogContext.l10n.updatingFirmware),
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: FirmwareUploadProgressView(progress: progress),
@@ -420,8 +450,8 @@ class _De1DebugViewState extends State<De1DebugView> {
     } on FirmwareUpdateInProgressException {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('A firmware update is already in progress'),
+          SnackBar(
+            content: Text(context.l10n.aFirmwareUpdateIsAlreadyInProgress),
           ),
         );
       }
@@ -433,10 +463,10 @@ class _De1DebugViewState extends State<De1DebugView> {
         showShadDialog(
           context: context,
           builder: (context) => ShadDialog(
-            title: const Text('Firmware update failed'),
+            title: Text(context.l10n.firmwareUpdateFailed),
             actions: [
               ShadButton(
-                child: const Text('OK'),
+                child: Text(context.l10n.ok),
                 onPressed: () => Navigator.of(context).pop(),
               ),
             ],
@@ -471,20 +501,20 @@ class _De1DebugViewState extends State<De1DebugView> {
       mainAxisSize: MainAxisSize.min,
       spacing: 8.0,
       children: [
-        Text('Send raw command:'),
-        Text('Characteristic (for BLE):'),
+        Text(context.l10n.sendRawCommand),
+        Text(context.l10n.characteristicForBle),
         ShadInput(
           controller: _serialCharacteristicController,
-          placeholder: const Text('e.g. 0000ff01-...'),
+          placeholder: Text(context.l10n.eG0000ff01),
         ),
-        Text('Payload:'),
+        Text(context.l10n.payload),
         ShadInput(
           controller: _serialPayloadController,
-          placeholder: const Text('hex or ascii'),
+          placeholder: Text(context.l10n.hexOrAscii),
         ),
         ShadButton(
           size: ShadButtonSize.sm,
-          child: const Text('Send'),
+          child: Text(context.l10n.send),
           onPressed: () {
             final message = De1RawMessage(
               type: De1RawMessageType.request,
@@ -495,7 +525,9 @@ class _De1DebugViewState extends State<De1DebugView> {
             final controller = _machineController;
             if (controller == null) {
               ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Machine controller unavailable')),
+                SnackBar(
+                  content: Text(context.l10n.machineControllerUnavailable),
+                ),
               );
               return;
             }

@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/models/adapter_state.dart';
 import 'package:reaprime/src/widgets/accessible_button.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
@@ -55,12 +56,12 @@ List<TroubleshootingStep> troubleshootingSteps({
       extraBuilder: (context) => Padding(
         padding: const EdgeInsets.only(bottom: 8),
         child: AccessibleButton(
-          label: 'Open Settings',
+          label: context.l10n.openSettings,
           onTap: () => openAppSettings(),
           child: ShadButton.outline(
             size: ShadButtonSize.sm,
             onPressed: () => openAppSettings(),
-            child: const Text('Open Settings'),
+            child: Text(context.l10n.openSettings),
           ),
         ),
       ),
@@ -139,19 +140,22 @@ class _TroubleshootingWizardDialogState
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(step.title, style: theme.textTheme.h4),
+              Text(context.l10n.message(step.title), style: theme.textTheme.h4),
               const SizedBox(height: 12),
-              Text(step.description, style: theme.textTheme.muted),
+              Text(
+                context.l10n.message(step.description),
+                style: theme.textTheme.muted,
+              ),
               const SizedBox(height: 20),
               if (step.extraBuilder != null) step.extraBuilder!(context),
               Align(
                 alignment: Alignment.centerRight,
                 child: AccessibleButton(
-                  label: step.buttonText,
+                  label: context.l10n.message(step.buttonText),
                   onTap: _advance,
                   child: ShadButton(
                     onPressed: _advance,
-                    child: Text(step.buttonText),
+                    child: Text(context.l10n.message(step.buttonText)),
                   ),
                 ),
               ),

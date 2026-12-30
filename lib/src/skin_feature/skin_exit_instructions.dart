@@ -1,6 +1,9 @@
 import 'package:flutter/foundation.dart';
 
-String skinExitInstructions(TargetPlatform platform) {
+String skinExitInstructions(
+  TargetPlatform platform, {
+  String Function(String message) localize = _unchanged,
+}) {
   const purpose = 'Dashboard contains app settings and skin selection.';
   final navigation = switch (platform) {
     TargetPlatform.android =>
@@ -15,5 +18,7 @@ String skinExitInstructions(TargetPlatform platform) {
     TargetPlatform.linux ||
     TargetPlatform.fuchsia => 'Use system back navigation to open it.',
   };
-  return '$purpose $navigation';
+  return '${localize(purpose)} ${localize(navigation)}';
 }
+
+String _unchanged(String message) => message;

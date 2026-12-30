@@ -20,6 +20,7 @@ Pick the scenario that matches the task and run it before calling related work d
 | Debug scale control | `scenarios/debug-scale-control.md` |
 | Device scan and connection policy | `scenarios/device-scan-connection-policy.md` |
 | Display brightness and low-battery toggle | `scenarios/display-brightness.md` |
+| App language setting | `scenarios/app-language.md` |
 | ETag conditional GETs | `scenarios/etag-conditional-gets.md` |
 | Embedded skin switching (`decentApp.switchSkin`) | `scenarios/skin-switch-embedded.md` |
 | Read-only Grinder observations | `scenarios/grinder-observations.md` |

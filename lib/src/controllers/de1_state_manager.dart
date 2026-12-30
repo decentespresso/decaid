@@ -12,6 +12,7 @@ import 'package:reaprime/src/controllers/persistence_controller.dart';
 import 'package:reaprime/src/controllers/scale_controller.dart';
 import 'package:reaprime/src/controllers/shot_sequencer.dart';
 import 'package:reaprime/src/controllers/workflow_controller.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/models/data/profile.dart';
 import 'package:reaprime/src/models/data/shot_annotations.dart';
 import 'package:reaprime/src/models/data/shot_record.dart';
@@ -383,7 +384,7 @@ class De1StateManager with WidgetsBindingObserver {
       context: context,
       builder: (dialogContext) {
         return SimpleDialog(
-          title: const Text('Select your machine'),
+          title: Text(dialogContext.l10n.selectYourMachine),
           children: [
             for (final candidate in candidates)
               SimpleDialogOption(
@@ -392,14 +393,14 @@ class De1StateManager with WidgetsBindingObserver {
                   padding: const EdgeInsets.symmetric(vertical: 4),
                   child: Text(
                     '${candidate.serial} · '
-                    '${candidate.recognizedModel?.displayName ?? 'Unknown'}'
+                    '${candidate.recognizedModel?.displayName ?? dialogContext.l10n.unknown}'
                     '${candidate.rawSku.isEmpty ? '' : ' · ${candidate.rawSku}'}',
                   ),
                 ),
               ),
             SimpleDialogOption(
               onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('Cancel'),
+              child: Text(dialogContext.l10n.cancel),
             ),
           ],
         );
@@ -426,19 +427,16 @@ class De1StateManager with WidgetsBindingObserver {
       context: context,
       builder: (dialogContext) {
         return AlertDialog(
-          title: const Text('Link your Decent account'),
-          content: const Text(
-            'This machine does not report a serial number or machine model. '
-            'Link your Decent account so Decaid can identify it.',
-          ),
+          title: Text(dialogContext.l10n.linkYourDecentAccount2),
+          content: Text(dialogContext.l10n.machineNeedsAccountToBeIdentified),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('Not now'),
+              child: Text(dialogContext.l10n.notNow),
             ),
             FilledButton(
               onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('Link account'),
+              child: Text(dialogContext.l10n.linkAccount),
             ),
           ],
         );

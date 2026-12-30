@@ -71,6 +71,7 @@ class SettingsHandler {
             .map((e) => e.name)
             .toList(),
         'themeMode': _controller.themeMode.name,
+        'language': _controller.language.tag,
       };
       if (_batteryController?.currentChargingState != null) {
         result['chargingState'] = _batteryController!.currentChargingState!
@@ -381,6 +382,18 @@ class SettingsHandler {
           });
         }
         await _controller.updateThemeMode(mode);
+      }
+      if (json.containsKey('language')) {
+        final value = json['language'];
+        final language = value is String ? AppLanguage.fromTag(value) : null;
+        if (language == null) {
+          return jsonBadRequest({
+            'message':
+                'Invalid language: $value. Valid values: '
+                '${AppLanguage.values.map((e) => e.tag).join(', ')}',
+          });
+        }
+        await _controller.updateLanguage(language);
       }
       return jsonOk(null);
     });

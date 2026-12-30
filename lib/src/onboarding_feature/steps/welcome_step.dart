@@ -1,3 +1,4 @@
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:flutter/material.dart';
 import 'package:reaprime/src/widgets/accessible_button.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
@@ -33,21 +34,27 @@ class _WelcomeStepView extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = ShadTheme.of(context);
     final presentation = onboardingPresentationFor('welcome')!;
-    final primaryLabel = presentation.primaryActionLabel!;
+    final primaryLabel = context.l10n.message(presentation.primaryActionLabel!);
 
     return Scaffold(
       backgroundColor: theme.colorScheme.background,
       resizeToAvoidBottomInset: false,
       body: GuidedOnboardingShell(
-        semanticsLabel: presentation.semanticsLabel!,
+        semanticsLabel: context.l10n.message(presentation.semanticsLabel!),
         header: OnboardingProgressHeader(controller: controller),
         reserveBackButtonSpace: controller.canGoBack,
         heroBuilder: (context, variant) =>
             OnboardingHero(variant: variant, art: presentation.art),
-        title: presentation.title!,
+        title: context.l10n.message(presentation.title!),
         supportingCopy: [
-          Text(presentation.body!, style: theme.textTheme.p),
-          Text(presentation.support!, style: theme.textTheme.muted),
+          Text(
+            context.l10n.message(presentation.body!),
+            style: theme.textTheme.p,
+          ),
+          Text(
+            context.l10n.message(presentation.support!),
+            style: theme.textTheme.muted,
+          ),
         ],
         primaryAction: AccessibleButton(
           label: primaryLabel,

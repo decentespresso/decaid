@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:reaprime/src/controllers/scale_controller.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/models/device/scale.dart';
 import 'package:shadcn_ui/shadcn_ui.dart' hide Scale;
 
@@ -54,7 +55,7 @@ class _ScaleDebugViewState extends State<ScaleDebugView> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Scale Debug'),
+        title: Text(context.l10n.scaleDebug),
         leading: IconButton(
           icon: const Icon(LucideIcons.arrowLeft),
           onPressed: () => Navigator.of(context).pop(),
@@ -62,7 +63,7 @@ class _ScaleDebugViewState extends State<ScaleDebugView> {
         actions: [
           ShadButton.destructive(
             size: ShadButtonSize.sm,
-            child: const Text('Disconnect'),
+            child: Text(context.l10n.disconnect),
             onPressed: () async {
               final controller = widget.scaleController;
               if (controller == null) {
@@ -98,13 +99,19 @@ class _ScaleDebugViewState extends State<ScaleDebugView> {
                           child: CircularProgressIndicator(strokeWidth: 2),
                         ),
                         const SizedBox(width: 8),
-                        Text('Connecting…', style: theme.textTheme.muted),
+                        Text(
+                          context.l10n.connecting2,
+                          style: theme.textTheme.muted,
+                        ),
                       ],
                     ),
                   );
                 }
                 return Center(
-                  child: Text('Waiting for data', style: theme.textTheme.muted),
+                  child: Text(
+                    context.l10n.waitingForData,
+                    style: theme.textTheme.muted,
+                  ),
                 );
               },
             )
@@ -112,9 +119,12 @@ class _ScaleDebugViewState extends State<ScaleDebugView> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Text('Unable to connect to scale'),
+                  Text(context.l10n.unableToConnectToScale),
                   const SizedBox(height: 12),
-                  ShadButton(onPressed: _connect, child: const Text('Retry')),
+                  ShadButton(
+                    onPressed: _connect,
+                    child: Text(context.l10n.retry),
+                  ),
                 ],
               ),
             ),
@@ -137,7 +147,7 @@ class _ScaleDebugViewState extends State<ScaleDebugView> {
                 data.weight.toStringAsFixed(1),
                 style: theme.textTheme.h1.copyWith(fontWeight: FontWeight.bold),
               ),
-              Text('grams', style: theme.textTheme.muted),
+              Text(context.l10n.unitGrams, style: theme.textTheme.muted),
             ],
           ),
         ),
@@ -147,17 +157,20 @@ class _ScaleDebugViewState extends State<ScaleDebugView> {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Text(
-              'Battery: ${data.batteryLevel}%',
+              context.l10n.battery(data.batteryLevel ?? '--'),
               style: theme.textTheme.muted,
             ),
             const SizedBox(width: 16),
-            Text('${diff.inMilliseconds}ms ago', style: theme.textTheme.muted),
+            Text(
+              context.l10n.msAgo(diff.inMilliseconds),
+              style: theme.textTheme.muted,
+            ),
           ],
         ),
         const SizedBox(height: 20),
 
         ShadButton(
-          child: const Text('Tare'),
+          child: Text(context.l10n.tare),
           onPressed: () async {
             try {
               final controller = widget.scaleController;
@@ -177,7 +190,7 @@ class _ScaleDebugViewState extends State<ScaleDebugView> {
           children: [
             Expanded(
               child: ShadButton.outline(
-                child: const Text('Wake'),
+                child: Text(context.l10n.wake),
                 onPressed: () => _runCommand(() async {
                   final controller = widget.scaleController;
                   if (controller == null) {
@@ -191,7 +204,7 @@ class _ScaleDebugViewState extends State<ScaleDebugView> {
             const SizedBox(width: 8),
             Expanded(
               child: ShadButton.outline(
-                child: const Text('Sleep'),
+                child: Text(context.l10n.sleep),
                 onPressed: () => _runCommand(() async {
                   final controller = widget.scaleController;
                   if (controller == null) {
@@ -206,14 +219,14 @@ class _ScaleDebugViewState extends State<ScaleDebugView> {
         ),
         const SizedBox(height: 16),
 
-        Text('Timer', style: theme.textTheme.small),
+        Text(context.l10n.timer, style: theme.textTheme.small),
         const SizedBox(height: 8),
         Row(
           children: [
             Expanded(
               child: ShadButton.outline(
                 size: ShadButtonSize.sm,
-                child: const Text('Start'),
+                child: Text(context.l10n.start),
                 onPressed: () => _runCommand(() async {
                   final controller = widget.scaleController;
                   if (controller == null) {
@@ -228,7 +241,7 @@ class _ScaleDebugViewState extends State<ScaleDebugView> {
             Expanded(
               child: ShadButton.outline(
                 size: ShadButtonSize.sm,
-                child: const Text('Stop'),
+                child: Text(context.l10n.stop),
                 onPressed: () => _runCommand(() async {
                   final controller = widget.scaleController;
                   if (controller == null) {
@@ -243,7 +256,7 @@ class _ScaleDebugViewState extends State<ScaleDebugView> {
             Expanded(
               child: ShadButton.outline(
                 size: ShadButtonSize.sm,
-                child: const Text('Reset'),
+                child: Text(context.l10n.reset),
                 onPressed: () => _runCommand(() async {
                   final controller = widget.scaleController;
                   if (controller == null) {

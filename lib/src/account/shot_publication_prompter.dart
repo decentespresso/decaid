@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/services/account/shot_publication_authorizer.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
@@ -41,24 +42,23 @@ class _ShotPublicationDialog extends StatelessWidget {
     void choose(ShotPublicationChoice choice) =>
         Navigator.of(context).pop(choice);
     return ShadDialog(
-      title: const Text('Publish shot?'),
+      title: Text(context.l10n.publishShot),
       description: Text(
-        '${details.skinLabel} wants to make a shot public on '
-        'decentespresso.com.',
+        context.l10n.wantsToMakeAShotPublicOn(details.skinLabel),
       ),
       actions: [
         ShadButton.outline(
           onPressed: () => choose(ShotPublicationChoice.deny),
-          child: const Text('Deny'),
+          child: Text(context.l10n.deny),
         ),
         if (details.offerAlwaysAllow)
           ShadButton.secondary(
             onPressed: () => choose(ShotPublicationChoice.alwaysAllow),
-            child: const Text('Always allow'),
+            child: Text(context.l10n.alwaysAllow),
           ),
         ShadButton(
           onPressed: () => choose(ShotPublicationChoice.publishOnce),
-          child: const Text('Publish'),
+          child: Text(context.l10n.publish),
         ),
       ],
       child: Column(
@@ -66,12 +66,13 @@ class _ShotPublicationDialog extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         spacing: 8,
         children: [
-          Text('Machine ${details.serial}, shot ${details.shotId}'),
-          const Text('Anyone with the link will be able to view this shot.'),
+          Text(context.l10n.machineShot(details.serial, details.shotId)),
+          Text(context.l10n.anyoneWithTheLinkWillBeAble),
           if (details.offerAlwaysAllow)
             Text(
-              '"Always allow" lets ${details.skinLabel} publish future shots '
-              'without asking. You can revoke this on the Account page.',
+              context.l10n.alwaysAllowLetsPublishFutureShotsWithout(
+                details.skinLabel,
+              ),
             ),
         ],
       ),

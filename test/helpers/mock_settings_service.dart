@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:reaprime/src/services/android_updater.dart';
+import 'package:reaprime/src/settings/app_language.dart';
 import 'package:reaprime/src/settings/charging_mode.dart';
 import 'package:reaprime/src/settings/feature_flags.dart';
 import 'package:reaprime/src/settings/gateway_mode.dart';
@@ -10,6 +11,7 @@ import 'package:reaprime/src/settings/settings_service.dart';
 
 class MockSettingsService extends SettingsService {
   ThemeMode _themeMode = ThemeMode.system;
+  AppLanguage _language = AppLanguage.system;
   GatewayMode _gatewayMode = GatewayMode.disabled;
   String _logLevel = 'INFO';
   Set<SimulatedDevicesTypes> _simulateDevices = {};
@@ -67,6 +69,11 @@ class MockSettingsService extends SettingsService {
   Future<ThemeMode> themeMode() async => _themeMode;
   @override
   Future<void> updateThemeMode(ThemeMode theme) async => _themeMode = theme;
+  @override
+  Future<AppLanguage> language() async => _language;
+  @override
+  Future<void> updateLanguage(AppLanguage language) async =>
+      _language = language;
   @override
   Future<GatewayMode> gatewayMode() async => _gatewayMode;
   @override

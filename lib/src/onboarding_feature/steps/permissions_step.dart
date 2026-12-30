@@ -5,6 +5,7 @@ import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:logging/logging.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/onboarding_feature/widgets/onboarding_scaffold.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:universal_ble/universal_ble.dart';
@@ -119,7 +120,7 @@ class _PermissionsStepViewState extends State<_PermissionsStepView> {
   @override
   Widget build(BuildContext context) {
     return OnboardingScaffold(
-      semanticsLabel: 'Requesting permissions',
+      semanticsLabel: context.l10n.requestingPermissions,
       body: [
         FutureBuilder<void>(
           future: _permissionsFuture,
@@ -127,7 +128,7 @@ class _PermissionsStepViewState extends State<_PermissionsStepView> {
             if (snapshot.hasError) {
               return Semantics(
                 liveRegion: true,
-                child: Text('Error: ${snapshot.error}'),
+                child: Text(context.l10n.error(snapshot.error!)),
               );
             }
             return Column(
@@ -136,14 +137,14 @@ class _PermissionsStepViewState extends State<_PermissionsStepView> {
                 SizedBox(
                   width: 200,
                   child: Semantics(
-                    label: 'Requesting permissions',
+                    label: context.l10n.requestingPermissions,
                     child: ShadProgress(),
                   ),
                 ),
                 Semantics(
                   liveRegion: true,
                   child: Text(
-                    'Requesting permissions...',
+                    context.l10n.requestingPermissions2,
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
                 ),

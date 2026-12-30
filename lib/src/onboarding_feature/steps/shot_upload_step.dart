@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:logging/logging.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/onboarding_feature/onboarding_controller.dart';
 import 'package:reaprime/src/onboarding_feature/widgets/onboarding_scaffold.dart';
 import 'package:reaprime/src/plugins/plugin_loader_service.dart';
@@ -119,7 +120,7 @@ class _ShotUploadStepViewState extends State<_ShotUploadStepView> {
     } catch (e) {
       _log.warning('failed to check linked account', e);
       if (mounted) {
-        setState(() => _error = 'Could not check your account. Try again.');
+        setState(() => _error = context.l10n.couldNotCheckYourAccountTryAgain);
       }
       return;
     }
@@ -134,9 +135,7 @@ class _ShotUploadStepViewState extends State<_ShotUploadStepView> {
     } catch (e) {
       _log.warning('failed to read the stored shot upload setting', e);
       if (mounted) {
-        setState(
-          () => _error = 'Could not load your shot upload setting. Try again.',
-        );
+        setState(() => _error = context.l10n.couldNotLoadYourShotUploadSetting);
       }
       return;
     }
@@ -189,7 +188,7 @@ class _ShotUploadStepViewState extends State<_ShotUploadStepView> {
       if (!mounted) return;
       setState(() {
         _committing = false;
-        _error = 'Could not save your choice. Try again.';
+        _error = context.l10n.couldNotSaveYourChoiceTryAgain;
       });
     } finally {
       controller.endStepAction(visit);
@@ -199,40 +198,44 @@ class _ShotUploadStepViewState extends State<_ShotUploadStepView> {
   @override
   Widget build(BuildContext context) {
     final theme = ShadTheme.of(context);
-    final primaryLabel = _optedIn ? 'Continue' : 'Not now';
+    final primaryLabel = _optedIn
+        ? context.l10n.continueLabel
+        : context.l10n.notNow;
     if (_linkedAccount != true) {
       if (_error == null) return const SizedBox.shrink();
       return OnboardingScaffold(
-        title: 'Shot upload',
-        semanticsLabel: 'Shot upload',
+        title: context.l10n.shotUpload,
+        semanticsLabel: context.l10n.shotUpload,
         body: [
           Text(_error!, style: theme.textTheme.p, textAlign: TextAlign.center),
         ],
         primaryAction: AccessibleButton(
-          label: 'Retry',
+          label: context.l10n.retry,
           onTap: _retry,
-          child: ShadButton(onPressed: _retry, child: const Text('Retry')),
+          child: ShadButton(onPressed: _retry, child: Text(context.l10n.retry)),
         ),
       );
     }
 
     return OnboardingScaffold(
-      title: 'Shot upload',
-      semanticsLabel: 'Shot upload',
+      title: context.l10n.shotUpload,
+      semanticsLabel: context.l10n.shotUpload,
       body: [
         Text(
-          shotUploadCopy,
+          context.l10n.message(shotUploadCopy),
           style: theme.textTheme.p,
           textAlign: TextAlign.center,
         ),
         const SizedBox(height: 24),
         Row(
           children: [
-            Expanded(child: Text('Upload my shots', style: theme.textTheme.p)),
+            Expanded(
+              child: Text(context.l10n.uploadMyShots, style: theme.textTheme.p),
+            ),
             const SizedBox(width: 12),
             Semantics(
               toggled: _optedIn,
-              label: 'Upload my shots',
+              label: context.l10n.uploadMyShots,
               onTap: _committing
                   ? null
                   : () => setState(() => _optedIn = !_optedIn),
@@ -249,7 +252,7 @@ class _ShotUploadStepViewState extends State<_ShotUploadStepView> {
         ),
         const SizedBox(height: 12),
         Text(
-          shotUploadReversibleCopy,
+          context.l10n.message(shotUploadReversibleCopy),
           style: theme.textTheme.muted,
           textAlign: TextAlign.center,
         ),

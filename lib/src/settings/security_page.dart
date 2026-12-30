@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:logging/logging.dart';
 import 'package:reaprime/src/account/account_page.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/services/webserver/request_host.dart';
 import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
@@ -37,12 +38,11 @@ class _SecurityPageState extends State<SecurityPage> {
         .where((entry) => entry.isNotEmpty)
         .toList();
     final names = entries.map(normalizeHostName).toList();
+    final l10n = context.l10n;
     final messenger = ScaffoldMessenger.of(context);
     if (names.contains(null) || names.length > maxAllowedHostNames) {
       messenger.showSnackBar(
-        const SnackBar(
-          content: Text('Enter up to 32 host names, such as decent.lan.'),
-        ),
+        SnackBar(content: Text(context.l10n.enterUpTo32HostNamesSuch)),
       );
       return;
     }
@@ -50,12 +50,12 @@ class _SecurityPageState extends State<SecurityPage> {
       await widget.controller.setAllowedHostNames({...names.nonNulls}.toList());
       _hostNames.text = widget.controller.allowedHostNames.join(', ');
       messenger.showSnackBar(
-        const SnackBar(content: Text('Allowed host names saved.')),
+        SnackBar(content: Text(l10n.allowedHostNamesSaved)),
       );
     } catch (error, stackTrace) {
       _log.warning('Saving allowed host names failed', error, stackTrace);
       messenger.showSnackBar(
-        const SnackBar(content: Text('Could not save the host names.')),
+        SnackBar(content: Text(l10n.couldNotSaveTheHostNames)),
       );
     }
   }
@@ -73,9 +73,7 @@ class _SecurityPageState extends State<SecurityPage> {
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Could not save the security setting. Try again.'),
-        ),
+        SnackBar(content: Text(context.l10n.couldNotSaveTheSecuritySettingTry)),
       );
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -92,7 +90,7 @@ class _SecurityPageState extends State<SecurityPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Security')),
+      appBar: AppBar(title: Text(context.l10n.security)),
       body: ListenableBuilder(
         listenable: widget.controller,
         builder: (context, _) {
@@ -134,7 +132,9 @@ class _SecurityPageState extends State<SecurityPage> {
         spacing: 12,
         children: [
           Text(
-            protected ? 'Protected mode (ON)' : 'Compatibility mode (OFF)',
+            protected
+                ? context.l10n.protectedModeOn
+                : context.l10n.compatibilityModeOff,
             style: Theme.of(context).textTheme.titleMedium?.copyWith(
               fontWeight: FontWeight.bold,
               color: protected ? scheme.primary : scheme.error,
@@ -146,11 +146,10 @@ class _SecurityPageState extends State<SecurityPage> {
             onChanged: _saving
                 ? null
                 : (value) => _setRequireExtensionManagementAuthorization(value),
-            label: const Text('Require authorization for extension management'),
-            sublabel: const Text(
-              'Require an extensions:manage API token, or an approved plugin '
-              'grant, before extensions and extension settings can be changed.',
+            label: Text(
+              context.l10n.requireAuthorizationForExtensionManagement,
             ),
+            sublabel: Text(context.l10n.requireAnExtensionsManageApiTokenOr),
           ),
         ],
       ),
@@ -168,19 +167,10 @@ class _SecurityPageState extends State<SecurityPage> {
           _cardHeading(
             icon: Icons.warning_amber_outlined,
             color: scheme.error,
-            text: 'Anyone can manage extensions',
+            text: context.l10n.anyoneCanManageExtensions,
           ),
-          Text(
-            'While protection is off, anyone who can reach the management API '
-            "on this device's network, or a plugin that is allowed to call it, "
-            'can install, modify, approve and remove extensions, approve '
-            'permission escalations and change extension settings.',
-          ),
-          Text(
-            'Compatibility mode keeps Home Assistant, MCP clients, skins and '
-            'other existing integrations working without tokens. It is a '
-            'compatibility tradeoff, not a security guarantee.',
-          ),
+          Text(context.l10n.whileProtectionIsOffAnyoneWhoCan),
+          Text(context.l10n.compatibilityModeKeepsHomeAssistantMcpClients),
         ],
       ),
     );
@@ -197,14 +187,9 @@ class _SecurityPageState extends State<SecurityPage> {
           _cardHeading(
             icon: Icons.system_update_alt_outlined,
             color: scheme.error,
-            text: 'Upgrade notice',
+            text: context.l10n.upgradeNotice,
           ),
-          Text(
-            'Decaid 0.9.3 removes the always-on extension-management '
-            'protection that shipped in 0.9.2, for both new and existing '
-            'installations. Fleet and café operators should turn this setting '
-            'on and apply network restrictions.',
-          ),
+          Text(context.l10n.decaid093RemovesTheAlways),
         ],
       ),
     );
@@ -220,26 +205,15 @@ class _SecurityPageState extends State<SecurityPage> {
           _cardHeading(
             icon: Icons.lock_outline,
             color: Theme.of(context).colorScheme.primary,
-            text: 'What protected mode covers',
+            text: context.l10n.whatProtectedModeCovers,
           ),
           Text(
-            'Installing, updating, removing, approving permission escalations '
-            'and changing extension settings all require a valid '
-            'extensions:manage API token or an approved plugin grant.',
+            context
+                .l10n
+                .installingUpdatingRemovingApprovingPermissionEscalationsAnd,
           ),
-          Text(
-            'The same token is required for raw machine access, firmware '
-            'updates, calibration, advanced machine settings and machine '
-            'settings reset over the API, so skins cannot use those screens '
-            'while protection is on.',
-          ),
-          Text(
-            'Tokens are bearer credentials sent over plain HTTP on port 8080, '
-            'so anyone on the same network can observe them; HTTPS for the web '
-            'server is proposed in #925. Other REST and WebSocket APIs are not '
-            'covered by this setting, and optional full API authentication is '
-            'tracked in #1135.',
-          ),
+          Text(context.l10n.theSameTokenIsRequiredForRaw),
+          Text(context.l10n.tokensAreBearerCredentialsSentOverPlain),
         ],
       ),
     );
@@ -255,15 +229,9 @@ class _SecurityPageState extends State<SecurityPage> {
           _cardHeading(
             icon: Icons.dns_outlined,
             color: Theme.of(context).colorScheme.primary,
-            text: 'Allowed host names',
+            text: context.l10n.allowedHostNames,
           ),
-          const Text(
-            'The API and skins answer the device IP address, localhost, '
-            '.local names and this device\'s own name. Add other names here, '
-            'for example a router DNS name or a reverse proxy upstream name. '
-            'Adding a name also trusts browser pages on the device’s skin, API and docs ports to call the API using the same host name. '
-            'Only add names that you control.',
-          ),
+          Text(context.l10n.theApiAndSkinsAnswerTheDevice),
           TextField(
             key: const Key('allowedHostNames'),
             controller: _hostNames,
@@ -273,7 +241,7 @@ class _SecurityPageState extends State<SecurityPage> {
             alignment: Alignment.centerRight,
             child: ShadButton(
               onPressed: _saveAllowedHostNames,
-              child: const Text('Save host names'),
+              child: Text(context.l10n.saveHostNames),
             ),
           ),
         ],
@@ -290,9 +258,9 @@ class _SecurityPageState extends State<SecurityPage> {
           children: [
             ListTile(
               leading: const Icon(Icons.key_outlined),
-              title: const Text('API tokens'),
-              subtitle: const Text(
-                'Create and revoke extensions:manage tokens',
+              title: Text(context.l10n.apiTokens),
+              subtitle: Text(
+                context.l10n.createAndRevokeExtensionsManageTokens,
               ),
               trailing: const Icon(Icons.chevron_right, size: 20),
               onTap: () =>
@@ -301,10 +269,8 @@ class _SecurityPageState extends State<SecurityPage> {
             const Divider(height: 1, indent: 56),
             ListTile(
               leading: const Icon(Icons.menu_book_outlined),
-              title: const Text('Café and commercial device provisioning'),
-              subtitle: const Text(
-                'Securing a tablet on a shared or commercial network',
-              ),
+              title: Text(context.l10n.cafAndCommercialDeviceProvisioning),
+              subtitle: Text(context.l10n.securingATabletOnASharedOr),
               trailing: const Icon(Icons.open_in_new, size: 20),
               onTap: _openCafeHardeningGuide,
             ),

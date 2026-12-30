@@ -1,18 +1,17 @@
 import 'package:flutter/material.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
 void showGatewayModeInfoDialog(BuildContext context) {
   showShadDialog(
     context: context,
     builder: (context) => ShadDialog(
-      title: const Text('Gateway Mode'),
-      description: const Text(
-        'Control how external skins interact with the machine',
-      ),
+      title: Text(context.l10n.gatewayMode),
+      description: Text(context.l10n.controlHowExternalSkinsInteractWithThe),
       actions: [
         ShadButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Got it'),
+          child: Text(context.l10n.gotIt),
         ),
       ],
       child: Column(
@@ -21,27 +20,28 @@ void showGatewayModeInfoDialog(BuildContext context) {
         spacing: 16,
         children: [
           _GatewayModeOption(
-            title: 'Tracking',
-            description: 'External skins control the machine. This app adds weight tracking and stops the shot at your target. (Used by most skins.)',
+            title: context.l10n.tracking,
+            description: context.l10n.externalSkinsControlTheMachineThisApp,
             icon: Icons.track_changes,
             color: Colors.orange,
           ),
           _GatewayModeOption(
-            title: 'Full',
-            description: 'External skins fully control the machine, including stopping the shot. This app only displays status.',
+            title: context.l10n.full,
+            description:
+                context.l10n.externalSkinsFullyControlTheMachineIncluding,
             icon: Icons.open_in_browser,
             color: Colors.blue,
           ),
           _GatewayModeOption(
-            title: 'Disabled',
-            description: 'This app controls the machine directly. External skins can\'t. (Legacy.)',
+            title: context.l10n.disabled,
+            description: context.l10n.thisAppControlsTheMachineDirectlyExternal,
             icon: Icons.block,
             color: Colors.grey,
           ),
           const SizedBox(height: 8),
           Builder(
             builder: (context) => Text(
-              'Use gateway mode when you drive the machine from an external skin — a web dashboard, browser, or another tablet.',
+              context.l10n.useGatewayModeWhenYouDriveThe,
               style: Theme.of(context).textTheme.bodySmall
                   ?.copyWith(fontStyle: FontStyle.italic),
             ),

@@ -1435,10 +1435,10 @@ from normal scan results; it is never a persisted `grinderId`.
 
 | Method | Path | Description | Handler |
 |--------|------|-------------|---------|
-| GET | `/api/v1/settings` | All app settings (gateway, theme, charging, devices, etc.) | `settings_handler.dart` |
+| GET | `/api/v1/settings` | All app settings (gateway, theme, language, charging, devices, etc.) | `settings_handler.dart` |
 | POST | `/api/v1/settings` | Update settings (partial, key-by-key); while extension management protection is ON, `webUiPath`, a changed `defaultSkinId`, a changed `allowedHostNames` and turning `automaticUpdateCheck` on need an `extensions:manage` token ([details](#extension-management-authorization)) | |
 
-Settings fields include: `gatewayMode`, `themeMode`, `logLevel`, `weightFlowMultiplier`, `volumeFlowMultiplier`, `hotWaterFlowMultiplier`, `scalePowerMode`, `blockOnNoScale`, `blockTareDuringShot`, `stopHotWaterAtWeight`, `preferredMachineId`, `preferredScaleId`, `preferredGrinderDeviceId`, `defaultSkinId`, `automaticUpdateCheck`, `allowedHostNames`, `chargingMode`, `nightModeEnabled`, `nightModeSleepTime`, `nightModeMorningTime`, `lowBatteryBrightnessLimit`, `keepAwake`, `simulatedDevices`.
+Settings fields include: `gatewayMode`, `themeMode`, `language`, `logLevel`, `weightFlowMultiplier`, `volumeFlowMultiplier`, `hotWaterFlowMultiplier`, `scalePowerMode`, `blockOnNoScale`, `blockTareDuringShot`, `stopHotWaterAtWeight`, `preferredMachineId`, `preferredScaleId`, `preferredGrinderDeviceId`, `defaultSkinId`, `automaticUpdateCheck`, `allowedHostNames`, `chargingMode`, `nightModeEnabled`, `nightModeSleepTime`, `nightModeMorningTime`, `lowBatteryBrightnessLimit`, `keepAwake`, `simulatedDevices`.
 
 `allowedHostNames` (array of strings, default `[]`): extra DNS names the API
 and skin servers answer besides numeric addresses, `localhost`, `.local` names
@@ -1886,6 +1886,10 @@ checking machinery could not run, not an individual item failure. Background
 checks stay quiet; retries are manual.
 Failure to persist a plugin's diagnostic `lastError` is logged without stopping
 the remaining updates or replacing the original failure in the aggregate.
+
+The feedback `type` is `bug`, `feature`, `question`, `translation` or `other`.
+The native Flag Wrong Translations switch sends `translation` feedback without
+logs or system information, and only for texts from the app's translation files.
 
 Feedback verifies the stored Decent credentials before uploading attachments,
 creating an issue, or contacting Support. Missing, rejected, or unverifiable

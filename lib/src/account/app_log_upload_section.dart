@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/services/app_log_upload_service.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
@@ -24,7 +25,7 @@ class AppLogUploadSection extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'Support logs',
+              context.l10n.supportLogs,
               style: Theme.of(context).textTheme.titleMedium,
             ),
             const SizedBox(height: 12),
@@ -32,8 +33,8 @@ class AppLogUploadSection extends StatelessWidget {
               key: const Key('app-log-upload-toggle'),
               value: service.enabled,
               onChanged: service.setEnabled,
-              label: const Text(appLogUploadLabel),
-              sublabel: const Text(appLogUploadCopy),
+              label: Text(context.l10n.message(appLogUploadLabel)),
+              sublabel: Text(context.l10n.message(appLogUploadCopy)),
             ),
             const SizedBox(height: 16),
             ShadButton.outline(
@@ -46,7 +47,11 @@ class AppLogUploadSection extends StatelessWidget {
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
                   : const Icon(LucideIcons.upload, size: 16),
-              child: Text(service.uploading ? 'Uploading' : 'Upload now'),
+              child: Text(
+                service.uploading
+                    ? context.l10n.uploading
+                    : context.l10n.uploadNow,
+              ),
             ),
             if (service.lastResult != null) ...[
               const SizedBox(height: 12),

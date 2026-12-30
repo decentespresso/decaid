@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/services/firmware/firmware_release_source.dart';
 
 typedef FirmwareReleaseCheckRequest = Future<FirmwareReleaseCheck> Function();
@@ -59,12 +60,11 @@ class _FirmwareReleaseCheckSectionState
             key: _buttonKey,
             onPressed: _pending ? null : _start,
             icon: const Icon(Icons.manage_search, size: 18),
-            label: const Text('Check for firmware'),
+            label: Text(context.l10n.checkForFirmware),
           ),
           const SizedBox(height: 8),
           Text(
-            'Looks up the published DE1 stable firmware release. It does not '
-            'read your machine and it cannot install firmware.',
+            context.l10n.looksUpThePublishedDe1StableFirmware,
             style: theme.textTheme.bodySmall,
           ),
           Semantics(
@@ -84,12 +84,15 @@ class _FirmwareReleaseCheckSectionState
                           child: CircularProgressIndicator(
                             key: _pendingKey,
                             strokeWidth: 2,
-                            semanticsLabel: 'Checking for published firmware',
+                            semanticsLabel:
+                                context.l10n.checkingForPublishedFirmware2,
                           ),
                         ),
                         const SizedBox(width: 8),
-                        const Expanded(
-                          child: Text('Checking for published firmware...'),
+                        Expanded(
+                          child: Text(
+                            context.l10n.checkingForPublishedFirmware3,
+                          ),
                         ),
                       ],
                     ),
@@ -112,7 +115,7 @@ class _FirmwareReleaseCheckSectionState
   );
 
   List<Widget> _outcome(ThemeData theme) {
-    if (_failed) return [_line('The firmware check could not run.')];
+    if (_failed) return [_line(context.l10n.theFirmwareCheckCouldNotRun)];
     final result = _result;
     if (result == null) return const [];
 
@@ -122,32 +125,28 @@ class _FirmwareReleaseCheckSectionState
         final candidate = result.candidate;
         if (candidate == null) {
           lines.add(
-            _line('The firmware source returned an unreadable answer.'),
+            _line(context.l10n.theFirmwareSourceReturnedAnUnreadableAnswer),
           );
           break;
         }
         lines
-          ..add(_line('Published release ${candidate.releaseVersion}'))
+          ..add(_line(context.l10n.publishedRelease(candidate.releaseVersion)))
           ..add(
             _line(
-              'Firmware build ${candidate.descriptor.manifest.artifact.build}',
+              context.l10n.firmwareBuild(
+                candidate.descriptor.manifest.artifact.build,
+              ),
             ),
           )
-          ..add(
-            _caption(
-              theme,
-              'This check does not tell you what firmware is installed on '
-              'your machine.',
-            ),
-          );
+          ..add(_caption(theme, context.l10n.thisCheckDoesNotTellYouWhat));
       case FirmwareReleaseCheckStatus.nonePublished:
-        lines.add(_line('No firmware published for DE1 stable.'));
+        lines.add(_line(context.l10n.noFirmwarePublishedForDe1Stable));
       case FirmwareReleaseCheckStatus.incomplete:
-        lines.add(_line('The check did not finish.'));
+        lines.add(_line(context.l10n.theCheckDidNotFinish));
       case FirmwareReleaseCheckStatus.unavailable:
-        lines.add(_line('The firmware source is unavailable.'));
+        lines.add(_line(context.l10n.theFirmwareSourceIsUnavailable));
       case FirmwareReleaseCheckStatus.failed:
-        lines.add(_line('The newest published release could not be read.'));
+        lines.add(_line(context.l10n.theNewestPublishedReleaseCouldNotBe));
     }
 
     if (!result.isComplete) {
@@ -160,14 +159,19 @@ class _FirmwareReleaseCheckSectionState
           ..add(
             _line(
               identity == null
-                  ? 'Previously observed: no firmware published'
-                  : 'Previously observed: release ${identity.releaseVersion}',
+                  ? context.l10n.previouslyObservedNoFirmwarePublished
+                  : context.l10n.previouslyObservedRelease(
+                      identity.releaseVersion,
+                    ),
             ),
           )
           ..add(
-            _caption(theme, 'Checked ${_formatObservedAt(stale.checkedAt)}'),
+            _caption(
+              theme,
+              context.l10n.checked2(_formatObservedAt(stale.checkedAt)),
+            ),
           )
-          ..add(_caption(theme, 'This earlier result is not current.'));
+          ..add(_caption(theme, context.l10n.thisEarlierResultIsNotCurrent));
       }
     }
     return lines;
@@ -176,7 +180,12 @@ class _FirmwareReleaseCheckSectionState
   String _formatObservedAt(DateTime value) {
     final utc = value.toUtc();
     String two(int part) => part.toString().padLeft(2, '0');
-    return '${utc.year}-${two(utc.month)}-${two(utc.day)} '
-        '${two(utc.hour)}:${two(utc.minute)} UTC';
+    return context.l10n.utc(
+      utc.year,
+      two(utc.month),
+      two(utc.day),
+      two(utc.hour),
+      two(utc.minute),
+    );
   }
 }

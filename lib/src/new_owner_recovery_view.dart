@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/services/storage/new_owner_recovery_admission.dart';
 import 'package:reaprime/src/ui/startup_failure_shell.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
@@ -68,18 +69,17 @@ class NewOwnerRecoveryStartupErrorApp extends StatelessWidget {
                   spacing: 12,
                   children: [
                     Text(
-                      'Decaid could not start',
+                      context.l10n.decaidCouldNotStart,
                       style: theme.textTheme.headlineSmall,
                     ),
                     Text(
-                      'Decaid stopped before starting its normal services and '
-                      'did not fall back to a reduced start.',
+                      context.l10n.decaidStoppedBeforeStartingItsNormalServices,
                       style: theme.textTheme.bodyMedium,
                     ),
                     SelectableText(detail),
                     if (logFilePath != null)
                       Text(
-                        'Log file: $logFilePath',
+                        context.l10n.logFile(logFilePath!),
                         style: theme.textTheme.bodySmall,
                       ),
                   ],
@@ -119,31 +119,27 @@ class _NewOwnerRecoveryView extends StatelessWidget {
                 spacing: 12,
                 children: [
                   Text(
-                    _title(admission.kind),
+                    context.l10n.message(_title(admission.kind)),
                     style: theme.textTheme.headlineSmall,
                   ),
                   Text(
-                    'Decaid has not started its normal services.',
+                    context.l10n.decaidHasNotStartedItsNormalServices,
                     style: theme.textTheme.bodyMedium,
                   ),
                   Text(
-                    _body(admission.kind),
+                    context.l10n.message(_body(admission.kind)),
                     style: theme.textTheme.bodyMedium,
                   ),
-                  const Text(
-                    'Do not clear app data or reinstall Decaid while this '
-                    'message is shown. The recovery record is stored with the '
-                    'app and clearing app data removes it.',
-                  ),
+                  Text(context.l10n.doNotClearAppDataOrReinstall),
                   if (admission.detail != null)
                     ShadAlert.destructive(
                       icon: const Icon(Icons.report_problem_outlined),
-                      title: const Text('Recovery status'),
+                      title: Text(context.l10n.recoveryStatus),
                       description: Text(admission.detail!),
                     ),
                   if (logFilePath != null)
                     Text(
-                      'Log file: $logFilePath',
+                      context.l10n.logFile(logFilePath!),
                       style: theme.textTheme.bodySmall,
                     ),
                 ],

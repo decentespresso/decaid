@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:logging/logging.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/services/app_startup_coordinator.dart';
 
 class StartupDiscoveryRecovery extends StatefulWidget {
@@ -82,15 +83,15 @@ class _StartupDiscoveryRecoveryState extends State<StartupDiscoveryRecovery> {
     return Column(
       children: [
         _StartupRecoveryNotice(
-          title: 'Some device services did not start.',
+          title: context.l10n.someDeviceServicesDidNotStart,
           message: _state.discoveryRecovery,
-          actionLabel: 'Retry',
+          actionLabel: context.l10n.retry,
           onRetry: _recoveryAction,
         ),
         _StartupRecoveryNotice(
-          title: 'Android foreground service did not start.',
+          title: context.l10n.androidForegroundServiceDidNotStart,
           message: _state.foregroundRecovery,
-          actionLabel: 'Retry foreground service',
+          actionLabel: context.l10n.retryForegroundService,
           onRetry: _foregroundRecoveryAction,
         ),
         Expanded(child: widget.child),

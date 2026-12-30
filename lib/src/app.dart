@@ -15,6 +15,8 @@ import 'package:reaprime/src/controllers/presence_navigator_observer.dart';
 import 'package:reaprime/src/controllers/shot_sequencer.dart';
 import 'package:reaprime/src/controllers/workflow_controller.dart';
 import 'package:reaprime/src/history_feature/history_feature.dart';
+import 'package:reaprime/src/localization/app_localizations.dart';
+import 'package:reaprime/src/localization/l10n.dart';
 import 'package:reaprime/src/models/data/profile.dart';
 import 'package:reaprime/src/models/data/workflow.dart';
 import 'package:reaprime/src/controllers/scan_state_guardian.dart';
@@ -59,6 +61,11 @@ import 'package:reaprime/src/notifications/notification_actions.dart';
 import 'package:reaprime/src/notifications/update_notifications.dart';
 import 'package:reaprime/src/services/android_updater.dart';
 import 'package:reaprime/src/services/github_credentials.dart';
+import 'package:reaprime/src/feedback_feature/translation_report_dialog.dart';
+import 'package:reaprime/src/feedback_feature/translation_report_guard.dart';
+import 'package:reaprime/src/feedback_feature/translation_report_overlay.dart';
+import 'package:reaprime/src/services/feedback_service.dart';
+import 'package:reaprime/src/util/rot13.dart';
 import 'package:reaprime/src/debug_feature/scale_debug_view.dart';
 import 'package:reaprime/src/services/storage/bean_storage_service.dart';
 import 'package:reaprime/src/services/storage/grinder_storage_service.dart';
@@ -351,6 +358,9 @@ class _MyAppState extends State<MyApp> {
   bool _deviceSetupSkipped = false;
 
   final _startupNavigationGuard = StartupNavigationGuard();
+  late final _translationReportGuard = TranslationReportGuard(
+    widget.de1Controller.de1,
+  );
 
   @override
   void initState() {
@@ -455,6 +465,7 @@ class _MyAppState extends State<MyApp> {
         de1Controller: widget.de1Controller,
       );
       unawaited(previous?.dispose());
+      _translationReportGuard.watch(widget.de1Controller.de1);
     }
   }
 
@@ -510,6 +521,7 @@ class _MyAppState extends State<MyApp> {
 
   @override
   void dispose() {
+    _translationReportGuard.dispose();
     _de1StateManager?.dispose();
     _onboardingController.dispose();
     _restartTimer?.cancel();
@@ -518,6 +530,24 @@ class _MyAppState extends State<MyApp> {
     unawaited(_de1FirmwareNotifications?.dispose());
     unawaited(_updateNotifications?.dispose());
     super.dispose();
+  }
+
+  Future<bool> _reportTranslation(String shownText) async {
+    final context = NavigationService.context;
+    if (context == null) return false;
+    return showTranslationReportDialog(
+      context,
+      shownText: shownText,
+      service: FeedbackService(
+        githubToken: rot13(
+          const String.fromEnvironment('GITHUB_FEEDBACK_TOKEN'),
+        ),
+        currentSerialNumbers: () => widget.de1Controller.seenSerials,
+        accountService: widget.decentAccountService,
+        credentials: widget.credentials,
+      ),
+      allowed: _translationReportGuard.allowed,
+    );
   }
 
   @override
@@ -537,7 +567,10 @@ class _MyAppState extends State<MyApp> {
           return ShadApp(
             restorationScopeId: null,
 
-            supportedLocales: const [Locale('en', '')],
+            locale: widget.settingsController.language.locale,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            localeListResolutionCallback: resolveAppLocale,
 
             onGenerateTitle: (BuildContext context) => "Decaid",
             theme: ShadThemeData(
@@ -550,12 +583,23 @@ class _MyAppState extends State<MyApp> {
             ),
             themeMode: widget.settingsController.themeMode,
 
+            builder: (context, child) => ValueListenableBuilder(
+              valueListenable: _translationReportGuard.allowed,
+              child: child,
+              builder: (_, allowed, child) => TranslationReportOverlay(
+                enabled: allowed && widget.settingsController.flagTranslations,
+                onTextPicked: _reportTranslation,
+                child: child!,
+              ),
+            ),
+
             navigatorKey: NavigationService.navigatorKey,
             navigatorObservers: [
               PresenceNavigatorObserver(
                 presenceController: widget.presenceController,
               ),
               _startupNavigationGuard,
+              _translationReportGuard,
             ],
             onGenerateRoute: (RouteSettings routeSettings) {
               return MaterialPageRoute<void>(
@@ -603,7 +647,7 @@ class _MyAppState extends State<MyApp> {
                       }
                       return Scaffold(
                         body: ShadButton.link(
-                          child: Text("No mapping for ${device.name}"),
+                          child: Text(context.l10n.noMappingFor(device.name)),
                           onPressed: () {
                             if (context.mounted) {
                               Navigator.of(context).pop();
@@ -756,7 +800,9 @@ class _MyAppState extends State<MyApp> {
                       if (widget.decentAccountService == null) {
                         return Scaffold(
                           body: Center(
-                            child: Text('Account service not available'),
+                            child: Text(
+                              context.l10n.accountServiceNotAvailable,
+                            ),
                           ),
                         );
                       }
