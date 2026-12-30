@@ -92,6 +92,7 @@ Run these before pushing. Same checks that CI runs:
 python3 scripts/fetch_auto_flow_cal_plugin.py &&
   flutter analyze &&                    # must be clean — no new warnings
   flutter test                          # all must pass
+node --test test/plugins/*_test.cjs      # Node 22+; bundled plugin JS tests
 ```
 
 `dart format` is **enforced** in CI on the Dart files your PR changed, using the SDK pinned in `.github/workflows/pr-checks.yml`. Use the merge-base-plus-untracked Dart formatting command in [`AGENTS.md` → Verification, step 1](AGENTS.md#verification) so in-progress edits and committed branch changes are covered without reformatting untouched files. A local SDK that differs from the pinned one reflows code CI would leave alone, so check out the pinned version (see [README prerequisites](README.md#prerequisites)) instead of matching your local formatter.
