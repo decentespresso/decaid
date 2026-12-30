@@ -92,6 +92,34 @@ void main() {
     });
   }
 
+  testWidgets('follows the front switch sequence of a real Bengle', (
+    tester,
+  ) async {
+    final bengle = _TestBengle();
+    await pumpStatusBar(tester, bengle);
+
+    for (final (state, substate, label, color) in [
+      (
+        MachineState.idle,
+        MachineSubstate.errorFrontSwitchOff,
+        'front switch off',
+        Colors.red,
+      ),
+      (
+        MachineState.busy,
+        MachineSubstate.pumpZeroing,
+        'zeroing pump',
+        Colors.orange,
+      ),
+      (MachineState.idle, MachineSubstate.idle, 'idle', Colors.green),
+    ]) {
+      bengle.emitStateAndSubstate(state, substate);
+      await tester.pump();
+      await tester.pump();
+      expectChip(tester, 'Bengle · $label', color);
+    }
+  });
+
   testWidgets('errorNoAC on a DE1 keeps the idle indication', (tester) async {
     final de1 = TestDe1(name: 'DE1');
     await pumpStatusBar(tester, de1);

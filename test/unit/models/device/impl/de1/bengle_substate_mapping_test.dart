@@ -35,6 +35,27 @@ void main() {
     });
   });
 
+  test('decodes the front switch frames captured on firmware 1186', () {
+    final decoded = [
+      for (final (state, substate) in [
+        (0x02, 0xDC),
+        (0x03, 0x15),
+        (0x02, 0x00),
+      ])
+        mapDe1StateInfoToMachineStateSnapshot(
+          stateByte: state,
+          substateByte: substate,
+          bengle: true,
+        ),
+    ];
+
+    expect(decoded.map((s) => '${s.state.name}/${s.substate.name}'), [
+      'idle/errorFrontSwitchOff',
+      'busy/pumpZeroing',
+      'idle/idle',
+    ]);
+  });
+
   test('no AC stays separate from the front switch', () {
     for (final bengle in [true, false]) {
       expect(

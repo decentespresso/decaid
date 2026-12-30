@@ -955,7 +955,7 @@ For browser clients on a different origin, `ETag` is exposed via `Access-Control
 | Method | Path | Description | Handler |
 |--------|------|-------------|---------|
 | GET | `/api/v1/machine/info` | Machine model, firmware, features | `de1handler.dart` |
-| GET | `/api/v1/machine/state` | Current machine state + substate. The steam substates `pausedSteam` and `puffing` report as themselves; a stopped refill kit reports `needsWater`/`refillStopped` rather than `needsWater`/`idle`. A Bengle can report [pump and front switch substates](device-notes/bengle.md#pump-and-front-switch-substates) while `idle` | |
+| GET | `/api/v1/machine/state` | Current machine state + substate. The steam substates `pausedSteam` and `puffing` report as themselves; a stopped refill kit reports `needsWater`/`refillStopped` rather than `needsWater`/`idle`. A Bengle can report [pump and front switch substates](device-notes/bengle.md#pump-and-front-switch-substates) with `idle` or `busy` | |
 | PUT | `/api/v1/machine/state/{newState}` | Request state change (`idle`, `sleep`, `espresso`, …) | |
 | GET | `/api/v1/machine/pistonPurge` | [Bengle purge status and recovery](device-notes/bengle.md#piston-purge-and-recovery). 404 if unsupported; 503 if the queue is full. | |
 | GET | `/api/v1/machine/settings` | DE1 machine settings (temps, flows) | |

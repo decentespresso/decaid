@@ -126,7 +126,7 @@ class _MachineStatus extends StatelessWidget {
           stream: de1.currentSnapshot,
           builder: (context, snapshot) {
             final state = snapshot.data?.state.state;
-            final notReady = _idleNotReady(
+            final notReady = _notReady(
               context.l10n,
               snapshot.data?.state,
               bengle: de1 is BengleInterface,
@@ -149,13 +149,14 @@ class _MachineStatus extends StatelessWidget {
     );
   }
 
-  static ({String label, Color color})? _idleNotReady(
+  static ({String label, Color color})? _notReady(
     AppLocalizations l10n,
     MachineStateSnapshot? machine, {
     required bool bengle,
   }) {
     if (machine?.state != MachineState.idle &&
-        machine?.state != MachineState.schedIdle) {
+        machine?.state != MachineState.schedIdle &&
+        machine?.state != MachineState.busy) {
       return null;
     }
     return switch (machine!.substate) {
