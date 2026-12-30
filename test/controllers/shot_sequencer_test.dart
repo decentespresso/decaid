@@ -3205,6 +3205,43 @@ void main() {
       });
     });
 
+    for (final name in [
+      'pumpZeroing',
+      'errorPumpZero',
+      'errorPumpNeedsCalibration',
+      'errorFrontSwitchOff',
+      'errorPumpFault',
+      'errorPumpSilent',
+    ]) {
+      test('$name during the pour ends the shot', () {
+        fakeAsync((async) {
+          scaleController.emitWeight(0.0);
+          final sequencer = makeSequencer();
+          final decisions = <ShotDecision>[];
+          sequencer.decisions.listen(decisions.add);
+
+          async.elapse(Duration(milliseconds: 10));
+          driveToPouring(async);
+          async.elapse(Duration(milliseconds: 10));
+
+          testDe1.emitStateAndSubstate(
+            MachineState.idle,
+            MachineSubstate.values.byName(name),
+          );
+          async.elapse(Duration(milliseconds: 10));
+
+          expect(
+            decisions
+                .singleWhere((d) => d.kind == ShotDecisionKind.stop)
+                .reason,
+            ShotDecisionReason.machineEnded,
+          );
+
+          sequencer.dispose();
+        });
+      });
+    }
+
     test('a stale stop intent falls back to machineEnded', () {
       fakeAsync((async) {
         scaleController.emitWeight(0.0);
