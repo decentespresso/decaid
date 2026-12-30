@@ -611,18 +611,25 @@ void main() {
 
   group('shouldWriteChargerMode', () {
     final now = DateTime(2026, 1, 15, 12, 0);
-    const reassert = Duration(minutes: 5);
 
-    test('charging and unchanged: skip (firmware default already on)', () {
+    test('charging re-asserts every ten minutes', () {
       expect(
         shouldWriteChargerMode(
           shouldCharge: true,
           lastApplied: true,
           now: now,
-          lastWrite: now.subtract(const Duration(hours: 1)),
-          reassertInterval: reassert,
+          lastWrite: now.subtract(const Duration(minutes: 9)),
         ),
         isFalse,
+      );
+      expect(
+        shouldWriteChargerMode(
+          shouldCharge: true,
+          lastApplied: true,
+          now: now,
+          lastWrite: now.subtract(const Duration(minutes: 10)),
+        ),
+        isTrue,
       );
     });
 
@@ -633,7 +640,6 @@ void main() {
           lastApplied: true,
           now: now,
           lastWrite: now,
-          reassertInterval: reassert,
         ),
         isTrue,
       );
@@ -643,7 +649,6 @@ void main() {
           lastApplied: false,
           now: now,
           lastWrite: now,
-          reassertInterval: reassert,
         ),
         isTrue,
       );
@@ -656,7 +661,6 @@ void main() {
           lastApplied: null,
           now: now,
           lastWrite: now,
-          reassertInterval: reassert,
         ),
         isTrue,
       );
@@ -669,7 +673,6 @@ void main() {
           lastApplied: false,
           now: now,
           lastWrite: now.subtract(const Duration(minutes: 4)),
-          reassertInterval: reassert,
         ),
         isFalse,
       );
@@ -679,7 +682,6 @@ void main() {
           lastApplied: false,
           now: now,
           lastWrite: now.subtract(const Duration(minutes: 5)),
-          reassertInterval: reassert,
         ),
         isTrue,
       );
@@ -692,7 +694,6 @@ void main() {
           lastApplied: false,
           now: now,
           lastWrite: null,
-          reassertInterval: reassert,
         ),
         isTrue,
       );

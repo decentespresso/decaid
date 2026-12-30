@@ -1532,6 +1532,7 @@ Future<void> startDecaidNormalServices({
       closeFirmwareInstallClient: firmwareInstallClient.close,
       settingsController: settingsController,
       listenerRecoveryCoordinator: listenerRecoveryCoordinator,
+      batteryController: batteryController,
     ),
   );
 
@@ -1597,6 +1598,7 @@ class AppLifecycleObserver with WidgetsBindingObserver {
   final void Function()? closeFirmwareInstallClient;
   final SettingsController? settingsController;
   final ListenerRecoveryCoordinator? listenerRecoveryCoordinator;
+  final BatteryController? batteryController;
 
   late Timer _memTimer;
   Future<void>? _detachFuture;
@@ -1612,6 +1614,7 @@ class AppLifecycleObserver with WidgetsBindingObserver {
     this.closeFirmwareInstallClient,
     this.settingsController,
     this.listenerRecoveryCoordinator,
+    this.batteryController,
   }) {
     _memTimer = Timer.periodic(Duration(minutes: 5), (t) {
       final rss = ProcessInfo.currentRss / (1024 * 1024);
@@ -1671,6 +1674,7 @@ class AppLifecycleObserver with WidgetsBindingObserver {
   }
 
   Future<void> _handleDetached() async {
+    await batteryController?.releaseCharger();
     try {
       listenerRecoveryCoordinator?.dispose();
     } catch (error, stackTrace) {

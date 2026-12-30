@@ -122,8 +122,12 @@ verified and must be checked before being coalesced.
 
 DE1 firmware re-enables the charger on its own. `BatteryController` must use
 `shouldWriteChargerMode()` from `charging_logic.dart`: write on change,
-reassert off every five minutes while discharging, skip otherwise, and reset
-the last-applied value on disconnect.
+reassert off every five minutes while discharging, reassert on every ten
+minutes while charging, skip otherwise, and reset the last-applied value on
+disconnect. The on reassertion recovers from a lost or ignored command, which
+otherwise leaves the tablet draining until the machine is power-cycled.
+`releaseCharger()` sends on when the app exits, because nothing manages the
+charger afterwards. Sending the app to the background is not an exit.
 
 ## Sleep from refill state
 

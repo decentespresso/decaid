@@ -53,18 +53,20 @@ class ChargingState {
   }
 }
 
+const Duration chargeReassertInterval = Duration(minutes: 10);
+const Duration dischargeReassertInterval = Duration(minutes: 5);
+
 bool shouldWriteChargerMode({
   required bool shouldCharge,
   required bool? lastApplied,
   required DateTime now,
   required DateTime? lastWrite,
-  required Duration reassertInterval,
 }) {
-  if (lastApplied != shouldCharge) return true;
-  if (!shouldCharge) {
-    return lastWrite == null || now.difference(lastWrite) >= reassertInterval;
-  }
-  return false;
+  if (lastApplied != shouldCharge || lastWrite == null) return true;
+  final interval = shouldCharge
+      ? chargeReassertInterval
+      : dischargeReassertInterval;
+  return now.difference(lastWrite) >= interval;
 }
 
 int _minutesSinceMidnight(DateTime dt) => dt.hour * 60 + dt.minute;

@@ -15,11 +15,10 @@ class BatteryController {
 
   late Timer _checkTimer;
   bool _wasCharging = false;
+  bool _released = false;
 
   bool? _lastAppliedCharge;
   DateTime? _lastChargeWrite;
-
-  static const Duration _dischargeReassertInterval = Duration(minutes: 5);
 
   final BehaviorSubject<ChargingState> _stateSubject =
       BehaviorSubject<ChargingState>();
@@ -74,13 +73,19 @@ class BatteryController {
         'reason: ${decision.reason}',
       );
 
+      if (_released) return;
+
       if (shouldWriteChargerMode(
         shouldCharge: decision.shouldCharge,
         lastApplied: _lastAppliedCharge,
         now: now,
         lastWrite: _lastChargeWrite,
-        reassertInterval: _dischargeReassertInterval,
       )) {
+        _log.info(
+          'Battery $batteryPercent%, '
+          'sending USB charger ${decision.shouldCharge ? 'ON' : 'OFF'} '
+          '(reason: ${decision.reason}, phase: ${decision.nightPhase.name})',
+        );
         try {
           await _de1Controller.runDeviceWrite(
             (device) => device.setUsbChargerMode(decision.shouldCharge),
@@ -104,6 +109,23 @@ class BatteryController {
       );
     } catch (e, st) {
       _log.warning('Battery check failed', e, st);
+    }
+  }
+
+  Future<void> releaseCharger({
+    Duration timeout = const Duration(seconds: 3),
+  }) async {
+    if (_released) return;
+    _released = true;
+    _checkTimer.cancel();
+    if (_de1Controller.connectedDe1OrNull == null) return;
+    _log.info('App exiting, sending USB charger ON');
+    try {
+      await _de1Controller
+          .runDeviceWrite((device) => device.setUsbChargerMode(true))
+          .timeout(timeout);
+    } catch (e) {
+      _log.warning('Failed to turn USB charger on at exit', e);
     }
   }
 
