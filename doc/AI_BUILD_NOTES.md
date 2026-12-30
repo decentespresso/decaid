@@ -235,6 +235,33 @@ the primary checkout; `git worktree add` does not copy it.
 **Handling:** copy it from the primary repo before building:
 `cp <primary>/android/app/debug.keystore <worktree>/android/app/debug.keystore`.
 
+## Footgun #8: Android plugins that are not ready for AGP 9 (#946)
+
+The Android build uses the versions from Flutter 3.47's template: Gradle 9.3.1,
+AGP 9.1.0 and KGP 2.4.0. `android/gradle.properties` keeps
+`android.builtInKotlin=false` and `android.newDsl=false`, as the template does,
+because many plugins still apply KGP themselves.
+
+Two plugins need help from `android/build.gradle.kts`:
+
+- `file_picker` 11 does not apply KGP on AGP 9, so with built-in Kotlin off its
+  Kotlin sources are never compiled and `GeneratedPluginRegistrant.java` fails
+  with `cannot find symbol: class FilePickerPlugin`. The root build applies KGP
+  for it. Remove this with `file_picker` 12 or later.
+- `flutter_js` sets its Kotlin target to 1.8 but no Java target. AGP 9 raised
+  the Java default to 11, which fails with `Inconsistent JVM Target
+  Compatibility`. The root build sets its Java target to 1.8. Remove this once
+  the fork sets `compileOptions`.
+
+`android/app/build.gradle.kts` orders `package<Variant>UnitTestForUnitTest` after
+`copyFlutterAssets<Variant>`, because Gradle 9 rejects the undeclared dependency
+and `:app:testDebugUnitTest` fails without it.
+
+**Release builds upload to Firebase.** `uploadCrashlyticsMappingFileRelease`
+sends the R8 mapping file to the project's Crashlytics on every release build,
+including local ones. PR checks do not build Android, so build debug and release
+locally after changing any of these versions.
+
 ## CLI Parameters
 
 The app supports several command-line flags for headless/calibration-station use. See PR #349 and #352 for full details. This is an option catalogue, not a runnable script: pass the flags separately as described below the list.

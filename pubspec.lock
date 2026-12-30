@@ -1789,7 +1789,7 @@ packages:
     description:
       path: "."
       ref: HEAD
-      resolved-ref: "38920722a868c4170993eed38269bbd0abbef0a8"
+      resolved-ref: "1be21a1da1f860c6d0be05018ef723ecef27a486"
       url: "https://github.com/AurelienBallier/usbserial_dart"
     source: git
     version: "0.5.1"
