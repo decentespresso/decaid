@@ -37,9 +37,14 @@ class _RecordingBengle implements BengleInterface {
   Completer<void>? targetRelease;
   int _inFlight = 0;
   int maxInFlight = 0;
+  int timeoutsLeft = 0;
 
   @override
   Future<void> setStopAtTemperatureTarget(double celsius) async {
+    if (timeoutsLeft > 0) {
+      timeoutsLeft--;
+      throw TimeoutException('machine initializing');
+    }
     stopAtTempWrites.add(celsius);
     _inFlight++;
     maxInFlight = maxInFlight < _inFlight ? _inFlight : maxInFlight;
@@ -314,6 +319,23 @@ void main() {
     await pumpDebounce();
 
     expect(bengle.stopAtTempWrites, isEmpty);
+  });
+
+  test('timed-out write on connect retries the current target', () async {
+    setStopAtTemp(60.0);
+    final bridge = BengleSteamStopBridge(
+      workflowController: workflow,
+      de1Controller: de1Controller,
+      debounce: _debounce,
+    );
+    final bengle = _RecordingBengle()..timeoutsLeft = 2;
+
+    await connectBengle(bengle);
+    await pumpDebounce();
+    await pumpDebounce();
+
+    expect(bengle.stopAtTempWrites, [60.0]);
+    await bridge.dispose();
   });
 
   test('queue saturation retries the current target', () async {

@@ -40,9 +40,14 @@ class _RecordingBengle implements BengleInterface {
   Completer<void>? sawRelease;
   int _inFlight = 0;
   int maxInFlight = 0;
+  int timeoutsLeft = 0;
 
   @override
   Future<void> setStopAtWeightTarget(double grams) async {
+    if (timeoutsLeft > 0) {
+      timeoutsLeft--;
+      throw TimeoutException('machine initializing');
+    }
     sawWrites.add(grams);
     _inFlight++;
     maxInFlight = maxInFlight < _inFlight ? _inFlight : maxInFlight;
@@ -337,6 +342,24 @@ void main() {
     await pumpDebounce();
 
     expect(bengle.sawWrites, [0.0]);
+    await bridge.dispose();
+  });
+
+  test('timed-out write on connect retries the current target', () async {
+    final context = workflow.currentWorkflow.context ?? const WorkflowContext();
+    workflow.updateWorkflow(context: context.copyWith(targetYield: 42.0));
+    final bridge = BengleSawBridge(
+      workflowController: workflow,
+      de1Controller: de1Controller,
+      debounce: _debounce,
+    );
+    final bengle = _RecordingBengle()..timeoutsLeft = 2;
+
+    await connectBengle(bengle);
+    await pumpDebounce();
+    await pumpDebounce();
+
+    expect(bengle.sawWrites, [42.0]);
     await bridge.dispose();
   });
 

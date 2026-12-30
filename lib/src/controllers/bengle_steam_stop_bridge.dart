@@ -139,6 +139,7 @@ class BengleSteamStopBridge {
               _desiredGeneration != generation) {
             continue;
           }
+          if (e is TimeoutException) _scheduleRetry(celsius, generation);
           return;
         } finally {
           _inFlight = null;
