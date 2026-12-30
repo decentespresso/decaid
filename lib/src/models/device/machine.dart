@@ -121,6 +121,16 @@ class MachineSnapshot {
     };
   }
 
+  Map<String, dynamic> toRecordedJson() {
+    if (!benglePumpAndSwitchSubstates.contains(state.substate)) return toJson();
+    return copyWith(
+      state: MachineStateSnapshot(
+        state: state.state,
+        substate: MachineSubstate.idle,
+      ),
+    ).toJson();
+  }
+
   factory MachineSnapshot.fromJson(Map<String, dynamic> json) {
     return MachineSnapshot(
       timestamp: DateTime.parse(json["timestamp"]),
@@ -130,6 +140,7 @@ class MachineSnapshot {
         ),
         substate: MachineSubstate.values.firstWhere(
           (e) => e.name == json["state"]["substate"],
+          orElse: () => MachineSubstate.idle,
         ),
       ),
       flow: json["flow"],
@@ -231,6 +242,15 @@ enum MachineSubstate {
   purgeDone,
   purgeUnknown,
 }
+
+const benglePumpAndSwitchSubstates = {
+  MachineSubstate.pumpZeroing,
+  MachineSubstate.errorPumpZero,
+  MachineSubstate.errorPumpNeedsCalibration,
+  MachineSubstate.errorFrontSwitchOff,
+  MachineSubstate.errorPumpFault,
+  MachineSubstate.errorPumpSilent,
+};
 
 class MachineStateSnapshot {
   const MachineStateSnapshot({required this.state, required this.substate});

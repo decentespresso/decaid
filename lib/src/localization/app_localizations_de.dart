@@ -155,6 +155,15 @@ class AppLocalizationsDe extends AppLocalizations {
   String get machineStateError => 'Fehler';
 
   @override
+  String get machineStatePumpZeroing => 'Pumpe wird genullt';
+
+  @override
+  String get machineStateNoAc => 'kein Netzstrom';
+
+  @override
+  String get machineStateFrontSwitchOff => 'Frontschalter aus';
+
+  @override
   String get showWebUiQr => 'QR-Code für die WebUI anzeigen';
 
   @override

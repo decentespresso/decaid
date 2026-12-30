@@ -247,7 +247,8 @@ checks the client workflow, not physical motion or parking.
 ## Pump and front switch substates
 
 A Bengle can report these substates with `idle`. Do not show the machine as
-ready while an `error*` substate is present.
+ready while an `error*` substate or `pumpZeroing` is present. The launcher status
+chip follows this rule: orange for `pumpZeroing`, red for the errors.
 
 | Raw value | Substate | Meaning |
 | --- | --- | --- |
@@ -263,8 +264,35 @@ The values follow the decoding in the Decaid-Lab fork (`7a2e9bbc`). They have no
 been captured from a physical machine for this repository. Decaid reports any
 other unknown value as `idle`.
 
+Only a Bengle decodes 21 and 218 to 222. Decaid has no evidence that a DE1 uses
+these values, so a DE1 keeps reporting `idle` for them. Both machines report 217
+as `errorNoAC`. The launcher chip ignores 217 on a DE1, because DE1 firmware
+before 1337 can report it when the front switch is on (de1app,
+`front_switch_is_pressed`).
+
 `ShotSequencer` ends a pour on `pumpZeroing` and on the errors 218 to 222, as it
-does on `idle`.
+does on `idle`. It ends a pour on `errorNoAC` only after the machine leaves
+`espresso`. It sends no command to the machine in these cases. A top-level `error`
+state stays a terminal error.
+
+### Shot and steam history
+
+Live state (`GET /api/v1/machine/state` and the snapshot WebSocket) reports the
+substates above. Shot and steam records store and export 21 and 218 to 222 as
+`idle`, the value they had before these substates existed. The log keeps the
+substate that ended a shot.
+
+This is necessary because Decaid up to v0.9.6-beta.2 rejects a record with an
+unknown substate, and one such steam record breaks its complete
+`GET /api/v1/steams` list. With `idle` in the record, a rollback or a backup
+import on those versions needs no extra step. Decaid now reads an unknown
+recorded substate as `idle`, so a record from a later version cannot break a
+list or an import. Saving that record again stores `idle`.
+
+Development builds of this change before the compatibility fix could store the
+new names. Before you downgrade from such a build, install a build that has the
+fix, export a backup, and import the backup with overwrite. This rewrites the
+records in the old format.
 
 ## EBus tap
 

@@ -84,6 +84,13 @@ SUBSTATE_NAMES = {
     0x12: "pausedSteam",
     0x13: "userNotPresent",
     0x14: "puffing",
+    0x15: "pumpZeroing",
+    217: "errorNoAC",
+    218: "errorPumpZero",
+    219: "errorPumpNeedsCalibration",
+    220: "errorFrontSwitchOff",
+    221: "errorPumpFault",
+    222: "errorPumpSilent",
 }
 
 

@@ -22,7 +22,7 @@ class ShotSnapshot {
 
   Map<String, Object?> toJson() {
     return {
-      "machine": machine.toJson(),
+      "machine": machine.toRecordedJson(),
       "scale": scale?.toJson(),
       "volume": volume,
     };

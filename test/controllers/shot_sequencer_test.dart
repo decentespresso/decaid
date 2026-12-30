@@ -3207,13 +3207,14 @@ void main() {
 
     for (final name in [
       'pumpZeroing',
+      'errorNoAC',
       'errorPumpZero',
       'errorPumpNeedsCalibration',
       'errorFrontSwitchOff',
       'errorPumpFault',
       'errorPumpSilent',
     ]) {
-      test('$name during the pour ends the shot', () {
+      test('idle/$name during the pour stops the shot exactly once', () {
         fakeAsync((async) {
           scaleController.emitWeight(0.0);
           final sequencer = makeSequencer();
@@ -3223,24 +3224,77 @@ void main() {
           async.elapse(Duration(milliseconds: 10));
           driveToPouring(async);
           async.elapse(Duration(milliseconds: 10));
+          final requestsBefore = [...testDe1.requestedStates];
 
-          testDe1.emitStateAndSubstate(
-            MachineState.idle,
-            MachineSubstate.values.byName(name),
-          );
-          async.elapse(Duration(milliseconds: 10));
+          for (var frame = 0; frame < 3; frame++) {
+            testDe1.emitStateAndSubstate(
+              MachineState.idle,
+              MachineSubstate.values.byName(name),
+            );
+            async.elapse(Duration(milliseconds: 10));
+          }
 
-          expect(
-            decisions
-                .singleWhere((d) => d.kind == ShotDecisionKind.stop)
-                .reason,
-            ShotDecisionReason.machineEnded,
+          final stop = decisions.singleWhere(
+            (d) => d.kind == ShotDecisionKind.stop,
           );
+          expect(stop.reason, ShotDecisionReason.machineEnded);
+          expect(stop.details, contains(name));
+          expect(testDe1.requestedStates, requestsBefore);
 
           sequencer.dispose();
         });
       });
     }
+
+    test('errorNoAC while the machine still brews does not stop the shot', () {
+      fakeAsync((async) {
+        scaleController.emitWeight(0.0);
+        final sequencer = makeSequencer();
+        final decisions = <ShotDecision>[];
+        sequencer.decisions.listen(decisions.add);
+
+        async.elapse(Duration(milliseconds: 10));
+        driveToPouring(async);
+        async.elapse(Duration(milliseconds: 10));
+
+        testDe1.emitStateAndSubstate(
+          MachineState.espresso,
+          MachineSubstate.errorNoAC,
+        );
+        async.elapse(Duration(milliseconds: 10));
+
+        expect(
+          decisions.where((d) => d.kind == ShotDecisionKind.stop),
+          isEmpty,
+        );
+
+        sequencer.dispose();
+      });
+    });
+
+    test('error/errorNoAC during the pour stays a terminal error', () {
+      fakeAsync((async) {
+        scaleController.emitWeight(0.0);
+        final sequencer = makeSequencer();
+        final decisions = <ShotDecision>[];
+        sequencer.decisions.listen(decisions.add);
+
+        async.elapse(Duration(milliseconds: 10));
+        driveToPouring(async);
+        async.elapse(Duration(milliseconds: 10));
+
+        testDe1.emitStateAndSubstate(
+          MachineState.error,
+          MachineSubstate.errorNoAC,
+        );
+        async.elapse(Duration(milliseconds: 10));
+
+        expect(decisions.map((d) => d.kind), [ShotDecisionKind.terminal]);
+        expect(sequencer.finalStopReason, ShotDecisionReason.error);
+
+        sequencer.dispose();
+      });
+    });
 
     test('a stale stop intent falls back to machineEnded', () {
       fakeAsync((async) {
