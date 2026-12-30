@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' show AppExitType;
 
 import 'package:flutter/foundation.dart';
@@ -361,6 +362,13 @@ class AdvancedPage extends StatelessWidget {
                         AppExitType.cancelable,
                       );
                       return;
+                    }
+                    try {
+                      await WidgetsBinding.instance
+                          .handleRequestAppExit()
+                          .timeout(const Duration(seconds: 8));
+                    } on TimeoutException {
+                      debugPrint('App shutdown timed out, exiting anyway');
                     }
                     if (Platform.isAndroid) {
                       await ForegroundTaskService.stop();
