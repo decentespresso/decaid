@@ -974,6 +974,9 @@ Useful semantics:
   given up.
 - `pistonPurge` and the `purge*` substates describe piston-purge recovery on
   machines that support it.
+- `idle` does not always mean ready. An `error*` substate can report with it, for
+  example `errorFrontSwitchOff` when the front switch is off. See
+  [Bengle pump and front switch substates](device-notes/bengle.md#pump-and-front-switch-substates).
 
 #### Request State Change
 ```http

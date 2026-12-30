@@ -19,6 +19,17 @@ export 'package:reaprime/src/models/data/shot_state_event.dart'
     show ShotState, ShotDecision, ShotDecisionKind, ShotDecisionReason;
 
 class ShotSequencer {
+  static const _pourEndSubstates = {
+    MachineSubstate.pouringDone,
+    MachineSubstate.idle,
+    MachineSubstate.pumpZeroing,
+    MachineSubstate.errorPumpZero,
+    MachineSubstate.errorPumpNeedsCalibration,
+    MachineSubstate.errorFrontSwitchOff,
+    MachineSubstate.errorPumpFault,
+    MachineSubstate.errorPumpSilent,
+  };
+
   final De1Controller de1controller;
   final ScaleController scaleController;
   final PersistenceController persistenceController;
@@ -677,8 +688,7 @@ class ShotSequencer {
             break;
           }
         }
-        if (machine.state.substate == MachineSubstate.pouringDone ||
-            machine.state.substate == MachineSubstate.idle) {
+        if (_pourEndSubstates.contains(machine.state.substate)) {
           final intent = de1controller.consumeStopIntent();
           final reason = intent ?? ShotDecisionReason.machineEnded;
           _finalStopReason ??= reason;

@@ -1080,6 +1080,7 @@ components:
         - pausedSteam
         - puffing
         - refillStopped
+        - pumpZeroing
         - errorNaN
         - errorInf
         - errorGeneric
@@ -1098,6 +1099,11 @@ components:
         - errorLoCurrent
         - errorBootFill
         - errorNoAC
+        - errorPumpZero
+        - errorPumpNeedsCalibration
+        - errorFrontSwitchOff
+        - errorPumpFault
+        - errorPumpSilent
         - pumpPurgeNeeded
         - purgeCheck
         - purgeOpen

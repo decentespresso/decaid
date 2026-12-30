@@ -244,6 +244,28 @@ requirement unchanged; reconnecting does not restart the run. Without the
 second flag the simulator does not advertise this capability. Simulation
 checks the client workflow, not physical motion or parking.
 
+## Pump and front switch substates
+
+A Bengle can report these substates with `idle`. Do not show the machine as
+ready while an `error*` substate is present.
+
+| Raw value | Substate | Meaning |
+| --- | --- | --- |
+| 21 | `pumpZeroing` | The pump boards are zeroing. Wait. |
+| 217 | `errorNoAC` | No AC power. Also reported during a front switch test on firmware 1186. |
+| 218 | `errorPumpZero` | Pump zeroing failed. |
+| 219 | `errorPumpNeedsCalibration` | The pump needs calibration. |
+| 220 | `errorFrontSwitchOff` | The front switch is off. |
+| 221 | `errorPumpFault` | A pump board reported a fault. |
+| 222 | `errorPumpSilent` | A pump board does not respond. |
+
+The values follow the decoding in the Decaid-Lab fork (`7a2e9bbc`). They have not
+been captured from a physical machine for this repository. Decaid reports any
+other unknown value as `idle`.
+
+`ShotSequencer` ends a pour on `pumpZeroing` and on the errors 218 to 222, as it
+does on `idle`.
+
 ## EBus tap
 
 Bengle composite devices with VID `0x2e8a`, PID `0x000a`, product name

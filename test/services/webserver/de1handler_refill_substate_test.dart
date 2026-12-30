@@ -132,4 +132,27 @@ void main() {
       });
     },
   );
+
+  test('REST and WebSocket expose the front switch substate', () async {
+    final socket = IOWebSocketChannel.connect(wsUri());
+    addTearDown(() => socket.sink.close());
+    final frames = socket.stream
+        .map(
+          (message) => jsonDecode(message.toString()) as Map<String, dynamic>,
+        )
+        .asBroadcastStream();
+    await frames.first.timeout(const Duration(seconds: 2));
+
+    final switchOffFrame = nextState(frames, 'errorFrontSwitchOff');
+    de1.emitSnapshot(
+      de1.snapshotSubject.value.copyWith(state: _stateFromRaw(0x02, 220)),
+    );
+
+    const expected = {'state': 'idle', 'substate': 'errorFrontSwitchOff'};
+    expect(_statePayload(await getMachineState()), expected);
+    expect(
+      _statePayload(await switchOffFrame.timeout(const Duration(seconds: 2))),
+      expected,
+    );
+  });
 }
