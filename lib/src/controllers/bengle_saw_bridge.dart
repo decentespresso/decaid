@@ -137,6 +137,7 @@ class BengleSawBridge {
               _desiredGeneration != generation) {
             continue;
           }
+          if (e is TimeoutException) _scheduleRetry(grams, generation);
           return;
         } finally {
           _inFlight = null;

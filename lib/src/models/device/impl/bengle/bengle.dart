@@ -55,12 +55,11 @@ class Bengle extends UnifiedDe1
     };
   }
 
-  final BehaviorSubject<double> _stopAtTempTarget =
-      BehaviorSubject<double>.seeded(0.0);
-  final BehaviorSubject<bool> _probeAttached = BehaviorSubject<bool>.seeded(
-    false,
+  BehaviorSubject<double> _stopAtTempTarget = BehaviorSubject<double>.seeded(
+    0.0,
   );
-  final PublishSubject<double> _probeTemperature = PublishSubject<double>();
+  BehaviorSubject<bool> _probeAttached = BehaviorSubject<bool>.seeded(false);
+  PublishSubject<double> _probeTemperature = PublishSubject<double>();
   StreamSubscription<ByteData>? _probeSub;
 
   @override
@@ -88,6 +87,18 @@ class Bengle extends UnifiedDe1
       _stopAtTempTarget.add(value);
     }
     return value;
+  }
+
+  void _reopenProbeStreams() {
+    if (_stopAtTempTarget.isClosed) {
+      _stopAtTempTarget = BehaviorSubject.seeded(0.0);
+    }
+    if (_probeAttached.isClosed) {
+      _probeAttached = BehaviorSubject.seeded(false);
+    }
+    if (_probeTemperature.isClosed) {
+      _probeTemperature = PublishSubject();
+    }
   }
 
   void _handleProbeSample(ByteData frame) {
@@ -125,6 +136,7 @@ class Bengle extends UnifiedDe1
       if (!identical(currentPistonPurgeSessionOwner, owner)) {
         throw const PistonPurgeSessionChangedException();
       }
+      _reopenProbeStreams();
       final previousProbeSub = _probeSub;
       final probeSub = notificationsFor(Endpoint.bengleShotSample)
           .listen(_handleProbeSample);

@@ -254,9 +254,20 @@ void main() {
     transport.queuePaletteHydrationResponses();
     await bengle.onConnect();
     final snapshot = bengle.weightSnapshot.first;
+    final probeStates = <bool>[];
+    final probeTemps = <double>[];
+    final targets = <double>[];
+    bengle.probeAttached.listen(probeStates.add);
+    bengle.probeTemperature.listen(probeTemps.add);
+    bengle.stopAtTemperatureTarget.listen(targets.add);
     transport.subscribers[Endpoint.bengleShotSample.uuid]!(_goldenFrame);
+    await bengle.setStopAtTemperatureTarget(60);
+    await pumpEventQueue();
 
     expect((await snapshot).flow, 1.8);
+    expect(probeStates, [false, true]);
+    expect(probeTemps, [42.5]);
+    expect(targets, [0, 60]);
   });
 
   test('plain DE1 stays on A00D and never subscribes A013', () async {
