@@ -155,6 +155,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get machineStateError => 'error';
 
   @override
+  String get machineStatePumpZeroing => 'zeroing pump';
+
+  @override
+  String get machineStateNoAc => 'no AC power';
+
+  @override
+  String get machineStateFrontSwitchOff => 'front switch off';
+
+  @override
   String get showWebUiQr => 'Show QR code for WebUI';
 
   @override

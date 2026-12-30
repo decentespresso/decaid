@@ -920,6 +920,7 @@ jobs:
       - name: Test Python tools
         run: |
           python3 tools/analyze_weight_flow_test.py
+          python3 tools/de1_serial_console_test.py
           python3 -m unittest tool/ci/test_release_filenames.py
           python3 -m unittest tool/ci/test_release_macos_smoke.py
           python3 -m unittest tool/ci/test_windows.py

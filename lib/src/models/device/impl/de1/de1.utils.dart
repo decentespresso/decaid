@@ -94,9 +94,12 @@ MachineStateSnapshot mapDe1StateInfoToMachineStateSnapshot({
       : rawState;
   final subState =
       De1SubState.fromHexValue(substateByte) ?? De1SubState.noState;
+  final substate = mapDe1SubToMachineSubstate(subState);
   return MachineStateSnapshot(
     state: mapDe1ToMachineState(state),
-    substate: mapDe1SubToMachineSubstate(subState),
+    substate: !bengle && benglePumpAndSwitchSubstates.contains(substate)
+        ? MachineSubstate.idle
+        : substate,
   );
 }
 

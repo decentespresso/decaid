@@ -189,6 +189,18 @@
   "@machineStateError": {
     "description": "Not in the DE1 translation sheet; de, zh and zh_Hant need native review."
   },
+  "machineStatePumpZeroing": "zeroing pump",
+  "@machineStatePumpZeroing": {
+    "description": "Not in the DE1 translation sheet; de, zh and zh_Hant need native review."
+  },
+  "machineStateNoAc": "no AC power",
+  "@machineStateNoAc": {
+    "description": "Not in the DE1 translation sheet; de, zh and zh_Hant need native review."
+  },
+  "machineStateFrontSwitchOff": "front switch off",
+  "@machineStateFrontSwitchOff": {
+    "description": "Not in the DE1 translation sheet; de, zh and zh_Hant need native review."
+  },
   "showWebUiQr": "Show QR code for WebUI",
   "@showWebUiQr": {
     "description": "Not in the DE1 translation sheet; de, zh and zh_Hant need native review."

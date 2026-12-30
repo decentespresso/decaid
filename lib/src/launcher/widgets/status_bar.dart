@@ -6,6 +6,7 @@ import 'package:reaprime/src/controllers/battery_controller.dart';
 import 'package:reaprime/src/controllers/charging_logic.dart';
 import 'package:reaprime/src/controllers/de1_controller.dart';
 import 'package:reaprime/src/controllers/scale_controller.dart';
+import 'package:reaprime/src/models/device/bengle_interface.dart';
 import 'package:reaprime/src/models/device/de1_interface.dart';
 import 'package:reaprime/src/models/device/device.dart' as device;
 import 'package:reaprime/src/models/device/machine.dart';
@@ -125,10 +126,17 @@ class _MachineStatus extends StatelessWidget {
           stream: de1.currentSnapshot,
           builder: (context, snapshot) {
             final state = snapshot.data?.state.state;
-            final stateLabel = state != null
-                ? _machineStateLabel(context.l10n, state)
-                : context.l10n.machineStateConnecting;
-            final color = _machineStateColor(context, state);
+            final notReady = _idleNotReady(
+              context.l10n,
+              snapshot.data?.state,
+              bengle: de1 is BengleInterface,
+            );
+            final stateLabel =
+                notReady?.label ??
+                (state != null
+                    ? _machineStateLabel(context.l10n, state)
+                    : context.l10n.machineStateConnecting);
+            final color = notReady?.color ?? _machineStateColor(context, state);
 
             return _StatusChip(
               icon: LucideIcons.coffee,
@@ -139,6 +147,34 @@ class _MachineStatus extends StatelessWidget {
         );
       },
     );
+  }
+
+  static ({String label, Color color})? _idleNotReady(
+    AppLocalizations l10n,
+    MachineStateSnapshot? machine, {
+    required bool bengle,
+  }) {
+    if (machine?.state != MachineState.idle &&
+        machine?.state != MachineState.schedIdle) {
+      return null;
+    }
+    return switch (machine!.substate) {
+      MachineSubstate.pumpZeroing => (
+        label: l10n.machineStatePumpZeroing,
+        color: Colors.orange,
+      ),
+      MachineSubstate.errorNoAC =>
+        bengle ? (label: l10n.machineStateNoAc, color: Colors.red) : null,
+      MachineSubstate.errorFrontSwitchOff => (
+        label: l10n.machineStateFrontSwitchOff,
+        color: Colors.red,
+      ),
+      final substate when substate.name.startsWith('error') => (
+        label: l10n.machineStateError,
+        color: Colors.red,
+      ),
+      _ => null,
+    };
   }
 
   static String _machineStateLabel(AppLocalizations l10n, MachineState state) {

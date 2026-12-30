@@ -9314,6 +9314,10 @@ components:
       example: espresso
     MachineSubstate:
       type: string
+      description: >-
+        Shot and steam records store `pumpZeroing`, `errorPumpZero`,
+        `errorPumpNeedsCalibration`, `errorFrontSwitchOff`, `errorPumpFault` and
+        `errorPumpSilent` as `idle`. Only live machine state reports them.
       enum:
         [
           idle,

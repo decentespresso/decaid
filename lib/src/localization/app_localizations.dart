@@ -380,6 +380,24 @@ abstract class AppLocalizations {
   /// Not in the DE1 translation sheet; de, zh and zh_Hant need native review.
   ///
   /// In en, this message translates to:
+  /// **'zeroing pump'**
+  String get machineStatePumpZeroing;
+
+  /// Not in the DE1 translation sheet; de, zh and zh_Hant need native review.
+  ///
+  /// In en, this message translates to:
+  /// **'no AC power'**
+  String get machineStateNoAc;
+
+  /// Not in the DE1 translation sheet; de, zh and zh_Hant need native review.
+  ///
+  /// In en, this message translates to:
+  /// **'front switch off'**
+  String get machineStateFrontSwitchOff;
+
+  /// Not in the DE1 translation sheet; de, zh and zh_Hant need native review.
+  ///
+  /// In en, this message translates to:
   /// **'Show QR code for WebUI'**
   String get showWebUiQr;
 

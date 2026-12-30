@@ -14,7 +14,10 @@ class SteamSnapshot {
   }
 
   Map<String, Object?> toJson() {
-    return {'machine': machine.toJson(), 'milkTemperature': milkTemperature};
+    return {
+      'machine': machine.toRecordedJson(),
+      'milkTemperature': milkTemperature,
+    };
   }
 
   factory SteamSnapshot.fromJson(Map<String, dynamic> json) {

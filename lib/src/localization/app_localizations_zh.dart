@@ -152,6 +152,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get machineStateError => '错误';
 
   @override
+  String get machineStatePumpZeroing => '泵归零中';
+
+  @override
+  String get machineStateNoAc => '无交流电源';
+
+  @override
+  String get machineStateFrontSwitchOff => '前部开关已关闭';
+
+  @override
   String get showWebUiQr => '显示 WebUI 二维码';
 
   @override
@@ -4411,6 +4420,15 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
 
   @override
   String get machineStateError => '錯誤';
+
+  @override
+  String get machineStatePumpZeroing => '泵歸零中';
+
+  @override
+  String get machineStateNoAc => '無交流電源';
+
+  @override
+  String get machineStateFrontSwitchOff => '前方開關已關閉';
 
   @override
   String get showWebUiQr => '顯示 WebUI QR 碼';

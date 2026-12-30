@@ -22,13 +22,13 @@ class ShotSequencer {
   static const _pourEndSubstates = {
     MachineSubstate.pouringDone,
     MachineSubstate.idle,
-    MachineSubstate.pumpZeroing,
-    MachineSubstate.errorPumpZero,
-    MachineSubstate.errorPumpNeedsCalibration,
-    MachineSubstate.errorFrontSwitchOff,
-    MachineSubstate.errorPumpFault,
-    MachineSubstate.errorPumpSilent,
+    ...benglePumpAndSwitchSubstates,
   };
+
+  static bool _endsPour(MachineStateSnapshot machine) =>
+      _pourEndSubstates.contains(machine.substate) ||
+      (machine.state != MachineState.espresso &&
+          machine.substate == MachineSubstate.errorNoAC);
 
   final De1Controller de1controller;
   final ScaleController scaleController;
@@ -688,7 +688,7 @@ class ShotSequencer {
             break;
           }
         }
-        if (_pourEndSubstates.contains(machine.state.substate)) {
+        if (_endsPour(machine.state)) {
           final intent = de1controller.consumeStopIntent();
           final reason = intent ?? ShotDecisionReason.machineEnded;
           _finalStopReason ??= reason;
