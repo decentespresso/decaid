@@ -75,7 +75,15 @@ class _PendingOp {
 
   Timer? timeout;
   HttpClientRequest? request;
+  void Function()? cancelBody;
   Completer<Map<String, dynamic>>? completer;
+
+  void abortRequest() {
+    try {
+      request?.abort();
+    } catch (_) {}
+    cancelBody?.call();
+  }
 
   String get key => _PendingOp.keyFor(kind, pluginId, generation, requestId);
 
@@ -179,6 +187,15 @@ class PluginHttpError implements Exception {
 
   @override
   String toString() => message;
+}
+
+class _FetchRedirectRefused implements Exception {
+  const _FetchRedirectRefused();
+
+  static const code = 'redirect_refused';
+
+  @override
+  String toString() => 'fetch redirect refused';
 }
 
 class PluginManager {
@@ -506,9 +523,7 @@ class PluginManager {
       _timers.clear();
       for (final op in _pendingOps.values) {
         op.timeout?.cancel();
-        try {
-          op.request?.abort();
-        } catch (_) {}
+        op.abortRequest();
       }
       _pendingOps.clear();
       _httpClient?.close(force: true);
@@ -1681,6 +1696,7 @@ class PluginManager {
         const NativeMap = Map;
         const NativePromise = Promise;
         const NativeError = Error;
+        const NativeTypeError = TypeError;
         const mapGet = (map, key) => nativeReflectApply(nativeMapGet, map, [key]);
         const mapSet = (map, key, value) => nativeReflectApply(nativeMapSet, map, [key, value]);
         const mapDelete = (map, key) => nativeReflectApply(nativeMapDelete, map, [key]);
@@ -1700,6 +1716,20 @@ class PluginManager {
           };
         }
 
+        const _unsupportedSecurityOptions = ["credentials", "referrerPolicy", "mode", "cache", "integrity"];
+
+        function detachAbortListener(pending) {
+          const signal = pending.signal;
+          if (!signal) return;
+          try {
+            if (signal.removeEventListener) {
+              signal.removeEventListener("abort", pending.onAbort);
+            } else if (signal.onabort === pending.onAbort) {
+              signal.onabort = null;
+            }
+          } catch (_) {}
+        }
+
         globalThis.__fetchFor = function (bridgeToken, generation, input, init = {}) {
           const id = ++_fetchSeq;
           return new NativePromise((resolve, reject) => {
@@ -1707,7 +1737,51 @@ class PluginManager {
               reject(new NativeError("fetch is only available to plugins"));
               return;
             }
-            mapSet(_pendingFetches, id, { bridgeToken: bridgeToken, generation: generation, resolve: resolve, reject: reject });
+            for (let i = 0; i < _unsupportedSecurityOptions.length; i++) {
+              const opt = _unsupportedSecurityOptions[i];
+              if (init[opt] !== undefined && init[opt] !== null) {
+                reject(new NativeTypeError("fetch option '" + opt + "' is not supported"));
+                return;
+              }
+            }
+            const redirect = init.redirect;
+            if (redirect !== undefined && redirect !== null && redirect !== "follow" && redirect !== "error") {
+              reject(new NativeTypeError("fetch redirect must be 'follow' or 'error'"));
+              return;
+            }
+            const signal = init.signal;
+            if (signal && signal.aborted) {
+              const err = new NativeError("The operation was aborted");
+              err.name = "AbortError";
+              reject(err);
+              return;
+            }
+            const entry = { bridgeToken: bridgeToken, generation: generation, resolve: resolve, reject: reject };
+            mapSet(_pendingFetches, id, entry);
+            if (signal) {
+              const onAbort = function () {
+                const pending = mapGet(_pendingFetches, id);
+                if (!pending || pending !== entry) return;
+                mapDelete(_pendingFetches, id);
+                detachAbortListener(pending);
+                nativeSendMessage("fetch", nativeJsonStringify({
+                  id,
+                  bridgeToken,
+                  generation,
+                  type: "abort"
+                }));
+                const abortErr = new NativeError("The operation was aborted");
+                abortErr.name = "AbortError";
+                pending.reject(abortErr);
+              };
+              if (signal.addEventListener) {
+                signal.addEventListener("abort", onAbort);
+              } else if (signal.onabort !== undefined) {
+                signal.onabort = onAbort;
+              }
+              entry.onAbort = onAbort;
+              entry.signal = signal;
+            }
 
             nativeSendMessage("fetch", nativeJsonStringify({
               id,
@@ -1716,7 +1790,8 @@ class PluginManager {
               url: String(input),
               method: init.method || "GET",
               headers: init.headers || {},
-              body: init.body ?? null
+              body: init.body ?? null,
+              redirect: redirect || "follow"
             }));
           });
         };
@@ -1729,9 +1804,12 @@ class PluginManager {
           const pending = mapGet(_pendingFetches, msg.id);
           if (!pending) return;
           mapDelete(_pendingFetches, msg.id);
+          detachAbortListener(pending);
 
           if (msg.error) {
-            pending.reject(new NativeError(msg.error));
+            const FetchError =
+              msg.code === "redirect_refused" ? NativeTypeError : NativeError;
+            pending.reject(new FetchError(msg.error));
             return;
           }
 
@@ -1740,6 +1818,7 @@ class PluginManager {
           const response = {
             status: msg.status,
             ok: msg.status >= 200 && msg.status < 300,
+            redirected: !!msg.redirected,
             headers,
             text: async () => msg.body ?? "",
             json: async () => nativeJsonParse(msg.body ?? "null")
@@ -1751,6 +1830,7 @@ class PluginManager {
           nativeReflectApply(nativeMapForEach, _pendingFetches, [(pending, id) => {
             if (pending.bridgeToken !== bridgeToken) return;
             mapDelete(_pendingFetches, id);
+            detachAbortListener(pending);
             pending.reject(new NativeError(error));
           }]);
         });
@@ -1759,6 +1839,7 @@ class PluginManager {
 
         __pinGlobal("__cancelAllFetches", function (error) {
           nativeReflectApply(nativeMapForEach, _pendingFetches, [(pending) => {
+            detachAbortListener(pending);
             pending.reject(new NativeError(error));
           }]);
           nativeReflectApply(nativeMapClear, _pendingFetches, []);
@@ -4285,13 +4366,13 @@ class PluginManager {
         : result;
     switch (op.kind) {
       case _PendingOpKind.fetch:
-        if (error != null) {
-          try {
-            op.request?.abort();
-          } catch (_) {}
-        }
+        if (error != null) op.abortRequest();
         final fetchPayload = error != null
-            ? {'id': int.parse(op.requestId), 'error': error}
+            ? {
+                'id': int.parse(op.requestId),
+                'error': error,
+                'code': ?errorCode,
+              }
             : result;
         _realmOf(op.pluginId, op.generation)?.evaluate(
           'globalThis.__handleFetchResponse(${jsonEncode(fetchPayload)});',
@@ -4845,6 +4926,25 @@ class PluginManager {
       _log.warning('Invalid fetch message');
       return;
     }
+
+    // Handle abort messages from the JS side.
+    if (msg['type'] == 'abort') {
+      final generation = msg['generation'] is num
+          ? (msg['generation'] as num).toInt()
+          : 0;
+      final key = _PendingOp.keyFor(
+        _PendingOpKind.fetch,
+        pluginId,
+        generation,
+        id.toString(),
+      );
+      final op = _pendingOps[key];
+      if (op != null) {
+        _completeOp(op, error: 'The operation was aborted');
+      }
+      return;
+    }
+
     if (!_plugins.containsKey(pluginId)) {
       _realmOf(pluginId)?.evaluate(
         'globalThis.__handleFetchResponse('
@@ -4891,6 +4991,8 @@ class PluginManager {
     try {
       final response = await _performFetch(op, msg);
       _completeOp(op, result: response);
+    } on _FetchRedirectRefused catch (e) {
+      _completeOp(op, error: '$e', errorCode: _FetchRedirectRefused.code);
     } catch (e) {
       _completeOp(op, error: e.toString());
     }
@@ -5190,6 +5292,45 @@ class PluginManager {
     }
   }
 
+  void _requirePendingFetch(_PendingOp op) {
+    if (!identical(_pendingOps[op.key], op)) {
+      throw StateError('fetch was cancelled');
+    }
+  }
+
+  Future<List<int>> _readFetchBody(_PendingOp op, HttpClientResponse response) {
+    final result = Completer<List<int>>();
+    final bytes = <int>[];
+    late final StreamSubscription<List<int>> subscription;
+
+    void fail(String message) {
+      if (result.isCompleted) return;
+      result.completeError(StateError(message));
+      unawaited(subscription.cancel());
+    }
+
+    subscription = response.listen(
+      (chunk) {
+        if (bytes.length + chunk.length > maxFetchResponseBytes) {
+          fail(
+            'response exceeds maxFetchResponseBytes ($maxFetchResponseBytes)',
+          );
+          return;
+        }
+        bytes.addAll(chunk);
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        if (!result.isCompleted) result.completeError(error, stackTrace);
+      },
+      onDone: () {
+        if (!result.isCompleted) result.complete(bytes);
+      },
+      cancelOnError: true,
+    );
+    op.cancelBody = () => fail('fetch was cancelled');
+    return result.future;
+  }
+
   Future<Map<String, dynamic>> _performFetch(
     _PendingOp op,
     Map<String, dynamic> msg,
@@ -5202,13 +5343,18 @@ class PluginManager {
         key.toString(): value.toString(),
     };
     Object? body = msg['body'];
+    final redirectMode = (msg['redirect'] as String?) ?? 'follow';
 
     // Redirects are followed here rather than by HttpClient, so every hop
     // passes the same check, with HttpClient's rules: GET and HEAD follow
     // 301, 302, 303, 307 and 308, a POST follows 303 as a GET, credentials
     // go only to the same origin, and a sixth redirect fails.
+    // When redirect is "error", a 3xx with a Location header rejects with a
+    // TypeError instead of following the redirect.
     HttpClientResponse response;
+    var redirected = false;
     for (var redirects = 0; ; redirects++) {
+      _requirePendingFetch(op);
       final request = await _getHttpClient().openUrl(method, uri)
         ..followRedirects = false;
       op.request = request;
@@ -5229,8 +5375,11 @@ class PluginManager {
           'status': 403,
           'headers': {'content-type': 'application/json'},
           'body': jsonEncode(refusal),
+          'redirected': redirected,
         };
       }
+      if (!identical(_pendingOps[op.key], op)) request.abort();
+      _requirePendingFetch(op);
       headers.forEach(request.headers.set);
       if (body != null) {
         request.add(
@@ -5240,10 +5389,15 @@ class PluginManager {
       response = await request.close();
       final location = response.headers.value(HttpHeaders.locationHeader);
       if (location == null || !response.isRedirect) break;
+      if (redirectMode == 'error') {
+        await response.drain<void>();
+        throw const _FetchRedirectRefused();
+      }
       await response.drain<void>();
       if (redirects == 5) {
         throw const RedirectException('Redirect limit exceeded', []);
       }
+      redirected = true;
       final next = uri.resolve(location);
       final sameOrigin =
           next.isScheme(uri.scheme) &&
@@ -5258,14 +5412,7 @@ class PluginManager {
       if (method == 'POST') method = 'GET';
       body = null;
     }
-    final bytes = await response.fold<List<int>>([], (acc, chunk) {
-      if (acc.length + chunk.length > maxFetchResponseBytes) {
-        throw StateError(
-          'response exceeds maxFetchResponseBytes ($maxFetchResponseBytes)',
-        );
-      }
-      return acc..addAll(chunk);
-    });
+    final bytes = await _readFetchBody(op, response);
 
     final responseHeaders = <String, String>{};
     response.headers.forEach((name, values) {
@@ -5276,6 +5423,7 @@ class PluginManager {
       'status': response.statusCode,
       'headers': responseHeaders,
       'body': utf8.decode(bytes, allowMalformed: true),
+      'redirected': redirected,
     };
   }
 }
