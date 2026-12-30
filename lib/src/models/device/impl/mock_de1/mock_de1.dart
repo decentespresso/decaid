@@ -262,8 +262,25 @@ class MockDe1 implements De1Interface, SimulatedDevice {
       targetMixTemperature: targetTemp,
       targetGroupTemperature: targetTemp,
       profileFrame: 0,
-      steamTemperature: min(_lastSnapshot.steamTemperature + 1, 150),
+      steamTemperature: _simulateIdleSteamTemperature(),
     );
+  }
+
+  int _simulateIdleSteamTemperature() {
+    final targetSteamTemp = _shotSettingsController.value.targetSteamTemp
+        .toDouble();
+    if (targetSteamTemp <= 0) {
+      return _calculateTemperature(
+        current: _lastSnapshot.steamTemperature.toDouble(),
+        target: 0,
+        rate: 1,
+      ).toInt();
+    }
+    return _calculateTemperature(
+      current: _lastSnapshot.steamTemperature.toDouble(),
+      target: targetSteamTemp,
+      rate: 1,
+    ).toInt();
   }
 
   double shotTime = 0.0;
@@ -461,11 +478,7 @@ class MockDe1 implements De1Interface, SimulatedDevice {
       targetMixTemperature: targetTemp,
       targetGroupTemperature: targetTemp,
       profileFrame: _currentProfileStepIndex,
-      steamTemperature: _calculateTemperature(
-        current: _lastSnapshot.steamTemperature.toDouble(),
-        target: 150.0,
-        rate: 0.2,
-      ).toInt(),
+      steamTemperature: _simulateIdleSteamTemperature(),
     );
   }
 
@@ -569,7 +582,7 @@ class MockDe1 implements De1Interface, SimulatedDevice {
       targetMixTemperature: _profileTargetTemperature,
       targetGroupTemperature: _profileTargetTemperature,
       profileFrame: 0,
-      steamTemperature: min(_lastSnapshot.steamTemperature + 1, 150),
+      steamTemperature: _simulateIdleSteamTemperature(),
     );
   }
 

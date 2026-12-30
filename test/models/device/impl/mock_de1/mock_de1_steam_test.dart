@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:reaprime/src/models/device/de1_interface.dart';
 import 'package:reaprime/src/models/device/impl/mock_de1/mock_de1.dart';
 import 'package:reaprime/src/models/device/machine.dart';
 
@@ -46,6 +47,31 @@ void main() {
             s.state.substate == MachineSubstate.puffing,
       ),
       isTrue,
+    );
+  });
+
+  test('steam off disables simulated heating while idle', () async {
+    await de1.updateShotSettings(
+      De1ShotSettings(
+        steamSetting: 0,
+        targetSteamTemp: 0,
+        targetSteamDuration: 60,
+        targetHotWaterTemp: 85,
+        targetHotWaterVolume: 100,
+        targetHotWaterDuration: 35,
+        targetShotVolume: 36,
+        groupTemp: 94,
+      ),
+    );
+
+    final snap = await de1.currentSnapshot
+        .firstWhere((s) => s.state.state == MachineState.idle)
+        .timeout(const Duration(seconds: 2));
+
+    expect(
+      snap.steamTemperature,
+      lessThanOrEqualTo(0),
+      reason: 'steam temp should not rise when targetSteamTemp is 0',
     );
   });
 
