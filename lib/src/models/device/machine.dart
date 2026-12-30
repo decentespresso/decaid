@@ -67,6 +67,41 @@ class MachineSnapshot {
     this.pumpPurgeRequired,
   });
 
+  // Derived hydraulic channels R / Z / W, computed on read from the raw
+  // [pressure] and [flow] fields — never stored — so already-recorded history
+  // shots gain these channels with zero migration ([fromJson] does not read
+  // them; [toJson] recomputes them).
+
+  /// Shared gate for the derived channels: returns [value] only when
+  /// `flow >= 0.3 mL/s && pressure >= 0.3 bar` (below that the ratios are
+  /// numerically meaningless noise) and inputs and result are finite. The
+  /// finite guard is mandatory: `jsonEncode` throws on NaN/Infinity and
+  /// [toJson] is streamed on the live `/ws/v1/machine/snapshot` websocket.
+  double? _derivedOrNull(double value) {
+    if (flow < 0.3 || pressure < 0.3) return null;
+    if (!flow.isFinite || !pressure.isFinite || !value.isFinite) return null;
+    return value;
+  }
+
+  /// Puck hydraulic resistance **R = P / F²** in bar·s²/mL².
+  ///
+  /// How strongly the puck resists water flow; rises as the puck compacts
+  /// or clogs, drops on channeling/erosion. `null` (and omitted from
+  /// [toJson]) unless flow ≥ 0.3 mL/s and pressure ≥ 0.3 bar.
+  double? get puckResistanceDerived => _derivedOrNull(pressure / (flow * flow));
+
+  /// Hydraulic load impedance **Z = P / F** in bar·s/mL.
+  ///
+  /// Pressure-to-flow ratio at the current operating point (the "AC"
+  /// analogue of [puckResistanceDerived]). Same ≥ 0.3 gating as [puckResistanceDerived].
+  double? get loadImpedanceDerived => _derivedOrNull(pressure / flow);
+
+  /// Hydraulic power delivered to the puck **W = 0.1 · P · F** in watts
+  /// (1 bar × 1 mL/s = 0.1 W; espresso is roughly 0.5–4 W).
+  ///
+  /// Same ≥ 0.3 gating as [puckResistanceDerived].
+  double? get hydraulicPowerDerived => _derivedOrNull(0.1 * pressure * flow);
+
   MachineSnapshot copyWith({
     DateTime? timestamp,
     MachineStateSnapshot? state,
@@ -116,6 +151,15 @@ class MachineSnapshot {
       'targetGroupTemperature': targetGroupTemperature,
       'profileFrame': profileFrame,
       'steamTemperature': steamTemperature,
+      // Derived channels. Keys are OMITTED (not null) when gated — old skins
+      // never see them, and consumers can rely on key presence as the
+      // validity signal.
+      if (puckResistanceDerived != null)
+        'puckResistanceDerived': puckResistanceDerived,
+      if (loadImpedanceDerived != null)
+        'loadImpedanceDerived': loadImpedanceDerived,
+      if (hydraulicPowerDerived != null)
+        'hydraulicPowerDerived': hydraulicPowerDerived,
       if (pumpPurgeRequired != null || includeUnknownPumpPurgeRequired)
         'pumpPurgeRequired': pumpPurgeRequired,
     };
