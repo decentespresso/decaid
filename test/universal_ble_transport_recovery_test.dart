@@ -19,6 +19,7 @@ class _FakeBlePlatform extends UniversalBlePlatform {
   BleConnectionState connectionStateResult = BleConnectionState.connected;
   Completer<BleConnectionState>? connectionStateBlocker;
   bool emitDisconnectEvent = true;
+  int ignoredDisconnects = 0;
   bool hangWrites = false;
   Completer<void>? writeBlocker;
   Completer<void>? notifiableBlocker;
@@ -93,6 +94,10 @@ class _FakeBlePlatform extends UniversalBlePlatform {
     disconnectCalls.add(deviceId);
     if (disconnectRequested?.isCompleted == false) {
       disconnectRequested!.complete();
+    }
+    if (ignoredDisconnects > 0) {
+      ignoredDisconnects--;
+      return;
     }
     connectionStateResult = BleConnectionState.disconnected;
     if (emitDisconnectEvent) updateConnection(deviceId, false);
@@ -809,6 +814,68 @@ void main() {
         reason: 'forced teardown must release the OS-level handle',
       );
     });
+
+    test(
+      'failed recovery disconnect is retried until the link drops',
+      () async {
+        platform.hangWrites = true;
+        platform.ignoredDisconnects = 1;
+
+        await timedOutWrite();
+        await pump(300);
+        expect(platform.disconnectCalls, hasLength(1));
+        expect(
+          observedStates,
+          isNot(contains(device.ConnectionState.disconnected)),
+        );
+
+        await pump(500);
+        expect(platform.disconnectCalls, hasLength(2));
+        expect(observedStates, contains(device.ConnectionState.disconnected));
+        expect(
+          UniversalBle.getQueueDiagnostics(deviceId).state,
+          isNot(QueueDiagnosticsState.faulted),
+        );
+      },
+    );
+
+    test('recovery disconnects are not retried after disposal', () async {
+      platform.hangWrites = true;
+      platform.emitDisconnectEvent = false;
+
+      await timedOutWrite();
+      await pump(300);
+      await transport.dispose();
+      final calls = platform.disconnectCalls.length;
+      await pump(900);
+
+      expect(platform.disconnectCalls, hasLength(calls));
+    });
+
+    test(
+      'timed-out link probe leaves scanning and later probes usable',
+      () async {
+        final probe = Completer<BleConnectionState>();
+        platform.connectionStateBlocker = probe;
+        await expectLater(
+          transport.getConnectionState(),
+          throwsA(isA<TimeoutException>()),
+        );
+        platform.connectionStateBlocker = null;
+
+        await UniversalBle.startScan();
+        await UniversalBle.stopScan();
+        expect(
+          await transport.getConnectionState(),
+          device.ConnectionState.connected,
+        );
+        expect(
+          UniversalBle.getQueueDiagnostics('global').state,
+          isNot(QueueDiagnosticsState.faulted),
+        );
+        probe.complete(BleConnectionState.connected);
+      },
+    );
 
     test('failed disconnect leaves unresolved queue faulted', () async {
       platform.hangWrites = true;
