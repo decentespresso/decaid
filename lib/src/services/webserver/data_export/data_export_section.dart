@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:reaprime/src/services/export/deflated_segment.dart';
 import 'package:reaprime/src/util/incremental_json_parser.dart';
 
 enum ConflictStrategy { skip, overwrite }
@@ -54,6 +55,8 @@ class SectionImportErrors {
 
 abstract class JsonSink {
   void writeRaw(String fragment);
+
+  void writeDeflated(DeflatedSegment segment);
 }
 
 abstract class SectionJsonInput {
@@ -73,6 +76,8 @@ abstract class SectionJsonInput {
 }
 
 class JsonArrayEmitter {
+  static final _separator = DeflatedSegment.compress(utf8.encode(','));
+
   final JsonSink _sink;
   bool _first = true;
 
@@ -83,6 +88,12 @@ class JsonArrayEmitter {
   void add(Object? value) {
     _sink.writeRaw(_first ? '' : ',');
     _sink.writeRaw(jsonEncode(value));
+    _first = false;
+  }
+
+  void addDeflated(DeflatedSegment value) {
+    if (!_first) _sink.writeDeflated(_separator);
+    _sink.writeDeflated(value);
     _first = false;
   }
 

@@ -796,6 +796,21 @@ of records and one JSON record, never with backup size. Rationale and traps:
   profile ids and KV keys are small, documented exceptions). Storage
   interfaces are unchanged; `BackupDataSources` carries the DB-backed page
   functions from `main.dart`, and tests inject instrumented paging seams.
+- **Shots are mapped, encoded and compressed on a worker isolate**
+  (`encodeShotRows` in `services/database/shot_export_encoder.dart`), 20 rows
+  at a time with two pages in progress. Pages are read and written in order,
+  so only the encoding overlaps. More workers gained little on a Mac and would
+  compete with the UI, Bluetooth and plugins on a tablet. A shot is roughly 340 KB of JSON, so doing this for a 200-shot
+  page on the main isolate blocked it for 12 to 18 seconds on a Teclast tablet
+  and dropped the Bluetooth connections. Send the database rows to the worker,
+  not mapped `ShotRecord`s: strings are shared between isolates, while a mapped
+  shot's snapshots would be copied on the main isolate.
+- **Each shot is a `DeflatedSegment`**: raw deflate data that ends with a sync
+  flush instead of a final block, so segments can be appended to one ZIP entry.
+  `ZipEntrySink.writeDeflated` flushes and drops its own compressor first,
+  because later data must not refer back across an inserted segment, and
+  combines the CRCs without reading the data again. The result is an ordinary
+  deflate entry.
 - **Limits** are centralized in `data_transfer_limits.dart` and injectable
   for tests: request body 2 GiB, entry count 4096, per-entry uncompressed
   1 GiB, total uncompressed 2 GiB, metadata 64 KiB, per-record 64 MiB, ZIP

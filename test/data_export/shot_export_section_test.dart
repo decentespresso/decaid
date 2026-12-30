@@ -218,7 +218,7 @@ void main() {
         final exporting = ShotExportSection(
           controller: PersistenceController(storageService: source.service),
           pageShots: (limit, {afterTimestamp, afterCreatedAt, afterId}) async =>
-              afterTimestamp == null ? [original] : [],
+              afterTimestamp == null ? [shotRow(original)] : [],
         );
         final sink = CapturingJsonSink();
         await exporting.exportJson(sink);
@@ -424,7 +424,7 @@ void main() {
                 (s.timestamp == afterTimestamp && s.id.compareTo(afterId!) < 0),
           );
           final from = start < 0 ? all.length : start;
-          return all.skip(from).take(limit).toList();
+          return all.skip(from).take(limit).map(shotRow).toList();
         },
         pageSize: 100,
       );
@@ -450,7 +450,7 @@ void main() {
         pageShots: (limit, {afterTimestamp, afterCreatedAt, afterId}) async {
           calls++;
           if (afterTimestamp == null) {
-            return List.generate(limit, (i) => makeShot(i));
+            return List.generate(limit, (i) => shotRow(makeShot(i)));
           }
           return [];
         },

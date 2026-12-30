@@ -549,7 +549,7 @@ void main() {
               afterTimestamp,
               afterCreatedAt,
               afterId,
-            }) async => afterTimestamp == null ? [original] : [],
+            }) async => afterTimestamp == null ? [shotRow(original)] : [],
           );
 
           final destinationStorage = ShotEventStorage();

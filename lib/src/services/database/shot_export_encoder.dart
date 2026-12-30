@@ -1,0 +1,39 @@
+import 'dart:convert';
+import 'dart:isolate';
+
+import 'package:logging/logging.dart';
+import 'package:reaprime/src/models/data/shot_record.dart' as domain;
+import 'package:reaprime/src/services/database/database.dart' as db;
+import 'package:reaprime/src/services/database/mappers/shot_mapper.dart';
+import 'package:reaprime/src/services/export/deflated_segment.dart';
+
+typedef _EncodedRows = ({
+  List<DeflatedSegment> shots,
+  List<({String id, String error})> skipped,
+});
+
+final _log = Logger('ShotExportEncoder');
+
+Future<List<DeflatedSegment>> encodeShotRows(List<db.ShotRecord> rows) async {
+  final result = await Isolate.run(() => _encodeRows(rows));
+  for (final skipped in result.skipped) {
+    _log.warning('Skipping unreadable shot ${skipped.id}', skipped.error);
+  }
+  return result.shots;
+}
+
+_EncodedRows _encodeRows(List<db.ShotRecord> rows) {
+  final shots = <DeflatedSegment>[];
+  final skipped = <({String id, String error})>[];
+  for (final row in rows) {
+    final domain.ShotRecord shot;
+    try {
+      shot = ShotMapper.fromRow(row);
+    } catch (e) {
+      skipped.add((id: row.id, error: e.toString()));
+      continue;
+    }
+    shots.add(DeflatedSegment.compress(utf8.encode(jsonEncode(shot.toJson()))));
+  }
+  return (shots: shots, skipped: skipped);
+}

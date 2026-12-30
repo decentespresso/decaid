@@ -54,8 +54,6 @@ import 'package:reaprime/src/services/github_credentials.dart';
 import 'package:reaprime/src/services/github_rate_limit.dart';
 import 'package:reaprime/src/services/wifi/wifi_scale_discovery_service.dart';
 import 'package:reaprime/src/services/database/database.dart' hide Workflow;
-import 'package:reaprime/src/models/data/shot_record.dart' as domain;
-import 'package:reaprime/src/services/database/mappers/shot_mapper.dart';
 import 'package:reaprime/src/services/database/mappers/steam_mapper.dart';
 import 'package:reaprime/src/services/database/mappers/bean_mapper.dart';
 import 'package:reaprime/src/services/database/mappers/grinder_mapper.dart';
@@ -241,29 +239,17 @@ bool isStartupRelevantDiscoveryService(DeviceDiscoveryService service) {
   return true;
 }
 
-Future<List<domain.ShotRecord>> pageShotsForExport(
+Future<List<ShotRecord>> pageShotsForExport(
   AppDatabase appDatabase,
   int limit, {
   DateTime? afterTimestamp,
   DateTime? afterCreatedAt,
   String? afterId,
-}) async {
-  final result = <domain.ShotRecord>[];
-  DateTime? cursorTimestamp = afterTimestamp;
-  String? cursorId = afterId;
-  while (result.length < limit) {
-    final rows = await appDatabase.shotDao.getShotsForExport(
-      limit: limit - result.length,
-      cursorTimestamp: cursorTimestamp,
-      cursorId: cursorId,
-    );
-    if (rows.isEmpty) break;
-    cursorTimestamp = rows.last.timestamp;
-    cursorId = rows.last.id;
-    result.addAll(ShotMapper.fromRows(rows));
-  }
-  return result;
-}
+}) => appDatabase.shotDao.getShotsForExport(
+  limit: limit,
+  cursorTimestamp: afterTimestamp,
+  cursorId: afterId,
+);
 
 Future<void> _printStoragePaths() async {
   stdout.writeln('support: ${await AppDirectories.support}');
