@@ -275,6 +275,26 @@ void main() {
     expect(dialog, findsNothing);
   });
 
+  testWidgets('a start before the first dialog frame closes the report', (
+    tester,
+  ) async {
+    await pumpApp(tester);
+    expect(await report('Active Skin'), isTrue);
+    expect(navigatorKey.currentState!.canPop(), isTrue);
+    expect(guard.allowed.value, isTrue);
+    start(MachineState.steam);
+    await tester.idle();
+    expect(guard.allowed.value, isFalse);
+    expect(dialog, findsNothing);
+
+    await tester.pump();
+    await tester.pump();
+    expect(dialog, findsNothing);
+    expect(navigatorKey.currentState!.canPop(), isFalse);
+    await tester.tap(find.text('Cancel'));
+    expect(stops, 1);
+  });
+
   testWidgets('a machine with no known state is unsafe, none is safe', (
     tester,
   ) async {

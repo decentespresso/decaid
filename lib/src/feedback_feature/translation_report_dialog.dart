@@ -92,6 +92,7 @@ class _TranslationReportDialogState extends State<TranslationReportDialog> {
   void initState() {
     super.initState();
     widget.allowed.addListener(_closeWhenDisallowed);
+    _closeWhenDisallowed();
   }
 
   void _closeWhenDisallowed() {
