@@ -19,6 +19,10 @@ const bookooCommands = [
   [0x03, 0x0A, 0x06, 0, 0, 0x0F],
 ];
 
+// Themis Mini v1.4.2 additions on the command characteristic.
+const bookooPowerOffFrame = [0x03, 0x0A, 0x15, 0, 0, 0x1C];
+const bookooSleepTimerResetFrame = [0x03, 0x0A, 0x25, 0, 0, 0x2C];
+
 List<List<int>> invalidBookooPackets() {
   final valid = bookooPacket(10);
   final sign = [...valid];

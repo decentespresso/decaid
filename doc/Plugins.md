@@ -6,7 +6,10 @@
 The opt-in reference at `examples/plugins/bookoo-mini.reaplugin` implements the
 native Bookoo packet/command contract in JS using this path. It is not bundled.
 Its README separates deterministic API/protocol tests from required hardware
-acceptance and documents the provisional protocol-silence deadline.
+acceptance and documents the provisional protocol-silence deadline. The plugin
+also consumes `events.machine`/`stateUpdate` for firmware v1.4.2 power-off and
+keep-awake behavior; see the Bookoo section in
+[`doc/device-notes/scales.md`](device-notes/scales.md).
 
 BLE notification callbacks receive `(base64Data, sample)`. The optional opaque
 `sample` token identifies a host-timestamped notification. After decoding, use

@@ -195,6 +195,42 @@ acknowledgement and no established upper bound on the delay, so a tare can still
 land late. See "Espresso tare confirmation" in
 [`DeviceManagement.md`](../DeviceManagement.md).
 
+## Bookoo Mini
+
+- Service: `0x0FFE`; data notify `0xFF11`; command write (with response)
+  `0xFF12`. Commands are six bytes: `03 0A <opcode> 00 00 <checksum>` —
+  tare `01`, timer start `04`, stop `05`, reset `06`.
+- Firmware v1.4.2 (reported by shipping hardware) adds power off `0x15`
+  (`03 0A 15 00 00 1C`) and sleep-timer reset `0x25` (`03 0A 25 00 00 2C`).
+  The reset restarts the scale's 15-minute auto-shutdown countdown; every
+  accepted command write restarts it too. The
+  [BooKooCode protocol doc](https://github.com/BooKooCode/OpenSource/blob/main/bookoo_mini_scale/protocols.md)
+  dates the pair to public V1.4.3 (V1.4.2 used opcodes 11/12), and community
+  research (russo.nyc) confirms `0x15` on Ultra firmware 4.0.x with `0x25`
+  from 4.0.1. v1.4.2 fixed the 420b write error that made BLE power-off
+  unreliable on older firmware, so the opt-in
+  [Bookoo Mini plugin](../../examples/plugins/bookoo-mini.reaplugin/) writes
+  `0x15` with a response. `0x15` is a hard shutdown — the radio goes with it,
+  and the scale wakes only on its own power button. The native `BookooScale`
+  does not send the v1.4.2 commands.
+- The plugin declares `disconnectToSleep` — the honest description of `0x15`
+  here, since the firmware has no display-only sleep and the shutdown takes
+  the radio with it. The host's display-off mode therefore maps to a
+  disconnect, and the plugin's disconnect handler writes `0x15` through the
+  cleanup GATT the host hands over; the disconnect power mode takes the same
+  path, so the scale ends powered off instead of draining its battery to the
+  15-minute auto-shutdown. `do nothing` sends no `0x15`. The host suppresses
+  scale reconnects while the machine sleeps for `disconnectToSleep` scales,
+  which suits a shutdown that drops the radio — the scale wakes on its own
+  power button.
+- The plugin scales keep-awake writes to the machine's awake state
+  (`events.machine`/`stateUpdate`), not to wall time: machine state is
+  unknown until the first `stateUpdate`, and an unknown machine receives no
+  cadence. The scale's own 15-minute timer then governs, which is the
+  pre-plugin behavior. On the Themis Ultra the auto-off window is
+  user-configurable 5-30 minutes, so the keep-awake interval must sit below
+  the configured setting.
+
 ## Scale maintenance
 
 Use self-scheduling one-shot timers and own each asynchronous operation before

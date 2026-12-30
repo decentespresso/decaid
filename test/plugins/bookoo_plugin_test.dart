@@ -294,9 +294,13 @@ void main() {
         final oldNotification =
             transport.subscribers[bookooDataCharacteristicUuid]!;
         await scale.sleepDisplay();
+        expect(transport.writes.last.data.toList(), bookooPowerOffFrame);
+        expect(transport.writes.last.withResponse, isTrue);
         oldNotification(Uint8List.fromList(bookooPacket(99)));
         await Future<void>.delayed(Duration.zero);
         expect(samples.last.weight, -12.34);
+        transport.dropLink();
+        await pumpEventQueue();
         expect(manager.bleService.registry.activeBindingCount, 0);
         await subscription.cancel();
       }
@@ -380,4 +384,300 @@ void main() {
       await newScale.disconnect();
     },
   );
+
+  test('machine sleep stops the cadence and waking resumes it', () async {
+    final manager = PluginManager(kvStore: FakeKeyValueStoreService());
+    final controller = ScaleController();
+    addTearDown(() async {
+      controller.dispose();
+      await manager.dispose();
+    });
+    await loadBookooPlugin(manager, settings: {'keepAwakeIntervalSeconds': 30});
+    final transport = BookooPluginTransport(
+      'AA:BB',
+      firstPacket: bookooPacket(1),
+    );
+    final scale = await bookooCandidate(manager, transport);
+    await controller.connectToScale(scale);
+    expect(await scale.connectionState.first, ConnectionState.connected);
+
+    expect(
+      manager.activeTimerCount,
+      1,
+      reason: 'an unknown machine state arms only the silence watchdog',
+    );
+
+    manager.broadcastEvent('stateUpdate', {
+      'state': {'state': 'sleeping'},
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await pumpEventQueue();
+    expect(
+      manager.activeTimerCount,
+      1,
+      reason: 'machine sleep retires the cadence and sends no frames',
+    );
+    for (var pulse = 0; pulse < 4; pulse++) {
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      transport.emit(bookooPacket(1));
+    }
+    expect(
+      transport.writes,
+      isEmpty,
+      reason: 'the plugin powers off only when the host asks for it',
+    );
+
+    manager.broadcastEvent('stateUpdate', {
+      'state': {'state': 'idle'},
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await pumpEventQueue();
+    expect(transport.writes, isEmpty);
+    expect(
+      manager.activeTimerCount,
+      2,
+      reason: 'the wake re-arms the cadence at the floored 30-second interval',
+    );
+
+    await scale.sleepDisplay();
+    await pumpEventQueue();
+    expect(transport.writes.map((w) => w.data.toList()), [
+      bookooPowerOffFrame,
+    ]);
+    expect(
+      transport.writes.last.withResponse,
+      isTrue,
+      reason: 'the display-sleep shutdown is acknowledged before teardown',
+    );
+    expect(
+      transport.writes.last.characteristicUUID,
+      bookooCommandCharacteristicUuid,
+    );
+    transport.dropLink();
+    await pumpEventQueue();
+    expect(
+      manager.bleService.registry.activeBindingCount,
+      0,
+      reason: 'the powered-off scale drops the link, retiring the session',
+    );
+    expect(manager.activeTimerCount, 0);
+  });
+
+  test('disconnect powers the scale off through the cleanup session', () async {
+    final manager = PluginManager(kvStore: FakeKeyValueStoreService());
+    final controller = ScaleController();
+    addTearDown(() async {
+      controller.dispose();
+      await manager.dispose();
+    });
+    await loadBookooPlugin(manager);
+    final transport = BookooPluginTransport(
+      'AA:BB',
+      firstPacket: bookooPacket(1),
+    );
+    final scale = await bookooCandidate(manager, transport);
+    await controller.connectToScale(scale);
+    expect(await scale.connectionState.first, ConnectionState.connected);
+
+    await scale.disconnect();
+    await pumpEventQueue();
+    expect(transport.writes.map((w) => w.data.toList()), [
+      bookooPowerOffFrame,
+    ]);
+    expect(
+      transport.writes.last.withResponse,
+      isTrue,
+      reason: 'the power-off is acknowledged before the link closes',
+    );
+    expect(manager.activeTimerCount, 0);
+    expect(manager.bleService.registry.activeBindingCount, 0);
+  });
+
+  test('keep-awake disabled sends no sleep-timer traffic', () async {
+    final manager = PluginManager(kvStore: FakeKeyValueStoreService());
+    final controller = ScaleController();
+    addTearDown(() async {
+      controller.dispose();
+      await manager.dispose();
+    });
+    await loadBookooPlugin(manager, settings: {'keepAwakeIntervalSeconds': 0});
+    final transport = BookooPluginTransport(
+      'AA:BB',
+      firstPacket: bookooPacket(1),
+    );
+    final scale = await bookooCandidate(manager, transport);
+    await controller.connectToScale(scale);
+    expect(await scale.connectionState.first, ConnectionState.connected);
+    manager.broadcastEvent('stateUpdate', {
+      'state': {'state': 'idle'},
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    transport.emit(bookooPacket(1));
+    await pumpEventQueue();
+    expect(transport.writes, isEmpty);
+    expect(
+      manager.activeTimerCount,
+      1,
+      reason: 'the silence watchdog is the only armed timer',
+    );
+    await scale.disconnect();
+    await pumpEventQueue();
+    expect(
+      transport.writes.where((w) => w.data.toList().contains(0x25)),
+      isEmpty,
+      reason: 'a disabled cadence sends no sleep-timer reset writes',
+    );
+    expect(manager.activeTimerCount, 0);
+  });
+
+  test('keep-awake cadence respects the 30-second floor', () async {
+    final manager = PluginManager(kvStore: FakeKeyValueStoreService());
+    final controller = ScaleController();
+    addTearDown(() async {
+      controller.dispose();
+      await manager.dispose();
+    });
+    await loadBookooPlugin(manager, settings: {'keepAwakeIntervalSeconds': 5});
+    final transport = BookooPluginTransport(
+      'AA:BB',
+      firstPacket: bookooPacket(1),
+    );
+    final scale = await bookooCandidate(manager, transport);
+    await controller.connectToScale(scale);
+    expect(await scale.connectionState.first, ConnectionState.connected);
+    manager.broadcastEvent('stateUpdate', {
+      'state': {'state': 'idle'},
+    });
+
+    // Pulse every 1.5 s: 17 pulses cover 25.5 s of a 5-second setting, on
+    // which the cadence would already have fired five times.
+    for (var pulse = 0; pulse < 17; pulse++) {
+      await Future<void>.delayed(const Duration(milliseconds: 1500));
+      transport.emit(bookooPacket(1));
+    }
+    expect(
+      transport.writes,
+      isEmpty,
+      reason:
+          'the cadence respects the 30-second floor, not the 5-second setting',
+    );
+    final cadenceCounts = <int>[];
+    for (var pulse = 0; pulse < 24; pulse++) {
+      await Future<void>.delayed(const Duration(milliseconds: 1500));
+      transport.emit(bookooPacket(1));
+      cadenceCounts.add(
+        transport.writes.where((w) => w.data.toList().contains(0x25)).length,
+      );
+    }
+    final cadenceWrites = transport.writes.where(
+      (w) => w.data.toList().contains(0x25),
+    );
+    expect(
+      cadenceCounts.last,
+      greaterThanOrEqualTo(1),
+      reason: 'the cadence fires at the floored interval',
+    );
+    expect(
+      cadenceCounts.last,
+      lessThanOrEqualTo(2),
+      reason: 'the cadence runs at the floored interval, not faster',
+    );
+    expect(
+      cadenceWrites.every((w) => w.withResponse),
+      isTrue,
+      reason: 'the cadence writes are acknowledged',
+    );
+
+    await scale.disconnect();
+    await pumpEventQueue();
+    expect(manager.activeTimerCount, 0);
+  }, timeout: const Timeout(Duration(seconds: 90)));
+
+  test(
+    'a connect during machine sleep sends nothing until the machine wakes',
+    () async {
+      final manager = PluginManager(kvStore: FakeKeyValueStoreService());
+      final controller = ScaleController();
+      addTearDown(() async {
+        controller.dispose();
+        await manager.dispose();
+      });
+      await loadBookooPlugin(
+        manager,
+        settings: {'keepAwakeIntervalSeconds': 60},
+      );
+      manager.broadcastEvent('stateUpdate', {
+        'state': {'state': 'sleeping'},
+      });
+      await pumpEventQueue();
+      final transport = BookooPluginTransport(
+        'AA:BB',
+        firstPacket: bookooPacket(1),
+      );
+      final scale = await bookooCandidate(manager, transport);
+      await controller.connectToScale(scale);
+      expect(await scale.connectionState.first, ConnectionState.connected);
+      expect(
+        manager.activeTimerCount,
+        1,
+        reason: 'readiness under a known sleep state arms only the watchdog',
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 1000));
+      transport.emit(bookooPacket(1));
+      await Future<void>.delayed(const Duration(milliseconds: 1000));
+      transport.emit(bookooPacket(1));
+      await pumpEventQueue();
+      expect(
+        transport.writes,
+        isEmpty,
+        reason: 'the plugin leaves the scale powered while the machine sleeps',
+      );
+
+      manager.broadcastEvent('stateUpdate', {
+        'state': {'state': 'idle'},
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await pumpEventQueue();
+      expect(
+        manager.activeTimerCount,
+        2,
+        reason: 'the wake arms the cadence for this live session',
+      );
+      await scale.disconnect();
+      await pumpEventQueue();
+      expect(transport.writes.map((w) => w.data.toList()), [
+        bookooPowerOffFrame,
+      ]);
+      expect(manager.activeTimerCount, 0);
+    },
+  );
+
+  test('keep-awake interval above the floor is used verbatim', () async {
+    final manager = PluginManager(kvStore: FakeKeyValueStoreService());
+    final controller = ScaleController();
+    addTearDown(() async {
+      controller.dispose();
+      await manager.dispose();
+    });
+    await loadBookooPlugin(manager, settings: {'keepAwakeIntervalSeconds': 60});
+    final transport = BookooPluginTransport(
+      'AA:BB',
+      firstPacket: bookooPacket(1),
+    );
+    final scale = await bookooCandidate(manager, transport);
+    await controller.connectToScale(scale);
+    expect(await scale.connectionState.first, ConnectionState.connected);
+    manager.broadcastEvent('stateUpdate', {
+      'state': {'state': 'preinfusion'},
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    transport.emit(bookooPacket(1));
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    transport.emit(bookooPacket(1));
+    await pumpEventQueue();
+    expect(transport.writes, isEmpty);
+    await scale.disconnect();
+    await pumpEventQueue();
+    expect(manager.activeTimerCount, 0);
+  });
 }
