@@ -118,6 +118,7 @@ class _RecoveringStartTransport extends RecoveringFirmwareTransport {
     queueMmrResponseInt(MMRItem.heaterV, 230);
     queueMmrResponseInt(MMRItem.refillKitPresent, 0);
     queueMmrResponseInt(MMRItem.calFlowEst, 1000);
+    queueMmrResponseInt(MMRItem.profileModeCaps, 0);
     queuePaletteHydrationResponses();
     queueMmrResponseInt(BengleMmr.featureCaps, connectCaps);
     queueMmrResponseInt(BengleMmr.pumpPurgeStatus, 0);
@@ -165,6 +166,7 @@ class _RespondingSerialTransport extends FakeSerialTransport {
     MMRItem.heaterV.address: 230,
     MMRItem.refillKitPresent.address: 0,
     MMRItem.calFlowEst.address: 1000,
+    MMRItem.profileModeCaps.address: 0,
     _featureCapsAddress: 2,
     _statusAddress: 0,
   };
