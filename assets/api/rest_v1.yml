@@ -1080,7 +1080,7 @@ paths:
         "404":
           description: Machine connected but does not support scale calibration
         "409":
-          description: Command rejected (machine busy or shot in progress), returns the current state
+          description: Command rejected (machine warming up, busy or shot in progress), returns the current state
           content:
             application/json:
               schema:
@@ -9215,7 +9215,7 @@ components:
           enum: [rejected]
         reason:
           type: string
-          description: machine busy or shot in progress
+          description: Display text, for example that the machine is warming up or busy
         state:
           $ref: "#/components/schemas/ScaleCalibrationState"
 

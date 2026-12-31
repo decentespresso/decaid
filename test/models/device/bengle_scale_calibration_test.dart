@@ -147,10 +147,10 @@ void main() {
             subState: ScaleCalibrationSubState.done,
             status: ScaleCalibrationStatus.ok,
           );
-          transport.queueMmrResponseIntSequence(BengleMmr.scaleCalState, [
-            terminal,
-            terminal,
-          ]);
+          transport.queueMmrResponseIntSequence(
+            BengleMmr.scaleCalState,
+            List.filled(6, terminal),
+          );
 
           final accepted = await bengle.startScaleCalibration(
             ScaleCalibrationCommand.zero,
@@ -158,6 +158,66 @@ void main() {
           expect(accepted, isFalse);
         },
       );
+
+      test(
+        'accepts when the first read after the write is still stale',
+        () async {
+          final firstCellDone = _packed(
+            step: ScaleCalibrationStep.complete,
+            cell: ScaleCalibrationCell.b,
+            subState: ScaleCalibrationSubState.done,
+            status: ScaleCalibrationStatus.incomplete,
+          );
+          transport.queueMmrResponseIntSequence(BengleMmr.scaleCalState, [
+            firstCellDone,
+            firstCellDone,
+            _packed(step: ScaleCalibrationStep.calLatch, secondsRemaining: 10),
+          ]);
+
+          final accepted = await bengle.startScaleCalibration(
+            ScaleCalibrationCommand.latch,
+            weightGrams: 500,
+          );
+          expect(accepted, isTrue);
+        },
+      );
+
+      test('accepts abort when the first read is still in progress', () async {
+        final latching = _packed(
+          step: ScaleCalibrationStep.calLatch,
+          secondsRemaining: 5,
+        );
+        transport.queueMmrResponseIntSequence(BengleMmr.scaleCalState, [
+          latching,
+          latching,
+          _packed(step: ScaleCalibrationStep.idle),
+        ]);
+
+        final accepted = await bengle.startScaleCalibration(
+          ScaleCalibrationCommand.abort,
+        );
+        expect(accepted, isTrue);
+      });
+
+      test('rejects a latch without writing while a step is running', () async {
+        transport.queueMmrResponseIntSequence(BengleMmr.scaleCalState, [
+          _packed(step: ScaleCalibrationStep.calLatch, secondsRemaining: 1),
+        ]);
+        transport.writes.clear();
+
+        final accepted = await bengle.startScaleCalibration(
+          ScaleCalibrationCommand.latch,
+          weightGrams: 500,
+        );
+
+        expect(accepted, isFalse);
+        expect(
+          transport.writes.where(
+            (w) => w.characteristicUUID == Endpoint.writeToMMR.uuid,
+          ),
+          isEmpty,
+        );
+      });
 
       test('abort is accepted even when already idle', () async {
         transport.queueMmrResponseIntSequence(BengleMmr.scaleCalState, [0, 0]);
@@ -169,7 +229,10 @@ void main() {
       });
 
       test('latch clamps the reference weight to 1..10000 g', () async {
-        transport.queueMmrResponseIntSequence(BengleMmr.scaleCalState, [0, 0]);
+        transport.queueMmrResponseIntSequence(
+          BengleMmr.scaleCalState,
+          List.filled(6, 0),
+        );
         transport.writes.clear();
 
         await bengle.startScaleCalibration(
@@ -188,7 +251,7 @@ void main() {
         transport.queueMmrResponseIntSequence(BengleMmr.scaleCalState, [
           0, // zero before
           1 << 24, // zero after
-          1 << 24, // latch before
+          5 << 24, // latch before
           2 << 24, // latch after
         ]);
 

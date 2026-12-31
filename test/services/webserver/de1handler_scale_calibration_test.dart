@@ -8,6 +8,8 @@ import 'package:reaprime/src/controllers/workflow_controller.dart';
 import 'package:reaprime/src/models/device/de1_interface.dart';
 import 'package:reaprime/src/models/device/impl/bengle/mock_bengle.dart';
 import 'package:reaprime/src/models/device/impl/mock_de1/mock_de1.dart';
+import 'package:reaprime/src/models/device/machine.dart';
+import 'package:reaprime/src/models/device/scale_calibration.dart';
 import 'package:reaprime/src/services/webserver_service.dart';
 import 'package:reaprime/src/settings/settings_controller.dart';
 import 'package:shelf_plus/shelf_plus.dart';
@@ -16,6 +18,28 @@ import '../../helpers/mock_device_discovery_service.dart';
 import '../../helpers/mock_settings_service.dart';
 import '../../helpers/test_scale.dart';
 import '../../helpers/test_scale_controller.dart';
+
+class _RefusingBengle extends MockBengle {
+  _RefusingBengle(this._substate);
+
+  final MachineSubstate _substate;
+
+  @override
+  Stream<MachineSnapshot> get currentSnapshot => super.currentSnapshot.map(
+    (snapshot) => snapshot.copyWith(
+      state: MachineStateSnapshot(
+        state: MachineState.idle,
+        substate: _substate,
+      ),
+    ),
+  );
+
+  @override
+  Future<bool> startScaleCalibration(
+    ScaleCalibrationCommand command, {
+    double? weightGrams,
+  }) async => false;
+}
 
 void main() {
   late Handler handler;
@@ -153,6 +177,29 @@ void main() {
       });
       expect(res.statusCode, 400);
     });
+
+    test('409 says the machine is warming up while it heats', () async {
+      await wireWith(_RefusingBengle(MachineSubstate.preparingForShot));
+      final res = await put('/api/v1/machine/scaleCalibration', {
+        'command': 'zero',
+      });
+      expect(res.statusCode, 409);
+      final body = jsonDecode(await res.readAsString());
+      expect(body['reason'], 'Machine is warming up, wait until it is ready');
+    });
+
+    test(
+      '409 keeps the general reason when the machine is not heating',
+      () async {
+        await wireWith(_RefusingBengle(MachineSubstate.idle));
+        final res = await put('/api/v1/machine/scaleCalibration', {
+          'command': 'zero',
+        });
+        expect(res.statusCode, 409);
+        final body = jsonDecode(await res.readAsString());
+        expect(body['reason'], 'machine busy or shot in progress');
+      },
+    );
 
     test('404 on plain DE1', () async {
       await wireWith(MockDe1());

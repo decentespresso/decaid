@@ -54,6 +54,13 @@ For the protocol addresses, types and units used by Decaid, see
   preserves fractional grams.
 - Client submissions are serialized so concurrent submissions cannot
   interleave their acceptance reads.
+- The first state read after a command can still return the old step. On
+  firmware 1067 and 1186 over USB the next read had the new step.
+  Decaid reads up to five times before it reports a refusal. A single read
+  reported commands that had started as refused.
+- Firmware 1186 also refuses `latch` while the machine warms up: all 33
+  attempts at `idle`/`preparingForShot` left the step unchanged, and the first
+  attempt after `idle`/`idle` started. The state register gives no reason.
 
 ## LED palette
 
