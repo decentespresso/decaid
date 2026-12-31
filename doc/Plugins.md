@@ -143,7 +143,7 @@ A Decaid plugin consists of two required files:
   - `network.websocket`: Open outbound WebSocket connections (`ws://` and `wss://`) through `host.transport`
   - `network.tcp`: Open outbound raw TCP connections through `host.transport`
   - `network.tls`: Open outbound TLS connections (platform trust store) through `host.transport`
-  - `network.discovery`: Browse declared mDNS/DNS-SD services through `host.discovery`; existing `api` and `network.*` permissions also allow it
+  - `network.discovery`: Browse declared mDNS/DNS-SD services through `host.discovery`. Like `notifications`, a plugin declaring it does not load on hosts that predate the permission; older hosts ignore the manifest `discovery` key and expose no `host.discovery`, so feature-detect and fall back.
   - `manage.extensions`: Call `host.localApi`, which reaches the plugin and skin
     management routes. A plugin holding it can install, replace, configure,
     enable, disable and remove any plugin or skin, change the default skin, start
@@ -1322,22 +1322,28 @@ if (typeof host.discovery?.browse === "function") {
 ```
 
 - `mdns` holds 1-8 entries with exactly `type` (`_<name>._tcp` or
-  `_<name>._udp`) and `namePrefix` (1-63 characters). An invalid entry makes the
-  manifest invalid. Other keys under `discovery` are ignored.
+  `_<name>._udp`) and a non-blank `namePrefix` (1-63 characters). An invalid
+  entry, including an explicit `mdns: null`, makes the manifest invalid. Other
+  keys under `discovery` are ignored.
 - `browse` resolves only instances whose name starts with a declared
-  `namePrefix` for that `serviceType` (case-insensitive), so a plugin never sees
-  unrelated devices such as printers. A requested `namePrefix` may narrow a
-  declared one but not widen or replace it. Undeclared types and other
-  prefixes reject with `code: "validation"` without browsing. `serviceType`
-  may also be passed as `type`.
+  `namePrefix` for that `serviceType` (both matched case-insensitively), so a
+  plugin never sees unrelated devices such as printers. A requested
+  `namePrefix` may narrow a declared one but not widen or replace it and must
+  not be blank. Undeclared types and other prefixes reject with
+  `code: "validation"` without browsing. `serviceType` may also be passed as
+  `type`.
 - Each result has the instance `name`, `host` (the advertised host name without
-  the trailing dot, or the first address), `port`, `addresses` (IPv4 first) and
-  `txt` (the TXT record as a string map). At most 32 results are returned.
-  Prefer storing an address: `.local` resolution is not guaranteed on Android.
-- `browse` requires `network.discovery`, or one of the existing `api` or
-  `network.*` permissions, and rejects with `code: "permission"` otherwise. One
-  browse runs per plugin at a time; a concurrent call rejects with
-  `code: "busy"`.
+  the trailing dot, or the first address), `port`, `addresses` (valid IPv4
+  addresses first) and `txt` (the TXT record as a string map). At most 32
+  results are returned. Prefer storing an address: `.local` resolution is not
+  guaranteed on Android.
+- `browse` requires the `network.discovery` permission and rejects with
+  `code: "permission"` otherwise. One browse runs per plugin at a time; a
+  concurrent call rejects with `code: "busy"`. The host enforces the timeout
+  (including initialization); a timeout or failure cleans up the native browser
+  and releases the busy state so a later browse can run. Unloading or replacing
+  the plugin generation promptly cancels the browse and stops the native
+  browser before a reload can start another.
 - Browsing is passive and read-only; discovery grants no connection. Opening
   the found device still needs the usual `fetch` or `host.transport`
   permission.
@@ -1346,7 +1352,8 @@ if (typeof host.discovery?.browse === "function") {
   return no results there.
 
 Hosts without this API have no `host.discovery` and ignore the manifest key,
-so feature-detect and fall back to manual address entry.
+so feature-detect and fall back to manual address entry. A manifest declaring
+`network.discovery` will not load on hosts that predate that permission.
 
 ## Network Transports (`host.transport`)
 

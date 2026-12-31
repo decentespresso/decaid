@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:bonsoir/bonsoir.dart';
 
@@ -31,8 +32,8 @@ List<PluginMdnsDeclaration> parsePluginDiscovery(dynamic json) {
   if (json is! Map) {
     throw const FormatException('Plugin discovery must be an object');
   }
+  if (!json.containsKey('mdns')) return const [];
   final mdns = json['mdns'];
-  if (mdns == null) return const [];
   if (mdns is! List || mdns.isEmpty || mdns.length > 8) {
     throw const FormatException('Plugin mdns discovery must be 1-8 entries');
   }
@@ -61,6 +62,9 @@ typedef PluginDiscoveryRequest = ({
   Duration timeout,
 });
 
+bool _sameServiceType(String left, String right) =>
+    left.toLowerCase() == right.toLowerCase();
+
 PluginDiscoveryRequest resolvePluginDiscoveryRequest(
   List<PluginMdnsDeclaration> declared,
   Object? options,
@@ -71,26 +75,36 @@ PluginDiscoveryRequest resolvePluginDiscoveryRequest(
   final serviceType = options.containsKey('serviceType')
       ? options['serviceType']
       : options['type'];
-  final prefixes = declared
-      .where((entry) => entry.serviceType == serviceType)
-      .map((entry) => entry.namePrefix);
-  if (serviceType is! String || prefixes.isEmpty) {
+  if (serviceType is! String) {
     throw const FormatException(
       'serviceType is not declared in the manifest discovery.mdns',
     );
   }
+  final matching = declared
+      .where((entry) => _sameServiceType(entry.serviceType, serviceType))
+      .toList();
+  if (matching.isEmpty) {
+    throw const FormatException(
+      'serviceType is not declared in the manifest discovery.mdns',
+    );
+  }
+  final prefixes = matching.map((entry) => entry.namePrefix);
   final requested = options['namePrefix'];
   if (requested != null && requested is! String) {
     throw const FormatException('namePrefix must be a string');
   }
-  if (requested is String &&
-      !prefixes.any((prefix) => _startsWithIgnoreCase(requested, prefix))) {
-    throw const FormatException(
-      'namePrefix must start with a declared namePrefix for this serviceType',
-    );
+  if (requested is String) {
+    if (requested.trim().isEmpty) {
+      throw const FormatException('namePrefix must not be empty');
+    }
+    if (!prefixes.any((prefix) => _startsWithIgnoreCase(requested, prefix))) {
+      throw const FormatException(
+        'namePrefix must start with a declared namePrefix for this serviceType',
+      );
+    }
   }
   final timeoutMs = options['timeoutMs'];
-  if (timeoutMs != null && timeoutMs is! num) {
+  if (timeoutMs != null && (timeoutMs is! num || !timeoutMs.isFinite)) {
     throw const FormatException('timeoutMs must be a number');
   }
   final timeout = timeoutMs == null
@@ -102,7 +116,7 @@ PluginDiscoveryRequest resolvePluginDiscoveryRequest(
           ),
         );
   return (
-    serviceType: serviceType,
+    serviceType: matching.first.serviceType,
     namePrefixes: requested is String ? [requested] : prefixes.toList(),
     timeout: timeout,
   );
@@ -114,6 +128,18 @@ bool pluginDiscoveryNameMatches(String name, List<String> namePrefixes) =>
 bool _startsWithIgnoreCase(String value, String prefix) =>
     value.toLowerCase().startsWith(prefix.toLowerCase());
 
+InternetAddress? _parseIpAddress(String address) {
+  final scopeIndex = address.indexOf('%');
+  final host = scopeIndex < 0 ? address : address.substring(0, scopeIndex);
+  if (host.isEmpty) return null;
+  return InternetAddress.tryParse(host);
+}
+
+bool _isIpv4Address(String address) =>
+    _parseIpAddress(address)?.type == InternetAddressType.IPv4;
+
+bool _isValidIpAddress(String address) => _parseIpAddress(address) != null;
+
 class PluginMdnsService {
   const PluginMdnsService({
     required this.name,
@@ -124,18 +150,22 @@ class PluginMdnsService {
   });
 
   factory PluginMdnsService.fromBonsoir(BonsoirService service) {
-    final ipv4 = RegExp(r'^\d{1,3}(\.\d{1,3}){3}$');
     final addresses = [
-      ...service.hostAddresses.where(ipv4.hasMatch),
-      ...service.hostAddresses.where((address) => !ipv4.hasMatch(address)),
+      ...service.hostAddresses.where(_isIpv4Address),
+      ...service.hostAddresses.where(
+        (address) => !_isIpv4Address(address) && _isValidIpAddress(address),
+      ),
     ];
     final hostname = service.hostname;
+    final trimmedHostname = hostname != null && hostname.isNotEmpty
+        ? (hostname.endsWith('.')
+              ? hostname.substring(0, hostname.length - 1)
+              : hostname)
+        : '';
     return PluginMdnsService(
       name: service.name,
-      host: hostname != null && hostname.isNotEmpty
-          ? (hostname.endsWith('.')
-                ? hostname.substring(0, hostname.length - 1)
-                : hostname)
+      host: trimmedHostname.isNotEmpty
+          ? trimmedHostname
           : (addresses.isEmpty ? service.name : addresses.first),
       port: service.port,
       addresses: addresses,
@@ -164,37 +194,188 @@ typedef PluginMdnsBrowser = Future<List<PluginMdnsService>> Function(
   bool Function(String name) accepts,
 );
 
+typedef PluginMdnsBrowseStarter = PluginMdnsBrowseSession Function(
+  String serviceType,
+  Duration timeout,
+  bool Function(String name) accepts,
+);
+
+abstract interface class PluginMdnsBrowseSession {
+  Future<List<PluginMdnsService>> get result;
+
+  Future<void> cancel();
+}
+
+class PluginDiscoveryTimeoutException implements Exception {
+  const PluginDiscoveryTimeoutException();
+
+  @override
+  String toString() => 'Discovery timed out';
+}
+
+class PluginDiscoveryCancelledException implements Exception {
+  const PluginDiscoveryCancelledException();
+
+  @override
+  String toString() => 'Discovery cancelled';
+}
+
+class PluginMdnsFutureBrowse implements PluginMdnsBrowseSession {
+  PluginMdnsFutureBrowse(Future<List<PluginMdnsService>> future) {
+    future.then(
+      (value) {
+        if (!_result.isCompleted) _result.complete(value);
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        if (!_result.isCompleted) _result.completeError(error, stackTrace);
+      },
+    );
+  }
+
+  final Completer<List<PluginMdnsService>> _result = Completer();
+
+  @override
+  Future<List<PluginMdnsService>> get result => _result.future;
+
+  @override
+  Future<void> cancel() async {
+    if (!_result.isCompleted) {
+      _result.completeError(const PluginDiscoveryCancelledException());
+    }
+  }
+}
+
+PluginMdnsBrowseSession startBonsoirMdnsBrowse(
+  String serviceType,
+  Duration timeout,
+  bool Function(String name) accepts,
+) => _BonsoirMdnsBrowse(serviceType, timeout, accepts);
+
 Future<List<PluginMdnsService>> browseMdnsWithBonsoir(
   String serviceType,
   Duration timeout,
   bool Function(String name) accepts,
-) async {
-  final discovery = BonsoirDiscovery(type: serviceType);
-  final resolved = <String, BonsoirService>{};
-  await discovery.initialize();
-  final subscription = discovery.eventStream!.listen((event) {
-    switch (event) {
-      case BonsoirDiscoveryServiceFoundEvent():
-        if (accepts(event.service.name)) {
-          event.service.resolve(discovery.serviceResolver);
-        }
-      case BonsoirDiscoveryServiceResolvedEvent():
-        if (accepts(event.service.name)) {
-          resolved[event.service.name] = event.service;
-        }
-      case BonsoirDiscoveryServiceLostEvent():
-        resolved.remove(event.service.name);
-      default:
-    }
-  });
-  try {
-    await discovery.start();
-    await Future<void>.delayed(timeout);
-  } finally {
-    await subscription.cancel();
-    try {
-      await discovery.stop();
-    } catch (_) {}
+) => startBonsoirMdnsBrowse(serviceType, timeout, accepts).result;
+
+class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
+  _BonsoirMdnsBrowse(this.serviceType, this.timeout, this.accepts) {
+    _result = _run();
   }
-  return resolved.values.map(PluginMdnsService.fromBonsoir).toList();
+
+  final String serviceType;
+  final Duration timeout;
+  final bool Function(String name) accepts;
+  late final Future<List<PluginMdnsService>> _result;
+  final Completer<void> _timerDone = Completer<void>();
+  final Completer<Object> _abort = Completer<Object>();
+  final Completer<void> _finished = Completer<void>();
+  BonsoirDiscovery? _discovery;
+  StreamSubscription<BonsoirDiscoveryEvent>? _subscription;
+  Timer? _timer;
+  bool _started = false;
+  bool _cancelled = false;
+
+  @override
+  Future<List<PluginMdnsService>> get result => _result;
+
+  void _abortWith(Object reason) {
+    if (_abort.isCompleted) return;
+    _abort.complete(reason);
+  }
+
+  Future<T> _race<T>(Future<T> operation) {
+    final completer = Completer<T>();
+    operation.then(
+      (value) {
+        if (!completer.isCompleted) completer.complete(value);
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        if (!completer.isCompleted) {
+          completer.completeError(error, stackTrace);
+        }
+      },
+    );
+    _abort.future.then((reason) {
+      if (!completer.isCompleted) {
+        completer.completeError(
+          reason is Exception ? reason : StateError('$reason'),
+        );
+      }
+    });
+    return completer.future;
+  }
+
+  Future<List<PluginMdnsService>> _run() async {
+    final resolved = <String, BonsoirService>{};
+    try {
+      _timer = Timer(timeout, () {
+        if (_abort.isCompleted || _timerDone.isCompleted) return;
+        if (!_started) {
+          _abortWith(const PluginDiscoveryTimeoutException());
+        } else {
+          _timerDone.complete();
+        }
+      });
+      final discovery = BonsoirDiscovery(type: serviceType);
+      _discovery = discovery;
+      await _race(discovery.initialize());
+      if (_cancelled) throw const PluginDiscoveryCancelledException();
+      final stream = discovery.eventStream;
+      if (stream == null) {
+        throw StateError('Bonsoir discovery did not expose an event stream');
+      }
+      _subscription = stream.listen((event) {
+        switch (event) {
+          case BonsoirDiscoveryServiceFoundEvent():
+            if (accepts(event.service.name)) {
+              try {
+                unawaited(
+                  event.service
+                      .resolve(discovery.serviceResolver)
+                      .catchError((Object _) {}),
+                );
+              } catch (_) {}
+            }
+          case BonsoirDiscoveryServiceResolvedEvent():
+            if (accepts(event.service.name)) {
+              resolved[event.service.name] = event.service;
+            }
+          case BonsoirDiscoveryServiceUpdatedEvent():
+            if (accepts(event.service.name)) {
+              resolved[event.service.name] = event.service;
+            }
+          case BonsoirDiscoveryServiceLostEvent():
+            resolved.remove(event.service.name);
+          default:
+        }
+      });
+      await _race(discovery.start());
+      if (_cancelled) throw const PluginDiscoveryCancelledException();
+      _started = true;
+      await _race(_timerDone.future);
+      if (_cancelled) throw const PluginDiscoveryCancelledException();
+      return resolved.values.map(PluginMdnsService.fromBonsoir).toList();
+    } finally {
+      _timer?.cancel();
+      final subscription = _subscription;
+      _subscription = null;
+      try {
+        await subscription?.cancel();
+      } catch (_) {}
+      final discovery = _discovery;
+      if (discovery != null) {
+        try {
+          await discovery.stop().timeout(const Duration(seconds: 2));
+        } catch (_) {}
+      }
+      if (!_finished.isCompleted) _finished.complete();
+    }
+  }
+
+  @override
+  Future<void> cancel() async {
+    _cancelled = true;
+    _abortWith(const PluginDiscoveryCancelledException());
+    await _finished.future;
+  }
 }
