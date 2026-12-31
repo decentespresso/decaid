@@ -1,9 +1,59 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_js/flutter_js.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:reaprime/src/notifications/native_notification.dart';
+import 'package:reaprime/src/notifications/notification_center.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
 import 'package:reaprime/src/services/storage/kv_store_service.dart';
+
+Future<void> waitForNotification(
+  NotificationCenter center,
+  bool Function(List<NativeNotification> notices) condition,
+) async {
+  if (!condition(center.value)) {
+    final completed = Completer<void>();
+    void listener() {
+      if (condition(center.value) && !completed.isCompleted) {
+        completed.complete();
+      }
+    }
+
+    center.addListener(listener);
+    try {
+      listener();
+      await completed.future;
+    } finally {
+      center.removeListener(listener);
+    }
+  }
+  await center.settled;
+}
+
+Future<void> waitForNotificationRemoval(
+  NotificationCenter center,
+  bool Function(NativeNotification notice) matches,
+) async {
+  final seen = Completer<void>();
+  final removed = Completer<void>();
+  void listener() {
+    final present = center.value.any(matches);
+    if (present && !seen.isCompleted) seen.complete();
+    if (seen.isCompleted && !present && !removed.isCompleted) {
+      removed.complete();
+    }
+  }
+
+  center.addListener(listener);
+  try {
+    await seen.future;
+    await removed.future;
+  } finally {
+    center.removeListener(listener);
+  }
+  await center.settled;
+}
 
 void useEmptyAssetBundle() {
   final messenger =

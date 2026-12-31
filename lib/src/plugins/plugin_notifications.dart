@@ -86,21 +86,22 @@ String resolvePluginSurfaceAction(PluginManifest manifest, Map action) {
       ? surface.id == surfaceId
       : surface.endpoint == endpoint;
   if (deviceId == null) {
-    final surface = manifest.surfaces.firstWhereOrNull(matches);
-    if (surface == null) {
+    final surfaces = manifest.surfaces.where(matches).toList();
+    if (surfaces.length != 1) {
       throw const FormatException('Undeclared plugin surface');
     }
-    return pluginSurfaceHref(manifest.id, surface);
+    return pluginSurfaceHref(manifest.id, surfaces.single);
   }
-  final surface = manifest.drivers
+  final surfaces = manifest.drivers
       .expand((driver) => driver.surfaces)
-      .firstWhereOrNull(matches);
-  if (surface == null) {
+      .where(matches)
+      .toList();
+  if (surfaces.length != 1) {
     throw const FormatException('Undeclared plugin device surface');
   }
   return PluginDeviceSurfaceAuthority(
     pluginId: manifest.id,
-    surfaces: [surface],
+    surfaces: [surfaces.single],
   ).resolve(notificationText(deviceId, 256)).single['href']!;
 }
 

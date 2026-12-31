@@ -398,16 +398,10 @@ function createPlugin(host) {
           await service.addPlugin(dir.path);
           service.pluginManager.hostApiPort = () => api.port;
           await service.loadPlugin(reviewId);
-          for (
-            var i = 0;
-            i < 200 &&
-                service.pluginManager.notifications.value
-                    .where((notice) => notice.sourceId == reviewId)
-                    .isEmpty;
-            i++
-          ) {
-            await Future<void>.delayed(const Duration(milliseconds: 10));
-          }
+          await waitForNotification(
+            service.pluginManager.notifications,
+            (notices) => notices.any((notice) => notice.sourceId == reviewId),
+          );
           await service.pluginManager.notifications.settled;
           final notice = service.pluginManager.notifications.value.singleWhere(
             (notice) => notice.sourceId == reviewId,

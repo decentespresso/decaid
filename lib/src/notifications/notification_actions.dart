@@ -89,6 +89,7 @@ class NotificationActions extends ChangeNotifier with WidgetsBindingObserver {
         if (!await open(notice, action.href!)) {
           throw StateError('Plugin page could not be opened');
         }
+        if (!_disposed) center.reportAction(activation, action, 'returned');
       } else if (action.type == NotificationActionType.reviewMachineControl) {
         await onReviewMachineControl?.call(notice);
       } else if (action.type == NotificationActionType.viewUpdate ||
@@ -126,7 +127,10 @@ class NotificationActions extends ChangeNotifier with WidgetsBindingObserver {
       }
     } finally {
       if (!_disposed) {
-        if (_returnedDuringLaunch) _reportReturns();
+        if (_returnedDuringLaunch) {
+          _returnedDuringLaunch = false;
+          _reportReturns();
+        }
         _launching = false;
         notifyListeners();
       }

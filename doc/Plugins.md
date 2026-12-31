@@ -280,11 +280,13 @@ host.notify({
   The page validates the device identity, as for any device surface.
 - `pluginId`, when present, must be the posting plugin's own ID. A plugin can
   never open another plugin's pages or an arbitrary URL; the host resolves the
-  href when the notice is published.
+  href when the notice is published. An `endpoint` target must match exactly one
+  declared surface; an ambiguous endpoint is rejected like an undeclared one.
 
-An undeclared target, another plugin's ID or an unknown key rejects the notice
-with `reason: "validation"`. Hosts without this action reject it the same way,
-so feature-detect from `notificationResult` and republish without the action:
+An undeclared or ambiguous target, another plugin's ID or an unknown key rejects
+the notice with `reason: "validation"`. Hosts without this action reject it the
+same way, so feature-detect from `notificationResult` and republish without the
+action:
 
 ```javascript
 onEvent(event) {
@@ -302,12 +304,12 @@ machine?", with **Allow** (grants, like the switch on the Plugins screen, and
 removes the notice) and **Not now**. Plugins cannot post this action type.
 
 For `openPluginSurface` the plugin receives `notificationAction` with phase
-`activated` when the user taps the action, followed by `failed` if the page
-cannot be opened. There is no `returned` phase. The host-only
-`reviewMachineControl` action emits no `notificationAction` to plugins. Plugins
-cannot supply native routes, custom
-URL schemes, executable callbacks, automatic actions, or UI priority. The host
-displays the plugin name/ID and external destination hostname alongside the copy.
+`activated` when the user taps the action, followed by `returned` once when the
+native surface sheet closes, or `failed` if the page cannot be opened. The
+host-only `reviewMachineControl` action emits no `notificationAction` to
+plugins. Plugins cannot supply native routes, custom URL schemes, executable
+callbacks, automatic actions, or UI priority. The host displays the plugin
+name/ID and external destination hostname alongside the copy.
 
 Notifications represent current conditions, not transient feedback or history.
 The launcher Notifications destination shows all current conditions, including
@@ -343,13 +345,17 @@ unknown saved snapshots remain untouched rather than resetting the center.
 
 `notificationAction` is delivered only to the originating plugin, with payload
 `{id, actionId, phase}`. `activated` means the user invoked an action; `failed`
-reports an unsuccessful external launch. `returned` is delivered once after a
-successful external launch and a subsequent leave/resume transition, provided the
-notification and plugin generation remain current. It is not evidence that an
-external task succeeded. The plugin decides whether to refresh or retry.
+reports an unsuccessful external launch or plugin page open. `returned` is
+delivered once after a successful external launch and a subsequent leave/resume
+transition, or once when an opened native plugin surface sheet closes, provided
+the notification and plugin generation remain current. It is not evidence that
+an external task or plugin task succeeded. The plugin decides whether to
+refresh or retry.
 The app tracks browser return independently of the overlay. Closing the overlay
 or marking a notice read does not cancel an outstanding return; replacement,
-removal and generation retirement do.
+removal and generation retirement do. A plugin surface sheet likewise reports
+`returned` only when it closes while the notification and generation remain
+current.
 
 There is no generic user dismissal, trash control, Dismiss all, or user-dismissal
 event. `host.dismissNotification(id?)` remains the originating plugin's operation

@@ -180,6 +180,85 @@ void main() {
       }
     });
 
+    test('rejects endpoint targets matching more than one surface', () {
+      final ambiguous = PluginManifest.fromJson({
+        'id': 'e64',
+        'name': 'E64',
+        'version': '1.0.0',
+        'apiVersion': 1,
+        'settings': <String, dynamic>{},
+        'author': 'Test',
+        'description': 'Test',
+        'permissions': ['api', 'notifications'],
+        'api': [
+          for (final id in ['setup', 'device-settings'])
+            {'id': id, 'type': 'http', 'data': <String, dynamic>{}},
+        ],
+        'surfaces': [
+          {'id': 'setup', 'role': 'setup', 'endpoint': 'setup'},
+          {'id': 'check', 'role': 'diagnostics', 'endpoint': 'setup'},
+        ],
+        'drivers': [
+          {
+            'id': 'grinder-a',
+            'type': 'grinder',
+            'surfaces': [
+              {
+                'id': 'device-settings',
+                'role': 'settings',
+                'endpoint': 'device-settings',
+              },
+            ],
+          },
+          {
+            'id': 'grinder-b',
+            'type': 'grinder',
+            'surfaces': [
+              {
+                'id': 'device-settings',
+                'role': 'settings',
+                'endpoint': 'device-settings',
+              },
+            ],
+          },
+        ],
+      });
+      NativeNotification parseWith(Map<String, dynamic> action) =>
+          parsePluginNotification(
+            pluginId: 'e64',
+            pluginName: 'E64',
+            payload: {
+              'id': 'setup',
+              'message': 'E64 needs setup',
+              'action': {'id': 'open', 'label': 'Set up', ...action},
+            },
+            canOpenAccount: false,
+            manifest: ambiguous,
+          );
+
+      for (final action in [
+        {'type': 'openPluginSurface', 'endpoint': 'setup'},
+        {
+          'type': 'openPluginSurface',
+          'endpoint': 'device-settings',
+          'deviceId': 'grinder 1',
+        },
+      ]) {
+        expect(
+          () => parseWith(action),
+          throwsFormatException,
+          reason: '$action',
+        );
+      }
+      expect(
+        parseWith({'type': 'openPluginSurface', 'surfaceId': 'check'})
+            .actions
+            .single
+            .href,
+        '/api/v1/plugins/e64/setup?ui=1&surface=check',
+      );
+    });
+
     test('without a manifest the action is not permitted', () {
       expect(
         () => parsePluginNotification(

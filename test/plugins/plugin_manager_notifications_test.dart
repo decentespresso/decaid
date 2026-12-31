@@ -44,7 +44,6 @@ void main() {
         }
       ''',
     );
-    await Future<void>.delayed(const Duration(milliseconds: 20));
   }
 
   const notice = '''{
@@ -60,6 +59,10 @@ void main() {
         PluginPermissions.notifications,
       );
       await load('first', onLoad: 'host.notify($notice);');
+      await waitForNotification(
+        manager.notifications,
+        (notices) => notices.any((notice) => notice.sourceId == 'first'),
+      );
       expect(manager.notifications.value.single.sourceId, 'first');
       await expectLater(
         load('denied', allowed: false, onLoad: 'host.notify($notice);'),
@@ -75,6 +78,13 @@ void main() {
     'raw bridge cannot bypass permission checks or spoof another owner',
     () async {
       await load('first', onLoad: 'host.notify($notice);');
+      await waitForNotification(
+        manager.notifications,
+        (notices) => notices.any((notice) => notice.sourceId == 'first'),
+      );
+      final checked = manager.emitStream.firstWhere(
+        (event) => event['pluginId'] == 'denied' && event['event'] == 'checked',
+      );
       await load(
         'denied',
         allowed: false,
@@ -82,8 +92,11 @@ void main() {
             '''
       pluginHostBridge.notify(pluginBridgeToken, pluginGeneration, $notice);
       globalThis.host.notify('first', pluginGeneration, $notice);
+      host.emit('checked', 1);
     ''',
       );
+      await checked;
+      await manager.notifications.settled;
       expect(manager.notifications.value.single.sourceId, 'first');
     },
   );
@@ -93,15 +106,28 @@ void main() {
     final subscription = manager.emitStream.listen(events.add);
     addTearDown(subscription.cancel);
     await load('first', onLoad: 'host.notify($notice);');
+    await waitForNotification(
+      manager.notifications,
+      (notices) => notices.any((notice) => notice.sourceId == 'first'),
+    );
+    final removed = waitForNotificationRemoval(
+      manager.notifications,
+      (notice) => notice.sourceId == 'second',
+    );
     await load(
       'second',
       onLoad: 'host.notify($notice); host.dismissNotification("condition");',
     );
+    await removed;
     expect(manager.notifications.value.single.sourceId, 'first');
     await load('second', onLoad: 'host.notify($notice);');
+    await waitForNotification(
+      manager.notifications,
+      (notices) => notices.any((notice) => notice.sourceId == 'second'),
+    );
     await manager.unloadPlugin('first');
     expect(manager.notifications.value.single.sourceId, 'second');
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await pumpEventQueue();
     expect(events, isEmpty);
   });
 
@@ -157,13 +183,23 @@ void main() {
     addTearDown(subscription.cancel);
     await load('first', onLoad: 'host.notify($notice);');
     await load('second', onLoad: 'host.notify($notice);');
+    await waitForNotification(
+      manager.notifications,
+      (notices) => notices.map((notice) => notice.sourceId).toSet().containsAll(
+        ['first', 'second'],
+      ),
+    );
     await manager.notifications.markRead(manager.notifications.value);
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await pumpEventQueue();
     expect(events, isEmpty);
     expect(manager.notifications.value, hasLength(2));
     await manager.unloadPlugin('first');
     await load('first', onLoad: 'host.notify($notice);');
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await waitForNotification(
+      manager.notifications,
+      (notices) => notices.length == 2 && notices.last.sourceId == 'first',
+    );
+    await pumpEventQueue();
     expect(events, isEmpty);
     expect(manager.notifications.value.map((notice) => notice.sourceId), [
       'second',
@@ -177,7 +213,7 @@ void main() {
     addTearDown(subscription.cancel);
     await load('denied', allowed: false, reportResults: true);
     manager.dispatchEvent('denied', 'notificationResult', {'id': 'condition'});
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await pumpEventQueue();
     expect(events, isEmpty);
   });
 
@@ -189,16 +225,28 @@ void main() {
       addTearDown(subscription.cancel);
       await load('first', onLoad: 'host.notify($notice);');
       await load('second', onLoad: 'host.notify($notice);');
+      await waitForNotification(
+        manager.notifications,
+        (notices) =>
+            notices.length == 2 &&
+            notices.first.sourceId == 'first' &&
+            notices.last.sourceId == 'second',
+      );
       final old = manager.notifications.value.first;
       final activation = manager.notifications.activation(old);
+      final actionEvent = manager.emitStream.firstWhere(
+        (event) => event['pluginId'] == 'first' && event['event'] == 'action',
+      );
       manager.notifications.reportAction(
         activation,
         old.actions.single,
         'activated',
       );
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-      expect(events.single['pluginId'], 'first');
-      expect(jsonEncode(events.single['payload']), contains('activated'));
+      final delivered = await actionEvent;
+      await pumpEventQueue();
+      expect(delivered['pluginId'], 'first');
+      expect(jsonEncode(delivered['payload']), contains('activated'));
+      expect(events, hasLength(1));
       await manager.unloadPlugin('first');
       await load('first', onLoad: 'host.notify($notice);');
       manager.notifications.reportAction(
@@ -206,7 +254,7 @@ void main() {
         old.actions.single,
         'returned',
       );
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await pumpEventQueue();
       expect(events.length, 1);
     },
   );
@@ -214,17 +262,17 @@ void main() {
   test(
     'notify returns a request ID and targeted durable delivery results',
     () async {
-      final events = <Map<String, dynamic>>[];
-      final subscription = manager.emitStream.listen(events.add);
-      addTearDown(subscription.cancel);
       await load('other', reportResults: true);
+      final resultEvent = manager.emitStream.firstWhere(
+        (event) => event['pluginId'] == 'first' && event['event'] == 'result',
+      );
       await load(
         'first',
         reportResults: true,
         onLoad: 'globalThis.noticeRequest = host.notify($notice);',
       );
-      expect(events.single['pluginId'], 'first');
-      final result = events.single['payload'] as Map;
+      final delivered = await resultEvent;
+      final result = delivered['payload'] as Map;
       expect(
         result['requestId'],
         manager
@@ -273,16 +321,21 @@ void main() {
       kvStore: FakeKeyValueStoreService(),
       notifications: center,
     );
-    final events = <Map<String, dynamic>>[];
-    final subscription = manager.emitStream.listen(events.add);
-    addTearDown(subscription.cancel);
+    final resultEvent = manager.emitStream.firstWhere(
+      (event) => event['event'] == 'result',
+    );
     await load('first', reportResults: true, onLoad: 'host.notify($notice);');
-    expect((events.single['payload'] as Map)['reason'], 'storage');
+    final delivered = await resultEvent;
+    expect((delivered['payload'] as Map)['reason'], 'storage');
     expect(center.value, isEmpty);
   });
 
   test('runtime shutdown and reload retain notices while explicit unload removes them', () async {
     await load('first', onLoad: 'host.notify($notice);');
+    await waitForNotification(
+      manager.notifications,
+      (notices) => notices.any((notice) => notice.sourceId == 'first'),
+    );
     await manager.notifications.markRead(manager.notifications.value);
     final old = manager.notifications.activation(
       manager.notifications.value.single,
@@ -295,6 +348,12 @@ void main() {
     );
     expect(manager.notifications.isCurrent(old), isFalse);
     await load('first', onLoad: 'host.notify($notice);');
+    await waitForNotification(
+      manager.notifications,
+      (notices) =>
+          notices.length == 1 &&
+          manager.notifications.isConfirmed(notices.single),
+    );
     expect(manager.notifications.unreadCount, 0);
     expect(
       manager.notifications.isConfirmed(manager.notifications.value.single),
@@ -309,9 +368,14 @@ void main() {
   });
 
   test('a plugin notice may open its own declared setup surface', () async {
-    final results = <Object?>[];
-    final sub = manager.emitStream.listen((e) => results.add(e['payload']));
-    addTearDown(sub.cancel);
+    final results = manager.emitStream
+        .where(
+          (event) =>
+              event['pluginId'] == 'setup.owner' && event['event'] == 'result',
+        )
+        .map((event) => event['payload'] as Map)
+        .take(2)
+        .toList();
     await manager.loadPlugin(
       id: 'setup.owner',
       manifest: PluginManifest.fromJson({
@@ -349,7 +413,8 @@ void main() {
         }
       ''',
     );
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+    final delivered = await results;
+    await manager.notifications.settled;
 
     final notice = manager.notifications.value.single;
     expect(notice.id, 'setup');
@@ -358,11 +423,11 @@ void main() {
       '/api/v1/plugins/setup.owner/setup?ui=1&surface=setup',
     );
     expect(
-      results.map((r) => (r as Map)['status'] ?? r).toList(),
+      delivered.map((result) => result['status']),
       containsAll(['accepted', 'rejected']),
     );
     expect(
-      results.whereType<Map>().where((r) => r['status'] == 'rejected').single,
+      delivered.singleWhere((result) => result['status'] == 'rejected'),
       containsPair('reason', 'validation'),
     );
   });

@@ -281,8 +281,88 @@ void main() {
       await actions.activate(notice, notice.actions.single);
 
       expect(opened, ['plugin ${surfaceAction.href}']);
-      expect(phases, ['activated']);
+      expect(phases, ['activated', 'returned']);
       expect(actions.errorFor(notice), isNull);
+    });
+
+    test(
+      'openPluginSurface reports returned once when the sheet closes',
+      () async {
+        final opened = <String>[];
+        final closed = Completer<bool>();
+        actions.dispose();
+        actions = NotificationActions(
+          center: center,
+          onOpenAccount: () {},
+          launch: (_) => throw StateError('no external launch'),
+          onOpenPluginSurface: (notice, href) {
+            opened.add('${notice.sourceId} $href');
+            return closed.future;
+          },
+        );
+        final notice = await publish(surfaceAction);
+
+        final opening = actions.activate(notice, notice.actions.single);
+        expect(opened, ['plugin ${surfaceAction.href}']);
+        expect(phases, ['activated']);
+        expect(actions.busy, isTrue);
+
+        await actions.activate(notice, notice.actions.single);
+        expect(opened, hasLength(1));
+
+        actions.didChangeAppLifecycleState(AppLifecycleState.inactive);
+        actions.didChangeAppLifecycleState(AppLifecycleState.resumed);
+        expect(phases, ['activated']);
+        expect(actions.busy, isTrue);
+
+        closed.complete(true);
+        await opening;
+        expect(phases, ['activated', 'returned']);
+        expect(actions.busy, isFalse);
+        expect(actions.errorFor(notice), isNull);
+      },
+    );
+
+    test(
+      'retiring a notice while its sheet is open suppresses returned',
+      () async {
+        final closed = Completer<bool>();
+        actions.dispose();
+        actions = NotificationActions(
+          center: center,
+          onOpenAccount: () {},
+          launch: (_) => throw StateError('no external launch'),
+          onOpenPluginSurface: (_, _) => closed.future,
+        );
+        final notice = await publish(surfaceAction);
+
+        final opening = actions.activate(notice, notice.actions.single);
+        expect(phases, ['activated']);
+        expect(actions.busy, isTrue);
+        await center.removeSource(NotificationNamespace.plugin, 'plugin');
+        closed.complete(true);
+        await opening;
+
+        expect(phases, ['activated']);
+        expect(actions.busy, isFalse);
+      },
+    );
+
+    test('a surface that throws reports failure without returned', () async {
+      actions.dispose();
+      actions = NotificationActions(
+        center: center,
+        onOpenAccount: () {},
+        launch: (_) => throw StateError('no external launch'),
+        onOpenPluginSurface: (_, _) async => throw StateError('no sheet'),
+      );
+      final notice = await publish(surfaceAction);
+
+      await actions.activate(notice, notice.actions.single);
+
+      expect(phases, ['activated', 'failed']);
+      expect(actions.busy, isFalse);
+      expect(actions.errorFor(notice), isNotNull);
     });
 
     test('a surface that cannot open reports failure', () async {

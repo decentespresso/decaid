@@ -115,15 +115,14 @@ function createPlugin(host) {
         'action: { id: "open", label: "Set up", type: "openPluginSurface", '
         'surfaceId: "setup" } });';
 
-    Future<void> settle() async {
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-      await service.pluginManager.notifications.settled;
-    }
-
     test('a setup notice marks the plugin as needing setup', () async {
       await install('setup.reaplugin', surfaces: setupSurface, onLoad: notify);
       await service.loadPlugin('setup.reaplugin');
-      await settle();
+      await waitForNotification(
+        service.pluginManager.notifications,
+        (notices) =>
+            notices.any((notice) => notice.sourceId == 'setup.reaplugin'),
+      );
 
       final plugin = await listed('setup.reaplugin');
 
@@ -137,8 +136,12 @@ function createPlugin(host) {
         surfaces: setupSurface,
         onLoad: '$notify host.dismissNotification("setup");',
       );
+      final removed = waitForNotificationRemoval(
+        service.pluginManager.notifications,
+        (notice) => notice.sourceId == 'done.reaplugin',
+      );
       await service.loadPlugin('done.reaplugin');
-      await settle();
+      await removed;
 
       final plugin = await listed('done.reaplugin');
 
