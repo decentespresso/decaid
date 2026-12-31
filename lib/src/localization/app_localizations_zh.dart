@@ -3267,6 +3267,9 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String get notValidJson => '不是有效的 JSON';
+
+  @override
   String get checkingAccountStatus => '正在检查账户状态';
 
   @override
@@ -7537,6 +7540,9 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
   String failedToSaveSettings(Object error) {
     return '儲存設定失敗：$error';
   }
+
+  @override
+  String get notValidJson => '不是有效的 JSON';
 
   @override
   String get checkingAccountStatus => '正在檢查帳戶狀態';

@@ -5710,6 +5710,12 @@ abstract class AppLocalizations {
   /// **'Failed to save settings: {error}'**
   String failedToSaveSettings(Object error);
 
+  /// Validation error under a multiline plugin setting whose text starts with { or [ but is not valid JSON.
+  ///
+  /// In en, this message translates to:
+  /// **'Not valid JSON'**
+  String get notValidJson;
+
   /// Not in the DE1 translation sheet; zh and zh_Hant need native review.
   ///
   /// In en, this message translates to:

@@ -1403,6 +1403,13 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
             type: entry.value['type'] as String?,
           ),
     };
+    final invalidJsonKeys = <String>{
+      for (final entry in settingsSchema.entries)
+        if (pluginSettingHint(entry.value, 'multiline') &&
+            newSettings[entry.key] is String &&
+            isInvalidJsonLikeText(newSettings[entry.key] as String))
+          entry.key,
+    };
 
     await showDialog<void>(
       context: context,
@@ -1422,7 +1429,7 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
               width: double.maxFinite,
               child: ListView(
                 shrinkWrap: true,
-                children: settingsSchema.entries.map((entry) {
+                children: _groupedSettingFields(settingsSchema, (entry) {
                   final key = entry.key;
                   final schema = entry.value;
                   final currentValue = newSettings[key];
@@ -1442,10 +1449,19 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
 
                   String getDisplayValue(dynamic value) {
                     if (value == null) return '';
+                    if (value is String && enumValues.contains(value)) {
+                      return pluginSettingValueLabel(schema, value);
+                    }
                     return value.toString();
                   }
 
+                  final hasValueDescriptions = enumValues.any(
+                    (value) =>
+                        pluginSettingValueDescription(schema, value) != null,
+                  );
+
                   return Padding(
+                    key: ValueKey('plugin-setting-$key'),
                     padding: const EdgeInsets.only(bottom: 16),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1543,13 +1559,45 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                               }
                             },
                           )
+                        else if (schema['type'] == 'enum' &&
+                            hasValueDescriptions)
+                          ShadRadioGroup<String>(
+                            initialValue: selectedEnumValue,
+                            spacing: 8,
+                            onChanged: (value) {
+                              if (value != null) {
+                                setState(() {
+                                  newSettings[key] = value;
+                                });
+                              }
+                            },
+                            items: [
+                              for (final value in enumValues)
+                                ShadRadio<String>(
+                                  value: value,
+                                  label: Text(
+                                    pluginSettingValueLabel(schema, value),
+                                  ),
+                                  sublabel:
+                                      switch (pluginSettingValueDescription(
+                                        schema,
+                                        value,
+                                      )) {
+                                        final String description => Text(
+                                          description,
+                                        ),
+                                        null => null,
+                                      },
+                                ),
+                            ],
+                          )
                         else if (schema['type'] == 'enum')
                           ShadSelect<String>(
                             initialValue: selectedEnumValue,
                             enabled: enumValues.isNotEmpty,
                             placeholder: Text(context.l10n.selectAValue),
                             selectedOptionBuilder: (context, value) =>
-                                Text(value),
+                                Text(pluginSettingValueLabel(schema, value)),
                             onChanged: (value) {
                               if (value != null) {
                                 setState(() {
@@ -1561,10 +1609,32 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                                 .map(
                                   (value) => ShadOption<String>(
                                     value: value,
-                                    child: Text(value),
+                                    child: Text(
+                                      pluginSettingValueLabel(schema, value),
+                                    ),
                                   ),
                                 )
                                 .toList(),
+                          )
+                        else if (pluginSettingHint(schema, 'multiline'))
+                          ShadInput(
+                            placeholder: Text(context.l10n.enterValue),
+                            initialValue: getDisplayValue(
+                              currentValue ?? defaultValue,
+                            ),
+                            minLines: 3,
+                            maxLines: null,
+                            keyboardType: TextInputType.multiline,
+                            onChanged: (value) {
+                              setState(() {
+                                newSettings[key] = value;
+                                if (isInvalidJsonLikeText(value)) {
+                                  invalidJsonKeys.add(key);
+                                } else {
+                                  invalidJsonKeys.remove(key);
+                                }
+                              });
+                            },
                           )
                         else
                           ShadInput(
@@ -1577,6 +1647,17 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                                 newSettings[key] = value;
                               });
                             },
+                          ),
+                        if (invalidJsonKeys.contains(key))
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Text(
+                              context.l10n.notValidJson,
+                              style: TextStyle(
+                                color: Theme.of(context).colorScheme.error,
+                                fontSize: 12,
+                              ),
+                            ),
                           ),
                         const SizedBox(height: 4),
                         if (defaultValue != null)
@@ -1593,7 +1674,7 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                       ],
                     ),
                   );
-                }).toList(),
+                }),
               ),
             ),
             actions: [
@@ -1607,42 +1688,51 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
               ),
               if (settingsSchema.isNotEmpty)
                 ShadButton(
-                  onPressed: () async {
-                    try {
-                      final outgoing = Map<String, dynamic>.from(newSettings);
-                      for (final entry in secureDrafts.entries) {
-                        final draft = entry.value;
-                        if (draft.clearRequested) {
-                          outgoing[entry.key] = null;
-                        } else if (draft.text.isEmpty) {
-                          outgoing[entry.key] = {'isSet': draft.originalIsSet};
-                        } else {
-                          outgoing[entry.key] =
-                              parseValue(draft.text, draft.type ?? 'string') ??
-                              {'isSet': draft.originalIsSet};
-                        }
-                      }
-                      await widget.pluginLoaderService.savePluginSettings(
-                        pluginId,
-                        outgoing,
-                      );
-                      if (context.mounted == false) {
-                        return;
-                      }
-                      _showSnackBar(context, context.l10n.settingsSaved);
-                      Navigator.pop(context);
-                    } catch (e, st) {
-                      Logger('PluginsSettingsView')
-                          .warning('Failed to save settings', e, st);
-                      if (context.mounted) {
-                        _showSnackBar(
-                          context,
-                          context.l10n.failedToSaveSettings(e),
-                          isError: true,
-                        );
-                      }
-                    }
-                  },
+                  onPressed: invalidJsonKeys.isNotEmpty
+                      ? null
+                      : () async {
+                          try {
+                            final outgoing = Map<String, dynamic>.from(
+                              newSettings,
+                            );
+                            for (final entry in secureDrafts.entries) {
+                              final draft = entry.value;
+                              if (draft.clearRequested) {
+                                outgoing[entry.key] = null;
+                              } else if (draft.text.isEmpty) {
+                                outgoing[entry.key] = {
+                                  'isSet': draft.originalIsSet,
+                                };
+                              } else {
+                                outgoing[entry.key] =
+                                    parseValue(
+                                      draft.text,
+                                      draft.type ?? 'string',
+                                    ) ??
+                                    {'isSet': draft.originalIsSet};
+                              }
+                            }
+                            await widget.pluginLoaderService.savePluginSettings(
+                              pluginId,
+                              outgoing,
+                            );
+                            if (context.mounted == false) {
+                              return;
+                            }
+                            _showSnackBar(context, context.l10n.settingsSaved);
+                            Navigator.pop(context);
+                          } catch (e, st) {
+                            Logger('PluginsSettingsView')
+                                .warning('Failed to save settings', e, st);
+                            if (context.mounted) {
+                              _showSnackBar(
+                                context,
+                                context.l10n.failedToSaveSettings(e),
+                                isError: true,
+                              );
+                            }
+                          }
+                        },
                   child: Text(context.l10n.save),
                 ),
             ],
@@ -1650,6 +1740,31 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
         },
       ),
     );
+  }
+
+  List<Widget> _groupedSettingFields(
+    Map<String, dynamic> schema,
+    Widget Function(MapEntry<String, dynamic> entry) buildField,
+  ) {
+    final visible = schema.entries.where(
+      (entry) => !pluginSettingHint(entry.value, 'hidden'),
+    );
+    final advanced = visible
+        .where((entry) => pluginSettingHint(entry.value, 'advanced'))
+        .map(buildField)
+        .toList();
+    return [
+      ...visible
+          .where((entry) => !pluginSettingHint(entry.value, 'advanced'))
+          .map(buildField),
+      if (advanced.isNotEmpty)
+        ExpansionTile(
+          title: Text(context.l10n.advanced),
+          tilePadding: EdgeInsets.zero,
+          childrenPadding: EdgeInsets.zero,
+          children: advanced,
+        ),
+    ];
   }
 
   Widget _buildDecentAccountStatus(Future<DecentAccountStatus> status) {

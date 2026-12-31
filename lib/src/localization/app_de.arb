@@ -141,5 +141,6 @@
   "currentTranslation": "Aktueller Text",
   "betterTranslation": "Besserer Text",
   "enterADifferentTranslation": "Geben Sie einen anderen Text als den aktuellen ein.",
-  "keepThesePartsUnchanged": "Diese Teile unverändert lassen: {parts}"
+  "keepThesePartsUnchanged": "Diese Teile unverändert lassen: {parts}",
+  "notValidJson": "Ungültiges JSON"
 }
