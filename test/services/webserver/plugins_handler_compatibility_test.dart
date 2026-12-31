@@ -514,6 +514,7 @@ function createPlugin() {
       'source',
       'pendingUpdate',
       'machineControl',
+      'needsSetup',
     ]) {
       expect(blocked.containsKey(field), isTrue, reason: field);
     }
@@ -526,6 +527,7 @@ function createPlugin() {
     expect(blocked['api'], isEmpty);
     expect(blocked['settings'], isEmpty);
     expect(blocked['machineControl'], isFalse);
+    expect(blocked['needsSetup'], isFalse);
     expect(blocked['pendingUpdate'], isNull);
     expect(blocked['incompatibleUpdate'], isNull);
     expect(blocked['blockedBundleUpdate'], isNull);

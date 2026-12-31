@@ -21,6 +21,8 @@ void main() {
           'downloadUpdate',
           'skipUpdate',
           'openDecentAccount',
+          'openPluginSurface',
+          'reviewMachineControl',
         ])
           {
             'id': 'a',
@@ -208,6 +210,7 @@ void main() {
       for (final href in [
         'https://evil.example/api/v1/plugins/e64/setup',
         '//evil.example/api/v1/plugins/e64/setup',
+        '/api/v1/plugins/other/setup?ui=1&surface=setup',
         '/api/v1/machine/state',
         null,
       ]) {

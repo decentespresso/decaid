@@ -140,6 +140,12 @@ void main() {
     );
     expect(notice.id, machineControlNoticeId);
     expect(notice.sourceName, 'skale.plugin');
+    expect(notice.namespace, NotificationNamespace.plugin);
+    expect(
+      notice.actions.single.type,
+      NotificationActionType.reviewMachineControl,
+    );
+    expect(manager.notifications.isConfirmed(notice), isTrue);
     expect(
       notice.message,
       allOf(

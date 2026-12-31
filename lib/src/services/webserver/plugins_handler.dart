@@ -45,6 +45,7 @@ final class PluginsHandler {
         'incompatibleUpdate': null,
         'blockedBundleUpdate': null,
         'machineControl': false,
+        'needsSetup': false,
       });
     }
     return entries;

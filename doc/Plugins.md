@@ -302,8 +302,10 @@ machine?", with **Allow** (grants, like the switch on the Plugins screen, and
 removes the notice) and **Not now**. Plugins cannot post this action type.
 
 For `openPluginSurface` the plugin receives `notificationAction` with phase
-`activated`, or `failed` when the page cannot be opened; there is no
-`returned` phase. Plugins cannot supply native routes, custom
+`activated` when the user taps the action, followed by `failed` if the page
+cannot be opened. There is no `returned` phase. The host-only
+`reviewMachineControl` action emits no `notificationAction` to plugins. Plugins
+cannot supply native routes, custom
 URL schemes, executable callbacks, automatic actions, or UI priority. The host
 displays the plugin name/ID and external destination hostname alongside the copy.
 

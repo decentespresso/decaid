@@ -321,6 +321,79 @@ void main() {
   });
 
   test(
+    'machine-control Review notices survive restore with other notices',
+    () async {
+      const review = NotificationAction(
+        id: 'review',
+        label: 'Review',
+        type: NotificationActionType.reviewMachineControl,
+      );
+      await center.publish(
+        notice(
+          source: 'skale.plugin',
+          id: 'host.machine-control',
+          message: 'Allow skale.plugin to control the machine?',
+          actions: [review],
+        ),
+      );
+      await center.publish(
+        notice(source: 'other.plugin', id: 'condition', message: 'Other'),
+      );
+
+      final restored = NotificationCenter(preferences: preferences);
+      addTearDown(restored.dispose);
+
+      expect(restored.error, isNull);
+      expect(restored.value.map((entry) => entry.sourceId), [
+        'skale.plugin',
+        'other.plugin',
+      ]);
+      final machine = restored.value.first;
+      expect(machine.id, 'host.machine-control');
+      expect(
+        machine.actions.single.type,
+        NotificationActionType.reviewMachineControl,
+      );
+
+      await restored.publish(
+        notice(source: 'third.plugin', id: 'later', message: 'Later'),
+      );
+      expect(restored.error, isNull);
+      expect(
+        restored.value.map((entry) => entry.sourceId),
+        contains('third.plugin'),
+      );
+    },
+  );
+
+  test(
+    'plugin-owned notices cannot restore host-only Review actions',
+    () async {
+      final raw = jsonEncode({
+        'version': 1,
+        'notices': [
+          notice(
+            source: 'plugin',
+            id: 'setup',
+            actions: [
+              const NotificationAction(
+                id: 'review',
+                label: 'Review',
+                type: NotificationActionType.reviewMachineControl,
+              ),
+            ],
+          ).withState(revision: 1).toJson(),
+        ],
+      });
+      await preferences.setString(NotificationCenter.storageKey, raw);
+      final restored = NotificationCenter(preferences: preferences);
+      addTearDown(restored.dispose);
+      expect(restored.error, isNotNull);
+      expect(restored.value, isEmpty);
+    },
+  );
+
+  test(
     'replacement content and its action binding become visible together',
     () async {
       final phases = <String>[];

@@ -122,6 +122,8 @@ class NativeNotification {
     if (revision is! int || revision < 1 || read is! bool) {
       throw const FormatException('Invalid notification state');
     }
+    final sourceId = notificationText(json['sourceId'], 128);
+    final id = notificationText(json['id'], 128);
     final actions = (json['actions'] as List)
         .map(
           (action) => NotificationAction.fromJson(
@@ -136,15 +138,24 @@ class NativeNotification {
                   action.type == NotificationActionType.viewUpdate ||
                   action.type == NotificationActionType.downloadUpdate ||
                   action.type == NotificationActionType.skipUpdate ||
-                  action.type == NotificationActionType.reviewMachineControl,
+                  (action.type == NotificationActionType.reviewMachineControl &&
+                      !_isHostNoticeId(id)),
             ))) {
       throw const FormatException('Invalid plugin actions');
     }
+    for (final action in actions) {
+      if (action.type == NotificationActionType.openPluginSurface &&
+          Uri.parse(action.href!).pathSegments[3] != sourceId) {
+        throw const FormatException(
+          'Plugin surface action does not belong to this source',
+        );
+      }
+    }
     return NativeNotification(
       namespace: namespace,
-      sourceId: notificationText(json['sourceId'], 128),
+      sourceId: sourceId,
       sourceName: notificationText(json['sourceName'], 256),
-      id: notificationText(json['id'], 128),
+      id: id,
       message: notificationText(
         json['message'],
         namespace == NotificationNamespace.plugin ? 600 : 2048,
@@ -155,6 +166,8 @@ class NativeNotification {
     );
   }
 }
+
+bool _isHostNoticeId(String id) => id.toLowerCase().startsWith('host.');
 
 class NotificationBinding {
   NotificationBinding({

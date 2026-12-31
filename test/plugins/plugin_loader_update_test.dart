@@ -3,7 +3,10 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:reaprime/src/notifications/native_notification.dart';
+import 'package:reaprime/src/notifications/notification_actions.dart';
 import 'package:reaprime/src/plugins/plugin_loader_service.dart';
+import 'package:reaprime/src/plugins/plugin_manager.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'plugin_test_helpers.dart';
@@ -366,6 +369,80 @@ function createPlugin() {
           throwsA(isA<Exception>()),
         );
       });
+
+      test(
+        'Review Allow grants machine control and clears the notice',
+        () async {
+          final reviewId = 'review.reaplugin';
+          final api = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+          addTearDown(() => api.close(force: true));
+          api.listen((request) async {
+            await request.drain<void>();
+            request.response.write('{}');
+            await request.response.close();
+          });
+          final dir = Directory('${tempDir.path}/review_source')
+            ..createSync(recursive: true);
+          final manifest = manifestJson(reviewId)
+            ..['permissions'] = ['api', 'emit'];
+          File('${dir.path}/manifest.json')
+              .writeAsStringSync(jsonEncode(manifest));
+          File('${dir.path}/plugin.js').writeAsStringSync('''
+function createPlugin(host) {
+  return { id: "$reviewId", onLoad() {
+    fetch("http://127.0.0.1:${api.port}/api/v1/machine/state/espresso", { method: "PUT" })
+      .then((r) => host.emit("refused", r.status));
+  }};
+}
+''');
+          await service.addPlugin(dir.path);
+          service.pluginManager.hostApiPort = () => api.port;
+          await service.loadPlugin(reviewId);
+          for (
+            var i = 0;
+            i < 200 &&
+                service.pluginManager.notifications.value
+                    .where((notice) => notice.sourceId == reviewId)
+                    .isEmpty;
+            i++
+          ) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+          await service.pluginManager.notifications.settled;
+          final notice = service.pluginManager.notifications.value.singleWhere(
+            (notice) => notice.sourceId == reviewId,
+          );
+          expect(notice.id, machineControlNoticeId);
+          expect(
+            notice.actions.single.type,
+            NotificationActionType.reviewMachineControl,
+          );
+          expect(
+            service.pluginManager.notifications.isConfirmed(notice),
+            isTrue,
+          );
+
+          final actions = NotificationActions(
+            center: service.pluginManager.notifications,
+            onOpenAccount: () {},
+            onReviewMachineControl: (notice) async {
+              await service.setMachineControlGrant(notice.sourceId, true);
+            },
+          );
+          addTearDown(actions.dispose);
+          await actions.activate(notice, notice.actions.single);
+          await service.pluginManager.notifications.settled;
+
+          expect(service.machineControlGranted(reviewId), isTrue);
+          expect(service.pluginManager.machineControlGranted(reviewId), isTrue);
+          expect(
+            service.pluginManager.notifications.value.where(
+              (notice) => notice.sourceId == reviewId,
+            ),
+            isEmpty,
+          );
+        },
+      );
     });
   });
 }
