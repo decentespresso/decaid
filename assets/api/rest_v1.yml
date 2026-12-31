@@ -10908,17 +10908,22 @@ components:
           additionalProperties:
             type: string
           description: >
-            Presentation hint for `enum` settings: display label per raw value.
-            Values without a label are shown raw. The stored value is always the
-            raw value.
+            Presentation hint for `enum` and `boolean` settings: display label
+            per stored value. For boolean settings the keys are the JSON strings
+            `"true"` and `"false"`. Values without a label fall back as before
+            (the raw enum value or the localized Enabled/Disabled text). The
+            stored value is always unchanged.
         valueDescriptions:
           type: object
           additionalProperties:
             type: string
           description: >
-            Presentation hint for `enum` settings: one explanatory line per raw
-            value. When any value has one, the native form renders the enum as
-            a list of choices with these lines as subtitles.
+            Presentation hint for `enum` and `boolean` settings: one
+            explanatory line per stored value (for boolean settings, keys are
+            the JSON strings `"true"` and `"false"`). When an enum value has
+            one, the native form renders the enum as a list of choices with
+            subtitles; for boolean settings the active value's line appears
+            under the switch.
       example:
         type: boolean
         label: Upload shots automatically

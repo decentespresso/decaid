@@ -35,13 +35,25 @@ String pluginSettingValueLabel(dynamic schema, String value) =>
 String? pluginSettingValueDescription(dynamic schema, String value) =>
     _pluginSettingValueText(schema, 'valueDescriptions', value);
 
-String? _pluginSettingValueText(dynamic schema, String hint, String value) {
+String? pluginSettingBooleanValueLabel(dynamic schema, bool value) =>
+    _pluginSettingValueText(schema, 'valueLabels', value);
+
+String? pluginSettingBooleanValueDescription(dynamic schema, bool value) =>
+    _pluginSettingValueText(schema, 'valueDescriptions', value);
+
+String? _pluginSettingValueText(dynamic schema, String hint, Object? value) {
   if (schema is! Map) return null;
   final texts = schema[hint];
   if (texts is! Map) return null;
-  final text = texts[value];
-  if (text is! String || text.trim().isEmpty) return null;
-  return text.trim();
+  final candidates = <Object?>[
+    if (value is bool) ...[value.toString(), value],
+    if (value is! bool) value,
+  ];
+  for (final candidate in candidates) {
+    final text = texts[candidate];
+    if (text is String && text.trim().isNotEmpty) return text.trim();
+  }
+  return null;
 }
 
 bool isInvalidJsonLikeText(String text) {

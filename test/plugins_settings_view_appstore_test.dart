@@ -692,16 +692,30 @@ void main() {
           'label': 'Instances',
           'multiline': true,
         },
+        'Notifications': {
+          'type': 'boolean',
+          'label': 'Notify',
+          'default': false,
+          'valueLabels': {'false': 'Keep quiet', 'true': 'Notify me'},
+          'valueDescriptions': {'false': 'No notices', 'true': 'Send notices'},
+        },
+        'FallbackToggle': {
+          'type': 'boolean',
+          'label': 'Fallback toggle',
+          'default': false,
+          'valueLabels': {'false': 42, 'true': ''},
+        },
       },
       api: PluginApi(endpoints: []),
     );
 
     Future<void> openHintsDialog(
       WidgetTester tester,
-      Map<String, dynamic> settings,
-    ) async {
+      Map<String, dynamic> settings, {
+      PluginManifest? manifest,
+    }) async {
       fakePluginLoaderService = FakePluginLoaderService(
-        plugins: [hintsManifest()],
+        plugins: [manifest ?? hintsManifest()],
         settings: settings,
       );
       tester.view.physicalSize = const Size(1200, 2400);
@@ -850,6 +864,56 @@ void main() {
       final input = tester.widget<ShadInput>(field('Instances', ShadInput));
       expect(input.maxLines, isNull);
       expect(input.minLines, greaterThan(1));
+    });
+
+    testWidgets(
+      'boolean settings render valueLabels and valueDescriptions and fall back',
+      (tester) async {
+        await openHintsDialog(tester, {});
+
+        expect(find.text('Keep quiet'), findsOneWidget);
+        expect(find.text('No notices'), findsOneWidget);
+        expect(find.text('Disabled'), findsOneWidget);
+
+        final toggle = field('Notifications', ShadSwitch);
+        await tester.tap(toggle);
+        await tester.pump();
+        expect(find.text('Notify me'), findsOneWidget);
+        expect(find.text('Send notices'), findsOneWidget);
+
+        await tester.tap(find.widgetWithText(ShadButton, 'Save'));
+        await tester.pumpAndSettle();
+        expect(fakePluginLoaderService.savedSettings, {'Notifications': true});
+      },
+    );
+
+    testWidgets('boolean valueLabels accept actual bool map keys', (
+      tester,
+    ) async {
+      final manifest = PluginManifest(
+        id: 'bool-keys.reaplugin',
+        name: 'Bool Keys Plugin',
+        author: 'Test',
+        description: 'Test plugin',
+        version: '1.0.0',
+        apiVersion: 1,
+        permissions: {},
+        settings: {
+          'Toggle': {
+            'type': 'boolean',
+            'label': 'Toggle',
+            'default': false,
+            'valueLabels': {false: 'Actually off', true: 'Actually on'},
+          },
+        },
+        api: PluginApi(endpoints: []),
+      );
+      await openHintsDialog(tester, {}, manifest: manifest);
+
+      expect(find.text('Actually off'), findsOneWidget);
+      await tester.tap(field('Toggle', ShadSwitch));
+      await tester.pump();
+      expect(find.text('Actually on'), findsOneWidget);
     });
 
     testWidgets('invalid JSON in a multiline field blocks Save', (

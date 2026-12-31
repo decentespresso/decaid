@@ -208,6 +208,49 @@ void main() {
     },
   );
 
+  test(
+    'boolean valueLabels and valueDescriptions accept string and bool keys',
+    () {
+      final stringKeys = {
+        'valueLabels': {'true': ' On label ', 'false': ' Off label '},
+        'valueDescriptions': {'true': ' On description ', 'false': ''},
+      };
+      expect(pluginSettingBooleanValueLabel(stringKeys, true), 'On label');
+      expect(pluginSettingBooleanValueLabel(stringKeys, false), 'Off label');
+      expect(
+        pluginSettingBooleanValueDescription(stringKeys, true),
+        'On description',
+      );
+      expect(pluginSettingBooleanValueDescription(stringKeys, false), isNull);
+
+      final boolKeys = {
+        'valueLabels': {true: 'Really on'},
+        'valueDescriptions': {false: 'Really off'},
+      };
+      expect(pluginSettingBooleanValueLabel(boolKeys, true), 'Really on');
+      expect(pluginSettingBooleanValueLabel(boolKeys, false), isNull);
+      expect(
+        pluginSettingBooleanValueDescription(boolKeys, false),
+        'Really off',
+      );
+      expect(pluginSettingBooleanValueDescription(boolKeys, true), isNull);
+
+      expect(
+        pluginSettingBooleanValueLabel({
+          'valueLabels': {'true': 42},
+        }, true),
+        isNull,
+      );
+      expect(
+        pluginSettingBooleanValueLabel({
+          'valueLabels': {'true': ' '},
+        }, true),
+        isNull,
+      );
+      expect(pluginSettingBooleanValueLabel('not a map', true), isNull);
+    },
+  );
+
   test('only JSON-looking text is validated as JSON', () {
     expect(isInvalidJsonLikeText('plain text'), isFalse);
     expect(isInvalidJsonLikeText(''), isFalse);

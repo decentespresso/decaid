@@ -176,8 +176,8 @@ A Decaid plugin consists of two required files:
   | `hidden: true` | any | Not shown. The stored value is kept on save. Use it for structured or internal values that the plugin's own setup page owns. |
   | `advanced: true` | any | Shown in a collapsed "Advanced" section. |
   | `multiline: true` | `string` | Multi-line field. The native form refuses to save a value that starts with `{` or `[` but is not valid JSON. |
-  | `valueLabels: {"raw": "Label"}` | `enum` | Display label per value; values without one show raw. The stored value stays raw. |
-  | `valueDescriptions: {"raw": "One line"}` | `enum` | One explanatory line per value. When any value has one, the native form shows the enum as a list of choices with subtitles. |
+  | `valueLabels: {"raw": "Label"}` | `enum`, `boolean` | Display label per stored value. Boolean labels use keys `"true"` and `"false"` (JSON keys; boolean-keyed Dart maps are also accepted). Values without one fall back to the raw enum value or the localized Enabled/Disabled text. The stored value stays unchanged. |
+  | `valueDescriptions: {"raw": "One line"}` | `enum`, `boolean` | One explanatory line per stored value. When any enum value has one, the native form shows the enum as a list of choices with subtitles; for boolean settings the active value's line appears under the switch. |
 
   Hosts that do not know a hint ignore it, because setting schemas are passed through verbatim, so the hints are safe on older hosts. Hints are presentation only: they never change validation of the stored value.
 - **api**: HTTP and WebSocket endpoints exposed by the plugin

@@ -1455,8 +1455,29 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                     if (value is String && enumValues.contains(value)) {
                       return pluginSettingValueLabel(schema, value);
                     }
+                    if (value is bool) {
+                      return pluginSettingBooleanValueLabel(schema, value) ??
+                          (value
+                              ? context.l10n.enabled
+                              : context.l10n.disabled);
+                    }
                     return value.toString();
                   }
+
+                  final booleanValue = currentValue is bool
+                      ? currentValue
+                      : defaultValue is bool
+                      ? defaultValue
+                      : false;
+                  final booleanLabel = pluginSettingBooleanValueLabel(
+                    schema,
+                    booleanValue,
+                  );
+                  final booleanDescription =
+                      pluginSettingBooleanValueDescription(
+                        schema,
+                        booleanValue,
+                      );
 
                   final hasValueDescriptions = enumValues.any(
                     (value) =>
@@ -1530,7 +1551,7 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                           Row(
                             children: [
                               ShadSwitch(
-                                value: currentValue ?? defaultValue ?? false,
+                                value: booleanValue,
                                 onChanged: (value) {
                                   setState(() {
                                     newSettings[key] = value;
@@ -1538,11 +1559,30 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                                 },
                               ),
                               const SizedBox(width: 8),
-                              Text(
-                                currentValue ?? defaultValue ?? false
-                                    ? context.l10n.enabled
-                                    : context.l10n.disabled,
-                                style: const TextStyle(fontSize: 14),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      booleanLabel ??
+                                          (booleanValue
+                                              ? context.l10n.enabled
+                                              : context.l10n.disabled),
+                                      style: const TextStyle(fontSize: 14),
+                                    ),
+                                    if (booleanDescription != null)
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 2),
+                                        child: Text(
+                                          booleanDescription,
+                                          style: TextStyle(
+                                            color: Colors.grey[600],
+                                            fontSize: 12,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
                               ),
                             ],
                           )
