@@ -117,6 +117,20 @@ class ShotDao extends DatabaseAccessor<AppDatabase> with _$ShotDaoMixin {
     return _page(query, _rowsInOrder);
   }
 
+  static const _likeEscapeChar = r'\';
+
+  static String _escapeLikeTerm(String term) {
+    return term
+        .replaceAll(r'\', r'\\')
+        .replaceAll('%', r'\%')
+        .replaceAll('_', r'\_');
+  }
+
+  static Expression<bool> _likeSearch(
+    Expression<String> column,
+    String pattern,
+  ) => column.like(pattern, escapeChar: _likeEscapeChar);
+
   Expression<bool>? _shotFilter({
     String? grinderId,
     String? grinderModel,
@@ -128,7 +142,9 @@ class ShotDao extends DatabaseAccessor<AppDatabase> with _$ShotDaoMixin {
     String? search,
     double? minEnjoyment,
   }) {
-    final pattern = search == null || search.isEmpty ? null : '%$search%';
+    final pattern = search == null || search.isEmpty
+        ? null
+        : '%${_escapeLikeTerm(search)}%';
     final predicates = <Expression<bool>>[
       if (grinderId != null) shotRecords.grinderId.equals(grinderId),
       if (grinderModel != null) shotRecords.grinderModel.equals(grinderModel),
@@ -139,11 +155,11 @@ class ShotDao extends DatabaseAccessor<AppDatabase> with _$ShotDaoMixin {
         shotRecords.coffeeRoaster.equals(coffeeRoaster),
       if (profileTitle != null) shotRecords.profileTitle.equals(profileTitle),
       if (pattern != null)
-        shotRecords.coffeeName.like(pattern) |
-            shotRecords.coffeeRoaster.like(pattern) |
-            shotRecords.profileTitle.like(pattern) |
-            shotRecords.grinderModel.like(pattern) |
-            shotRecords.espressoNotes.like(pattern),
+        _likeSearch(shotRecords.coffeeName, pattern) |
+            _likeSearch(shotRecords.coffeeRoaster, pattern) |
+            _likeSearch(shotRecords.profileTitle, pattern) |
+            _likeSearch(shotRecords.grinderModel, pattern) |
+            _likeSearch(shotRecords.espressoNotes, pattern),
       if (minEnjoyment != null)
         shotRecords.enjoyment.isBiggerOrEqualValue(minEnjoyment),
     ];

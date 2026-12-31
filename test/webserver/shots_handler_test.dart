@@ -289,6 +289,35 @@ void main() {
       expect(all['total'], (all['items'] as List).length);
     });
 
+    test('GET /api/v1/shots search treats wildcards as literals', () async {
+      await persistence.persistShot(
+        makeShot(id: 'percent', coffeeName: 'Blend 100%'),
+      );
+      await persistence.persistShot(
+        makeShot(id: 'grams', coffeeName: 'Blend 100g'),
+      );
+      await persistence.persistShot(
+        makeShot(id: 'underscore', coffeeName: 'house_blend'),
+      );
+      await persistence.persistShot(
+        makeShot(id: 'x', coffeeName: 'houseXblend'),
+      );
+
+      final percent = await decode(
+        await sendGet('/api/v1/shots?search=100%25'),
+      );
+      expect(percent['total'], 1);
+      expect((percent['items'] as List).map((item) => item['id']), ['percent']);
+
+      final underscore = await decode(
+        await sendGet('/api/v1/shots?search=house_blend'),
+      );
+      expect(underscore['total'], 1);
+      expect((underscore['items'] as List).map((item) => item['id']), [
+        'underscore',
+      ]);
+    });
+
     test(
       'GET /api/v1/shots with unknown beanId returns an empty page',
       () async {

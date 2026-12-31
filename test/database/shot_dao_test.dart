@@ -251,6 +251,125 @@ void main() {
     });
   });
 
+  group('ShotDao - Search', () {
+    test('treats percent as a literal substring', () async {
+      await db.shotDao.insertShot(
+        makeShot(id: 'percent', coffeeName: 'Blend 100%'),
+      );
+      await db.shotDao.insertShot(
+        makeShot(id: 'grams', coffeeName: 'Blend 100g'),
+      );
+      await db.shotDao.insertShot(makeShot(id: 'other', coffeeName: 'Decaf'));
+
+      final shots = await db.shotDao.getShotsPaginated(search: '100%');
+      expect(shots.map((shot) => shot.id), ['percent']);
+      expect(await db.shotDao.countShots(search: '100%'), 1);
+
+      final summaries = await db.shotDao.getShotSummariesPaginated(
+        search: '100%',
+      );
+      expect(summaries.map((row) => row.read<String>('id')), ['percent']);
+
+      final lonePercent = await db.shotDao.getShotsPaginated(search: '%');
+      expect(lonePercent.map((shot) => shot.id), ['percent']);
+    });
+
+    test('treats underscore as a literal substring', () async {
+      await db.shotDao.insertShot(
+        makeShot(id: 'underscore', coffeeName: 'house_blend'),
+      );
+      await db.shotDao.insertShot(makeShot(id: 'x', coffeeName: 'houseXblend'));
+      await db.shotDao.insertShot(
+        makeShot(id: 'plain', coffeeName: 'houseblend'),
+      );
+
+      final shots = await db.shotDao.getShotsPaginated(search: 'house_blend');
+      expect(shots.map((shot) => shot.id), ['underscore']);
+
+      final loneUnderscore = await db.shotDao.getShotsPaginated(search: '_');
+      expect(loneUnderscore.map((shot) => shot.id), ['underscore']);
+    });
+
+    test('treats backslash as a literal and escapes it for LIKE', () async {
+      await db.shotDao.insertShot(
+        makeShot(id: 'one-slash', coffeeName: r'Path\Name'),
+      );
+      await db.shotDao.insertShot(
+        makeShot(id: 'no-slash', coffeeName: 'PathName'),
+      );
+
+      final withSlash = await db.shotDao.getShotsPaginated(
+        search: r'Path\Name',
+      );
+      expect(withSlash.map((shot) => shot.id), ['one-slash']);
+
+      final loneSlash = await db.shotDao.getShotsPaginated(search: r'\');
+      expect(loneSlash.map((shot) => shot.id), ['one-slash']);
+
+      final trailingSlash = await db.shotDao.getShotsPaginated(
+        search: 'Path\\',
+      );
+      expect(trailingSlash.map((shot) => shot.id), ['one-slash']);
+    });
+
+    test('matches an escaped wildcard after a literal backslash', () async {
+      await db.shotDao.insertShot(
+        makeShot(id: 'slash-percent', coffeeName: r'100\% pure'),
+      );
+      await db.shotDao.insertShot(
+        makeShot(id: 'percent-only', coffeeName: '100% pure'),
+      );
+
+      final shots = await db.shotDao.getShotsPaginated(search: r'\%');
+      expect(shots.map((shot) => shot.id), ['slash-percent']);
+    });
+
+    test(
+      'matches case-insensitive substrings across searchable fields',
+      () async {
+        await db.shotDao.insertShot(
+          makeShot(id: 'coffee', coffeeName: 'Ethiopia Guji'),
+        );
+        await db.shotDao.insertShot(
+          makeShot(id: 'roaster', coffeeName: 'Blend', coffeeRoaster: 'Sey'),
+        );
+        await db.shotDao.insertShot(
+          makeShot(id: 'profile', profileTitle: 'Turbo Shot'),
+        );
+        await db.shotDao.insertShot(
+          makeShot(id: 'grinder', grinderModel: 'Niche Zero'),
+        );
+        await db.shotDao.insertShot(
+          makeShot(id: 'notes', espressoNotes: 'Juicy Peach'),
+        );
+
+        Future<List<String>> idsFor(String term) async {
+          final shots = await db.shotDao.getShotsPaginated(search: term);
+          return shots.map((shot) => shot.id).toList();
+        }
+
+        expect(await idsFor('guji'), ['coffee']);
+        expect(await idsFor('SEY'), ['roaster']);
+        expect(await idsFor('shot'), ['profile']);
+        expect(await idsFor('niche'), ['grinder']);
+        expect(await idsFor('peach'), ['notes']);
+      },
+    );
+
+    test('returns no matches when the substring is absent', () async {
+      await db.shotDao.insertShot(
+        makeShot(id: 'grams', coffeeName: 'Blend 100g'),
+      );
+
+      expect(await db.shotDao.getShotsPaginated(search: 'missing'), isEmpty);
+      expect(await db.shotDao.countShots(search: 'missing'), 0);
+      expect(
+        await db.shotDao.getShotSummariesPaginated(search: 'missing'),
+        isEmpty,
+      );
+    });
+  });
+
   group('ShotDao - Measurements', () {
     test('stores and retrieves measurements JSON', () async {
       final measurements = [
