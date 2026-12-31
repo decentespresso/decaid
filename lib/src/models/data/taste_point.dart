@@ -34,11 +34,13 @@ class TastePoint {
 
   Map<String, dynamic> toJson() => {'balance': balance, 'strength': strength};
 
+  List<String> get descriptionParts => [
+    ?_describe(balance, 'sour', 'bitter'),
+    ?_describe(strength, 'watery', 'strong'),
+  ];
+
   String get description {
-    final parts = [
-      _describe(balance, 'sour', 'bitter'),
-      _describe(strength, 'watery', 'strong'),
-    ].nonNulls.toList();
+    final parts = descriptionParts;
     return parts.isEmpty ? 'balanced' : parts.join(' and ');
   }
 

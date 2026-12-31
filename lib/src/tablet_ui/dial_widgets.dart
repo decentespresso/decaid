@@ -79,52 +79,58 @@ class DialStage extends StatelessWidget {
 }
 
 class DialBackdrop extends StatelessWidget {
-  const DialBackdrop({super.key});
+  final bool panel;
+
+  const DialBackdrop({super.key, this.panel = false});
 
   @override
-  Widget build(BuildContext context) {
-    final theme = DialThemeScope.of(context);
-    return RepaintBoundary(
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: theme.backdrop,
-          ),
-        ),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: RadialGradient(
-                  center: const Alignment(-0.46, -0.1),
-                  radius: 0.85,
-                  colors: [
-                    theme.backdropGlow,
-                    theme.backdropGlow.withValues(alpha: 0),
-                  ],
-                ),
-              ),
-            ),
-            DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: RadialGradient(
-                  center: const Alignment(0.85, -0.8),
-                  radius: 0.9,
-                  colors: [
-                    theme.backdropAccentGlow,
-                    theme.backdropAccentGlow.withValues(alpha: 0),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
+  Widget build(BuildContext context) => RepaintBoundary(
+    child: CustomPaint(
+      isComplex: true,
+      size: Size.infinite,
+      painter: _BackdropPainter(
+        theme: DialThemeScope.of(context),
+        panel: panel,
       ),
-    );
+    ),
+  );
+}
+
+class _BackdropPainter extends CustomPainter {
+  final DialTheme theme;
+  final bool panel;
+
+  _BackdropPainter({required this.theme, required this.panel});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bounds = Offset.zero & size;
+    for (final gradient in [
+      _diagonal(theme.backdrop),
+      _glow(theme.backdropGlow, const Alignment(-0.46, -0.1), 0.85),
+      _glow(theme.backdropAccentGlow, const Alignment(0.85, -0.8), 0.9),
+      if (panel) _diagonal(theme.pane),
+    ]) {
+      canvas.drawRect(bounds, Paint()..shader = gradient.createShader(bounds));
+    }
   }
+
+  static Gradient _diagonal(List<Color> colors) => LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: colors,
+  );
+
+  static Gradient _glow(Color color, Alignment center, double radius) =>
+      RadialGradient(
+        center: center,
+        radius: radius,
+        colors: [color, color.withValues(alpha: 0)],
+      );
+
+  @override
+  bool shouldRepaint(_BackdropPainter oldDelegate) =>
+      oldDelegate.theme.finish != theme.finish || oldDelegate.panel != panel;
 }
 
 class GlassPane extends StatelessWidget {
@@ -350,16 +356,7 @@ class DialPanelScaffold extends StatelessWidget {
     return Stack(
       fit: StackFit.expand,
       children: [
-        const DialBackdrop(),
-        DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: theme.pane,
-            ),
-          ),
-        ),
+        const DialBackdrop(panel: true),
         SafeArea(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(34, 0, 34, 22),
