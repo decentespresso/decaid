@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -100,15 +101,19 @@ void main() {
     },
   );
 
-  test('a plugin-reported denial is still logged', () async {
+  test('a plugin transport denial is still logged', () async {
     final manager = PluginManager(kvStore: FakeKeyValueStoreService());
     addTearDown(manager.dispose);
     final denials = <String>[];
+    final denialLogged = Completer<void>();
     final previousLevel = Logger.root.level;
     Logger.root.level = Level.ALL;
     final subscription = Logger.root.onRecord
         .where((record) => record.message.contains('denied permission'))
-        .listen((record) => denials.add(record.message));
+        .listen((record) {
+          denials.add(record.message);
+          if (!denialLogged.isCompleted) denialLogged.complete();
+        });
     addTearDown(() {
       Logger.root.level = previousLevel;
       return subscription.cancel();
@@ -120,7 +125,7 @@ void main() {
       permitted: false,
       onLoad: 'host.transport.open({ kind: "tcp", host: "127.0.0.1", port: 9 }).catch(() => {});',
     );
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await denialLogged.future.timeout(const Duration(seconds: 1));
 
     expect(denials, [contains('asking.plugin denied permission network.tcp')]);
   });
