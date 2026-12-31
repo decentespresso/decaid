@@ -183,6 +183,25 @@ void assertProductionDeviceOperationWiring({
   }
 }
 
+class KeepServiceRunningBinding {
+  KeepServiceRunningBinding(
+    this._settingsController, {
+    void Function(bool value)? apply,
+  }) : _apply = apply ?? ForegroundTaskService.setKeepRunning {
+    _settingsController.addListener(_sync);
+    _sync();
+  }
+
+  final SettingsController _settingsController;
+  final void Function(bool value) _apply;
+
+  void _sync() => _apply(_settingsController.keepServiceRunning);
+
+  void dispose() {
+    _settingsController.removeListener(_sync);
+  }
+}
+
 Future<void> _setSystemInfoKeys(TelemetryService telemetryService) async {
   try {
     final deviceInfoPlugin = DeviceInfoPlugin();
@@ -1535,11 +1554,6 @@ Future<void> startDecaidNormalServices({
 
   if (Platform.isAndroid) {
     ForegroundTaskService.init();
-    void applyKeepServiceRunning() => ForegroundTaskService.setKeepRunning(
-      settingsController.keepServiceRunning,
-    );
-    applyKeepServiceRunning();
-    settingsController.addListener(applyKeepServiceRunning);
   }
 
   BootTiming.mark('runapp');
@@ -1791,12 +1805,18 @@ class _AppRootState extends State<AppRoot> {
   final Logger _log = Logger("AppRoot");
   Key _key = UniqueKey();
   late final AppStartupCoordinator _startupCoordinator;
+  KeepServiceRunningBinding? _keepServiceRunningBinding;
 
   static const _windowChannel = MethodChannel('net.tadel.reaprime/window');
 
   @override
   void initState() {
     super.initState();
+    if (Platform.isAndroid) {
+      _keepServiceRunningBinding = KeepServiceRunningBinding(
+        widget.settingsController,
+      );
+    }
     _startupCoordinator = AppStartupCoordinator(
       deviceController: widget.deviceController,
       de1Controller: widget.de1Controller,
@@ -1811,7 +1831,19 @@ class _AppRootState extends State<AppRoot> {
   }
 
   @override
+  void didUpdateWidget(covariant AppRoot oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.settingsController, widget.settingsController)) {
+      _keepServiceRunningBinding?.dispose();
+      _keepServiceRunningBinding = Platform.isAndroid
+          ? KeepServiceRunningBinding(widget.settingsController)
+          : null;
+    }
+  }
+
+  @override
   void dispose() {
+    _keepServiceRunningBinding?.dispose();
     if (Platform.isWindows) {
       _windowChannel.setMethodCallHandler(null);
     }
