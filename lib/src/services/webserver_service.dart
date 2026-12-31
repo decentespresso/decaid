@@ -28,6 +28,7 @@ import 'package:reaprime/src/models/device/scale_calibration.dart';
 import 'package:reaprime/src/models/device/scale_preference.dart';
 import 'package:reaprime/src/models/errors.dart';
 import 'package:reaprime/src/models/device/sensor.dart';
+import 'package:reaprime/src/plugins/plugin_device_contract.dart';
 import 'package:reaprime/src/plugins/plugin_loader_service.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
 import 'package:reaprime/src/plugins/plugin_replacement.dart';
@@ -222,6 +223,7 @@ Future<ApiListener> startWebServer(
     auxiliaryScaleRegistry: connectionManager.auxiliaryScaleRegistry,
     de1Controller: de1Controller,
     settingsController: settingsController,
+    isPluginRuntimeActive: pluginService.pluginManager.isPluginRuntimeActive,
   );
   final grinderHandler = GrinderHandler(
     controller: connectionManager.grinderController,
