@@ -971,6 +971,7 @@
   "noCurrentlyKnownConnectToDevicesFirst": "目前没有已知的{emptyLabel}。请先连接设备，再返回此处设定偏好。",
   "batteryDeviceReported": "电池：{batteryLevel}%（设备报告）",
   "deviceSettings": "设备设定",
+  "deviceDiagnostics": "设备诊断",
   "unableToOpenDeviceSettings": "无法打开设备设定。",
   "preferenceSavedTakesEffectOnNextApp": "偏好已保存。下次启动应用时生效。",
   "looksUpThePublishedDe1StableFirmware": "查询已发布的 DE1 正式版固件。不会读取您的咖啡机，也无法安装固件。",

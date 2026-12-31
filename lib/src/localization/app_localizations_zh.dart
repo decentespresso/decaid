@@ -3402,6 +3402,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get deviceSettings => '设备设定';
 
   @override
+  String get deviceDiagnostics => '设备诊断';
+
+  @override
   String get unableToOpenDeviceSettings => '无法打开设备设定。';
 
   @override
@@ -7672,6 +7675,9 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
 
   @override
   String get deviceSettings => '裝置設定';
+
+  @override
+  String get deviceDiagnostics => '裝置診斷';
 
   @override
   String get unableToOpenDeviceSettings => '無法開啟裝置設定。';

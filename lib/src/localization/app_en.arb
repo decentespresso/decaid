@@ -4727,6 +4727,10 @@
   "@deviceSettings": {
     "description": "Not in the DE1 translation sheet; zh and zh_Hant need native review."
   },
+  "deviceDiagnostics": "Device diagnostics",
+  "@deviceDiagnostics": {
+    "description": "Not in the DE1 translation sheet; zh and zh_Hant need native review."
+  },
   "unableToOpenDeviceSettings": "Unable to open device settings.",
   "@unableToOpenDeviceSettings": {
     "description": "Not in the DE1 translation sheet; zh and zh_Hant need native review."
