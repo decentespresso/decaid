@@ -86,6 +86,7 @@ class AppDatabase extends _$AppDatabase {
         await m.createAll();
         await customStatement('PRAGMA foreign_keys = ON');
         await _createIndices();
+        await _createSteamIndices();
       },
       onUpgrade: (Migrator m, int from, int to) async {
         _log.info(
@@ -236,7 +237,6 @@ class AppDatabase extends _$AppDatabase {
       'CREATE INDEX IF NOT EXISTS idx_shot_records_timestamp '
       'ON shot_records (timestamp DESC)',
     );
-    await _createSteamIndices();
   }
 
   Future<void> _createSteamIndices() async {
