@@ -118,15 +118,7 @@ class PluginSurfaceSheet extends StatelessWidget {
     final navigator = Navigator.of(context);
     return InAppWebView(
       initialUrlRequest: URLRequest(url: WebUri(uri.toString())),
-      initialSettings: InAppWebViewSettings(
-        javaScriptEnabled: true,
-        javaScriptCanOpenWindowsAutomatically: false,
-        allowFileAccessFromFileURLs: false,
-        allowUniversalAccessFromFileURLs: false,
-        useShouldOverrideUrlLoading: true,
-        transparentBackground: true,
-        cacheEnabled: false,
-      ),
+      initialSettings: createPluginSurfaceWebViewSettings(),
       onWebViewCreated: (controller) => controller.addJavaScriptHandler(
         handlerName: pluginSurfaceHandlerName,
         callback: (arguments) {
@@ -138,19 +130,59 @@ class PluginSurfaceSheet extends StatelessWidget {
       ),
       shouldOverrideUrlLoading: (controller, action) async {
         final target = action.request.url;
-        if (target == null ||
-            !action.isForMainFrame ||
-            isSameSurfaceOrigin(uri, target)) {
-          return NavigationActionPolicy.ALLOW;
+        switch (classifyPluginSurfaceNavigation(
+          uri,
+          target,
+          isForMainFrame: action.isForMainFrame,
+        )) {
+          case PluginSurfaceNavigation.allow:
+            return NavigationActionPolicy.ALLOW;
+          case PluginSurfaceNavigation.openExternal:
+            await launchUrl(target!, mode: LaunchMode.externalApplication);
+            return NavigationActionPolicy.CANCEL;
+          case PluginSurfaceNavigation.block:
+            return NavigationActionPolicy.CANCEL;
         }
-        if (target.scheme == 'https' || target.scheme == 'http') {
-          await launchUrl(target, mode: LaunchMode.externalApplication);
-        }
-        return NavigationActionPolicy.CANCEL;
       },
     );
   }
 }
+
+enum PluginSurfaceNavigation { allow, openExternal, block }
+
+PluginSurfaceNavigation classifyPluginSurfaceNavigation(
+  Uri surface,
+  Uri? target, {
+  required bool isForMainFrame,
+}) {
+  if (target == null) return PluginSurfaceNavigation.block;
+  if (isSameSurfaceOrigin(surface, target)) {
+    return PluginSurfaceNavigation.allow;
+  }
+  if (!isForMainFrame) return PluginSurfaceNavigation.block;
+  if ((target.scheme == 'http' || target.scheme == 'https') &&
+      target.hasAuthority &&
+      target.host.isNotEmpty &&
+      target.userInfo.isEmpty) {
+    return PluginSurfaceNavigation.openExternal;
+  }
+  return PluginSurfaceNavigation.block;
+}
+
+InAppWebViewSettings createPluginSurfaceWebViewSettings() =>
+    InAppWebViewSettings(
+      javaScriptEnabled: true,
+      javaScriptCanOpenWindowsAutomatically: false,
+      javaScriptBridgeForMainFrameOnly: true,
+      javaScriptHandlersForMainFrameOnly: true,
+      allowFileAccess: false,
+      allowContentAccess: false,
+      allowFileAccessFromFileURLs: false,
+      allowUniversalAccessFromFileURLs: false,
+      useShouldOverrideUrlLoading: true,
+      transparentBackground: true,
+      cacheEnabled: false,
+    );
 
 bool isPluginSurfaceCloseMessage(List<dynamic> arguments) =>
     arguments.isNotEmpty &&
@@ -158,6 +190,8 @@ bool isPluginSurfaceCloseMessage(List<dynamic> arguments) =>
     (arguments.first as Map)['type'] == 'close';
 
 bool isSameSurfaceOrigin(Uri surface, Uri target) =>
+    surface.userInfo.isEmpty &&
+    target.userInfo.isEmpty &&
     target.scheme == surface.scheme &&
     target.host == surface.host &&
     target.port == surface.port;

@@ -61,6 +61,109 @@ void main() {
       isSameSurfaceOrigin(surface, Uri.parse('https://example.com/')),
       isFalse,
     );
+    expect(
+      isSameSurfaceOrigin(
+        surface,
+        Uri.parse('http://user:secret@localhost:8080/x'),
+      ),
+      isFalse,
+    );
+  });
+
+  test('webview settings disable file, content and subframe bridges', () {
+    final settings = createPluginSurfaceWebViewSettings();
+
+    expect(settings.javaScriptEnabled, isTrue);
+    expect(settings.javaScriptCanOpenWindowsAutomatically, isFalse);
+    expect(settings.javaScriptBridgeForMainFrameOnly, isTrue);
+    expect(settings.javaScriptHandlersForMainFrameOnly, isTrue);
+    expect(settings.allowFileAccess, isFalse);
+    expect(settings.allowContentAccess, isFalse);
+    expect(settings.allowFileAccessFromFileURLs, isFalse);
+    expect(settings.allowUniversalAccessFromFileURLs, isFalse);
+    expect(settings.useShouldOverrideUrlLoading, isTrue);
+    expect(settings.transparentBackground, isTrue);
+    expect(settings.cacheEnabled, isFalse);
+  });
+
+  group('classifyPluginSurfaceNavigation', () {
+    test('allows same-origin main frames and subframes', () {
+      for (final target in [
+        'http://localhost:8080/api/v1/plugins/p/style.css',
+        'http://localhost:8080/api/v1/plugins/p/setup?ui=1&surface=setup',
+        'http://localhost:8080/api/v1/plugins/p/setup#section',
+      ]) {
+        for (final isForMainFrame in [true, false]) {
+          expect(
+            classifyPluginSurfaceNavigation(
+              surface,
+              Uri.parse(target),
+              isForMainFrame: isForMainFrame,
+            ),
+            PluginSurfaceNavigation.allow,
+            reason: '$target main=$isForMainFrame',
+          );
+        }
+      }
+    });
+
+    test('opens only cross-origin main-frame http targets externally', () {
+      for (final target in [
+        'https://example.com/help',
+        'http://example.com/help',
+      ]) {
+        expect(
+          classifyPluginSurfaceNavigation(
+            surface,
+            Uri.parse(target),
+            isForMainFrame: true,
+          ),
+          PluginSurfaceNavigation.openExternal,
+          reason: target,
+        );
+      }
+      for (final target in [
+        'https://example.com/help',
+        'http://localhost:8081/other',
+      ]) {
+        expect(
+          classifyPluginSurfaceNavigation(
+            surface,
+            Uri.parse(target),
+            isForMainFrame: false,
+          ),
+          PluginSurfaceNavigation.block,
+          reason: target,
+        );
+      }
+    });
+
+    test('blocks unsupported schemes and missing targets', () {
+      for (final target in [
+        null,
+        'file:///etc/passwd',
+        'content://provider/file',
+        'javascript:alert(1)',
+        'data:text/html,<script>alert(1)</script>',
+        'blob:http://localhost:8080/00000000-0000-0000-0000-000000000000',
+        'myapp://open',
+        'mailto:help@example.com',
+        'https:///missing-host',
+        'https://user:secret@example.invalid/',
+      ]) {
+        for (final isForMainFrame in [true, false]) {
+          expect(
+            classifyPluginSurfaceNavigation(
+              surface,
+              target == null ? null : Uri.parse(target),
+              isForMainFrame: isForMainFrame,
+            ),
+            PluginSurfaceNavigation.block,
+            reason: '$target main=$isForMainFrame',
+          );
+        }
+      }
+    });
   });
 
   testWidgets('opens a themed sheet with a title and a close button', (

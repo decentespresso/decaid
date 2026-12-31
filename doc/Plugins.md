@@ -1819,6 +1819,11 @@ are not tied to a device, so a setup page works before any device exists:
   permission. An invalid declaration makes the manifest invalid.
 - The host builds the URL: `/api/v1/plugins/<id>/<endpoint>?ui=1&surface=<id>`.
   Plugins cannot supply URLs, hosts or routes.
+- The manifest declaration shape is `PluginSurfaceDeclaration`:
+  `{id, role, endpoint, label?}`. The OpenAPI `PluginManifest.surfaces`
+  response shape is `PluginSurfaceLink`: `{id, role, label?, href}`, where
+  `href` replaces `endpoint` with the host-built URL. OpenAPI documents both
+  separately so manifest declarations are never confused with host output.
 - `GET /api/v1/plugins` lists them per plugin as `surfaces: [{id, role,
   label?, href}]`. The native Plugins screen shows **Set up**, **Settings** and
   **Diagnostics** buttons on a loaded plugin's card and opens them in the
@@ -1852,9 +1857,13 @@ successful save:
 window.flutter_inappwebview?.callHandler("pluginSurface", { type: "close" });
 ```
 
-Only `{type: "close"}` is understood. Main-frame navigation to another origin
-is not loaded in the sheet; `http` and `https` targets open in the external
-browser. On Linux, where the WebView is a no-op, and for **Open in browser**,
+Only `{type: "close"}` is understood. The WebView stays on the surface origin:
+same-origin main-frame and subframe navigation is loaded, while cross-origin
+subframes and non-`http`/`https` schemes (`file:`, `content:`, `javascript:`,
+custom schemes) are blocked. Cross-origin main-frame `http` and `https`
+navigation opens in the external browser instead of inside the sheet. File and
+content access are disabled, and the JavaScript bridge is available to the main
+frame only. On Linux, where the WebView is a no-op, and for **Open in browser**,
 the page opens in the platform browser with `theme` and `lang` but without
 `embed`.
 

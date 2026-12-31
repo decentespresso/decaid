@@ -1,6 +1,9 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/plugins/plugin_device_surface_authority.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
+import 'package:yaml/yaml.dart';
 
 Map<String, dynamic> manifestJson({
   Object? surfaces,
@@ -162,5 +165,63 @@ void main() {
         'href': '/api/v1/plugins/surface%20owner/diag?ui=1&surface=diagnostics',
       },
     ]);
+  });
+
+  test('OpenAPI separates manifest declarations from host surface links', () {
+    final spec =
+        loadYaml(File('assets/api/rest_v1.yml').readAsStringSync()) as YamlMap;
+    final schemas = (spec['components'] as YamlMap)['schemas'] as YamlMap;
+    final manifestSchema = schemas['PluginManifest'] as YamlMap;
+    final responseSurfaces =
+        (manifestSchema['properties'] as YamlMap)['surfaces'] as YamlMap;
+    expect(
+      (responseSurfaces['items'] as YamlMap)['\$ref'],
+      '#/components/schemas/PluginSurfaceLink',
+    );
+
+    final declaration = schemas['PluginSurfaceDeclaration'] as YamlMap;
+    expect(declaration['additionalProperties'], isFalse);
+    expect((declaration['required'] as YamlList).toList(), [
+      'id',
+      'role',
+      'endpoint',
+    ]);
+    final declarationProperties = (declaration['properties'] as YamlMap).keys
+        .cast<String>()
+        .toSet();
+    expect(declarationProperties, {'id', 'role', 'endpoint', 'label'});
+    expect(
+      ((declaration['properties'] as YamlMap)['role'] as YamlMap)['enum'],
+      ['setup', 'settings', 'diagnostics'],
+    );
+
+    final link = schemas['PluginSurfaceLink'] as YamlMap;
+    expect(link['additionalProperties'], isFalse);
+    expect((link['required'] as YamlList).toList(), ['id', 'role', 'href']);
+    final linkProperties = (link['properties'] as YamlMap).keys
+        .cast<String>()
+        .toSet();
+    expect(linkProperties, {'id', 'role', 'label', 'href'});
+    expect(((link['properties'] as YamlMap)['role'] as YamlMap)['enum'], [
+      'setup',
+      'settings',
+      'diagnostics',
+    ]);
+
+    for (final surface in validSurfaces) {
+      final keys = PluginDeviceSurface.fromJson(
+        surface,
+        roles: PluginDeviceSurface.pluginRoles,
+      ).toJson().keys;
+      expect(keys, containsAll((declaration['required'] as YamlList)));
+      expect(keys.every(declarationProperties.contains), isTrue);
+    }
+    final manifest = PluginManifest.fromJson(
+      manifestJson(surfaces: validSurfaces),
+    );
+    for (final surface in pluginSurfaceLinks(manifest)) {
+      expect(surface.keys, containsAll((link['required'] as YamlList)));
+      expect(surface.keys.every(linkProperties.contains), isTrue);
+    }
   });
 }
