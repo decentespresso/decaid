@@ -419,9 +419,15 @@ class De1Handler {
         if (accepted) {
           return jsonAccepted({'status': 'accepted', 'state': state.toJson()});
         }
+        final machine = (await de1.currentSnapshot.first).state;
+        final warmingUp =
+            machine.state == MachineState.idle &&
+            machine.substate == MachineSubstate.preparingForShot;
         return jsonConflict({
           'status': 'rejected',
-          'reason': 'machine busy or shot in progress',
+          'reason': warmingUp
+              ? 'Machine is warming up, wait until it is ready'
+              : 'machine busy or shot in progress',
           'state': state.toJson(),
         });
       });

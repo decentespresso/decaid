@@ -3,6 +3,8 @@ part of 'unified_de1.dart';
 mixin ScaleCalibrationCapability on UnifiedDe1 {
   static const double _minCalibrationWeightGrams = 1.0;
   static const double _maxCalibrationWeightGrams = 10000.0;
+  static const int _acceptanceReads = 5;
+  static const Duration _acceptanceReadInterval = Duration(milliseconds: 50);
 
   Future<void> _calCommandQueue = Future<void>.value();
 
@@ -26,6 +28,9 @@ mixin ScaleCalibrationCapability on UnifiedDe1 {
     ScaleCalibrationCommand command, {
     double? weightGrams,
   }) async {
+    final aborting = command == ScaleCalibrationCommand.abort;
+    final before = await getScaleCalibrationState();
+    if (before.isInProgress && !aborting) return false;
     if (command == ScaleCalibrationCommand.latch) {
       final weight = (weightGrams ?? 200.0).clamp(
         _minCalibrationWeightGrams,
@@ -33,12 +38,14 @@ mixin ScaleCalibrationCapability on UnifiedDe1 {
       );
       await writeMmrScaled(BengleMmr.scaleCalWeight, weight);
     }
-    final before = await getScaleCalibrationState();
     await writeMmrInt(BengleMmr.scaleCalCmd, command.wireValue);
-    final after = await getScaleCalibrationState();
-    if (command == ScaleCalibrationCommand.abort) {
-      return after.step == ScaleCalibrationStep.idle;
+    for (var read = 0; read < _acceptanceReads; read++) {
+      if (read > 0) await Future<void>.delayed(_acceptanceReadInterval);
+      final step = (await getScaleCalibrationState()).step;
+      if (aborting ? step == ScaleCalibrationStep.idle : step != before.step) {
+        return true;
+      }
     }
-    return after.step != before.step;
+    return false;
   }
 }
