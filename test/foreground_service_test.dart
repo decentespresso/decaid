@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/services/foreground_service.dart';
@@ -15,9 +17,11 @@ void main() {
         gracePeriod: Duration(minutes: 5),
         onStop: () async {
           stopCalled = true;
+          return true;
         },
         onStart: () async {
           startCalled = true;
+          return true;
         },
       );
     });
@@ -76,6 +80,7 @@ void main() {
 
         startCalled = false;
         timer.onMachineConnected();
+        async.flushMicrotasks();
         expect(startCalled, isTrue);
       });
     });
@@ -86,12 +91,25 @@ void main() {
     late int stopCalls;
     late int startCalls;
 
-    ForegroundServiceGraceTimer build({bool keepRunning = false}) =>
-        ForegroundServiceGraceTimer(
-          keepRunning: keepRunning,
-          onStop: () async => stopCalls++,
-          onStart: () async => startCalls++,
-        );
+    ForegroundServiceGraceTimer build({
+      bool keepRunning = false,
+      Future<bool> Function()? onStop,
+      Future<bool> Function()? onStart,
+    }) => ForegroundServiceGraceTimer(
+      keepRunning: keepRunning,
+      onStop:
+          onStop ??
+          () async {
+            stopCalls++;
+            return true;
+          },
+      onStart:
+          onStart ??
+          () async {
+            startCalls++;
+            return true;
+          },
+    );
 
     setUp(() {
       stopCalls = 0;
@@ -131,6 +149,7 @@ void main() {
         async.flushMicrotasks();
         expect(startCalls, 1);
         timer.onMachineConnected();
+        async.flushMicrotasks();
         expect(startCalls, 1);
       });
     });
@@ -166,6 +185,157 @@ void main() {
         async.elapse(const Duration(minutes: 6));
         expect(stopCalls, 1);
       });
+    });
+
+    test('failed restart keeps the service stopped and retries on connect', () {
+      fakeAsync((async) {
+        var startAttempts = 0;
+        var allowStart = false;
+        timer = build(
+          onStart: () async {
+            startAttempts++;
+            return allowStart;
+          },
+        );
+        timer.onMachineDisconnected();
+        async.elapse(const Duration(minutes: 6));
+        expect(timer.serviceStoppedForTesting, isTrue);
+
+        timer.setKeepRunning(true);
+        async.flushMicrotasks();
+        expect(startAttempts, 1);
+        expect(timer.serviceStoppedForTesting, isTrue);
+
+        allowStart = true;
+        timer.onMachineConnected();
+        async.flushMicrotasks();
+        expect(startAttempts, 2);
+        expect(timer.serviceStoppedForTesting, isFalse);
+      });
+    });
+
+    test('throwing restart keeps the service stopped', () {
+      fakeAsync((async) {
+        var startAttempts = 0;
+        timer = build(
+          onStart: () async {
+            startAttempts++;
+            throw StateError('start failed');
+          },
+        );
+        timer.onMachineDisconnected();
+        async.elapse(const Duration(minutes: 6));
+        timer.setKeepRunning(true);
+        async.flushMicrotasks();
+        expect(startAttempts, 1);
+        expect(timer.serviceStoppedForTesting, isTrue);
+      });
+    });
+
+    test('start waits for an in-flight stop before restarting', () {
+      fakeAsync((async) {
+        final stop = Completer<bool>();
+        final events = <String>[];
+        timer = build(
+          onStop: () async {
+            events.add('stop-start');
+            final result = await stop.future;
+            events.add('stop-end:$result');
+            return result;
+          },
+          onStart: () async {
+            events.add('start');
+            return true;
+          },
+        );
+        timer.onMachineDisconnected();
+        async.elapse(const Duration(minutes: 6));
+        expect(events, ['stop-start']);
+
+        timer.setKeepRunning(true);
+        async.flushMicrotasks();
+        expect(events, ['stop-start']);
+
+        stop.complete(true);
+        async.flushMicrotasks();
+        expect(events, ['stop-start', 'stop-end:true', 'start']);
+        expect(timer.serviceStoppedForTesting, isFalse);
+      });
+    });
+
+    test('failed stop leaves the service running', () {
+      fakeAsync((async) {
+        timer = build(onStop: () async => false);
+        timer.onMachineDisconnected();
+        async.elapse(const Duration(minutes: 6));
+        expect(stopCalls, 0);
+        expect(timer.serviceStoppedForTesting, isFalse);
+
+        timer.setKeepRunning(true);
+        async.flushMicrotasks();
+        expect(startCalls, 0);
+      });
+    });
+
+    test('throwing stop leaves the service running', () {
+      fakeAsync((async) {
+        timer = build(onStop: () async => throw StateError('stop failed'));
+        timer.onMachineDisconnected();
+        async.elapse(const Duration(minutes: 6));
+        expect(timer.serviceStoppedForTesting, isFalse);
+      });
+    });
+
+    test('cold-start disconnected disable arms the grace timer', () {
+      fakeAsync((async) {
+        timer = build(keepRunning: true);
+        timer.onMachineDisconnectedObserved();
+        timer.setKeepRunning(false);
+        expect(timer.hasGraceTimerForTesting, isTrue);
+        async.elapse(const Duration(minutes: 4));
+        expect(stopCalls, 0);
+        async.elapse(const Duration(minutes: 2));
+        expect(stopCalls, 1);
+      });
+    });
+  });
+
+  group('ForegroundTaskService watchMachineConnection', () {
+    setUp(() => ForegroundTaskService.setKeepRunning(false));
+    tearDown(() => ForegroundTaskService.setKeepRunning(false));
+
+    test('propagates keepRunning and tracks cold-start disconnect', () async {
+      final stream = StreamController<dynamic>(sync: true);
+      final token = ForegroundTaskService.watchMachineConnection(stream.stream);
+      final timer = ForegroundTaskService.graceTimerForTesting!;
+      addTearDown(() async {
+        ForegroundTaskService.unwatchMachineConnection(token);
+        await stream.close();
+      });
+
+      expect(timer.keepRunningForTesting, isFalse);
+      ForegroundTaskService.setKeepRunning(true);
+      expect(timer.keepRunningForTesting, isTrue);
+
+      stream.add(null);
+      expect(timer.machineDisconnectedForTesting, isTrue);
+
+      ForegroundTaskService.setKeepRunning(false);
+      expect(timer.keepRunningForTesting, isFalse);
+      expect(timer.hasGraceTimerForTesting, isTrue);
+    });
+
+    test('passes keepRunning into a newly watched timer', () async {
+      ForegroundTaskService.setKeepRunning(true);
+      final stream = StreamController<dynamic>(sync: true);
+      final token = ForegroundTaskService.watchMachineConnection(stream.stream);
+      final timer = ForegroundTaskService.graceTimerForTesting!;
+      addTearDown(() async {
+        ForegroundTaskService.unwatchMachineConnection(token);
+        await stream.close();
+      });
+
+      expect(timer.keepRunningForTesting, isTrue);
     });
   });
 }

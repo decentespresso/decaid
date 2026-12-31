@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:logging/logging.dart';
 
@@ -68,23 +69,26 @@ class ForegroundTaskService {
     }
   }
 
-  static Future<void> _stopServiceOnly() async {
+  static Future<bool> _stopServiceOnly() async {
     try {
       final isRunning = await FlutterForegroundTask.isRunningService;
       if (!isRunning) {
         _log.fine("Foreground service not running, nothing to stop");
-        return;
+        return true;
       }
 
       final stopped = await FlutterForegroundTask.stopService();
       switch (stopped) {
         case ServiceRequestSuccess():
           _log.info("Foreground service stopped successfully");
+          return true;
         case ServiceRequestFailure(:final error):
           _log.warning("Failed to stop foreground service: $error");
+          return false;
       }
     } catch (e, st) {
       _log.severe("Error stopping foreground service", e, st);
+      return false;
     }
   }
 
@@ -112,6 +116,7 @@ class ForegroundTaskService {
     _machineSubscription = machineStream.listen((machine) {
       if (isFirstEmission && machine == null) {
         isFirstEmission = false;
+        _graceTimer?.onMachineDisconnectedObserved();
         return;
       }
       isFirstEmission = false;
@@ -123,6 +128,9 @@ class ForegroundTaskService {
     });
     return token;
   }
+
+  @visibleForTesting
+  static ForegroundServiceGraceTimer? get graceTimerForTesting => _graceTimer;
 
   static void setKeepRunning(bool value) {
     if (value == _keepRunning) return;
@@ -197,14 +205,18 @@ class FirstTaskHandler extends TaskHandler {
 
 class ForegroundServiceGraceTimer {
   final Duration gracePeriod;
-  final Future<void> Function() onStop;
-  final Future<void> Function() onStart;
+  final Future<bool> Function() onStop;
+  final Future<bool> Function() onStart;
   final _log = Logger("ForegroundServiceGraceTimer");
 
   Timer? _graceTimer;
+  bool _reconciling = false;
   bool _serviceStopped = false;
   bool _machineDisconnected = false;
   bool _keepRunning;
+  bool _desiredRunning = true;
+  String _startNotificationText = 'Connected to DE1';
+  bool _disposed = false;
 
   ForegroundServiceGraceTimer({
     this.gracePeriod = const Duration(minutes: 5),
@@ -212,6 +224,15 @@ class ForegroundServiceGraceTimer {
     required this.onStart,
     this._keepRunning = false,
   });
+
+  @visibleForTesting
+  bool get keepRunningForTesting => _keepRunning;
+  @visibleForTesting
+  bool get machineDisconnectedForTesting => _machineDisconnected;
+  @visibleForTesting
+  bool get hasGraceTimerForTesting => _graceTimer != null;
+  @visibleForTesting
+  bool get serviceStoppedForTesting => _serviceStopped;
 
   Future<void> _updateNotification(String title, String text) async {
     try {
@@ -227,26 +248,69 @@ class ForegroundServiceGraceTimer {
     }
   }
 
+  void _kick() {
+    if (_disposed || _reconciling) return;
+    _reconciling = true;
+    unawaited(_reconcile());
+  }
+
+  Future<void> _reconcile() async {
+    try {
+      while (!_disposed) {
+        if (_desiredRunning && _serviceStopped) {
+          final bool started;
+          try {
+            started = await onStart();
+          } catch (e, st) {
+            _log.warning('Failed to restart foreground service: $e', e, st);
+            return;
+          }
+          if (!started) {
+            _log.warning('Failed to restart foreground service');
+            return;
+          }
+          _serviceStopped = false;
+          await _updateNotification(
+            'Streamline Active',
+            _startNotificationText,
+          );
+          continue;
+        }
+        if (!_desiredRunning && !_serviceStopped) {
+          final bool stopped;
+          try {
+            stopped = await onStop();
+          } catch (e, st) {
+            _log.warning('Failed to stop foreground service: $e', e, st);
+            return;
+          }
+          if (!stopped) {
+            _log.warning('Failed to stop foreground service');
+            return;
+          }
+          _serviceStopped = true;
+          continue;
+        }
+        return;
+      }
+    } finally {
+      _reconciling = false;
+    }
+  }
+
   void onMachineConnected() {
     _machineDisconnected = false;
+    _desiredRunning = true;
+    _startNotificationText = 'Connected to DE1';
     _graceTimer?.cancel();
     _graceTimer = null;
 
     if (_serviceStopped) {
       _log.info('Machine reconnected - restarting foreground service');
-      _restart('Connected to DE1');
+      _kick();
     } else {
       _updateNotification('Streamline Active', 'Connected to DE1');
     }
-  }
-
-  void _restart(String notificationText) {
-    _serviceStopped = false;
-    onStart()
-        .then((_) => _updateNotification('Streamline Active', notificationText))
-        .catchError(
-          (e) => _log.warning('Failed to restart foreground service: $e'),
-        );
   }
 
   void setKeepRunning(bool value) {
@@ -258,9 +322,11 @@ class ForegroundServiceGraceTimer {
     }
     _graceTimer?.cancel();
     _graceTimer = null;
+    _desiredRunning = true;
+    _startNotificationText = _keepRunningText;
     if (_serviceStopped) {
       _log.info('Keep running enabled - restarting foreground service');
-      _restart(_keepRunningText);
+      _kick();
     } else if (_machineDisconnected) {
       _updateNotification('Streamline Active', _keepRunningText);
     }
@@ -268,22 +334,33 @@ class ForegroundServiceGraceTimer {
 
   static const _keepRunningText = 'Running in the background';
 
+  void onMachineDisconnectedObserved() {
+    _machineDisconnected = true;
+  }
+
   void onMachineDisconnected() {
     _machineDisconnected = true;
     _graceTimer?.cancel();
+    _graceTimer = null;
     if (_keepRunning) {
-      _graceTimer = null;
       _log.info('Machine disconnected - keeping foreground service running');
-      _updateNotification('Streamline: Disconnected', _keepRunningText);
+      _desiredRunning = true;
+      _startNotificationText = _keepRunningText;
+      if (_serviceStopped) {
+        _kick();
+      } else {
+        _updateNotification('Streamline: Disconnected', _keepRunningText);
+      }
       return;
     }
     _log.info(
       'Machine disconnected - starting ${gracePeriod.inMinutes}m grace period',
     );
-    _graceTimer = Timer(gracePeriod, () async {
+    _graceTimer = Timer(gracePeriod, () {
       _log.info('Grace period expired - stopping foreground service');
-      _serviceStopped = true;
-      await onStop();
+      _graceTimer = null;
+      _desiredRunning = false;
+      _kick();
     });
     _updateNotification(
       'Streamline: Disconnected',
@@ -292,6 +369,8 @@ class ForegroundServiceGraceTimer {
   }
 
   void dispose() {
+    _disposed = true;
     _graceTimer?.cancel();
+    _graceTimer = null;
   }
 }
