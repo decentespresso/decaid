@@ -5209,7 +5209,7 @@ class PluginManager {
       null || 'text' => false,
       'base64' => true,
       _ => throw const FormatException(
-        'responseType must be "base64" or omitted',
+        'responseType must be "text", "base64", or omitted',
       ),
     };
     var uri = Uri.parse(msg['url'] as String);
@@ -5242,15 +5242,11 @@ class PluginManager {
       );
       if (refusal != null) {
         request.abort();
-        final refusalBody = jsonEncode(refusal);
         return {
           'id': int.parse(op.requestId),
           'status': 403,
           'headers': {'content-type': 'application/json'},
-          if (binary)
-            'bodyBase64': base64Encode(utf8.encode(refusalBody))
-          else
-            'body': refusalBody,
+          'body': jsonEncode(refusal),
         };
       }
       headers.forEach(request.headers.set);

@@ -33,7 +33,10 @@ Future<Map<String, dynamic>> _run(
         '''
       function createPlugin(host) {
         const report = (value) => host.emit("result", JSON.stringify(value));
-        const fail = (e) => report({ error: String(e && e.message || e) });
+        const fail = (e) => report({
+          error: String(e && e.message || e),
+          errorName: e && e.name
+        });
         return {
           id: "$id",
           onLoad() {
@@ -64,14 +67,19 @@ Future<void> _serve(HttpRequest request) async {
 void main() {
   late PluginManager manager;
   late HttpServer server;
+  late int requestCount;
 
   setUp(() async {
+    requestCount = 0;
     manager = PluginManager(
       kvStore: FakeKeyValueStoreService(),
       maxFetchResponseBytes: 64,
     );
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    server.listen(_serve);
+    server.listen((request) {
+      requestCount++;
+      _serve(request);
+    });
   });
 
   tearDown(() async {
@@ -95,7 +103,7 @@ void main() {
     expect(base64Decode(result['b'] as String), _binary);
   });
 
-  test('text and json refuse a base64 response', () async {
+  test('text refuses a base64 response with TypeError', () async {
     final result = await _run(
       manager,
       id: 'misuse.plugin',
@@ -107,6 +115,67 @@ void main() {
       ''',
     );
     expect(result['error'], contains('base64()'));
+    expect(result['errorName'], 'TypeError');
+  });
+
+  test('json refuses a base64 response with TypeError', () async {
+    final result = await _run(
+      manager,
+      id: 'json-misuse.plugin',
+      jsBody:
+          '''
+        fetch("${url('/bin')}", { responseType: "base64" })
+          .then((r) => r.json())
+          .then(() => report({ ok: true }), fail);
+      ''',
+    );
+    expect(result['error'], contains('base64()'));
+    expect(result['errorName'], 'TypeError');
+  });
+
+  test('host-side JSON refusals stay readable for base64 requests', () async {
+    manager.hostApiPort = () => server.port;
+
+    final data = await _run(
+      manager,
+      id: 'refused-data.plugin',
+      jsBody:
+          '''
+        fetch("${url('/api/v1/data/export')}", { responseType: "base64" })
+          .then((r) => r.json().then((body) => report({
+            status: r.status,
+            code: body.code,
+            hasBase64: typeof r.base64
+          })), fail);
+      ''',
+    );
+    expect(data, {
+      'status': 403,
+      'code': 'plugin_data_forbidden',
+      'hasBase64': 'undefined',
+    });
+
+    final machine = await _run(
+      manager,
+      id: 'refused-machine.plugin',
+      jsBody:
+          '''
+        fetch("${url('/api/v1/machine/state/espresso')}", {
+          method: "PUT",
+          responseType: "base64"
+        }).then((r) => r.json().then((body) => report({
+          status: r.status,
+          code: body.code,
+          hasBase64: typeof r.base64
+        })), fail);
+      ''',
+    );
+    expect(machine, {
+      'status': 403,
+      'code': 'machine_control_not_granted',
+      'hasBase64': 'undefined',
+    });
+    expect(requestCount, 0);
   });
 
   test('the response size limit applies to base64 responses', () async {
@@ -150,7 +219,7 @@ void main() {
     expect(result, {'t': 'héllo'});
   });
 
-  test('an unknown responseType is rejected', () async {
+  test('an unknown responseType is rejected before the request', () async {
     final result = await _run(
       manager,
       id: 'unknown.plugin',
@@ -161,5 +230,8 @@ void main() {
       ''',
     );
     expect(result['error'], contains('responseType'));
+    expect(result['error'], contains('"text"'));
+    expect(result['error'], contains('"base64"'));
+    expect(requestCount, 0);
   });
 }
