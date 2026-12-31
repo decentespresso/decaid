@@ -211,6 +211,7 @@ class ForegroundServiceGraceTimer {
 
   Timer? _graceTimer;
   bool _reconciling = false;
+  bool _reconcilePending = false;
   bool _serviceStopped = false;
   bool _machineDisconnected = false;
   bool _keepRunning;
@@ -249,8 +250,13 @@ class ForegroundServiceGraceTimer {
   }
 
   void _kick() {
-    if (_disposed || _reconciling) return;
+    if (_disposed) return;
+    if (_reconciling) {
+      _reconcilePending = true;
+      return;
+    }
     _reconciling = true;
+    _reconcilePending = false;
     unawaited(_reconcile());
   }
 
@@ -265,6 +271,7 @@ class ForegroundServiceGraceTimer {
             _log.warning('Failed to restart foreground service: $e', e, st);
             return;
           }
+          if (_disposed) return;
           if (!started) {
             _log.warning('Failed to restart foreground service');
             return;
@@ -274,6 +281,7 @@ class ForegroundServiceGraceTimer {
             'Streamline Active',
             _startNotificationText,
           );
+          if (_disposed) return;
           continue;
         }
         if (!_desiredRunning && !_serviceStopped) {
@@ -284,6 +292,7 @@ class ForegroundServiceGraceTimer {
             _log.warning('Failed to stop foreground service: $e', e, st);
             return;
           }
+          if (_disposed) return;
           if (!stopped) {
             _log.warning('Failed to stop foreground service');
             return;
@@ -295,6 +304,10 @@ class ForegroundServiceGraceTimer {
       }
     } finally {
       _reconciling = false;
+      if (!_disposed && _reconcilePending) {
+        _reconcilePending = false;
+        _kick();
+      }
     }
   }
 

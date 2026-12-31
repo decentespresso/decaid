@@ -232,6 +232,39 @@ void main() {
       });
     });
 
+    test(
+      'connect during a failing in-flight start retries and ends running',
+      () {
+        fakeAsync((async) {
+          final firstStart = Completer<bool>();
+          var startAttempts = 0;
+          timer = build(
+            onStart: () async {
+              startAttempts++;
+              if (startAttempts == 1) return firstStart.future;
+              return true;
+            },
+          );
+          timer.onMachineDisconnected();
+          async.elapse(const Duration(minutes: 6));
+          expect(timer.serviceStoppedForTesting, isTrue);
+
+          timer.setKeepRunning(true);
+          async.flushMicrotasks();
+          expect(startAttempts, 1);
+
+          timer.onMachineConnected();
+          async.flushMicrotasks();
+          expect(startAttempts, 1);
+
+          firstStart.complete(false);
+          async.flushMicrotasks();
+          expect(startAttempts, 2);
+          expect(timer.serviceStoppedForTesting, isFalse);
+        });
+      },
+    );
+
     test('start waits for an in-flight stop before restarting', () {
       fakeAsync((async) {
         final stop = Completer<bool>();
