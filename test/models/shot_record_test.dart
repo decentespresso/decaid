@@ -1,4 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
+// ignore: depend_on_referenced_packages
+import 'package:intl/date_symbol_data_local.dart';
+// ignore: depend_on_referenced_packages
+import 'package:intl/intl.dart';
 import 'package:reaprime/src/controllers/workflow_controller.dart';
 import 'package:reaprime/src/models/data/shot_annotations.dart';
 import 'package:reaprime/src/models/data/shot_record.dart';
@@ -7,6 +11,21 @@ import 'package:reaprime/src/models/device/machine.dart';
 
 void main() {
   group('shotTime', () {
+    late String? previousLocale;
+
+    setUpAll(() async {
+      await initializeDateFormatting('en_US');
+    });
+
+    setUp(() {
+      previousLocale = Intl.defaultLocale;
+      Intl.defaultLocale = 'en_US';
+    });
+
+    tearDown(() {
+      Intl.defaultLocale = previousLocale;
+    });
+
     ShotRecord at(DateTime t) => ShotRecord(
       id: 'shot-time',
       timestamp: t,
@@ -25,7 +44,9 @@ void main() {
     test('keeps the locale clock otherwise', () {
       final text = at(DateTime(2026, 11, 23, 16, 50))
           .shotTime(use24HourFormat: false);
-      expect(text, contains('PM'));
+      expect(text, contains('4:50'));
+      expect(text, endsWith('PM'));
+      expect(text, isNot(contains('16:50')));
     });
   });
 
