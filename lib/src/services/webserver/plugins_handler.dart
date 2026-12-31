@@ -110,6 +110,9 @@ final class PluginsHandler {
         json['machineControl'] = pluginService.machineControlGranted(
           manifest.id,
         );
+        if (manifest.surfaces.isNotEmpty) {
+          json['surfaces'] = pluginSurfaceLinks(manifest);
+        }
         list.add(json);
       }
       list.addAll(await _blockedPluginEntries());

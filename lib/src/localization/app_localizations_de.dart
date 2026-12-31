@@ -4479,4 +4479,15 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get linkAccount => 'Link account';
+
+  @override
+  String get pluginSetUpSurface => 'Einrichten';
+
+  @override
+  String get pluginDiagnosticsSurface => 'Diagnose';
+
+  @override
+  String unableToOpenPluginSurface(Object pluginName) {
+    return '$pluginName kann nicht geöffnet werden';
+  }
 }

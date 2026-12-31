@@ -10836,6 +10836,30 @@ components:
           description: >
             Present when the app's bundled copy is newer than the working
             installation but requires a newer Decaid version.
+        surfaces:
+          type: array
+          maxItems: 8
+          description: >
+            Plugin-level pages declared in the manifest's top-level `surfaces`
+            (not tied to a device). Absent when none are declared. At most one
+            `setup` and one `settings` surface. Each href is a same-origin
+            relative URL to one of the plugin's own HTTP endpoints, built by
+            the host; plugins cannot supply URLs.
+          items:
+            type: object
+            required: [id, role, href]
+            properties:
+              id:
+                type: string
+              role:
+                type: string
+                enum: [setup, settings, diagnostics]
+              label:
+                type: string
+                description: Optional display text from the manifest.
+              href:
+                type: string
+                example: /api/v1/plugins/mahlkoenig-e64.reaplugin/setup?ui=1&surface=setup
 
     PluginSettingSchema:
       type: object
