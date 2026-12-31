@@ -642,6 +642,45 @@ void main() {
     },
   );
 
+  test(
+    'preview credentials reject invalid candidates before requesting',
+    () async {
+      final manager = await _loadPlugin('''
+      globalThis.__previewRequests = [];
+      globalThis.fetch = async (url, init = {}) => {
+        globalThis.__previewRequests.push(url);
+        return {ok: true, status: 200};
+      };
+    ''');
+      for (final candidate in [
+        'ftp://preview.example',
+        'https://preview.example/?token=secret',
+        'https://user:pass@preview.example',
+        'https://preview.example/../other',
+      ]) {
+        final response = await _callApi(manager, 'verifyCredentials', {
+          'serverUrl': candidate,
+          'username': 'preview-user',
+          'password': 'preview-password',
+        });
+        final body =
+            jsonDecode(response['body'] as String) as Map<String, dynamic>;
+        expect(response['status'], 400, reason: candidate);
+        expect(body['valid'], isFalse, reason: candidate);
+        expect(body['error'], contains('server URL'), reason: candidate);
+        expect(
+          response['body'],
+          isNot(contains('preview-password')),
+          reason: candidate,
+        );
+      }
+      expect(
+        _jsBool(manager, 'globalThis.__previewRequests.length === 0'),
+        isTrue,
+      );
+    },
+  );
+
   test('upload encodes non-zero stage markers', () async {
     final shot = _shot();
     final manager = await _loadPlugin('''
@@ -1585,7 +1624,7 @@ void main() {
     for (var i = 0; i < 3; i++) {
       _js(manager).evaluate('globalThis.__runTimers(2000)');
       while (_js(manager).executePendingJob() > 0) {}
-      await Future<void>.delayed(const Duration(milliseconds: 1));
+      await pumpEventQueue();
     }
     final response = await responseFuture;
     expect(response['status'], 502);
@@ -2532,7 +2571,7 @@ void main() {
     for (var i = 0; i < 3; i++) {
       _js(manager).evaluate('globalThis.__runTimers(2000)');
       while (_js(manager).executePendingJob() > 0) {}
-      await Future<void>.delayed(const Duration(milliseconds: 1));
+      await pumpEventQueue();
     }
     final response = await responseFuture;
     expect(response['status'], 502);

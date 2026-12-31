@@ -313,6 +313,27 @@ class PluginManifest {
     final permissions = PluginPermissionsFromJson.fromJson(json['permissions']);
     final api = PluginApi.fromJsonList(json['api']);
     final drivers = parsePluginDrivers(json['drivers']);
+    final rawCredentialScope = json['credentialScope'];
+    String? credentialScope;
+    if (rawCredentialScope != null) {
+      if (rawCredentialScope is! String ||
+          rawCredentialScope.trim().isEmpty ||
+          rawCredentialScope != rawCredentialScope.trim()) {
+        throw const FormatException(
+          'Plugin credentialScope must be a non-empty setting name',
+        );
+      }
+      final schema = settings[rawCredentialScope];
+      if (schema is! Map ||
+          schema['type'] != 'string' ||
+          schema['secure'] == true) {
+        throw FormatException(
+          'Plugin credentialScope "$rawCredentialScope" must reference an '
+          'ordinary string setting',
+        );
+      }
+      credentialScope = rawCredentialScope;
+    }
     for (final surface in drivers.expand((driver) => driver.surfaces)) {
       if (_reservedSurfaceRoutes.contains((json['id'], surface.endpoint))) {
         throw const FormatException('Invalid plugin device surface');
@@ -340,7 +361,7 @@ class PluginManifest {
       drivers: drivers,
       settings: settings,
       api: api,
-      credentialScope: json['credentialScope'] as String?,
+      credentialScope: credentialScope,
     );
   }
 

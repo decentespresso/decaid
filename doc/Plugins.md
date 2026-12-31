@@ -168,7 +168,7 @@ A Decaid plugin consists of two required files:
   `GET /api/v1/plugins` returns this schema verbatim under `settings`, so a skin can render a settings form — labels, help text and defaults included — without reading the plugin's repository. `GET /api/v1/plugins/:id/settings` returns the stored values only.
 
   Write a `label` and a `description` for every setting. Without a `label`, clients fall back to the storage key, so a user sees `LengthThreshold` rather than "Minimum shot length"; the `description` is the only explanation they get.
-- **credentialScope**: Optional name of an ordinary string setting containing an HTTP(S) server URL. The host binds secure settings to its normalized URL. A changed scope clears secure settings and ordinary `Username` fields unless replacements are supplied in the same patch; an `isSet` marker cannot preserve a password across servers. Credentials remain in platform storage. Returning to a previous server requires entering its credentials again.
+- **credentialScope**: Optional name of an ordinary (non-secure) string setting containing an HTTP(S) server URL. A non-string, empty, unknown, non-string-typed or secure setting name is rejected when the manifest is parsed. The host binds secure settings to its normalized URL. A changed scope clears secure settings and ordinary `Username` fields unless replacements are supplied in the same patch; an `isSet` marker cannot preserve a password across servers. Credentials remain in platform storage. Returning to a previous server requires entering its credentials again.
 - **api**: HTTP and WebSocket endpoints exposed by the plugin
 
 Unknown permission names make the manifest invalid. Calls without their required
@@ -770,7 +770,13 @@ TLS validation remains enabled, and Visualizer requests reject redirects. Set
 `ServerUrl` to the final server address rather than a redirecting alias.
 Credential verification accepts an optional `serverUrl` to check an unsaved
 server using explicitly supplied credentials and returns `valid`, `serverUrl`
-and an actionable `error` on failure.
+and an actionable `error` on failure. The candidate URL is validated with the
+same http/https, credentials, query, fragment and dot-segment rules as
+`ServerUrl`, redirects are rejected, and only credential validity for the
+candidate is returned: response bodies, status text and transport exceptions
+are not forwarded. Because this is a caller-directed outbound request, treat
+the plugin API as a trusted-local interface and enable extension management
+authorization when exposing it beyond the local machine.
 
 ### Events from Plugin → Flutter
 

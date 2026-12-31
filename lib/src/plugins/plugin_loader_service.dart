@@ -1940,9 +1940,11 @@ class PluginLoaderService {
     final key = manifest.credentialScope;
     if (key == null) return null;
     final schema = manifest.settings[key];
-    if (schema is! Map || schema['type'] != 'string') {
+    if (schema is! Map ||
+        schema['type'] != 'string' ||
+        schema['secure'] == true) {
       throw PluginSettingsValidationException(
-        'credentialScope "$key" must reference a string setting',
+        'credentialScope "$key" must reference an ordinary string setting',
       );
     }
     final value = ordinary[key] ?? schema['default'];
@@ -2658,9 +2660,11 @@ class PluginLoaderService {
           : null;
       if (scopeValue != null) {
         _effectiveCredentialScope(manifest, {scopeKey: scopeValue});
-      } else if (scopeSchema is! Map || scopeSchema['type'] != 'string') {
+      } else if (scopeSchema is! Map ||
+          scopeSchema['type'] != 'string' ||
+          scopeSchema['secure'] == true) {
         throw PluginSettingsValidationException(
-          'credentialScope "$scopeKey" must reference a string setting',
+          'credentialScope "$scopeKey" must reference an ordinary string setting',
         );
       }
     }
