@@ -144,5 +144,8 @@
   "keepThesePartsUnchanged": "Diese Teile unverändert lassen: {parts}",
   "pluginSetUpSurface": "Einrichten",
   "pluginDiagnosticsSurface": "Diagnose",
-  "unableToOpenPluginSurface": "{pluginName} kann nicht geöffnet werden"
+  "unableToOpenPluginSurface": "{pluginName} kann nicht geöffnet werden",
+  "pluginNeedsSetup": "Einrichtung erforderlich",
+  "machineControlReviewTitle": "{pluginName} die Kontrolle über die Maschine erlauben?",
+  "machineControlReviewBody": "Sie kann Shots starten und stoppen sowie Maschineneinstellungen und Kalibrierung ändern. Sie können dies später unter Einstellungen > Plugins ändern."
 }

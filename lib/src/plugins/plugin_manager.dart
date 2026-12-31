@@ -3996,6 +3996,7 @@ class PluginManager {
             canOpenAccount: _plugins[pluginId]!.manifest.permissions.contains(
               PluginPermissions.proxyDecentApi,
             ),
+            manifest: _plugins[pluginId]?.manifest,
           );
           await notifications.publish(
             notice,
@@ -5090,6 +5091,17 @@ class PluginManager {
                   'allow it, on this device open Plugins on the Decaid '
                   'dashboard and turn on "Allow machine control" on the $name '
                   'card. A phone or browser cannot allow it.',
+              actions: const [
+                NotificationAction(
+                  id: 'review',
+                  label: 'Review',
+                  type: NotificationActionType.reviewMachineControl,
+                ),
+              ],
+            ),
+            binding: NotificationBinding(
+              owner: (machineControlNoticeId, pluginId),
+              isAlive: () => _lifecycle == PluginManagerLifecycle.active,
             ),
           )
           .catchError(

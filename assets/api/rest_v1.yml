@@ -10848,6 +10848,16 @@ components:
             declared endpoint; plugins cannot supply URLs or hrefs.
           items:
             $ref: '#/components/schemas/PluginSurfaceLink'
+        needsSetup:
+          type: boolean
+          description: >
+            True while the plugin has a current notice whose action is
+            openPluginSurface to its declared `setup` surface. Always present
+            on hosts that support it, so a client can feature-detect the key.
+        setupReason:
+          type: string
+          description: >
+            The message of that notice. Present only when needsSetup is true.
 
     PluginSurfaceDeclaration:
       type: object

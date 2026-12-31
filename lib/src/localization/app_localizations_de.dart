@@ -4490,4 +4490,16 @@ class AppLocalizationsDe extends AppLocalizations {
   String unableToOpenPluginSurface(Object pluginName) {
     return '$pluginName kann nicht geöffnet werden';
   }
+
+  @override
+  String get pluginNeedsSetup => 'Einrichtung erforderlich';
+
+  @override
+  String machineControlReviewTitle(Object pluginName) {
+    return '$pluginName die Kontrolle über die Maschine erlauben?';
+  }
+
+  @override
+  String get machineControlReviewBody =>
+      'Sie kann Shots starten und stoppen sowie Maschineneinstellungen und Kalibrierung ändern. Sie können dies später unter Einstellungen > Plugins ändern.';
 }

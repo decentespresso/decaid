@@ -7405,6 +7405,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Unable to open {pluginName}'**
   String unableToOpenPluginSurface(Object pluginName);
+
+  /// Badge on a plugin card while the plugin's setup notice is active.
+  ///
+  /// In en, this message translates to:
+  /// **'Needs setup'**
+  String get pluginNeedsSetup;
+
+  /// Title of the dialog opened from the machine-control notification's Review action.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow {pluginName} to control the machine?'**
+  String machineControlReviewTitle(Object pluginName);
+
+  /// Body of the dialog opened from the machine-control notification's Review action.
+  ///
+  /// In en, this message translates to:
+  /// **'It will be able to start and stop shots and change machine settings and calibration. You can change this later in Settings > Plugins.'**
+  String get machineControlReviewBody;
 }
 
 class _AppLocalizationsDelegate

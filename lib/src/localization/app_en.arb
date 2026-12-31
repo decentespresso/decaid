@@ -6033,5 +6033,22 @@
         "type": "Object"
       }
     }
+  },
+  "pluginNeedsSetup": "Needs setup",
+  "@pluginNeedsSetup": {
+    "description": "Badge on a plugin card while the plugin's setup notice is active."
+  },
+  "machineControlReviewTitle": "Allow {pluginName} to control the machine?",
+  "@machineControlReviewTitle": {
+    "description": "Title of the dialog opened from the machine-control notification's Review action.",
+    "placeholders": {
+      "pluginName": {
+        "type": "Object"
+      }
+    }
+  },
+  "machineControlReviewBody": "It will be able to start and stop shots and change machine settings and calibration. You can change this later in Settings > Plugins.",
+  "@machineControlReviewBody": {
+    "description": "Body of the dialog opened from the machine-control notification's Review action."
   }
 }
