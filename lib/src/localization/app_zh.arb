@@ -789,6 +789,8 @@
   "addSchedule": "添加日程",
   "everyDay": "每天",
   "keepAwakeFor": "保持唤醒时长",
+  "keepServiceRunning": "让 Decaid 继续在后台运行",
+  "keepServiceRunningDescription": "在机器关闭时保持 API、插件和集成可用；会使用常驻通知。",
   "maximumIs720Minutes12Hours": "最长 720 分钟（12 小时）",
   "howLongToKeepTheMachineOn": "唤醒后咖啡机保持开启的时长，即使没有人使用。超过此时间后，由常规休眠时间决定何时休眠。",
   "tapToSelectSpecificDays": "点击以选择特定日期",

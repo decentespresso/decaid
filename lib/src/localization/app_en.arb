@@ -3796,6 +3796,14 @@
   "@keepAwakeFor": {
     "description": "Not in the DE1 translation sheet; zh and zh_Hant need native review."
   },
+  "keepServiceRunning": "Keep Decaid running in the background",
+  "@keepServiceRunning": {
+    "description": "Not in the DE1 translation sheet; zh and zh_Hant need native review."
+  },
+  "keepServiceRunningDescription": "Keeps the API, plugins and integrations available while the machine is off; uses a persistent notification.",
+  "@keepServiceRunningDescription": {
+    "description": "Not in the DE1 translation sheet; zh and zh_Hant need native review."
+  },
   "maximumIs720Minutes12Hours": "Maximum is 720 minutes (12 hours)",
   "@maximumIs720Minutes12Hours": {
     "description": "Not in the DE1 translation sheet; zh and zh_Hant need native review."

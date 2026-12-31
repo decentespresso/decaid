@@ -30,6 +30,8 @@ class AdvancedPage extends StatelessWidget {
     this.pluginManager,
     this.credentials,
     this.firmwareReleaseCheck,
+    this.requestBatteryOptimizationExemption =
+        ForegroundTaskService.requestBatteryOptimizationExemption,
   });
 
   static const routeName = '/advanced';
@@ -38,6 +40,7 @@ class AdvancedPage extends StatelessWidget {
   final PluginManager? pluginManager;
   final GithubCredentialProvider? credentials;
   final FirmwareReleaseCheckRequest? firmwareReleaseCheck;
+  final Future<void> Function() requestBatteryOptimizationExemption;
 
   @override
   Widget build(BuildContext context) {
@@ -163,6 +166,27 @@ class AdvancedPage extends StatelessWidget {
                         },
                       ),
                     ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 8,
+                  ),
+                  child: ShadSwitch(
+                    value: controller.keepServiceRunning,
+                    onChanged: (v) async {
+                      await controller.setKeepServiceRunning(v);
+                      if (v) await requestBatteryOptimizationExemption();
+                    },
+                    label: Text(context.l10n.keepServiceRunning),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Text(
+                    context.l10n.keepServiceRunningDescription,
+                    style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ),
                 const SettingsDivider(),

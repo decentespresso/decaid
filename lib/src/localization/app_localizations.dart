@@ -4861,6 +4861,18 @@ abstract class AppLocalizations {
   /// Not in the DE1 translation sheet; zh and zh_Hant need native review.
   ///
   /// In en, this message translates to:
+  /// **'Keep Decaid running in the background'**
+  String get keepServiceRunning;
+
+  /// Not in the DE1 translation sheet; zh and zh_Hant need native review.
+  ///
+  /// In en, this message translates to:
+  /// **'Keeps the API, plugins and integrations available while the machine is off; uses a persistent notification.'**
+  String get keepServiceRunningDescription;
+
+  /// Not in the DE1 translation sheet; zh and zh_Hant need native review.
+  ///
+  /// In en, this message translates to:
   /// **'Maximum is 720 minutes (12 hours)'**
   String get maximumIs720Minutes12Hours;
 
