@@ -1681,6 +1681,7 @@ class PluginManager {
         const NativeMap = Map;
         const NativePromise = Promise;
         const NativeError = Error;
+        const NativeTypeError = TypeError;
         const mapGet = (map, key) => nativeReflectApply(nativeMapGet, map, [key]);
         const mapSet = (map, key, value) => nativeReflectApply(nativeMapSet, map, [key, value]);
         const mapDelete = (map, key) => nativeReflectApply(nativeMapDelete, map, [key]);
@@ -1716,7 +1717,8 @@ class PluginManager {
               url: String(input),
               method: init.method || "GET",
               headers: init.headers || {},
-              body: init.body ?? null
+              body: init.body ?? null,
+              responseType: init.responseType ?? null
             }));
           });
         };
@@ -1736,14 +1738,23 @@ class PluginManager {
           }
 
           const headers = makeHeaders(msg.headers);
+          const isBase64 = typeof msg.bodyBase64 === "string";
+          const base64Only = "This response was requested with responseType base64; use base64()";
 
           const response = {
             status: msg.status,
             ok: msg.status >= 200 && msg.status < 300,
             headers,
-            text: async () => msg.body ?? "",
-            json: async () => nativeJsonParse(msg.body ?? "null")
+            text: async () => {
+              if (isBase64) throw new NativeTypeError(base64Only);
+              return msg.body ?? "";
+            },
+            json: async () => {
+              if (isBase64) throw new NativeTypeError(base64Only);
+              return nativeJsonParse(msg.body ?? "null");
+            }
           };
+          if (isBase64) response.base64 = async () => msg.bodyBase64;
           pending.resolve(response);
         });
 
@@ -5194,6 +5205,13 @@ class PluginManager {
     _PendingOp op,
     Map<String, dynamic> msg,
   ) async {
+    final binary = switch (msg['responseType']) {
+      null || 'text' => false,
+      'base64' => true,
+      _ => throw const FormatException(
+        'responseType must be "base64" or omitted',
+      ),
+    };
     var uri = Uri.parse(msg['url'] as String);
     var method = ((msg['method'] as String?) ?? 'GET').toUpperCase();
     final headers = {
@@ -5224,11 +5242,15 @@ class PluginManager {
       );
       if (refusal != null) {
         request.abort();
+        final refusalBody = jsonEncode(refusal);
         return {
           'id': int.parse(op.requestId),
           'status': 403,
           'headers': {'content-type': 'application/json'},
-          'body': jsonEncode(refusal),
+          if (binary)
+            'bodyBase64': base64Encode(utf8.encode(refusalBody))
+          else
+            'body': refusalBody,
         };
       }
       headers.forEach(request.headers.set);
@@ -5275,7 +5297,10 @@ class PluginManager {
       'id': int.parse(op.requestId),
       'status': response.statusCode,
       'headers': responseHeaders,
-      'body': utf8.decode(bytes, allowMalformed: true),
+      if (binary)
+        'bodyBase64': base64Encode(bytes)
+      else
+        'body': utf8.decode(bytes, allowMalformed: true),
     };
   }
 }
