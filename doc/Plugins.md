@@ -143,6 +143,7 @@ A Decaid plugin consists of two required files:
   - `network.websocket`: Open outbound WebSocket connections (`ws://` and `wss://`) through `host.transport`
   - `network.tcp`: Open outbound raw TCP connections through `host.transport`
   - `network.tls`: Open outbound TLS connections (platform trust store) through `host.transport`
+  - `network.discovery`: Browse declared mDNS/DNS-SD services through `host.discovery`; existing `api` and `network.*` permissions also allow it
   - `manage.extensions`: Call `host.localApi`, which reaches the plugin and skin
     management routes. A plugin holding it can install, replace, configure,
     enable, disable and remove any plugin or skin, change the default skin, start
@@ -168,6 +169,7 @@ A Decaid plugin consists of two required files:
   `GET /api/v1/plugins` returns this schema verbatim under `settings`, so a skin can render a settings form — labels, help text and defaults included — without reading the plugin's repository. `GET /api/v1/plugins/:id/settings` returns the stored values only.
 
   Write a `label` and a `description` for every setting. Without a `label`, clients fall back to the storage key, so a user sees `LengthThreshold` rather than "Minimum shot length"; the `description` is the only explanation they get.
+- **discovery** (optional): Local-network service types the plugin may browse with `host.discovery`. See [Network discovery](#network-discovery-hostdiscovery).
 - **api**: HTTP and WebSocket endpoints exposed by the plugin
 
 Unknown permission names make the manifest invalid. Calls without their required
@@ -1294,6 +1296,58 @@ Unsupported controls fail with `unsupported_operation` before a plugin handler
 is invoked. Runtime control uses the singular `/api/v1/grinder/*` API and the
 generic device connect/disconnect routes.
 
+## Network discovery (`host.discovery`)
+
+A plugin can browse mDNS/DNS-SD services on the local network, for example to
+offer "Search the network" in a setup page. It declares what it may see in the
+manifest's top-level `discovery` key:
+
+```json
+"discovery": {
+  "mdns": [
+    { "type": "_https._tcp", "namePrefix": "Mahlkoenig grinder" }
+  ]
+}
+```
+
+```javascript
+if (typeof host.discovery?.browse === "function") {
+  const services = await host.discovery.browse({
+    serviceType: "_https._tcp",
+    namePrefix: "Mahlkoenig grinder", // optional; defaults to the declared prefixes
+    timeoutMs: 3000                    // optional; default 3000, clamped to 250-10000
+  });
+  // [{ name, host, port, addresses, txt }]
+}
+```
+
+- `mdns` holds 1-8 entries with exactly `type` (`_<name>._tcp` or
+  `_<name>._udp`) and `namePrefix` (1-63 characters). An invalid entry makes the
+  manifest invalid. Other keys under `discovery` are ignored.
+- `browse` resolves only instances whose name starts with a declared
+  `namePrefix` for that `serviceType` (case-insensitive), so a plugin never sees
+  unrelated devices such as printers. A requested `namePrefix` may narrow a
+  declared one but not widen or replace it. Undeclared types and other
+  prefixes reject with `code: "validation"` without browsing. `serviceType`
+  may also be passed as `type`.
+- Each result has the instance `name`, `host` (the advertised host name without
+  the trailing dot, or the first address), `port`, `addresses` (IPv4 first) and
+  `txt` (the TXT record as a string map). At most 32 results are returned.
+  Prefer storing an address: `.local` resolution is not guaranteed on Android.
+- `browse` requires `network.discovery`, or one of the existing `api` or
+  `network.*` permissions, and rejects with `code: "permission"` otherwise. One
+  browse runs per plugin at a time; a concurrent call rejects with
+  `code: "busy"`.
+- Browsing is passive and read-only; discovery grants no connection. Opening
+  the found device still needs the usual `fetch` or `host.transport`
+  permission.
+- iOS and macOS browse only service types listed in the app's
+  `NSBonjourServices` (`_decentscale._tcp` and `_https._tcp` today); other types
+  return no results there.
+
+Hosts without this API have no `host.discovery` and ignore the manifest key,
+so feature-detect and fall back to manual address entry.
+
 ## Network Transports (`host.transport`)
 
 `host.transport` exposes permission-gated outbound network transports: WebSocket
@@ -2060,7 +2114,7 @@ it in Decaid UI.
 - **Global Functions**: `fetch()`, `btoa()`, `atob()`, `setTimeout()`, `clearTimeout()`
 - **Objects**: `Promise`, `JSON`, `Math`, `Date`, `Array`, `Object`
 - **Constants**: `undefined`, `null`, `Infinity`, `NaN`
-- **Host API**: `host.log()`, `host.emit()`, `host.storage()`, `host.decentProxy()`, `host.localApi()`, `host.transport`, `host.devices`
+- **Host API**: `host.log()`, `host.emit()`, `host.storage()`, `host.decentProxy()`, `host.localApi()`, `host.transport`, `host.devices`, `host.discovery`
 
 ### Not Available
 
