@@ -1370,7 +1370,9 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
     final Map<String, dynamic> newSettings = Map.from(settings);
     final enumValuesByKey = <String, List<String>>{
       for (final entry in settingsSchema.entries)
-        if (entry.value['type'] == 'enum' && entry.value['secure'] != true)
+        if (entry.value['type'] == 'enum' &&
+            entry.value['secure'] != true &&
+            !pluginSettingHint(entry.value, 'hidden'))
           entry.key: parsePluginEnumValues(entry.key, entry.value),
     };
     for (final entry in enumValuesByKey.entries) {
@@ -1405,7 +1407,8 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
     };
     final invalidJsonKeys = <String>{
       for (final entry in settingsSchema.entries)
-        if (pluginSettingHint(entry.value, 'multiline') &&
+        if (!pluginSettingHint(entry.value, 'hidden') &&
+            pluginSettingHint(entry.value, 'multiline') &&
             newSettings[entry.key] is String &&
             isInvalidJsonLikeText(newSettings[entry.key] as String))
           entry.key,

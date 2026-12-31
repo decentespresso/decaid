@@ -675,6 +675,17 @@ void main() {
           'valueDescriptions': {'b': 'The second mode'},
         },
         'InternalBlob': {'type': 'string', 'hidden': true},
+        'HiddenInstances': {
+          'type': 'string',
+          'hidden': true,
+          'multiline': true,
+        },
+        'HiddenMode': {
+          'type': 'enum',
+          'values': ['a', 'b'],
+          'default': 'a',
+          'hidden': true,
+        },
         'Tuning': {'type': 'number', 'label': 'Tuning', 'advanced': true},
         'Instances': {
           'type': 'string',
@@ -729,6 +740,59 @@ void main() {
 
       expect(fakePluginLoaderService.savedSettings, {
         'InternalBlob': '{"a":1}',
+      });
+    });
+
+    testWidgets(
+      'hidden invalid multiline JSON does not disable Save and stays preserved',
+      (tester) async {
+        await openHintsDialog(tester, {
+          'HiddenInstances': '[{"host": ',
+          'Owner': 'off',
+        });
+
+        expect(
+          find.byKey(const ValueKey('plugin-setting-HiddenInstances')),
+          findsNothing,
+        );
+        expect(find.text('Not valid JSON'), findsNothing);
+        expect(
+          tester
+              .widget<ShadButton>(find.widgetWithText(ShadButton, 'Save'))
+              .onPressed,
+          isNotNull,
+        );
+        await tester.tap(find.widgetWithText(ShadButton, 'Save'));
+        await tester.pumpAndSettle();
+
+        expect(fakePluginLoaderService.savedSettings, {
+          'HiddenInstances': '[{"host": ',
+          'Owner': 'off',
+        });
+      },
+    );
+
+    testWidgets('hidden enum values are preserved without normalization', (
+      tester,
+    ) async {
+      await openHintsDialog(tester, {'HiddenMode': 'legacy', 'Owner': 'off'});
+
+      expect(
+        find.byKey(const ValueKey('plugin-setting-HiddenMode')),
+        findsNothing,
+      );
+      expect(
+        tester
+            .widget<ShadButton>(find.widgetWithText(ShadButton, 'Save'))
+            .onPressed,
+        isNotNull,
+      );
+      await tester.tap(find.widgetWithText(ShadButton, 'Save'));
+      await tester.pumpAndSettle();
+
+      expect(fakePluginLoaderService.savedSettings, {
+        'HiddenMode': 'legacy',
+        'Owner': 'off',
       });
     });
 
@@ -797,6 +861,12 @@ void main() {
       await tester.enterText(input, '[{"host": ');
       await tester.pump();
       expect(find.text('Not valid JSON'), findsOneWidget);
+      expect(
+        tester
+            .widget<ShadButton>(find.widgetWithText(ShadButton, 'Save'))
+            .onPressed,
+        isNull,
+      );
       await tester.tap(find.widgetWithText(ShadButton, 'Save'));
       await tester.pumpAndSettle();
       expect(fakePluginLoaderService.saveCallCount, 0);
@@ -804,6 +874,12 @@ void main() {
       await tester.enterText(input, '[{"host": "a"}]');
       await tester.pump();
       expect(find.text('Not valid JSON'), findsNothing);
+      expect(
+        tester
+            .widget<ShadButton>(find.widgetWithText(ShadButton, 'Save'))
+            .onPressed,
+        isNotNull,
+      );
       await tester.tap(find.widgetWithText(ShadButton, 'Save'));
       await tester.pumpAndSettle();
       expect(fakePluginLoaderService.savedSettings, {

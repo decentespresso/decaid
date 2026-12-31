@@ -189,6 +189,25 @@ void main() {
     expect(pluginSettingValueDescription(schema, 'off'), isNull);
   });
 
+  test(
+    'valueLabels and valueDescriptions skip blank or non-string entries',
+    () {
+      final schema = {
+        'valueLabels': {'a': ' ', 'b': 42, 'c': null, 'd': ' D '},
+        'valueDescriptions': {'a': ' ', 'b': 42, 'c': null, 'd': ' Explain '},
+      };
+      expect(pluginSettingValueLabel(schema, 'a'), 'a');
+      expect(pluginSettingValueLabel(schema, 'b'), 'b');
+      expect(pluginSettingValueLabel(schema, 'c'), 'c');
+      expect(pluginSettingValueLabel(schema, 'd'), 'D');
+      expect(pluginSettingValueLabel(schema, 'missing'), 'missing');
+      expect(pluginSettingValueDescription(schema, 'a'), isNull);
+      expect(pluginSettingValueDescription(schema, 'b'), isNull);
+      expect(pluginSettingValueDescription(schema, 'c'), isNull);
+      expect(pluginSettingValueDescription(schema, 'd'), 'Explain');
+    },
+  );
+
   test('only JSON-looking text is validated as JSON', () {
     expect(isInvalidJsonLikeText('plain text'), isFalse);
     expect(isInvalidJsonLikeText(''), isFalse);
