@@ -23,14 +23,21 @@ class _LineInfo {
   final String label;
   final String unit;
   final bool isTemp;
+  final bool isWeight;
 
-  const _LineInfo(this.label, this.unit, {this.isTemp = false});
+  const _LineInfo(
+    this.label,
+    this.unit, {
+    this.isTemp = false,
+    this.isWeight = false,
+  });
 }
 
 class _ShotChartState extends State<ShotChart> {
   static const double _leftMaxY = 11.0;
   static const double _tempMaxY = 160.0;
   static const double _tempScale = _leftMaxY / _tempMaxY;
+  static const double _weightPlotDivisor = 10.0;
 
   static const List<_LineInfo> _lineInfo = [
     _LineInfo('Flow', 'ml/s'),
@@ -81,10 +88,16 @@ class _ShotChartState extends State<ShotChart> {
   List<_LineInfo> get _allLineInfo {
     final info = List<_LineInfo>.from(_lineInfo);
     if (widget.shotSnapshots.firstOrNull?.scale != null) {
-      info.add(_LineInfo(context.l10n.weight, 'g'));
+      info.add(_LineInfo(context.l10n.weight, 'g', isWeight: true));
       info.add(_LineInfo(context.l10n.weightFlow, 'g/s'));
     }
     return info;
+  }
+
+  double _tooltipValue(_LineInfo info, double plottedValue) {
+    if (info.isTemp) return plottedValue / _tempScale;
+    if (info.isWeight) return plottedValue * _weightPlotDivisor;
+    return plottedValue;
   }
 
   LineTouchData _touchData(BuildContext context) {
@@ -102,9 +115,7 @@ class _ShotChartState extends State<ShotChart> {
 
             if (idx < allInfo.length) {
               final info = allInfo[idx];
-              final value = info.isTemp
-                  ? (spot.y / _tempScale).toStringAsFixed(1)
-                  : spot.y.toStringAsFixed(1);
+              final value = _tooltipValue(info, spot.y).toStringAsFixed(1);
               return LineTooltipItem(
                 '${context.l10n.message(info.label)}: $value ${info.unit}',
                 TextStyle(
@@ -330,7 +341,7 @@ class _ShotChartState extends State<ShotChart> {
             .map(
               (e) => FlSpot(
                 _timestamp(e.machine.timestamp),
-                e.scale!.weight / 10.0,
+                e.scale!.weight / _weightPlotDivisor,
               ),
             )
             .toList(),
