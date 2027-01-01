@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/settings/advanced_page.dart';
@@ -24,12 +26,13 @@ void main() {
           controller: controller,
           requestBatteryOptimizationExemption: () async {
             batteryPrompts?.add(true);
-            expect(
-              await settingsService
-                  .keepServiceRunningBatteryExemptionRequested(),
-              isTrue,
-              reason: 'the attempted prompt must be persisted before asking',
-            );
+            final attempted = await settingsService
+                .keepServiceRunningBatteryExemptionRequested();
+            if (!attempted) {
+              throw StateError(
+                'the attempted prompt must be persisted before asking',
+              );
+            }
           },
         ),
       ),
@@ -143,8 +146,60 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.android),
   );
 
+  testWidgets(
+    'overlapping enables share one battery exemption prompt while the '
+    'attempt write is pending',
+    (tester) async {
+      final prompts = <bool>[];
+      final service = _DelayedExemptionSettingsService();
+      await pumpPage(tester, batteryPrompts: prompts, service: service);
+      final toggle = find.widgetWithText(ShadSwitch, label);
+      await tester.ensureVisible(toggle);
+      await tester.pumpAndSettle();
+      final onChanged = tester.widget<ShadSwitch>(toggle).onChanged!;
+
+      onChanged(true);
+      onChanged(true);
+      await tester.pump();
+
+      expect(service.exemptionWrites, 1);
+      expect(prompts, isEmpty);
+      expect(
+        await service.keepServiceRunningBatteryExemptionRequested(),
+        isFalse,
+      );
+
+      service.writeRelease.complete();
+      await tester.pumpAndSettle();
+
+      expect(prompts, hasLength(1));
+      expect(service.exemptionWrites, 1);
+      expect(
+        await service.keepServiceRunningBatteryExemptionRequested(),
+        isTrue,
+      );
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
   testWidgets('toggle is hidden off Android', (tester) async {
     await pumpPage(tester);
     expect(find.text(label), findsNothing);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+}
+
+class _DelayedExemptionSettingsService extends MockSettingsService {
+  final writeRelease = Completer<void>();
+  int exemptionWrites = 0;
+
+  @override
+  Future<void> setKeepServiceRunningBatteryExemptionRequested(
+    bool value,
+  ) async {
+    exemptionWrites++;
+    if (exemptionWrites == 1) {
+      await writeRelease.future;
+    }
+    await super.setKeepServiceRunningBatteryExemptionRequested(value);
+  }
 }

@@ -84,6 +84,9 @@ class SettingsController with ChangeNotifier {
   bool _keepAwake = true;
   bool _keepServiceRunning = false;
   bool _keepServiceRunningBatteryExemptionRequested = false;
+  Future<void> _keepServiceRunningSave = Future.value();
+  Future<void> _keepServiceRunningBatteryExemptionSave = Future.value();
+  bool _keepServiceRunningBatteryExemptionPromptClaimed = false;
   bool _onboardingCompleted = false;
   bool _accountStepSeen = false;
   bool _shotUploadStepSeen = false;
@@ -571,22 +574,67 @@ class SettingsController with ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> setKeepServiceRunning(bool value) async {
-    if (value == _keepServiceRunning) return;
-    await _settingsService.setKeepServiceRunning(value);
-    _keepServiceRunning = value;
-    notifyListeners();
+  Future<void> setKeepServiceRunning(bool value) {
+    final save = _keepServiceRunningSave.then((_) async {
+      if (value == _keepServiceRunning) return;
+      await _settingsService.setKeepServiceRunning(value);
+      _keepServiceRunning = value;
+      notifyListeners();
+    });
+    _keepServiceRunningSave = save.catchError((Object _) {});
+    return save;
   }
 
-  Future<void> setKeepServiceRunningBatteryExemptionRequested(
-    bool value,
-  ) async {
-    if (value == _keepServiceRunningBatteryExemptionRequested) return;
-    await _settingsService.setKeepServiceRunningBatteryExemptionRequested(
-      value,
+  Future<void> setKeepServiceRunningBatteryExemptionRequested(bool value) {
+    final save = _keepServiceRunningBatteryExemptionSave.then((_) async {
+      if (value == _keepServiceRunningBatteryExemptionRequested) return;
+      await _settingsService.setKeepServiceRunningBatteryExemptionRequested(
+        value,
+      );
+      _keepServiceRunningBatteryExemptionRequested = value;
+      notifyListeners();
+    });
+    _keepServiceRunningBatteryExemptionSave = save.catchError((Object _) {});
+    return save;
+  }
+
+  /// Atomically claims and persists the one-time battery-optimization
+  /// exemption prompt attempt.
+  ///
+  /// Returns `true` only to the caller that persisted the attempt, so
+  /// overlapping enables cannot prompt more than once. The claim is reserved
+  /// synchronously before persistence is awaited; if the write fails the
+  /// reservation is released and the error is rethrown so a later enable can
+  /// retry.
+  Future<bool> claimKeepServiceRunningBatteryExemptionPrompt() {
+    if (_keepServiceRunningBatteryExemptionRequested ||
+        _keepServiceRunningBatteryExemptionPromptClaimed) {
+      return Future.value(false);
+    }
+    _keepServiceRunningBatteryExemptionPromptClaimed = true;
+    final save = _keepServiceRunningBatteryExemptionSave.then((_) async {
+      try {
+        if (_keepServiceRunningBatteryExemptionRequested) {
+          _keepServiceRunningBatteryExemptionPromptClaimed = false;
+          return false;
+        }
+        await _settingsService.setKeepServiceRunningBatteryExemptionRequested(
+          true,
+        );
+        _keepServiceRunningBatteryExemptionRequested = true;
+        _keepServiceRunningBatteryExemptionPromptClaimed = false;
+        notifyListeners();
+        return true;
+      } catch (_) {
+        _keepServiceRunningBatteryExemptionPromptClaimed = false;
+        rethrow;
+      }
+    });
+    _keepServiceRunningBatteryExemptionSave = save.then<void>(
+      (_) {},
+      onError: (Object _) {},
     );
-    _keepServiceRunningBatteryExemptionRequested = value;
-    notifyListeners();
+    return save;
   }
 
   Future<void> resetOnboardingPresentationProgress() async {
