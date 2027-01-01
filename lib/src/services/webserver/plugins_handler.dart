@@ -1,5 +1,93 @@
 part of '../webserver_service.dart';
 
+/// Host-enforced policy for plugin HTML pages served on the API origin.
+///
+/// The WebView can only cancel the initial resource URL on Android; a
+/// same-origin resource that redirects to another origin or a form POST that
+/// skips navigation callbacks would otherwise leave the surface origin. The
+/// browser enforces this policy after redirects and before form submissions or
+/// subframe loads, while keeping inline scripts/styles usable by plugin pages.
+const pluginSurfaceContentSecurityPolicy =
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; "
+    "font-src 'self' data:; "
+    "media-src 'self' data: blob:; "
+    "connect-src 'self'; "
+    "frame-src 'self'; "
+    "form-action 'self'; "
+    "base-uri 'self'; "
+    "object-src 'none'; "
+    "worker-src 'none'";
+
+final RegExp _validMimeType = RegExp(
+  r'^[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+$',
+);
+
+bool isExecutablePluginDocumentType(String? contentType) {
+  final mime = contentType?.split(';').first.trim().toLowerCase();
+  if (mime == null || mime.isEmpty || !_validMimeType.hasMatch(mime)) {
+    return true;
+  }
+  return mime == 'text/html' ||
+      mime == 'application/xhtml+xml' ||
+      mime == 'image/svg+xml' ||
+      mime == 'application/xml' ||
+      mime == 'text/xml' ||
+      mime == 'unknown/unknown' ||
+      mime == 'application/unknown' ||
+      mime == '*/*' ||
+      mime.endsWith('+xml');
+}
+
+bool pluginDeclaresSurfaces(PluginManifest manifest) =>
+    manifest.surfaces.isNotEmpty ||
+    manifest.drivers.any((driver) => driver.surfaces.isNotEmpty);
+
+Response applyPluginSurfaceContentSecurityPolicy(
+  Response response, {
+  bool embeddedRequest = false,
+  bool surfacePlugin = false,
+  bool sheetRequest = false,
+}) {
+  final executableDocument = isExecutablePluginDocumentType(
+    response.headers['content-type'],
+  );
+  final enforce =
+      embeddedRequest ||
+      (executableDocument && (surfacePlugin || sheetRequest));
+  if (!enforce) return response;
+  final existing = response.headers['content-security-policy'];
+  if (existing != null &&
+      existing
+          .split(',')
+          .any(
+            (policy) => policy.trim() == pluginSurfaceContentSecurityPolicy,
+          )) {
+    return response;
+  }
+  final policy = existing == null || existing.trim().isEmpty
+      ? pluginSurfaceContentSecurityPolicy
+      : '$existing, $pluginSurfaceContentSecurityPolicy';
+  return response.change(headers: {'content-security-policy': policy});
+}
+
+Middleware pluginSurfaceSheetCspMiddleware() {
+  return (Handler inner) {
+    return (Request request) async {
+      final response = await inner(request);
+      if (!isPluginSurfaceSheetRequest(request.headers['user-agent'])) {
+        return response;
+      }
+      return applyPluginSurfaceContentSecurityPolicy(
+        response,
+        sheetRequest: true,
+      );
+    };
+  };
+}
+
 final class PluginsHandler {
   final PluginManager pluginManager;
   final PluginLoaderService pluginService;
@@ -110,6 +198,9 @@ final class PluginsHandler {
         json['machineControl'] = pluginService.machineControlGranted(
           manifest.id,
         );
+        if (manifest.surfaces.isNotEmpty) {
+          json['surfaces'] = pluginSurfaceLinks(manifest);
+        }
         list.add(json);
       }
       list.addAll(await _blockedPluginEntries());
@@ -700,7 +791,12 @@ final class PluginsHandler {
           );
       final responseBody = response['body'];
 
-      return Response(status, body: responseBody, headers: responseHeaders);
+      return applyPluginSurfaceContentSecurityPolicy(
+        Response(status, body: responseBody, headers: responseHeaders),
+        embeddedRequest: req.url.queryParameters['embed'] == '1',
+        surfacePlugin: pluginDeclaresSurfaces(manifest),
+        sheetRequest: isPluginSurfaceSheetRequest(req.headers['user-agent']),
+      );
     } on PluginHttpError catch (e) {
       _log.warning("Plugin $id HTTP request failed", e);
       return jsonError({'error': e.message});

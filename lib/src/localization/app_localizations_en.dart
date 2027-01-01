@@ -4478,4 +4478,15 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get linkAccount => 'Link account';
+
+  @override
+  String get pluginSetUpSurface => 'Set up';
+
+  @override
+  String get pluginDiagnosticsSurface => 'Diagnostics';
+
+  @override
+  String unableToOpenPluginSurface(Object pluginName) {
+    return 'Unable to open $pluginName';
+  }
 }

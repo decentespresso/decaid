@@ -35,6 +35,13 @@ void main() {
     expect(en.message(message), message);
   });
 
+  test('Traditional Chinese setup and settings surface labels differ', () {
+    final zhHant = lookupAppLocalizations(
+      const Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hant'),
+    );
+    expect(zhHant.pluginSetUpSurface, isNot(zhHant.settings));
+  });
+
   test('translates every setup step label and skin guide', () {
     for (final step in onboardingStepPresentations.values) {
       expect(zh.message(step.stepLabel), isNot(step.stepLabel));

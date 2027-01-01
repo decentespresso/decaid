@@ -168,6 +168,7 @@ A Decaid plugin consists of two required files:
   `GET /api/v1/plugins` returns this schema verbatim under `settings`, so a skin can render a settings form — labels, help text and defaults included — without reading the plugin's repository. `GET /api/v1/plugins/:id/settings` returns the stored values only.
 
   Write a `label` and a `description` for every setting. Without a `label`, clients fall back to the storage key, so a user sees `LengthThreshold` rather than "Minimum shot length"; the `description` is the only explanation they get.
+- **surfaces** (optional): Plugin-level pages with role `setup`, `settings` or `diagnostics`, not tied to a device. See [Plugin surfaces](#plugin-surfaces).
 - **api**: HTTP and WebSocket endpoints exposed by the plugin
 
 Unknown permission names make the manifest invalid. Calls without their required
@@ -1797,6 +1798,111 @@ HTML unescaped, and fall back to the page's normal empty state when the value
 names nothing. Most parameters are then used as a lookup key against the REST
 API. **`return` is the exception, and it needs its own rule**, because it is a
 navigation target rather than a lookup key.
+
+### Plugin surfaces
+
+A plugin can declare plugin-level pages in a top-level `surfaces` array. They
+are not tied to a device, so a setup page works before any device exists:
+
+```json
+"surfaces": [
+  { "id": "setup", "role": "setup", "endpoint": "setup", "label": "Set up E64" },
+  { "id": "diagnostics", "role": "diagnostics", "endpoint": "diagnostics" }
+]
+```
+
+- `role` is `setup`, `settings` or `diagnostics`; at most one `setup` and one
+  `settings` surface, at most 8 surfaces, unique `id`s.
+- Each entry has exactly the keys `id`, `role`, `endpoint` and optional
+  `label`, validated like driver surfaces: a safe `id`, a safe non-reserved
+  `endpoint` naming a declared HTTP endpoint of the same plugin, and the `api`
+  permission. Surface ids must be valid UTF-16 without unpaired surrogates so
+  they round-trip through the `surface` query parameter. An invalid declaration
+  makes the manifest invalid.
+- The host builds the URL: `/api/v1/plugins/<id>/<endpoint>?ui=1&surface=<id>`.
+  Plugins cannot supply URLs, hosts or routes.
+- The manifest declaration shape is `PluginSurfaceDeclaration`:
+  `{id, role, endpoint, label?}`. The OpenAPI `PluginManifest.surfaces`
+  response shape is `PluginSurfaceLink`: `{id, role, label?, href}`, where
+  `href` replaces `endpoint` with the host-built URL. OpenAPI documents both
+  separately so manifest declarations are never confused with host output.
+- `GET /api/v1/plugins` lists them per plugin as `surfaces: [{id, role,
+  label?, href}]`. The native Plugins screen shows **Set up**, **Settings** and
+  **Diagnostics** buttons on a loaded plugin's card and opens them in the
+  [native surface sheet](#native-surface-sheet). When a plugin declares several
+  surfaces with the same role, each button also shows the declared label (or
+  the surface id when it has no label). The generated settings form stays in
+  the card's menu.
+- Driver surfaces keep the roles `settings` and `diagnostics` only. Do not put
+  `setup` in a driver surface: hosts reject the whole manifest.
+
+Hosts without this contract ignore the unknown top-level key, so the plugin
+still loads there; such a plugin should keep its pages reachable another way
+(for example a `ui` endpoint).
+
+### Native surface sheet
+
+Native Decaid opens plugin surfaces in a themed bottom sheet
+that hosts a WebView instead of a full-screen browser tab. The sheet draws its
+own title, a close button and an **Open in browser** button, and adds these
+query parameters to the surface URL:
+
+| Parameter | Value |
+|---|---|
+| `embed` | `1`: the page is embedded; do not draw an own header or back button. |
+| `theme` | `light` or `dark`, from the app's current theme. |
+| `lang` | The app locale as a BCP 47 tag, for example `en-US`. |
+
+Pages ignore parameters they do not know, so a page written for stock hosts
+keeps working. A page can close the sheet itself, for example after a
+successful save:
+
+```javascript
+window.flutter_inappwebview?.callHandler("pluginSurface", { type: "close" });
+```
+
+Only `{type: "close"}` is understood and only the current sheet route closes,
+so repeated or delayed messages cannot pop the underlying page; a retained
+Close callback becomes a no-op once the sheet is disposed. The WebView stays on
+the surface origin: same-origin main-frame and subframe navigation is loaded,
+while cross-origin subframes and non-`http`/`https` schemes (`file:`, `content:`,
+`javascript:`, custom schemes) are blocked. Cross-origin main-frame `http` and
+`https` navigation opens in the external browser instead of inside the sheet;
+cross-origin main-frame form POSTs are blocked by the host CSP below because
+Android skips the navigation callback for them. On Android the pinned
+`flutter_inappwebview` integration intercepts requests to reject every
+non-surface-origin target and restricts the JavaScript bridge, handlers and
+internal scripts to the surface origin and main frame. File and content access
+are disabled. On Linux, where the WebView is a no-op, and for **Open in
+browser**, the page opens in the platform browser with `theme` and `lang` but
+without `embed`.
+
+Plugins that declare surfaces (plugin-level or driver surfaces) receive a
+host-enforced `Content-Security-Policy` on every executable document they serve
+(`text/html`, `application/xhtml+xml`, `image/svg+xml`, XML variants, responses
+without a usable `Content-Type` or with sniffable types such as
+`unknown/unknown`, `application/unknown`, `*/*`, or malformed content types
+such as `invalid`, and embedded surface
+requests), including same-origin navigation that drops the
+`embed` query and pages opened via **Open in browser**. Every request from the
+native surface sheet carries an explicit `User-Agent` composed from the
+platform default User-Agent plus a dedicated `DecaidPluginSurface/1` token (with
+a fallback base User-Agent where the platform cannot report a default), so
+executable documents from any plugin reached inside the sheet—including
+same-origin navigation or iframes to another plugin that declares no
+surfaces—also receive the host policy; requests from ordinary browsers are
+unaffected. The policy is
+`default-src 'self'`; inline scripts and styles are allowed
+(`'unsafe-inline'`), and images/fonts/media allow `'self'` plus `data:`/`blob:`
+where needed, while `connect-src`, `frame-src`, `form-action` and `base-uri`
+stay same-origin, and `object-src` and `worker-src` are `'none'` (workers do
+not inherit the creator document's CSP, so they are disabled). A plugin's own
+`Content-Security-Policy` header is preserved and intersected with this host
+policy, so plugins can tighten but not loosen it. External CDN scripts, styles,
+fonts, images, frames, forms and `fetch` targets are blocked, as are `eval` and
+`new Function`. Plugins that declare no surfaces keep ordinary browser pages
+unchanged (unless loaded inside the sheet or an explicit embedded surface
+request applies the policy).
 
 ### The `return` parameter
 

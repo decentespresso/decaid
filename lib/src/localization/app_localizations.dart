@@ -7387,6 +7387,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Link account'**
   String get linkAccount;
+
+  /// Button on a plugin card that opens the plugin's declared setup surface.
+  ///
+  /// In en, this message translates to:
+  /// **'Set up'**
+  String get pluginSetUpSurface;
+
+  /// Button on a plugin card that opens the plugin's declared diagnostics surface.
+  ///
+  /// In en, this message translates to:
+  /// **'Diagnostics'**
+  String get pluginDiagnosticsSurface;
+
+  /// Snackbar shown when a plugin surface cannot be opened.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to open {pluginName}'**
+  String unableToOpenPluginSurface(Object pluginName);
 }
 
 class _AppLocalizationsDelegate

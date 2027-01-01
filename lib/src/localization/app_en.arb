@@ -6016,5 +6016,22 @@
   "linkAccount": "Link account",
   "@linkAccount": {
     "description": "Not in the DE1 translation sheet; zh and zh_Hant need native review."
+  },
+  "pluginSetUpSurface": "Set up",
+  "@pluginSetUpSurface": {
+    "description": "Button on a plugin card that opens the plugin's declared setup surface."
+  },
+  "pluginDiagnosticsSurface": "Diagnostics",
+  "@pluginDiagnosticsSurface": {
+    "description": "Button on a plugin card that opens the plugin's declared diagnostics surface."
+  },
+  "unableToOpenPluginSurface": "Unable to open {pluginName}",
+  "@unableToOpenPluginSurface": {
+    "description": "Snackbar shown when a plugin surface cannot be opened.",
+    "placeholders": {
+      "pluginName": {
+        "type": "Object"
+      }
+    }
   }
 }

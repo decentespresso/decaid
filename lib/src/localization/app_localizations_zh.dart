@@ -4273,6 +4273,17 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get linkAccount => '关联账户';
+
+  @override
+  String get pluginSetUpSurface => '设置';
+
+  @override
+  String get pluginDiagnosticsSurface => '诊断';
+
+  @override
+  String unableToOpenPluginSurface(Object pluginName) {
+    return '无法打开 $pluginName';
+  }
 }
 
 /// The translations for Chinese, using the Han script (`zh_Hant`).
@@ -8545,4 +8556,15 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
 
   @override
   String get linkAccount => '關聯帳戶';
+
+  @override
+  String get pluginSetUpSurface => '初始設定';
+
+  @override
+  String get pluginDiagnosticsSurface => '診斷';
+
+  @override
+  String unableToOpenPluginSurface(Object pluginName) {
+    return '無法開啟 $pluginName';
+  }
 }
