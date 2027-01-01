@@ -18,6 +18,7 @@ void main() {
         <String, dynamic>{
           'ServerUrl': {'type': 'string', 'default': 'https://example.com'},
           'Password': {'type': 'string', 'secure': true},
+          'Enabled': {'type': 'boolean'},
         },
     'credentialScope': ?credentialScope,
     'api': <dynamic>[],
