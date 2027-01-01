@@ -1977,17 +1977,27 @@ without `embed`.
 
 Plugins that declare surfaces (plugin-level or driver surfaces) receive a
 host-enforced `Content-Security-Policy` on every executable document they serve
-(`text/html`, `application/xhtml+xml`, `image/svg+xml`, XML variants and
-embedded surface requests), including same-origin navigation that drops the
-`embed` query and pages opened via **Open in browser**: `default-src 'self'`;
-inline scripts and styles are allowed (`'unsafe-inline'`), and images/fonts/media
-allow `'self'` plus `data:`/`blob:` where needed, while `connect-src`,
-`frame-src`, `form-action` and `base-uri` stay same-origin and `object-src` is
-`'none'`. A plugin's own `Content-Security-Policy` header is preserved and
-intersected with this host policy, so plugins can tighten but not loosen it.
-External CDN scripts, styles, fonts, images, frames, forms and `fetch` targets
-are blocked, as are `eval` and `new Function`. Plugins that declare no surfaces
-keep ordinary plugin pages unchanged (unless an explicit embedded surface
+(`text/html`, `application/xhtml+xml`, `image/svg+xml`, XML variants, responses
+without a usable `Content-Type` that browsers may MIME-sniff, and embedded
+surface requests), including same-origin navigation that drops the
+`embed` query and pages opened via **Open in browser**. Every request from the
+native surface sheet carries an explicit `User-Agent` composed from the
+platform default User-Agent plus a dedicated `DecaidPluginSurface/1` token (with
+a fallback base User-Agent where the platform cannot report a default), so
+executable documents from any plugin reached inside the sheet—including
+same-origin navigation or iframes to another plugin that declares no
+surfaces—also receive the host policy; requests from ordinary browsers are
+unaffected. The policy is
+`default-src 'self'`; inline scripts and styles are allowed
+(`'unsafe-inline'`), and images/fonts/media allow `'self'` plus `data:`/`blob:`
+where needed, while `connect-src`, `frame-src`, `form-action` and `base-uri`
+stay same-origin, and `object-src` and `worker-src` are `'none'` (workers do
+not inherit the creator document's CSP, so they are disabled). A plugin's own
+`Content-Security-Policy` header is preserved and intersected with this host
+policy, so plugins can tighten but not loosen it. External CDN scripts, styles,
+fonts, images, frames, forms and `fetch` targets are blocked, as are `eval` and
+`new Function`. Plugins that declare no surfaces keep ordinary browser pages
+unchanged (unless loaded inside the sheet or an explicit embedded surface
 request applies the policy).
 
 ### The `return` parameter

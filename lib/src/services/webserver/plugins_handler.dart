@@ -18,11 +18,12 @@ const pluginSurfaceContentSecurityPolicy =
     "frame-src 'self'; "
     "form-action 'self'; "
     "base-uri 'self'; "
-    "object-src 'none'";
+    "object-src 'none'; "
+    "worker-src 'none'";
 
 bool isExecutablePluginDocumentType(String? contentType) {
   final mime = contentType?.split(';').first.trim().toLowerCase();
-  if (mime == null || mime.isEmpty) return false;
+  if (mime == null || mime.isEmpty) return true;
   return mime == 'text/html' ||
       mime == 'application/xhtml+xml' ||
       mime == 'image/svg+xml' ||
@@ -39,18 +40,43 @@ Response applyPluginSurfaceContentSecurityPolicy(
   Response response, {
   bool embeddedRequest = false,
   bool surfacePlugin = false,
+  bool sheetRequest = false,
 }) {
   final executableDocument = isExecutablePluginDocumentType(
     response.headers['content-type'],
   );
-  if (!embeddedRequest && !(surfacePlugin && executableDocument)) {
+  final enforce =
+      embeddedRequest ||
+      (executableDocument && (surfacePlugin || sheetRequest));
+  if (!enforce) return response;
+  final existing = response.headers['content-security-policy'];
+  if (existing != null &&
+      existing
+          .split(',')
+          .any(
+            (policy) => policy.trim() == pluginSurfaceContentSecurityPolicy,
+          )) {
     return response;
   }
-  final existing = response.headers['content-security-policy'];
   final policy = existing == null || existing.trim().isEmpty
       ? pluginSurfaceContentSecurityPolicy
       : '$existing, $pluginSurfaceContentSecurityPolicy';
   return response.change(headers: {'content-security-policy': policy});
+}
+
+Middleware pluginSurfaceSheetCspMiddleware() {
+  return (Handler inner) {
+    return (Request request) async {
+      final response = await inner(request);
+      if (!isPluginSurfaceSheetRequest(request.headers['user-agent'])) {
+        return response;
+      }
+      return applyPluginSurfaceContentSecurityPolicy(
+        response,
+        sheetRequest: true,
+      );
+    };
+  };
 }
 
 final class PluginsHandler {
@@ -767,6 +793,7 @@ final class PluginsHandler {
         Response(status, body: responseBody, headers: responseHeaders),
         embeddedRequest: req.url.queryParameters['embed'] == '1',
         surfacePlugin: pluginDeclaresSurfaces(manifest),
+        sheetRequest: isPluginSurfaceSheetRequest(req.headers['user-agent']),
       );
     } on PluginHttpError catch (e) {
       _log.warning("Plugin $id HTTP request failed", e);

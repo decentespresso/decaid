@@ -32,6 +32,7 @@ import 'package:reaprime/src/plugins/plugin_device_surface_authority.dart';
 import 'package:reaprime/src/plugins/plugin_loader_service.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
 import 'package:reaprime/src/plugins/plugin_notifications.dart';
+import 'package:reaprime/src/plugins/plugin_surface_marker.dart';
 import 'package:reaprime/src/plugins/plugin_replacement.dart';
 import 'package:reaprime/src/plugins/plugin_source.dart';
 import 'package:reaprime/src/plugins/plugin_source_service.dart';
@@ -832,7 +833,8 @@ Handler buildWebServerHandler(
             ?browserOrigins.apiListenerPort(),
           },
         ),
-      );
+      )
+      .addMiddleware(pluginSurfaceSheetCspMiddleware());
   final listener = pageListener;
   if (listener != null) {
     pipeline = pipeline.addMiddleware(
