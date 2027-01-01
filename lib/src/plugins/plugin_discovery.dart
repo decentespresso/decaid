@@ -144,6 +144,13 @@ bool _isIpv4Address(String address) =>
 
 bool _isValidIpAddress(String address) => _parseIpAddress(address) != null;
 
+bool _isCompleteMdnsService(BonsoirService service) {
+  final hostname = service.hostname?.trim();
+  return service.port > 0 &&
+      (service.hostAddresses.any(_isValidIpAddress) ||
+          (hostname != null && hostname.isNotEmpty));
+}
+
 class PluginMdnsService {
   const PluginMdnsService({
     required this.name,
@@ -529,7 +536,9 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
     final inFlightResolveSet = <String>{};
     final nativeAttempts = ListQueue<Object>();
     final lostResolveNames = <String>{};
+    final pendingTxtUpdates = <String, Map<String, String>>{};
     var releasedAttemptCount = 0;
+    var resolutionAborted = false;
 
     void updateResolutionStateCount() {
       _debugTrackedResolutionStateCount =
@@ -544,13 +553,81 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
       return count;
     }
 
+    int nativeRequestCount() {
+      var count = 0;
+      for (final entry in nativeAttempts) {
+        if (entry is _NativeResolutionAttempt) {
+          count++;
+        } else if (entry is _PrunedResolutionTombstones) {
+          count += entry.count;
+        }
+      }
+      return count;
+    }
+
+    int liveAttemptCount() {
+      var count = 0;
+      for (final entry in nativeAttempts) {
+        if (entry is _NativeResolutionAttempt && !entry.released) count++;
+      }
+      return count;
+    }
+
+    void recordPendingTxt(String name, Map<String, String> attributes) {
+      pendingTxtUpdates.remove(name);
+      pendingTxtUpdates[name] = Map.of(attributes);
+      while (pendingTxtUpdates.length > maxPluginDiscoveryResults) {
+        pendingTxtUpdates.remove(pendingTxtUpdates.keys.first);
+      }
+    }
+
     void retainResolved(BonsoirService service) {
-      if (lostResolveNames.contains(service.name)) return;
+      if (lostResolveNames.contains(service.name) ||
+          !_isCompleteMdnsService(service)) {
+        return;
+      }
+      final pending = pendingTxtUpdates.remove(service.name);
+      final effective = pending == null
+          ? service
+          : service.copyWith(attributes: {...pending, ...service.attributes});
       if (resolved.containsKey(service.name)) {
-        resolved[service.name] = service;
+        resolved[service.name] = effective;
       } else if (activeResolveNames.contains(service.name) ||
           occupiedSlots() < maxPluginDiscoveryResults) {
-        resolved[service.name] = service;
+        resolved[service.name] = effective;
+      }
+    }
+
+    void handleServiceUpdated(BonsoirService update) {
+      final name = update.name;
+      if (!accepts(name) || lostResolveNames.contains(name)) return;
+      final existing = resolved[name];
+      final complete = _isCompleteMdnsService(update);
+      if (existing != null) {
+        if (complete) {
+          resolved[name] = update.copyWith(
+            attributes: {...existing.attributes, ...update.attributes},
+          );
+        } else {
+          resolved[name] = existing.copyWith(
+            attributes: {...existing.attributes, ...update.attributes},
+          );
+        }
+        return;
+      }
+      if (!complete) {
+        if (activeResolveNames.contains(name)) {
+          recordPendingTxt(name, update.attributes);
+        }
+        return;
+      }
+      final pending = pendingTxtUpdates.remove(name);
+      final effective = pending == null
+          ? update
+          : update.copyWith(attributes: {...pending, ...update.attributes});
+      if (activeResolveNames.contains(name) ||
+          occupiedSlots() < maxPluginDiscoveryResults) {
+        resolved[name] = effective;
       }
     }
 
@@ -562,7 +639,9 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
     }
 
     void resolveFinished(String name) {
-      if (releaseInFlight(name) && !_closed) drainResolves();
+      if (releaseInFlight(name) && !_closed && !resolutionAborted) {
+        drainResolves();
+      }
     }
 
     void appendTombstones(ListQueue<Object> queue, int count) {
@@ -627,6 +706,20 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
       return null;
     }
 
+    bool consumeSentinelTombstone() {
+      _PrunedResolutionTombstones? sentinel;
+      for (final entry in nativeAttempts) {
+        if (entry is _PrunedResolutionTombstones && entry.count > 0) {
+          sentinel = entry;
+          break;
+        }
+      }
+      if (sentinel == null) return false;
+      sentinel.count--;
+      if (sentinel.count <= 0) nativeAttempts.remove(sentinel);
+      return true;
+    }
+
     bool takeReleasedTombstone(String name) {
       _NativeResolutionAttempt? named;
       for (final entry in nativeAttempts) {
@@ -643,16 +736,7 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
         updateResolutionStateCount();
         return true;
       }
-      _PrunedResolutionTombstones? sentinel;
-      for (final entry in nativeAttempts) {
-        if (entry is _PrunedResolutionTombstones && entry.count > 0) {
-          sentinel = entry;
-          break;
-        }
-      }
-      if (sentinel != null) {
-        sentinel.count--;
-        if (sentinel.count <= 0) nativeAttempts.remove(sentinel);
+      if (consumeSentinelTombstone()) {
         updateResolutionStateCount();
         return true;
       }
@@ -670,11 +754,27 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
       updateResolutionStateCount();
     }
 
+    void rejectAttempt(_NativeResolutionAttempt attempt) {
+      var freedNativeSlot = false;
+      final removed = nativeAttempts.remove(attempt);
+      if (removed) {
+        if (attempt.released) releasedAttemptCount--;
+        freedNativeSlot = true;
+      } else if (attempt.released && consumeSentinelTombstone()) {
+        freedNativeSlot = true;
+      }
+      attempt.released = true;
+      resolveFinished(attempt.name);
+      updateResolutionStateCount();
+      if (freedNativeSlot && !_closed && !resolutionAborted) {
+        drainResolves();
+      }
+    }
+
     drainResolves = () {
       final discovery = _discovery;
-      if (_closed || discovery == null) return;
-      while (inFlightResolveSet.length <
-              maxInFlightPluginDiscoveryResolutions &&
+      if (_closed || resolutionAborted || discovery == null) return;
+      while (nativeRequestCount() < maxInFlightPluginDiscoveryResolutions &&
           pendingResolves.isNotEmpty) {
         final service = pendingResolves.removeFirst();
         final name = service.name;
@@ -691,7 +791,7 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
           operation = service.resolve(discovery.serviceResolver);
         } catch (_) {
           if (attempt != null) {
-            releaseAttempt(attempt);
+            rejectAttempt(attempt);
           } else {
             resolveFinished(name);
           }
@@ -707,7 +807,7 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
             },
             onError: (Object _, StackTrace _) {
               if (attempt != null) {
-                releaseAttempt(attempt);
+                rejectAttempt(attempt);
               } else {
                 resolveFinished(name);
               }
@@ -740,7 +840,7 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
             case BonsoirDiscoveryStoppedEvent():
               _handleNativeStopped();
             case BonsoirDiscoveryServiceFoundEvent():
-              if (_closed) break;
+              if (_closed || resolutionAborted) break;
               final name = event.service.name;
               if (!accepts(name) ||
                   resolved.containsKey(name) ||
@@ -754,7 +854,7 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
               pendingResolves.add(event.service);
               drainResolves();
             case BonsoirDiscoveryServiceResolvedEvent():
-              if (_closed) break;
+              if (_closed || resolutionAborted) break;
               final name = event.service.name;
               if (!accepts(name)) break;
               final attempt = takeLiveAttempt(name);
@@ -769,33 +869,54 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
                 if (!wasLost && !consumedTombstone) {
                   retainResolved(event.service);
                 }
-              }
-            case BonsoirDiscoveryServiceResolveFailedEvent():
-              if (_closed) break;
-              if (nativeAttempts.isEmpty) break;
-              final entry = nativeAttempts.removeFirst();
-              if (entry is _PrunedResolutionTombstones) {
-                entry.count--;
-                if (entry.count > 0) nativeAttempts.addFirst(entry);
-              } else if (entry is _NativeResolutionAttempt) {
-                if (entry.released) {
-                  releasedAttemptCount--;
-                } else {
-                  resolveFinished(entry.name);
+                if (consumedTombstone && !_closed && !resolutionAborted) {
+                  drainResolves();
                 }
               }
-              updateResolutionStateCount();
+            case BonsoirDiscoveryServiceResolveFailedEvent():
+              if (_closed || resolutionAborted) break;
+              if (nativeAttempts.isEmpty) break;
+              final liveCount = liveAttemptCount();
+              final tombstoneCount = nativeRequestCount() - liveCount;
+              if (liveCount == 0) {
+                final entry = nativeAttempts.removeFirst();
+                if (entry is _PrunedResolutionTombstones) {
+                  entry.count--;
+                  if (entry.count > 0) nativeAttempts.addFirst(entry);
+                } else if (entry is _NativeResolutionAttempt) {
+                  if (entry.released) {
+                    releasedAttemptCount--;
+                  } else {
+                    resolveFinished(entry.name);
+                  }
+                }
+                updateResolutionStateCount();
+                if (!_closed && !resolutionAborted) drainResolves();
+              } else if (liveCount == 1 && tombstoneCount == 0) {
+                final entry = nativeAttempts.removeFirst();
+                if (entry is _NativeResolutionAttempt && !entry.released) {
+                  updateResolutionStateCount();
+                  resolveFinished(entry.name);
+                } else {
+                  updateResolutionStateCount();
+                }
+              } else {
+                resolutionAborted = true;
+                pendingResolves.clear();
+                _abortWith(
+                  StateError('Ambiguous plugin discovery resolution failure'),
+                );
+              }
             case BonsoirDiscoveryServiceUpdatedEvent():
-              if (_closed) break;
-              final name = event.service.name;
-              if (!accepts(name) || lostResolveNames.contains(name)) break;
-              retainResolved(event.service);
+              if (_closed || resolutionAborted) break;
+              handleServiceUpdated(event.service);
             case BonsoirDiscoveryServiceLostEvent():
-              if (_closed) break;
+              if (_closed || resolutionAborted) break;
               final lostName = event.service.name;
               if (!accepts(lostName)) break;
               recordLostName(lostName);
               resolved.remove(lostName);
+              pendingTxtUpdates.remove(lostName);
               if (pendingResolves.any((service) => service.name == lostName)) {
                 pendingResolves.removeWhere(
                   (service) => service.name == lostName,

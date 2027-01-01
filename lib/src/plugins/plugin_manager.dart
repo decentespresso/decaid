@@ -3871,12 +3871,7 @@ class PluginManager {
     }
 
     attempt(() => _rejectOpsForPlugin(pluginId));
-    try {
-      await _cancelActiveDiscoveryForPlugin(pluginId);
-    } catch (error, stackTrace) {
-      firstError ??= error;
-      firstStackTrace ??= stackTrace;
-    }
+    attempt(() => _cancelTimersForPlugin(pluginId, pluginBridgeToken));
     attempt(() {
       _realmOf(pluginId, retiringGeneration)?.evaluate('''
         globalThis.__cancelFetchesForBridgeToken(
@@ -3896,7 +3891,12 @@ class PluginManager {
         );
       ''');
     });
-    attempt(() => _cancelTimersForPlugin(pluginId, pluginBridgeToken));
+    try {
+      await _cancelActiveDiscoveryForPlugin(pluginId);
+    } catch (error, stackTrace) {
+      firstError ??= error;
+      firstStackTrace ??= stackTrace;
+    }
     attempt(
       () => _rejectDeviceInvocations(
         pluginId,
@@ -4266,6 +4266,23 @@ class PluginManager {
         _completeOp(op, error: 'manager disposal');
       });
     }
+    for (final record in _timers.values) {
+      record.timer.cancel();
+    }
+    _timers.clear();
+    for (final realm in _realms.values.toList()) {
+      attempt(() {
+        realm.evaluate('''
+          globalThis.__cancelAllTimers();
+          globalThis.__cancelAllFetches("manager disposal");
+          globalThis.__reaprimePluginBridge.cancelAll("manager disposal");
+          globalThis.__rejectAllTransportPending("manager disposal");
+          globalThis.__clearAllTransportListeners();
+          globalThis.__rejectAllDevicePending("manager disposal");
+          globalThis.__clearAllDeviceHandlers();
+        ''');
+      });
+    }
     for (final active in _activeDiscovery.values.toList()) {
       try {
         await _cancelDiscoveryBrowse(active);
@@ -4278,27 +4295,6 @@ class PluginManager {
       _httpClient?.close(force: true);
       _httpClient = null;
     });
-    for (final realm in _realms.values.toList()) {
-      attempt(() {
-        realm.evaluate('''
-          globalThis.__cancelAllFetches("manager disposal");
-          globalThis.__reaprimePluginBridge.cancelAll("manager disposal");
-          globalThis.__rejectAllTransportPending("manager disposal");
-          globalThis.__clearAllTransportListeners();
-          globalThis.__rejectAllDevicePending("manager disposal");
-          globalThis.__clearAllDeviceHandlers();
-        ''');
-      });
-    }
-    for (final record in _timers.values) {
-      record.timer.cancel();
-    }
-    _timers.clear();
-    for (final realm in _realms.values.toList()) {
-      attempt(() {
-        realm.evaluate('globalThis.__cancelAllTimers();');
-      });
-    }
     try {
       await _transportService.dispose();
     } catch (error, stackTrace) {
