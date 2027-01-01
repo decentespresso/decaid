@@ -1708,6 +1708,11 @@ class PluginManager {
               reject(new NativeError("fetch is only available to plugins"));
               return;
             }
+            const responseType = init.responseType;
+            if (responseType !== undefined && responseType !== "text" && responseType !== "base64") {
+              reject(new NativeTypeError('responseType must be "text", "base64", or omitted'));
+              return;
+            }
             mapSet(_pendingFetches, id, { bridgeToken: bridgeToken, generation: generation, resolve: resolve, reject: reject });
 
             nativeSendMessage("fetch", nativeJsonStringify({
@@ -1718,7 +1723,7 @@ class PluginManager {
               method: init.method || "GET",
               headers: init.headers || {},
               body: init.body ?? null,
-              responseType: init.responseType ?? null
+              responseType: responseType ?? null
             }));
           });
         };

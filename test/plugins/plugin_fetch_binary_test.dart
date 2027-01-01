@@ -234,4 +234,28 @@ void main() {
     expect(result['error'], contains('"base64"'));
     expect(requestCount, 0);
   });
+
+  for (final (label, expression) in [
+    ('NaN', 'NaN'),
+    ('Infinity', 'Infinity'),
+    ('a function', '() => "base64"'),
+    ('a symbol', 'Symbol("base64")'),
+    ('null', 'null'),
+  ]) {
+    test('$label responseType is rejected before the request', () async {
+      final result = await _run(
+        manager,
+        id: 'invalid-type.plugin',
+        jsBody:
+            '''
+          fetch("${url('/bin')}", { responseType: $expression })
+            .then(() => report({ ok: true }), fail);
+        ''',
+      );
+      expect(result['error'], contains('responseType'));
+      expect(result['error'], contains('"text"'));
+      expect(result['error'], contains('"base64"'));
+      expect(requestCount, 0);
+    });
+  }
 }
