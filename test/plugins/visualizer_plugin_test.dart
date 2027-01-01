@@ -2887,8 +2887,10 @@ void main() {
         'globalThis.__latestFetches === 2 ? true : null',
       );
       await pumpEventQueue();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-      await pumpEventQueue();
+      for (var i = 0; i < 10; i++) {
+        while (_js(manager).executePendingJob() > 0) {}
+        await pumpEventQueue();
+      }
       expect(
         await _waitForJs(manager, 'globalThis.__uploads.length'),
         1,
