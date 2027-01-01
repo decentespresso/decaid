@@ -48,6 +48,34 @@ Map<String, dynamic> _shot({
   ],
 };
 
+class _ControlledKeyValueStore extends FakeKeyValueStoreService {
+  _ControlledKeyValueStore({this.failingKeys = const {}});
+
+  final Set<String> failingKeys;
+  final List<String> writes = [];
+
+  @override
+  Future<Object?> get({
+    String namespace = 'default',
+    required String key,
+  }) async {
+    if (failingKeys.contains(key)) {
+      throw StateError('storage unavailable');
+    }
+    return super.get(namespace: namespace, key: key);
+  }
+
+  @override
+  Future<void> set({
+    String namespace = 'default',
+    required String key,
+    required Object value,
+  }) async {
+    writes.add(key);
+    await super.set(namespace: namespace, key: key, value: value);
+  }
+}
+
 Future<PluginManager> _loadPlugin(
   String fetchSource, {
   Map<String, dynamic> settings = const {},
@@ -2621,6 +2649,158 @@ void main() {
       expect(body['serverUrl'], 'https://server-a.example');
     },
   );
+
+  test('storage failure settles initialization with an error and preserves stored state', () async {
+    final kvStore = _ControlledKeyValueStore(
+      failingKeys: const {'managedLocalTags'},
+    );
+    final stored = jsonEncode({
+      'https://visualizer.coffee': {
+        'shotMap': {'visualizer-old': 'shot-old'},
+        'lastUploadedShot': 'shot-old',
+        'lastVisualizerId': 'visualizer-old',
+        'uploadedGrinderModels': <String, dynamic>{},
+        'backSyncCursor': 100,
+        'backSyncState': <String, dynamic>{},
+        'managedLocalTags': <String, dynamic>{},
+      },
+    });
+    await kvStore.set(
+      namespace: _manifest.id,
+      key: 'serverState',
+      value: stored,
+    );
+    kvStore.writes.clear();
+
+    final shot = _shot();
+    final manager = await _loadPlugin('''
+        globalThis.__remoteUploads = 0;
+        globalThis.fetch = async (url, init = {}) => {
+          if (url === 'http://localhost:8080/api/v1/shots/shot-1') {
+            return { ok: true, text: async () => JSON.stringify(${jsonEncode(shot)}) };
+          }
+          if (url.endsWith('/shots/upload')) {
+            globalThis.__remoteUploads += 1;
+            return { ok: true, json: async () => ({ id: 'visualizer-new' }) };
+          }
+          throw new Error('Unexpected URL: ' + url);
+        };
+        ''', kvStore: kvStore);
+    await pumpEventQueue();
+    expect(
+      _jsBool(
+        manager,
+        'globalThis.__testTimers.filter((timer) => timer.delay === 6000).length === 1',
+      ),
+      isTrue,
+      reason: 'the startup deadline must be armed while a read is missing',
+    );
+
+    final beforeDeadline = await _callApi(manager, 'status', {});
+    final beforeBody =
+        jsonDecode(beforeDeadline['body'] as String) as Map<String, dynamic>;
+    expect(beforeBody['storageReady'], isFalse);
+    expect(beforeBody['storageError'], isNull);
+
+    var settled = false;
+    final lastUploadFuture = _callApi(manager, 'lastUpload', {}).then((value) {
+      settled = true;
+      return value;
+    });
+    await pumpEventQueue();
+    expect(
+      settled,
+      isFalse,
+      reason: 'actions stay pending until the startup deadline settles',
+    );
+
+    final fire = _js(manager).evaluate('globalThis.__runTimers(6000)');
+    expect(fire.isError, isFalse, reason: fire.stringResult);
+
+    final lastUpload = await lastUploadFuture;
+    expect(lastUpload['status'], 503);
+    expect(
+      jsonDecode(lastUpload['body'] as String)['error'],
+      contains('plugin storage'),
+    );
+
+    final status = await _callApi(manager, 'status', {});
+    final statusBody =
+        jsonDecode(status['body'] as String) as Map<String, dynamic>;
+    expect(statusBody['storageReady'], isFalse);
+    expect(statusBody['storageError'], contains('plugin storage'));
+
+    final upload = await _callApi(manager, 'upload', {'shotId': 'shot-1'});
+    expect(upload['status'], 503);
+    expect(await _waitForJs(manager, 'globalThis.__remoteUploads'), 0);
+
+    final import = await _callApi(manager, 'import', {'shareCode': '1234'});
+    expect(import['status'], 503);
+
+    final forward = await _callApi(manager, 'forwardSyncNow', {
+      'shotId': 'shot-old',
+    });
+    expect(forward['status'], 503);
+    expect(jsonDecode(forward['body'] as String)['ok'], isFalse);
+
+    final back = await _callApi(manager, 'backSyncNow', {});
+    expect(
+      (jsonDecode(back['body'] as String)['result'] as Map)['error'],
+      contains('plugin storage'),
+    );
+
+    await manager.unloadPlugin(_manifest.id);
+    expect(
+      await kvStore.get(namespace: _manifest.id, key: 'serverState'),
+      stored,
+    );
+    expect(kvStore.writes, isEmpty);
+  });
+
+  test('successful serverState initialization clears the deadline and serves lastUpload', () async {
+    final kvStore = _ControlledKeyValueStore();
+    final stored = jsonEncode({
+      'https://visualizer.coffee': {
+        'shotMap': {'visualizer-1': 'shot-1'},
+        'lastUploadedShot': 'shot-1',
+        'lastVisualizerId': 'visualizer-1',
+        'uploadedGrinderModels': <String, dynamic>{},
+        'backSyncCursor': 100,
+        'backSyncState': <String, dynamic>{},
+        'managedLocalTags': <String, dynamic>{},
+      },
+    });
+    await kvStore.set(
+      namespace: _manifest.id,
+      key: 'serverState',
+      value: stored,
+    );
+    kvStore.writes.clear();
+
+    final manager = await _loadPlugin('''
+        globalThis.fetch = async () => { throw new Error('unexpected request'); };
+        ''', kvStore: kvStore);
+
+    final response = await _callApi(manager, 'lastUpload', {});
+    expect(response['status'], 200);
+    final body = jsonDecode(response['body'] as String) as Map<String, dynamic>;
+    expect(body['reaId'], 'shot-1');
+    expect(body['visId'], 'visualizer-1');
+
+    final status = await _callApi(manager, 'status', {});
+    final statusBody =
+        jsonDecode(status['body'] as String) as Map<String, dynamic>;
+    expect(statusBody['storageReady'], isTrue);
+    expect(statusBody['storageError'], isNull);
+    expect(
+      _jsBool(
+        manager,
+        'globalThis.__testTimers.filter((timer) => timer.delay === 6000).length === 0',
+      ),
+      isTrue,
+      reason: 'successful initialization must cancel the deadline',
+    );
+  });
 
   test('plugin source and manifest versions match', () {
     final sourceVersion = RegExp(r'version:\s*"([^"]+)"')

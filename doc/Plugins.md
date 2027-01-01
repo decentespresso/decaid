@@ -774,9 +774,15 @@ and an actionable `error` on failure. The candidate URL is validated with the
 same http/https, credentials, query, fragment and dot-segment rules as
 `ServerUrl`, redirects are rejected, and only credential validity for the
 candidate is returned: response bodies, status text and transport exceptions
-are not forwarded. Because this is a caller-directed outbound request, treat
-the plugin API as a trusted-local interface and enable extension management
-authorization when exposing it beyond the local machine.
+are not forwarded. Because this is a caller-directed outbound request, anyone
+who can reach the API port can make the plugin send requests to a server they
+choose, with credentials they supply. Extension-management authorization does
+not protect this endpoint: plugin-owned HTTP endpoints such as
+`/api/v1/plugins/<id>/verifyCredentials` are dispatched without that check and
+are not among the guarded management routes. Keep the API bound to loopback or
+otherwise isolated from untrusted networks; to expose plugin endpoints beyond
+the local machine, place them behind a separately authenticated reverse proxy
+that refuses unauthenticated requests to `/api/v1/plugins/<id>/*`.
 
 ### Events from Plugin → Flutter
 

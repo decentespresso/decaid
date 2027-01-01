@@ -17,10 +17,12 @@ function createPlugin(host) {
   const CANONICAL_ENJOYMENT_MAX = 10;
   const VISUALIZER_ENJOYMENT_SCALE = 10;
   const BEAN_BATCH_LOOKUP_TIMEOUT_MS = 3000;
+  const STORAGE_INIT_TIMEOUT_MS = 6000;
   const ISO_DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}(?::?\d{2})?)?)?$/;
 
   let shotFetchTimeoutId = null;
   let backSyncTimeoutId = null;
+  let storageInitTimeoutId = null;
   let isUploading = false;
 
   const state = {
@@ -32,6 +34,7 @@ function createPlugin(host) {
     serverUrl: DEFAULT_SERVER_URL,
     serverState: {},
     serverStateLoaded: false,
+    storageError: null,
     credentialsBlocked: false,
     autoUpload: true,
     lengthThreshold: 5,
@@ -112,8 +115,22 @@ function createPlugin(host) {
     return `${state.serverUrl}${path}`;
   }
 
-  function waitForServerState() {
-    return serverStateReady;
+  async function waitForServerState() {
+    await serverStateReady;
+    if (state.storageError) throw new Error(state.storageError);
+  }
+
+  function failServerStateInitialization(message) {
+    if (state.serverStateLoaded || state.storageError) return;
+    if (storageInitTimeoutId !== null) {
+      clearTimeout(storageInitTimeoutId);
+      storageInitTimeoutId = null;
+    }
+    state.storageError = message;
+    state.credentialsBlocked = true;
+    managedLocalTagsReadyResolve();
+    serverStateReadyResolve();
+    log(message);
   }
 
   function activeServerState() {
@@ -136,7 +153,7 @@ function createPlugin(host) {
   }
 
   function persistServerState() {
-    if (!state.serverStateLoaded || state.serverUrlError) return;
+    if (!state.serverStateLoaded || state.storageError || state.serverUrlError) return;
     captureServerState();
     host.storage({
       type: "write",
@@ -571,7 +588,8 @@ function createPlugin(host) {
   }
 
   function handleStorageRead(payload) {
-    if (!storageReads.has(payload.key)) return;
+    if (state.serverStateLoaded || state.storageError) return;
+    if (!payload || !storageReads.has(payload.key)) return;
     if (payload.key === "serverState") {
       state.serverState = safeParseObject(payload.value) || {};
     } else {
@@ -590,6 +608,10 @@ function createPlugin(host) {
       state.serverState[DEFAULT_SERVER_URL] = migrated;
     }
     applyServerState();
+    if (storageInitTimeoutId !== null) {
+      clearTimeout(storageInitTimeoutId);
+      storageInitTimeoutId = null;
+    }
     state.serverStateLoaded = true;
     state.credentialsBlocked = !state.username || !state.password;
     managedLocalTagsReadyResolve();
@@ -1494,6 +1516,15 @@ function createPlugin(host) {
       host.storage({ type: "read", key: "managedLocalTags", namespace: NS });
       host.storage({ type: "read", key: "serverState", namespace: NS });
 
+      // Legacy storage reads emit no event on failure, so bound startup. On
+      // timeout the barrier settles with an error and state stays read-only.
+      storageInitTimeoutId = setTimeout(() => {
+        storageInitTimeoutId = null;
+        failServerStateInitialization(
+          "Saved Visualizer state could not be loaded from plugin storage. Reload the plugin to try again.",
+        );
+      }, STORAGE_INIT_TIMEOUT_MS);
+
       // First run ~30s after load so storage reads have settled.
       if (state.backSyncEnabled) armBackSync(30000);
     },
@@ -1507,6 +1538,10 @@ function createPlugin(host) {
       if (backSyncTimeoutId !== null) {
         clearTimeout(backSyncTimeoutId);
         backSyncTimeoutId = null;
+      }
+      if (storageInitTimeoutId !== null) {
+        clearTimeout(storageInitTimeoutId);
+        storageInitTimeoutId = null;
       }
       persistBackSyncState();
 
@@ -1528,6 +1563,8 @@ function createPlugin(host) {
             status: "online",
             serverUrl: state.serverUrl,
             serverUrlError: state.serverUrlError || null,
+            storageReady: state.serverStateLoaded,
+            storageError: state.storageError || null,
             timestamp: Date.now(),
           })
         };
@@ -1583,10 +1620,10 @@ function createPlugin(host) {
           })
           .catch((error) => ({
             requestId: request.requestId,
-            status: 502,
+            status: state.storageError ? 503 : 502,
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-              error: "Visualizer upload failed",
+              error: state.storageError ? "Visualizer state unavailable" : "Visualizer upload failed",
               detail: safeMessage(error?.message || "request failed"),
             }),
           }));
@@ -1614,6 +1651,12 @@ function createPlugin(host) {
             serverUrl: state.serverUrl,
             shotUrl: state.lastVisualizerId == null ? null : visualizerWebUrl(`/shots/${encodeURIComponent(state.lastVisualizerId)}`),
           })
+        })).catch((error) => ({
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            error: safeMessage(error?.message || "Visualizer state unavailable"),
+          }),
         }));
       }
 
@@ -1663,7 +1706,7 @@ function createPlugin(host) {
             });
 
             return {
-              status: error.message.includes('credentials') ? 401 : 400,
+              status: state.storageError ? 503 : error.message.includes('credentials') ? 401 : 400,
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 success: false,
@@ -1733,6 +1776,14 @@ function createPlugin(host) {
           status: result && result.error ? 400 : 200,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ ok: !(result && result.error), result, status: state.localSyncStatus })
+        })).catch((error) => ({
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ok: false,
+            error: safeMessage(error?.message || "Visualizer state unavailable"),
+            status: state.localSyncStatus,
+          }),
         }));
       }
 
