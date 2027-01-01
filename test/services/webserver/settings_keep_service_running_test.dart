@@ -72,4 +72,19 @@ void main() {
     expect(response.statusCode, 400);
     expect(await store.keepServiceRunning(), isFalse);
   });
+
+  test(
+    'failed persist is not reported as success and stays retryable',
+    () async {
+      store.failKeepServiceRunningWrite = true;
+      await expectLater(post(true), throwsStateError);
+      expect(await read(), isFalse);
+      expect(await store.keepServiceRunning(), isFalse);
+
+      store.failKeepServiceRunningWrite = false;
+      expect((await post(true)).statusCode, 200);
+      expect(await read(), isTrue);
+      expect(await store.keepServiceRunning(), isTrue);
+    },
+  );
 }

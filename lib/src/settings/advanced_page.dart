@@ -177,7 +177,15 @@ class AdvancedPage extends StatelessWidget {
                     value: controller.keepServiceRunning,
                     onChanged: (v) async {
                       await controller.setKeepServiceRunning(v);
-                      if (v) await requestBatteryOptimizationExemption();
+                      if (v &&
+                          !controller
+                              .keepServiceRunningBatteryExemptionRequested) {
+                        await controller
+                            .setKeepServiceRunningBatteryExemptionRequested(
+                              true,
+                            );
+                        await requestBatteryOptimizationExemption();
+                      }
                     },
                     label: Text(context.l10n.keepServiceRunning),
                   ),

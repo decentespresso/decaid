@@ -96,6 +96,14 @@ class _SpySettingsService implements SettingsService {
   Future<List<String>> allowedHostNames() async => const [];
 
   @override
+  Future<bool> keepServiceRunningBatteryExemptionRequested() async => false;
+
+  @override
+  Future<void> setKeepServiceRunningBatteryExemptionRequested(
+    bool value,
+  ) async {}
+
+  @override
   dynamic noSuchMethod(Invocation invocation) {
     if (invocation.isMethod) return Future.value();
     if (invocation.isGetter) return null;

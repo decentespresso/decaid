@@ -84,6 +84,8 @@ abstract class SettingsService {
   Future<void> setKeepAwake(bool value);
   Future<bool> keepServiceRunning();
   Future<void> setKeepServiceRunning(bool value);
+  Future<bool> keepServiceRunningBatteryExemptionRequested();
+  Future<void> setKeepServiceRunningBatteryExemptionRequested(bool value);
   Future<bool> onboardingCompleted();
   Future<void> setOnboardingCompleted(bool value);
   Future<bool> onboardingReplayRequested();
@@ -566,6 +568,24 @@ class SharedPreferencesSettingsService extends SettingsService {
   }
 
   @override
+  Future<bool> keepServiceRunningBatteryExemptionRequested() async {
+    return await prefs.getBool(
+          SettingsKeys.keepServiceRunningBatteryExemptionRequested.name,
+        ) ??
+        false;
+  }
+
+  @override
+  Future<void> setKeepServiceRunningBatteryExemptionRequested(
+    bool value,
+  ) async {
+    await prefs.setBool(
+      SettingsKeys.keepServiceRunningBatteryExemptionRequested.name,
+      value,
+    );
+  }
+
+  @override
   Future<bool> onboardingCompleted() async {
     return await prefs.getBool(SettingsKeys.onboardingCompleted.name) ?? false;
   }
@@ -771,6 +791,7 @@ enum SettingsKeys {
   lowBatteryBrightnessLimit,
   keepAwake,
   keepServiceRunning,
+  keepServiceRunningBatteryExemptionRequested,
   onboardingCompleted,
   onboardingReplayRequested,
   accountStepSeen,

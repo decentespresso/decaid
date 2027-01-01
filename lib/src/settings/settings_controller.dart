@@ -83,6 +83,7 @@ class SettingsController with ChangeNotifier {
   bool _lowBatteryBrightnessLimit = true;
   bool _keepAwake = true;
   bool _keepServiceRunning = false;
+  bool _keepServiceRunningBatteryExemptionRequested = false;
   bool _onboardingCompleted = false;
   bool _accountStepSeen = false;
   bool _shotUploadStepSeen = false;
@@ -134,6 +135,8 @@ class SettingsController with ChangeNotifier {
   bool get lowBatteryBrightnessLimit => _lowBatteryBrightnessLimit;
   bool get keepAwake => _keepAwake;
   bool get keepServiceRunning => _keepServiceRunning;
+  bool get keepServiceRunningBatteryExemptionRequested =>
+      _keepServiceRunningBatteryExemptionRequested;
   bool get onboardingCompleted => _onboardingCompleted;
   bool get shotUploadStepSeen => _shotUploadStepSeen;
   bool get shotUploadOptIn => _shotUploadOptIn;
@@ -194,6 +197,8 @@ class SettingsController with ChangeNotifier {
         .lowBatteryBrightnessLimit();
     _keepAwake = await _settingsService.keepAwake();
     _keepServiceRunning = await _settingsService.keepServiceRunning();
+    _keepServiceRunningBatteryExemptionRequested = await _settingsService
+        .keepServiceRunningBatteryExemptionRequested();
     _onboardingCompleted = await _settingsService.onboardingCompleted();
     _accountStepSeen = await _settingsService.accountStepSeen();
     _shotUploadStepSeen = await _settingsService.shotUploadStepSeen();
@@ -568,8 +573,19 @@ class SettingsController with ChangeNotifier {
 
   Future<void> setKeepServiceRunning(bool value) async {
     if (value == _keepServiceRunning) return;
-    _keepServiceRunning = value;
     await _settingsService.setKeepServiceRunning(value);
+    _keepServiceRunning = value;
+    notifyListeners();
+  }
+
+  Future<void> setKeepServiceRunningBatteryExemptionRequested(
+    bool value,
+  ) async {
+    if (value == _keepServiceRunningBatteryExemptionRequested) return;
+    await _settingsService.setKeepServiceRunningBatteryExemptionRequested(
+      value,
+    );
+    _keepServiceRunningBatteryExemptionRequested = value;
     notifyListeners();
   }
 

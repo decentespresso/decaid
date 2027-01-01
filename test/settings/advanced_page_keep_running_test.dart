@@ -12,9 +12,10 @@ void main() {
   Future<(SettingsController, MockSettingsService)> pumpPage(
     WidgetTester tester, {
     List<bool>? batteryPrompts,
+    MockSettingsService? service,
   }) async {
-    final service = MockSettingsService();
-    final controller = SettingsController(service);
+    final settingsService = service ?? MockSettingsService();
+    final controller = SettingsController(settingsService);
     addTearDown(controller.dispose);
     await controller.loadSettings();
     await tester.pumpWidget(
@@ -23,12 +24,18 @@ void main() {
           controller: controller,
           requestBatteryOptimizationExemption: () async {
             batteryPrompts?.add(true);
+            expect(
+              await settingsService
+                  .keepServiceRunningBatteryExemptionRequested(),
+              isTrue,
+              reason: 'the attempted prompt must be persisted before asking',
+            );
           },
         ),
       ),
     );
     await tester.pumpAndSettle();
-    return (controller, service);
+    return (controller, settingsService);
   }
 
   testWidgets(
@@ -65,6 +72,73 @@ void main() {
       expect(controller.keepServiceRunning, isFalse);
       expect(await service.keepServiceRunning(), isFalse);
       expect(prompts, hasLength(1));
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  testWidgets(
+    'a denied battery exemption is not prompted again after re-enabling or '
+    'app recreation',
+    (tester) async {
+      final prompts = <bool>[];
+      final (controller, service) = await pumpPage(
+        tester,
+        batteryPrompts: prompts,
+      );
+
+      final toggle = find.widgetWithText(ShadSwitch, label);
+      await tester.ensureVisible(toggle);
+      await tester.pumpAndSettle();
+
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(controller.keepServiceRunning, isTrue);
+      expect(prompts, hasLength(1));
+      expect(
+        await service.keepServiceRunningBatteryExemptionRequested(),
+        isTrue,
+      );
+
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(controller.keepServiceRunning, isFalse);
+
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(controller.keepServiceRunning, isTrue);
+      expect(
+        prompts,
+        hasLength(1),
+        reason: 'disabling and re-enabling must not prompt again',
+      );
+
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(controller.keepServiceRunning, isFalse);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+      final (recreatedController, _) = await pumpPage(
+        tester,
+        batteryPrompts: prompts,
+        service: service,
+      );
+      expect(
+        recreatedController.keepServiceRunningBatteryExemptionRequested,
+        isTrue,
+      );
+      final recreatedToggle = find.widgetWithText(ShadSwitch, label);
+      await tester.ensureVisible(recreatedToggle);
+      await tester.pumpAndSettle();
+
+      await tester.tap(recreatedToggle);
+      await tester.pumpAndSettle();
+      expect(recreatedController.keepServiceRunning, isTrue);
+      expect(
+        prompts,
+        hasLength(1),
+        reason: 'the attempted prompt must survive app recreation',
+      );
     },
     variant: TargetPlatformVariant.only(TargetPlatform.android),
   );
