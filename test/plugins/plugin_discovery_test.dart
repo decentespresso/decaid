@@ -35,6 +35,7 @@ class _FakeBonsoirAction extends BonsoirAction<BonsoirDiscoveryEvent>
   int inFlightResolves = 0;
   int maxInFlightResolves = 0;
   bool failStop = false;
+  bool stopFinished = false;
   Completer<void>? stopGate;
 
   void emitEvent(BonsoirDiscoveryEvent event) {
@@ -130,8 +131,42 @@ class _FakeBonsoirAction extends BonsoirAction<BonsoirDiscoveryEvent>
       }
     }
     if (!_controller.isClosed) await _controller.close();
+    stopFinished = true;
     platform.notify();
   }
+}
+
+class _DiscoveryResultRecorder {
+  _DiscoveryResultRecorder(PluginManager manager) {
+    _subscription = manager.emitStream.listen((event) {
+      if (event['event'] != 'result') return;
+      final payload = event['payload'];
+      results.add(payload is String ? jsonDecode(payload) : payload);
+      _completeWaiters();
+    });
+  }
+
+  final List<Object?> results = [];
+  final List<({int count, Completer<void> completer})> _waiters = [];
+  late final StreamSubscription<Map<String, dynamic>> _subscription;
+
+  void _completeWaiters() {
+    for (final waiter in _waiters.toList()) {
+      if (results.length >= waiter.count) {
+        _waiters.remove(waiter);
+        waiter.completer.complete();
+      }
+    }
+  }
+
+  Future<Object?> waitFor(int count) {
+    if (results.length >= count) return Future.value(results[count - 1]);
+    final waiter = (count: count, completer: Completer<void>());
+    _waiters.add(waiter);
+    return waiter.completer.future.then((_) => results[count - 1]);
+  }
+
+  Future<void> cancel() => _subscription.cancel();
 }
 
 class _FakeBonsoirPlatform extends BonsoirPlatformInterface {
@@ -702,7 +737,7 @@ void main() {
           manager.unloadPlugin('e64.discovery'),
           throwsA(isA<StateError>()),
         );
-        expect(first.stopCalls, 1);
+        expect(first.stopCalls, 2);
         expect(first.isStopped, isFalse);
         expect(platform.active, 1);
 
@@ -738,6 +773,182 @@ void main() {
         await manager.unloadPlugin('e64.discovery');
         expect(platform.actions[1].isStopped, isTrue);
         expect(platform.active, 0);
+      },
+    );
+
+    test(
+      'stop confirmed after timeout releases stale browse and recovers reload',
+      () async {
+        await load(browseJs);
+        await platform.waitFor(() => platform.actions.length == 1);
+        final first = platform.actions.single;
+        await platform.waitFor(() => first.startCalls == 1);
+        final gate = Completer<void>();
+        first.stopGate = gate;
+
+        await expectLater(
+          manager.unloadPlugin('e64.discovery'),
+          throwsA(isA<TimeoutException>()),
+        );
+        expect(first.stopCalls, 1);
+        expect(first.isStopped, isFalse);
+        expect(platform.active, 1);
+        expect(manager.activeDiscoveryCount, 1);
+
+        final recorder = _DiscoveryResultRecorder(manager);
+        addTearDown(recorder.cancel);
+        await load(reportBrowseJs);
+        final blocked = await recorder.waitFor(1) as Map<String, dynamic>;
+        expect(blocked['code'], 'busy');
+        manager.dispatchEvent('e64.discovery', 'again', const {});
+        final stillBlocked = await recorder.waitFor(2) as Map<String, dynamic>;
+        expect(stillBlocked['code'], 'busy');
+        expect(platform.actions, hasLength(1));
+        expect(platform.maxActive, 1);
+
+        gate.complete();
+        await platform.waitFor(() => first.stopFinished);
+        await Future<void>.microtask(() {});
+        expect(first.isStopped, isTrue);
+        expect(platform.active, 0);
+
+        manager.dispatchEvent('e64.discovery', 'again', const {});
+        await platform.waitFor(() => platform.actions.length == 2);
+        await platform.waitFor(() => platform.actions[1].startCalls == 1);
+        expect(first.isStopped, isTrue);
+        expect(platform.actions[1].isStopped, isFalse);
+        expect(platform.active, 1);
+        expect(platform.maxActive, 1);
+        expect(manager.activeDiscoveryCount, 1);
+
+        await manager.unloadPlugin('e64.discovery');
+        expect(platform.actions[1].isStopped, isTrue);
+        expect(platform.active, 0);
+        expect(manager.activeDiscoveryCount, 0);
+      },
+    );
+
+    test(
+      'normal completion stop failure retries on next browse without overlap',
+      () async {
+        final recorder = _DiscoveryResultRecorder(manager);
+        addTearDown(recorder.cancel);
+        await load(reportBrowseJs);
+        await platform.waitFor(() => platform.actions.length == 1);
+        final first = platform.actions.single;
+        await platform.waitFor(() => first.startCalls == 1);
+        first.failStop = true;
+
+        final firstResult = await recorder.waitFor(1) as Map<String, dynamic>;
+        expect(firstResult['error'], 'Discovery shutdown was not confirmed');
+        expect(first.stopCalls, 1);
+        expect(first.isStopped, isFalse);
+        expect(platform.active, 1);
+        expect(manager.activeDiscoveryCount, 1);
+
+        manager.dispatchEvent('e64.discovery', 'again', const {});
+        final blocked = await recorder.waitFor(2) as Map<String, dynamic>;
+        expect(blocked['code'], 'busy');
+        expect(first.stopCalls, 2);
+        expect(platform.actions, hasLength(1));
+        expect(platform.maxActive, 1);
+        expect(manager.activeDiscoveryCount, 1);
+
+        first.failStop = false;
+        manager.dispatchEvent('e64.discovery', 'again', const {});
+        await platform.waitFor(() => platform.actions.length == 2);
+        await platform.waitFor(() => platform.actions[1].startCalls == 1);
+        expect(first.isStopped, isTrue);
+        expect(platform.actions[1].isStopped, isFalse);
+        expect(platform.active, 1);
+        expect(platform.maxActive, 1);
+        expect(manager.activeDiscoveryCount, 1);
+
+        await manager.unloadPlugin('e64.discovery');
+        expect(platform.actions[1].isStopped, isTrue);
+        expect(platform.active, 0);
+        expect(manager.activeDiscoveryCount, 0);
+      },
+    );
+
+    test(
+      'timeout failure stop failure retries on next browse until confirmed',
+      () async {
+        platform.hangStartFirst = true;
+        final recorder = _DiscoveryResultRecorder(manager);
+        addTearDown(recorder.cancel);
+        await load(reportBrowseJs);
+        await platform.waitFor(() => platform.actions.length == 1);
+        final first = platform.actions.single;
+        await platform.waitFor(() => first.startCalls == 1);
+        first.failStop = true;
+
+        final firstResult = await recorder.waitFor(1) as Map<String, dynamic>;
+        expect(firstResult['error'], 'Discovery timed out');
+        expect(first.stopCalls, 2);
+        expect(first.isStopped, isFalse);
+        expect(manager.activeDiscoveryCount, 1);
+
+        manager.dispatchEvent('e64.discovery', 'again', const {});
+        final blocked = await recorder.waitFor(2) as Map<String, dynamic>;
+        expect(blocked['code'], 'busy');
+        expect(first.stopCalls, 3);
+        expect(platform.actions, hasLength(1));
+
+        first.failStop = false;
+        manager.dispatchEvent('e64.discovery', 'again', const {});
+        await platform.waitFor(() => platform.actions.length == 2);
+        await platform.waitFor(() => platform.actions[1].startCalls == 1);
+        expect(first.isStopped, isTrue);
+        expect(platform.actions[1].isStopped, isFalse);
+        expect(platform.active, 1);
+        expect(platform.maxActive, 1);
+        expect(manager.activeDiscoveryCount, 1);
+
+        await manager.unloadPlugin('e64.discovery');
+        expect(platform.actions[1].isStopped, isTrue);
+        expect(platform.active, 0);
+        expect(manager.activeDiscoveryCount, 0);
+      },
+    );
+
+    test(
+      'cancelAllOperations retains unresolved discovery shutdown protection',
+      () async {
+        await load(browseJs);
+        await platform.waitFor(() => platform.actions.length == 1);
+        final first = platform.actions.single;
+        await platform.waitFor(() => first.startCalls == 1);
+        first.failStop = true;
+
+        await manager.cancelAllOperations();
+        expect(manager.activeDiscoveryCount, 1);
+        expect(first.isStopped, isFalse);
+        expect(platform.active, 1);
+        expect(first.stopCalls, 2);
+
+        final recorder = _DiscoveryResultRecorder(manager);
+        addTearDown(recorder.cancel);
+        manager.dispatchEvent('e64.discovery', 'again', const {});
+        final blocked = await recorder.waitFor(1) as Map<String, dynamic>;
+        expect(blocked['code'], 'busy');
+        expect(platform.actions, hasLength(1));
+        expect(platform.maxActive, 1);
+        expect(manager.activeDiscoveryCount, 1);
+
+        first.failStop = false;
+        manager.dispatchEvent('e64.discovery', 'again', const {});
+        await platform.waitFor(() => platform.actions.length == 2);
+        await platform.waitFor(() => platform.actions[1].startCalls == 1);
+        expect(first.isStopped, isTrue);
+        expect(platform.active, 1);
+        expect(platform.maxActive, 1);
+        expect(manager.activeDiscoveryCount, 1);
+
+        await manager.unloadPlugin('e64.discovery');
+        expect(platform.actions[1].isStopped, isTrue);
+        expect(platform.active, 0);
+        expect(manager.activeDiscoveryCount, 0);
       },
     );
   });

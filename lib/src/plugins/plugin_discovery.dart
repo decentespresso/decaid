@@ -287,7 +287,6 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
   bool _shutdownConfirmed = false;
   bool _started = false;
   bool _cancelled = false;
-  bool _cancelAttempted = false;
   bool _closed = false;
 
   @override
@@ -481,10 +480,8 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
   Future<void> cancel() async {
     _cancelled = true;
     _abortWith(const PluginDiscoveryCancelledException());
-    final retrying = _cancelAttempted;
-    _cancelAttempted = true;
     await _cleanupDone.future;
-    if (retrying && !_shutdownConfirmed && _stopOperation == null) {
+    if (!_shutdownConfirmed && _stopOperation == null) {
       await _stopNativeWithTimeout();
     }
     if (!_shutdownConfirmed) {

@@ -141,6 +141,7 @@ final class _ActiveDiscoveryBrowse {
   final String pluginId;
   final PluginMdnsBrowseSession session;
   bool cancelled = false;
+  bool completed = false;
 }
 
 final class _DiscoveryTimedOut {
@@ -316,6 +317,7 @@ class PluginManager {
   Set<String> get pendingDeviceInvocationIds =>
       Set.unmodifiable(_pendingDeviceInvocations.keys);
   int get activePendingOperationCount => _pendingOps.length;
+  int get activeDiscoveryCount => _activeDiscovery.length;
   int get activePluginStorageOperationCount => _pluginStorageOperations.values
       .fold(0, (count, operations) => count + operations.length);
   bool get hasRegisteredPluginDevices => deviceService.hasRegistrations;
@@ -536,6 +538,8 @@ class PluginManager {
         } catch (_) {}
       }
       _pendingOps.clear();
+      // Manager disposal is terminal and no further browse can start, so
+      // unresolved discovery shutdown records need not be kept past this point.
       _activeDiscovery.clear();
       _httpClient?.close(force: true);
       _httpClient = null;
@@ -4225,13 +4229,18 @@ class PluginManager {
     }
   }
 
-  void cancelAllOperations() {
+  /// Cancels pending operations and attempts to cancel active discoveries.
+  ///
+  /// A discovery whose shutdown cannot be confirmed stays tracked and keeps
+  /// blocking replacement browsing until its shutdown is confirmed.
+  Future<void> cancelAllOperations() {
     _ensureActive();
-    unawaited(
-      _cancelAllOperations().catchError((Object error, StackTrace stackTrace) {
-        _log.warning('cancelAllOperations failed', error, stackTrace);
-      }),
-    );
+    return _cancelAllOperations().catchError((
+      Object error,
+      StackTrace stackTrace,
+    ) {
+      _log.warning('cancelAllOperations failed', error, stackTrace);
+    });
   }
 
   Future<void> _cancelAllOperations() async {
@@ -4260,7 +4269,6 @@ class PluginManager {
         firstStackTrace ??= stackTrace;
       }
     }
-    attempt(_activeDiscovery.clear);
     attempt(() {
       _httpClient?.close(force: true);
       _httpClient = null;
@@ -4581,11 +4589,21 @@ class PluginManager {
     }
     final existingDiscovery = _activeDiscovery[pluginId];
     if (existingDiscovery != null) {
-      if (existingDiscovery.cancelled &&
-          !existingDiscovery.session.shutdownConfirmed) {
-        try {
-          await _cancelDiscoveryBrowse(existingDiscovery);
-        } catch (_) {}
+      // A still-running browse stays busy without being cancelled by a
+      // competitor. A settled or cancelled browse may retain unresolved
+      // teardown that must be released or retried before starting another.
+      final finished =
+          existingDiscovery.cancelled || existingDiscovery.completed;
+      if (finished) {
+        if (!existingDiscovery.session.shutdownConfirmed) {
+          try {
+            await _cancelDiscoveryBrowse(existingDiscovery);
+          } catch (_) {}
+        }
+        if (existingDiscovery.session.shutdownConfirmed &&
+            identical(_activeDiscovery[pluginId], existingDiscovery)) {
+          _activeDiscovery.remove(pluginId);
+        }
       }
       if (_activeDiscovery.containsKey(pluginId)) {
         _completeOp(
@@ -4626,6 +4644,7 @@ class PluginManager {
     }
 
     if (outcome is _DiscoveryTimedOut) {
+      active.completed = true;
       try {
         await _cancelDiscoveryBrowse(active);
       } catch (error) {
@@ -4637,7 +4656,14 @@ class PluginManager {
       return;
     }
     if (outcome is _DiscoveryFailure) {
-      if (session.shutdownConfirmed) releaseActive();
+      if (session.shutdownConfirmed) {
+        releaseActive();
+      } else {
+        active.completed = true;
+        try {
+          await _cancelDiscoveryBrowse(active);
+        } catch (_) {}
+      }
       final error = outcome.error;
       if (error is PluginDiscoveryTimeoutException) {
         _completeOp(op, error: 'Discovery timed out');
@@ -4649,6 +4675,7 @@ class PluginManager {
       return;
     }
     if (!session.shutdownConfirmed) {
+      active.completed = true;
       _completeOp(op, error: 'Discovery shutdown was not confirmed');
       return;
     }
