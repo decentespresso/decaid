@@ -120,7 +120,7 @@ PluginDiscoveryRequest resolvePluginDiscoveryRequest(
           ),
         );
   return (
-    serviceType: matching.first.serviceType,
+    serviceType: matching.first.serviceType.toLowerCase(),
     namePrefixes: requested is String ? [requested] : prefixes.toList(),
     timeout: timeout,
   );
@@ -301,7 +301,8 @@ class _PrunedResolutionTombstones {
 }
 
 class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
-  _BonsoirMdnsBrowse(this.serviceType, this.timeout, this.accepts) {
+  _BonsoirMdnsBrowse(String serviceType, this.timeout, this.accepts)
+    : serviceType = serviceType.toLowerCase() {
     _result = _run();
   }
 
@@ -599,6 +600,7 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
     }
 
     void handleServiceUpdated(BonsoirService update) {
+      if (!_sameServiceType(update.type, serviceType)) return;
       final name = update.name;
       if (!accepts(name) || lostResolveNames.contains(name)) return;
       final existing = resolved[name];
@@ -693,6 +695,13 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
       }
     }
 
+    bool hasReleasedAttemptNamed(String name) => nativeAttempts.any(
+      (entry) =>
+          entry is _NativeResolutionAttempt &&
+          entry.name == name &&
+          entry.released,
+    );
+
     _NativeResolutionAttempt? takeLiveAttempt(String name) {
       for (final entry in nativeAttempts) {
         if (entry is _NativeResolutionAttempt &&
@@ -776,7 +785,16 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
       if (_closed || resolutionAborted || discovery == null) return;
       while (nativeRequestCount() < maxInFlightPluginDiscoveryResolutions &&
           pendingResolves.isNotEmpty) {
-        final service = pendingResolves.removeFirst();
+        BonsoirService? nextService;
+        for (final candidate in pendingResolves) {
+          if (!hasReleasedAttemptNamed(candidate.name)) {
+            nextService = candidate;
+            break;
+          }
+        }
+        if (nextService == null) break;
+        pendingResolves.remove(nextService);
+        final service = nextService;
         final name = service.name;
         inFlightResolveSet.add(name);
         final awaitsNativeOutcome = service.hostAddresses.isEmpty;
@@ -841,6 +859,7 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
               _handleNativeStopped();
             case BonsoirDiscoveryServiceFoundEvent():
               if (_closed || resolutionAborted) break;
+              if (!_sameServiceType(event.service.type, serviceType)) break;
               final name = event.service.name;
               if (!accepts(name) ||
                   resolved.containsKey(name) ||
@@ -855,6 +874,7 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
               drainResolves();
             case BonsoirDiscoveryServiceResolvedEvent():
               if (_closed || resolutionAborted) break;
+              if (!_sameServiceType(event.service.type, serviceType)) break;
               final name = event.service.name;
               if (!accepts(name)) break;
               final attempt = takeLiveAttempt(name);
@@ -912,6 +932,7 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
               handleServiceUpdated(event.service);
             case BonsoirDiscoveryServiceLostEvent():
               if (_closed || resolutionAborted) break;
+              if (!_sameServiceType(event.service.type, serviceType)) break;
               final lostName = event.service.name;
               if (!accepts(lostName)) break;
               recordLostName(lostName);

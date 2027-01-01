@@ -419,6 +419,19 @@ void main() {
       }
     });
 
+    test('normalizes uppercase declared service type for native browsing', () {
+      const uppercase = [
+        PluginMdnsDeclaration(
+          serviceType: '_HTTPS._tcp',
+          namePrefix: 'Mahlkoenig grinder',
+        ),
+      ];
+      final request = resolvePluginDiscoveryRequest(uppercase, {
+        'serviceType': '_HTTPS._tcp',
+      });
+      expect(request.serviceType, '_https._tcp');
+    });
+
     test(
       'matches service types case-insensitively and returns canonical type',
       () {
@@ -1197,6 +1210,31 @@ void main() {
         await pumpEventQueue();
         expect(events, isNot(contains('timerFired')));
         expect(platform.actions, hasLength(1));
+      },
+    );
+
+    test(
+      'uppercase manifest declaration starts native browse with lowercase type',
+      () async {
+        await manager.loadPlugin(
+          id: 'e64.discovery',
+          manifest: PluginManifest.fromJson(
+            _manifestJson(
+              discovery: const {
+                'mdns': [
+                  {'type': '_HTTPS._tcp', 'namePrefix': 'Mahlkoenig grinder'},
+                ],
+              },
+            ),
+          ),
+          settings: const {},
+          jsCode: browseJs,
+        );
+        await platform.waitFor(() => platform.actions.length == 1);
+        final action = platform.actions.single;
+        expect(action.type, '_https._tcp');
+        await platform.waitFor(() => action.startCalls == 1);
+        await manager.unloadPlugin('e64.discovery');
       },
     );
 
@@ -2530,7 +2568,7 @@ void main() {
       });
     });
 
-    test('Lost A then Found A then Resolved A resolves live attempt', () {
+    test('Lost A then Found A defers replacement until old outcome consumed', () {
       fakeAsync((async) {
         final session = startBonsoirMdnsBrowse(
           '_https._tcp',
@@ -2633,7 +2671,7 @@ void main() {
               name: a,
               type: '_https._tcp',
               port: 443,
-              hostname: 'reuse.local',
+              hostname: 'old-reuse.local',
               hostAddresses: const ['192.168.8.50'],
             ),
           ),
@@ -2642,14 +2680,33 @@ void main() {
         expect(
           action.resolveCalls,
           maxInFlightPluginDiscoveryResolutions + 3,
-          reason: 'live attempt for A must release and start queued B',
+          reason:
+              'old outcome consumes tombstone and starts deferred replacement',
         );
+        action.acknowledgePendingResolves();
+        async.flushMicrotasks();
+
+        action.emitEvent(
+          BonsoirDiscoveryServiceResolvedEvent(
+            service: BonsoirService(
+              name: a,
+              type: '_https._tcp',
+              port: 443,
+              hostname: 'fresh-reuse.local',
+              hostAddresses: const ['192.168.8.51'],
+            ),
+          ),
+        );
+        async.flushMicrotasks();
 
         async.elapse(const Duration(seconds: 1));
         async.flushMicrotasks();
         expect(error, isNull);
         expect(result, isNotNull);
-        expect(result!.map((service) => service.name), contains(a));
+        final reused = result!.where((service) => service.name == a).toList();
+        expect(reused, hasLength(1));
+        expect(reused.single.host, 'fresh-reuse.local');
+        expect(reused.single.addresses, ['192.168.8.51']);
       });
     });
 
@@ -3206,6 +3263,98 @@ void main() {
 
         async.elapse(const Duration(seconds: 1));
         async.flushMicrotasks();
+      });
+    });
+
+    test('events with undeclared service types are ignored', () {
+      fakeAsync((async) {
+        final session = startBonsoirMdnsBrowse(
+          '_https._tcp',
+          const Duration(seconds: 1),
+          (name) => name.startsWith('Mahlkoenig grinder'),
+        );
+        List<PluginMdnsService>? result;
+        Object? error;
+        unawaited(
+          session.result.then<void>(
+            (services) {
+              result = services;
+            },
+            onError: (Object e, StackTrace _) {
+              error = e;
+            },
+          ),
+        );
+        async.flushMicrotasks();
+        final action = platform.actions.single;
+        const name = 'Mahlkoenig grinder typed';
+
+        action.emitEvent(
+          BonsoirDiscoveryServiceFoundEvent(
+            service: BonsoirService(
+              name: 'Mahlkoenig grinder wrong type found',
+              type: '_ipp._tcp',
+              port: 443,
+            ),
+          ),
+        );
+        expect(action.resolveCalls, 0);
+
+        action.emitEvent(
+          BonsoirDiscoveryServiceFoundEvent(
+            service: BonsoirService(name: name, type: '_https._tcp', port: 443),
+          ),
+        );
+        expect(action.resolveCalls, 1);
+        action.acknowledgePendingResolves();
+        async.flushMicrotasks();
+
+        action.emitEvent(
+          BonsoirDiscoveryServiceResolvedEvent(
+            service: BonsoirService(
+              name: name,
+              type: '_ipp._tcp',
+              port: 443,
+              hostname: 'wrong-type.local',
+              hostAddresses: const ['192.168.15.1'],
+            ),
+          ),
+        );
+        action.emitEvent(
+          BonsoirDiscoveryServiceUpdatedEvent(
+            service: BonsoirService(
+              name: name,
+              type: '_ipp._tcp',
+              port: 443,
+              hostname: 'wrong-type.local',
+              hostAddresses: const ['192.168.15.1'],
+              attributes: const {'wrong': 'yes'},
+            ),
+          ),
+        );
+        async.flushMicrotasks();
+
+        action.emitEvent(
+          BonsoirDiscoveryServiceResolvedEvent(
+            service: BonsoirService(
+              name: name,
+              type: '_https._tcp',
+              port: 443,
+              hostname: 'right-type.local',
+              hostAddresses: const ['192.168.15.2'],
+            ),
+          ),
+        );
+        async.elapse(const Duration(seconds: 1));
+        async.flushMicrotasks();
+
+        expect(error, isNull);
+        expect(result, isNotNull);
+        expect(result, hasLength(1));
+        expect(result!.single.name, name);
+        expect(result!.single.host, 'right-type.local');
+        expect(result!.single.addresses, ['192.168.15.2']);
+        expect(result!.single.txt.containsKey('wrong'), isFalse);
       });
     });
 
