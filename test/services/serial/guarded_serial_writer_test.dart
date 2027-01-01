@@ -296,6 +296,123 @@ void main() {
     });
 
     test(
+      'guarded handoff preempts later ordinary submissions after active write',
+      () async {
+        final writes = <List<int>>[];
+        final activeEntered = Completer<void>();
+        final releaseActive = Completer<void>();
+        final writer = SerialWriter.withCommandHandler((bytes) async {
+          writes.add(bytes.toList());
+          if (!activeEntered.isCompleted) {
+            activeEntered.complete();
+            await releaseActive.future;
+          }
+        });
+        addTearDown(() async {
+          if (!releaseActive.isCompleted) releaseActive.complete();
+          await writer.close();
+        });
+
+        final active = writer.write(Uint8List.fromList([0x01]));
+        await activeEntered.future;
+
+        var guardCalls = 0;
+        final guarded = writer.writeGuarded(
+          Uint8List.fromList([0x10]),
+          beforeDispatch: () {
+            guardCalls++;
+            expect(writes, [
+              [0x01],
+            ], reason: 'SERIAL_GUARDED_HANDOFF_WAITS_FOR_ACTIVE_ONLY');
+          },
+        );
+        await pumpEventQueue();
+
+        final laterOrdinary = [
+          for (var i = 0; i < 5; i++)
+            writer.write(Uint8List.fromList([0x20 + i])),
+        ];
+        await pumpEventQueue();
+        expect(
+          writes,
+          [
+            [0x01],
+          ],
+          reason: 'SERIAL_LATER_ORDINARY_DOES_NOT_OVERTAKE_GUARDED_HANDOFF_BEFORE_ACTIVE_DRAINS',
+        );
+
+        releaseActive.complete();
+        await active;
+        await guarded;
+        await Future.wait(laterOrdinary);
+
+        expect(guardCalls, 1);
+        expect(writes, [
+          [0x01],
+          [0x10],
+          [0x20],
+          [0x21],
+          [0x22],
+          [0x23],
+          [0x24],
+        ], reason: 'SERIAL_GUARDED_PRIORITY_HANDOFF_ORDER');
+      },
+    );
+
+    test('ordinary write submitted while guarded dispatch runs stays behind deferred ordinary queue', () async {
+      final writes = <List<int>>[];
+      final activeEntered = Completer<void>();
+      final releaseActive = Completer<void>();
+      final guardedEntered = Completer<void>();
+      final releaseGuarded = Completer<void>();
+      final writer = SerialWriter.withCommandHandler((bytes) async {
+        writes.add(bytes.toList());
+        if (bytes.length == 1 && bytes[0] == 0x01) {
+          if (!activeEntered.isCompleted) activeEntered.complete();
+          await releaseActive.future;
+        } else if (bytes.length == 1 && bytes[0] == 0x10) {
+          if (!guardedEntered.isCompleted) guardedEntered.complete();
+          await releaseGuarded.future;
+        }
+      });
+      addTearDown(() async {
+        if (!releaseActive.isCompleted) releaseActive.complete();
+        if (!releaseGuarded.isCompleted) releaseGuarded.complete();
+        await writer.close();
+      });
+
+      final active = writer.write(Uint8List.fromList([0x01]));
+      await activeEntered.future;
+      final guarded = writer.writeGuarded(
+        Uint8List.fromList([0x10]),
+        beforeDispatch: () {},
+      );
+      await pumpEventQueue();
+      final deferred = writer.write(Uint8List.fromList([0x02]));
+      await pumpEventQueue();
+
+      releaseActive.complete();
+      await active;
+      await guardedEntered.future;
+      final later = writer.write(Uint8List.fromList([0x03]));
+      await pumpEventQueue();
+      expect(writes, [
+        [0x01],
+        [0x10],
+      ], reason: 'SERIAL_LATER_ORDINARY_WAITS_BEHIND_DEFERRED_QUEUE');
+
+      releaseGuarded.complete();
+      await guarded;
+      await Future.wait([deferred, later]);
+      expect(writes, [
+        [0x01],
+        [0x10],
+        [0x02],
+        [0x03],
+      ], reason: 'SERIAL_DEFERRED_ORDINARY_FIFO_PRESERVED_DURING_GUARD');
+    });
+
+    test(
       'guarded queue-full is typed while raw write bounds stay unchanged',
       () async {
         final writes = <List<int>>[];

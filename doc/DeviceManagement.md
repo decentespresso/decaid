@@ -1478,6 +1478,40 @@ When a tare is confirmed, the scale controller's flow estimators are reset and t
 
 Losing the scale after a confirmed tare keeps the existing behaviour: the shot continues without stop-at-weight. Full gateway mode never tares. Cleaning and calibration shots never enable `blockOnNoScale`.
 
+### Guarded plugin machine actions
+
+The REST machine-state route has an opt-in guarded body for an external Skale
+plugin's brewing-scale controls. `GET /api/v1/scale/connections` supplies the
+primary scale's physical device ID and opaque connection and selection
+identities under its `primary` property. A
+guarded espresso start requires the captured machine connection and
+generation, an idle machine state, an inactive group-head controller, the same
+primary scale connection, and a non-full gateway. These preconditions are
+rechecked immediately before the queued write and again at the wire dispatch
+boundary inside the machine transport.
+
+The generation a guarded action is fenced to advances with the adopted
+connection and with every transport session change, so a captured request
+recovered in place by an earlier write is stale rather than silently accepted.
+Machine state for the guard comes from the live session's state notifications,
+not from the last shot sample, so a sleep notification without a following
+sample rejects a start. A guarded state write is never replayed after a
+transport recovery. A transport that cancels a guarded write at its dispatch
+boundary (`BleGuardedWriteCancelledException` or
+`SerialGuardedWriteCancelledException`) is reported as the same
+`409 guarded_action_rejected`, not a `500`, and no stack trace is returned; the
+same status covers a guarded request that arrives when no machine is connected.
+
+A guarded espresso-to-idle stop requires the corresponding espresso state
+and source identity. It goes directly through the machine request path so a
+full gateway or queued-start backpressure cannot delay the stop. The hardware
+request remains asynchronous. Every accepted idle stop advances a controller
+cancellation epoch, so an older queued guarded start cannot run after the
+stop. Non-primary source requests are rejected with 409. Auxiliary and dosing
+projection work is separate and does not change this primary-only policy.
+Legacy bodyless and
+ordinary unguarded requests retain their existing behavior.
+
 ### Hot water stop-at-weight
 
 See [`device-notes/de1.md`](device-notes/de1.md#hot-water-stop-at-weight).

@@ -17,6 +17,7 @@ import 'package:reaprime/src/models/device/de1_rawmessage.dart';
 import 'package:reaprime/src/models/device/device.dart';
 import 'package:reaprime/src/models/device/device_identity.dart';
 import 'package:reaprime/src/models/device/firmware_update_state.dart';
+import 'package:reaprime/src/models/device/guarded_state_session.dart';
 import 'package:reaprime/src/models/device/machine.dart';
 import 'package:reaprime/src/models/device/impl/de1/unified_de1/unified_de1.dart';
 import 'package:reaprime/src/models/device/managed_firmware_upload.dart';
@@ -63,6 +64,38 @@ final class _PendingPistonPurgeStart {
   final De1Interface device;
   final PistonPurgeStartTicket ticket;
   final int controllerGeneration;
+}
+
+final class GuardedScaleSource {
+  const GuardedScaleSource({
+    required this.role,
+    required this.deviceId,
+    required this.connectionId,
+    required this.selectionId,
+  });
+
+  final String role;
+  final String deviceId;
+  final String connectionId;
+  final String selectionId;
+}
+
+final class GuardedMachineAction {
+  const GuardedMachineAction({
+    required this.targetState,
+    required this.expectedMachineId,
+    required this.expectedMachineGeneration,
+    required this.expectedState,
+    required this.requireInactiveGhc,
+    required this.sourceScale,
+  });
+
+  final MachineState targetState;
+  final String expectedMachineId;
+  final int expectedMachineGeneration;
+  final MachineState expectedState;
+  final bool requireInactiveGhc;
+  final GuardedScaleSource sourceScale;
 }
 
 class De1Controller {
@@ -163,6 +196,10 @@ class De1Controller {
 
   int _connectionGeneration = 0;
   String _connectionMachineIdentity = '';
+  int _guardedStartEpoch = 0;
+  int _guardedGeneration = 0;
+  int? _guardedGenerationControllerValue;
+  int? _guardedGenerationTransportValue;
   String _settingsMachineIdentity = '';
   MachineState? _latestMachineState;
   final Set<_ImportedWorkflowGroup> _pendingImportedWorkflowGroups = {};
@@ -190,6 +227,23 @@ class De1Controller {
   Stream<int?> get initSettled => _initSettledSubject.stream;
 
   int get connectionGeneration => _connectionGeneration;
+
+  /// Generation guarded machine actions are fenced to. It advances with the
+  /// adopted connection and with every machine transport session change, so
+  /// tokens captured before an in-place BLE recovery are stale afterwards.
+  int get guardedConnectionGeneration {
+    final device = _de1;
+    final transportValue = device is GuardedStateSession
+        ? device.transportSessionGeneration
+        : null;
+    if (_guardedGenerationControllerValue != _connectionGeneration ||
+        _guardedGenerationTransportValue != transportValue) {
+      _guardedGenerationControllerValue = _connectionGeneration;
+      _guardedGenerationTransportValue = transportValue;
+      _guardedGeneration++;
+    }
+    return _guardedGeneration;
+  }
 
   final Duration machineReplacementTimeout;
   final int maxPendingDeviceWrites;
@@ -912,16 +966,26 @@ class De1Controller {
     }
   }
 
-  Future<void> requestMachineState(MachineState state) {
+  Future<void> requestMachineState(MachineState state) =>
+      _requestMachineState(state);
+
+  Future<void> _requestMachineState(
+    MachineState state, {
+    bool Function()? guardedDispatch,
+  }) {
     if (state == MachineState.pistonPurge) {
       return _requestPistonPurgeStart();
     }
     if (state == MachineState.idle) {
       final device = connectedDe1();
+      Future<void> write() => guardedDispatch == null
+          ? device.requestState(state)
+          : _dispatchGuardedState(device, state, guardedDispatch);
       final admission = _admission;
       if (admission == null) {
         _cancelPendingPistonPurgeStart();
-        return device.requestState(state);
+        _guardedStartEpoch++;
+        return write();
       }
       final result = admission.tryAcquireCleanupOperation(
         HostOperationKind.idle,
@@ -929,12 +993,27 @@ class De1Controller {
       final lease = result.value;
       if (lease == null) throw DeviceOperationAdmissionException(result.code!);
       _cancelPendingPistonPurgeStart();
-      return admission.trackBackend(
-        lease,
-        Future.sync(() => device.requestState(state)),
+      _guardedStartEpoch++;
+      return admission.trackBackend(lease, Future.sync(write));
+    }
+    return runDeviceWrite(
+      (device) => guardedDispatch == null
+          ? device.requestState(state)
+          : _dispatchGuardedState(device, state, guardedDispatch),
+    );
+  }
+
+  Future<void> _dispatchGuardedState(
+    De1Interface device,
+    MachineState state,
+    bool Function() stillCurrent,
+  ) async {
+    if (device is! GuardedStateSession) {
+      throw UnsupportedError(
+        'Guarded machine state writes require a live guarded state session',
       );
     }
-    return runDeviceWrite((device) => device.requestState(state));
+    await device.requestGuardedState(state, stillCurrent: stillCurrent);
   }
 
   Future<void> _requestPistonPurgeStart() async {
@@ -1033,6 +1112,142 @@ class De1Controller {
     if (binding == null) return;
     _pendingPistonPurgeStart = null;
     if (!binding.ticket.dispatched) binding.ticket.cancel();
+  }
+
+  Future<bool> requestGuardedMachineState(
+    GuardedMachineAction action, {
+    required bool Function() sourceStillValid,
+    required bool Function() startStillAllowed,
+  }) async {
+    if (action.targetState != MachineState.espresso &&
+        action.targetState != MachineState.idle) {
+      return false;
+    }
+    if ((action.targetState == MachineState.espresso &&
+            (action.expectedState != MachineState.idle ||
+                !action.requireInactiveGhc)) ||
+        (action.targetState == MachineState.idle &&
+            (action.expectedState != MachineState.espresso ||
+                action.requireInactiveGhc))) {
+      return false;
+    }
+    final device = connectedDe1OrNull;
+    if (device is! GuardedStateSession) return false;
+    final generation = guardedConnectionGeneration;
+    final startEpoch = _guardedStartEpoch;
+    if (device.deviceId != action.expectedMachineId ||
+        generation != action.expectedMachineGeneration ||
+        !sourceStillValid()) {
+      return false;
+    }
+    if (action.targetState == MachineState.espresso && !startStillAllowed()) {
+      return false;
+    }
+
+    final MachineState? observedState;
+    try {
+      observedState = await _guardedMachineState(device);
+    } catch (_) {
+      return false;
+    }
+    if (!_guardedStateMatches(device, observedState, action) ||
+        !sourceStillValid() ||
+        (action.targetState == MachineState.espresso &&
+            startEpoch != _guardedStartEpoch)) {
+      return false;
+    }
+    if (generation != guardedConnectionGeneration ||
+        !identical(device, connectedDe1OrNull)) {
+      return false;
+    }
+
+    MachineState? currentState() => _guardedStateNow(device);
+
+    bool current(MachineState? current) =>
+        generation == guardedConnectionGeneration &&
+        identical(device, connectedDe1OrNull) &&
+        _guardedStateMatches(device, current, action) &&
+        sourceStillValid();
+
+    if (action.targetState == MachineState.idle) {
+      try {
+        await _requestMachineState(
+          MachineState.idle,
+          guardedDispatch: () => current(currentState()),
+        );
+        return true;
+      } on GuardedStateDispatchRejectedException {
+        return false;
+      } on UnsupportedError {
+        return false;
+      }
+    }
+
+    var dispatchReached = false;
+    try {
+      return await runDeviceWrite((queued) async {
+        bool startCurrent() =>
+            startEpoch == _guardedStartEpoch &&
+            startStillAllowed() &&
+            current(currentState());
+        bool dispatchStillCurrent() {
+          final allowed = startCurrent();
+          if (allowed) dispatchReached = true;
+          return allowed;
+        }
+
+        if (!identical(queued, device) || !startCurrent()) return false;
+        try {
+          await _dispatchGuardedState(
+            queued,
+            MachineState.espresso,
+            dispatchStillCurrent,
+          );
+        } on GuardedStateDispatchRejectedException {
+          return false;
+        } on UnsupportedError {
+          return false;
+        }
+        return true;
+      });
+    } on StateError catch (error) {
+      if (!dispatchReached && error.message.startsWith('Machine changed')) {
+        return false;
+      }
+      rethrow;
+    }
+  }
+
+  /// State evidence for a guarded action: the live session's freshest state.
+  Future<MachineState?> _guardedMachineState(De1Interface device) async =>
+      device is GuardedStateSession ? device.latestMachineState : null;
+
+  /// Synchronous recheck of the same live-session evidence immediately before
+  /// a dispatch.
+  MachineState? _guardedStateNow(De1Interface device) =>
+      device is GuardedStateSession ? device.latestMachineState : null;
+
+  bool _guardedStateMatches(
+    De1Interface device,
+    MachineState? state,
+    GuardedMachineAction action,
+  ) {
+    try {
+      if (state != action.expectedState) return false;
+      if (!action.requireInactiveGhc) return true;
+      final info = device.machineInfo;
+      if (info.version.isEmpty ||
+          info.model.isEmpty ||
+          info.serialNumber.isEmpty ||
+          info.version == '0' ||
+          info.model == 'Unknown' ||
+          info.serialNumber == '0') {
+        return false;
+      }
+      return !info.groupHeadControllerPresent;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<bool> requestMachineStateIf(
