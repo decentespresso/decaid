@@ -11,6 +11,7 @@ bool isHostNoticeId(String id) => id.toLowerCase().startsWith('host.');
 
 typedef PluginDeviceSurfaceAuthorityLookup =
     PluginDeviceSurfaceAuthority? Function(String deviceId);
+typedef PluginDeviceRegistrationLookup = String? Function(String deviceId);
 
 NativeNotification parsePluginNotification({
   required String pluginId,
@@ -19,6 +20,7 @@ NativeNotification parsePluginNotification({
   required bool canOpenAccount,
   PluginManifest? manifest,
   PluginDeviceSurfaceAuthorityLookup? activeDeviceAuthority,
+  PluginDeviceRegistrationLookup? activeDeviceRegistrationId,
 }) {
   if (payload is! Map) throw const FormatException('Invalid notification');
   final rawAction = payload['action'];
@@ -31,15 +33,18 @@ NativeNotification parsePluginNotification({
     }
     final type = rawAction['type'];
     if (type == 'openPluginSurface' && manifest != null) {
+      final resolved = _resolvePluginSurfaceAction(
+        manifest,
+        rawAction,
+        activeDeviceAuthority: activeDeviceAuthority,
+        activeDeviceRegistrationId: activeDeviceRegistrationId,
+      );
       action = NotificationAction(
         id: notificationText(rawAction['id'], 128),
         label: notificationText(rawAction['label'], 40),
         type: NotificationActionType.openPluginSurface,
-        href: resolvePluginSurfaceAction(
-          manifest,
-          rawAction,
-          activeDeviceAuthority: activeDeviceAuthority,
-        ),
+        href: resolved.href,
+        deviceRegistrationId: resolved.deviceRegistrationId,
       );
     } else if (type != 'openExternalUrl' &&
         !(type == 'openDecentAccount' && canOpenAccount)) {
@@ -77,6 +82,17 @@ String resolvePluginSurfaceAction(
   PluginManifest manifest,
   Map action, {
   PluginDeviceSurfaceAuthorityLookup? activeDeviceAuthority,
+}) => _resolvePluginSurfaceAction(
+  manifest,
+  action,
+  activeDeviceAuthority: activeDeviceAuthority,
+).href;
+
+({String href, String? deviceRegistrationId}) _resolvePluginSurfaceAction(
+  PluginManifest manifest,
+  Map action, {
+  PluginDeviceSurfaceAuthorityLookup? activeDeviceAuthority,
+  PluginDeviceRegistrationLookup? activeDeviceRegistrationId,
 }) {
   const allowedKeys = {
     'id',
@@ -109,8 +125,11 @@ String resolvePluginSurfaceAction(
     if (surfaces.length != 1) {
       throw const FormatException('Undeclared plugin surface');
     }
-    return _checkedPluginSurfaceHref(
-      pluginSurfaceHref(manifest.id, surfaces.single),
+    return (
+      href: _checkedPluginSurfaceHref(
+        pluginSurfaceHref(manifest.id, surfaces.single),
+      ),
+      deviceRegistrationId: null,
     );
   }
   final targetDeviceId = notificationText(deviceId, 256);
@@ -129,7 +148,14 @@ String resolvePluginSurfaceAction(
   if (resolved.length != 1) {
     throw const FormatException('Undeclared plugin device surface');
   }
-  return _checkedPluginSurfaceHref(resolved.single['href']!);
+  final registrationId = activeDeviceRegistrationId?.call(targetDeviceId);
+  if (activeDeviceRegistrationId != null && registrationId == null) {
+    throw const FormatException('Undeclared plugin device surface');
+  }
+  return (
+    href: _checkedPluginSurfaceHref(resolved.single['href']!),
+    deviceRegistrationId: registrationId,
+  );
 }
 
 String? pluginSetupReason(

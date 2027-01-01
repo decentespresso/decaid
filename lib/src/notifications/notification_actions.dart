@@ -95,6 +95,9 @@ class NotificationActions extends ChangeNotifier with WidgetsBindingObserver {
     _failed = null;
     notifyListeners();
     try {
+      if (activation.binding?.canActivate?.call(action) == false) {
+        throw StateError('Notification action is no longer available');
+      }
       if (action.type == NotificationActionType.openDecentAccount) {
         onOpenAccount();
         center.reportAction(activation, action, 'activated');

@@ -398,7 +398,10 @@ class _MyAppState extends State<MyApp> {
         if (reviewed == null) return;
         if (await showMachineControlReview(
           context,
-          pluginName: notice.sourceName,
+          pluginName: machineControlReviewPluginName(
+            notice: notice,
+            reviewedManifest: reviewed,
+          ),
         )) {
           await widget.pluginLoaderService.setMachineControlGrant(
             notice.sourceId,

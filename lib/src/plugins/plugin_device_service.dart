@@ -9,6 +9,7 @@ import 'package:reaprime/src/models/device/sensor.dart';
 import 'package:reaprime/src/models/device/transport/data_transport.dart';
 import 'package:reaprime/src/services/device_operation_admission.dart';
 import 'package:rxdart/rxdart.dart';
+import 'package:uuid/uuid.dart';
 
 import 'plugin_device_contract.dart';
 import 'plugin_device_surface_authority.dart';
@@ -48,6 +49,7 @@ class PluginDeviceService implements DeviceDiscoveryService {
     const [],
   );
   final Map<(String, int, String), PluginDeviceAdapter> _registrations = {};
+  final Map<(String, int, String), String> _registrationIds = {};
   final Set<(String, int, String)> _externalDiscovery = {};
   bool _disposed = false;
 
@@ -69,6 +71,38 @@ class PluginDeviceService implements DeviceDiscoveryService {
       }
     }
     return null;
+  }
+
+  String? activeRegistrationId({
+    required String pluginId,
+    required int generation,
+    required String deviceId,
+  }) {
+    for (final entry in _registrations.entries) {
+      if (entry.key.$1 == pluginId &&
+          entry.key.$2 == generation &&
+          entry.value.deviceId == deviceId) {
+        return _registrationIds[entry.key];
+      }
+    }
+    return null;
+  }
+
+  bool isRegistrationActive({
+    required String pluginId,
+    required int generation,
+    required String deviceId,
+    required String registrationId,
+  }) {
+    for (final entry in _registrations.entries) {
+      if (entry.key.$1 == pluginId &&
+          entry.key.$2 == generation &&
+          entry.value.deviceId == deviceId &&
+          _registrationIds[entry.key] == registrationId) {
+        return true;
+      }
+    }
+    return false;
   }
 
   List<PluginGrinder> get registeredGrinders =>
@@ -119,6 +153,7 @@ class PluginDeviceService implements DeviceDiscoveryService {
       );
     }
     _registrations[key] = adapter;
+    _registrationIds[key] = const Uuid().v4();
     if (externalDiscovery) _externalDiscovery.add(key);
     _publishDevices();
   }
@@ -198,6 +233,7 @@ class PluginDeviceService implements DeviceDiscoveryService {
       ),
     };
     _registrations[key] = sensor;
+    _registrationIds[key] = const Uuid().v4();
     _publishDevices();
     return PluginDeviceRegistration(deviceId: deviceId);
   }
@@ -270,6 +306,7 @@ class PluginDeviceService implements DeviceDiscoveryService {
       disconnectError = error;
     }
     _registrations.remove(key);
+    _registrationIds.remove(key);
     _externalDiscovery.remove(key);
     await sensor.dispose();
     _publishDevices();
@@ -304,7 +341,10 @@ class PluginDeviceService implements DeviceDiscoveryService {
       );
     }
     final removed = keys
-        .map((key) => _registrations.remove(key))
+        .map((key) {
+          _registrationIds.remove(key);
+          return _registrations.remove(key);
+        })
         .whereType<PluginDeviceAdapter>()
         .toList();
     await Future.wait(removed.map((sensor) => sensor.dispose()));
@@ -320,6 +360,7 @@ class PluginDeviceService implements DeviceDiscoveryService {
     _disposed = true;
     final sensors = _registrations.values.toList();
     _registrations.clear();
+    _registrationIds.clear();
     _externalDiscovery.clear();
     await Future.wait(sensors.map((sensor) => sensor.dispose()));
     await _devices.close();

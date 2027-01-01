@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 import 'package:reaprime/src/settings/plugin_surface_sheet.dart';
@@ -419,6 +420,97 @@ void main() {
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
     expect(outcome, isNull);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(outcome, PluginSurfaceLaunchOutcome.sheetClosed);
+  });
+
+  test('load state records only main-frame failures', () {
+    final state = PluginSurfaceLoadState();
+    state.recordError(
+      WebResourceRequest(
+        url: WebUri(surface.toString()),
+        isForMainFrame: false,
+      ),
+    );
+    expect(state.failed, isFalse);
+    state.recordError(WebResourceRequest(url: WebUri(surface.toString())));
+    expect(state.failed, isFalse);
+    state.recordError(
+      WebResourceRequest(url: WebUri(surface.toString()), isForMainFrame: true),
+    );
+    expect(state.failed, isTrue);
+  });
+
+  testWidgets('native sheet reports failed after a main-frame load failure', (
+    tester,
+  ) async {
+    PluginSurfaceLaunchOutcome? outcome;
+    final loadState = PluginSurfaceLoadState();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () async {
+                outcome = await openPluginSurface(
+                  context,
+                  surface,
+                  title: 'E64 setup',
+                  useSheet: true,
+                  webView: const Text('failed page'),
+                  loadState: loadState,
+                );
+              },
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    expect(outcome, isNull);
+    loadState.recordError(
+      WebResourceRequest(url: WebUri(surface.toString()), isForMainFrame: true),
+    );
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(outcome, PluginSurfaceLaunchOutcome.failed);
+  });
+
+  testWidgets('native sheet ignores subresource failures', (tester) async {
+    PluginSurfaceLaunchOutcome? outcome;
+    final loadState = PluginSurfaceLoadState();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () async {
+                outcome = await openPluginSurface(
+                  context,
+                  surface,
+                  title: 'E64 setup',
+                  useSheet: true,
+                  webView: const Text('page'),
+                  loadState: loadState,
+                );
+              },
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    loadState.recordError(
+      WebResourceRequest(
+        url: WebUri('http://localhost:8080/api/v1/plugins/p/asset.js'),
+        isForMainFrame: false,
+      ),
+    );
     await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
     expect(outcome, PluginSurfaceLaunchOutcome.sheetClosed);

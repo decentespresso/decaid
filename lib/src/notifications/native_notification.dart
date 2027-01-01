@@ -17,6 +17,7 @@ class NotificationAction {
     required this.type,
     this.url,
     this.href,
+    this.deviceRegistrationId,
   });
 
   final String id;
@@ -24,6 +25,7 @@ class NotificationAction {
   final NotificationActionType type;
   final Uri? url;
   final String? href;
+  final String? deviceRegistrationId;
 
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -31,6 +33,8 @@ class NotificationAction {
     'type': type.name,
     if (url != null) 'url': url.toString(),
     if (href != null) 'href': href,
+    if (deviceRegistrationId != null)
+      'deviceRegistrationId': deviceRegistrationId,
   };
 
   factory NotificationAction.fromJson(Map<String, dynamic> json) {
@@ -57,12 +61,22 @@ class NotificationAction {
         (href != null && !isPluginSurfaceHref(href))) {
       throw const FormatException('Invalid plugin surface action');
     }
+    final rawRegistrationId = json['deviceRegistrationId'];
+    if (rawRegistrationId != null &&
+        (type != NotificationActionType.openPluginSurface ||
+            !Uri.parse(href! as String).queryParameters
+                .containsKey('deviceId'))) {
+      throw const FormatException('Invalid plugin surface action');
+    }
     return NotificationAction(
       id: notificationText(json['id'], 128),
       label: notificationText(json['label'], 40),
       type: type,
       url: url,
       href: href as String?,
+      deviceRegistrationId: rawRegistrationId == null
+          ? null
+          : notificationText(rawRegistrationId, 128),
     );
   }
 }
@@ -175,11 +189,13 @@ class NotificationBinding {
     this.confirmed = true,
     this.onAction,
     this.onActivate,
+    this.canActivate,
     bool Function()? isAlive,
   }) : isAlive = isAlive ?? (() => true);
 
   final void Function(NotificationAction, String)? onAction;
   final Future<void> Function(NotificationAction)? onActivate;
+  final bool Function(NotificationAction)? canActivate;
   final Object? owner;
   final bool confirmed;
   final bool Function() isAlive;

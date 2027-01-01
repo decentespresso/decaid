@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:reaprime/src/localization/l10n.dart';
+import 'package:reaprime/src/notifications/native_notification.dart';
+import 'package:reaprime/src/plugins/plugin_manifest.dart';
 
 Future<bool> showMachineControlReview(
   BuildContext context, {
@@ -23,3 +25,8 @@ Future<bool> showMachineControlReview(
       ),
     ) ??
     false;
+
+String machineControlReviewPluginName({
+  required NativeNotification notice,
+  PluginManifest? reviewedManifest,
+}) => reviewedManifest?.name ?? notice.sourceName;

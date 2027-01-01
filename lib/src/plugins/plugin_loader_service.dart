@@ -317,23 +317,29 @@ class PluginLoaderService {
         );
       }
     }
-    for (final notice in pluginManager.notifications.value) {
-      if (isHostMachineControlReviewNotice(notice) &&
-          _availablePluginsCache.containsKey(notice.sourceId)) {
-        pluginManager.notifications.bind(
-          notice,
-          NotificationBinding(
-            owner: (machineControlNoticeId, notice.sourceId),
-            isAlive: () => _lifecycle == PluginLoaderLifecycle.active,
-          ),
-        );
-      }
-    }
+    _rebindMachineControlNotices();
 
     if (_autoFlowGrantCleared) {
       await _notifyAutoFlowGrantCleared();
     }
     _initialized = true;
+  }
+
+  void _rebindMachineControlNotices({String? pluginId}) {
+    for (final notice in pluginManager.notifications.value) {
+      if (!isHostMachineControlReviewNotice(notice) ||
+          (pluginId != null && notice.sourceId != pluginId) ||
+          !_availablePluginsCache.containsKey(notice.sourceId)) {
+        continue;
+      }
+      pluginManager.notifications.bind(
+        notice,
+        NotificationBinding(
+          owner: (machineControlNoticeId, notice.sourceId),
+          isAlive: () => _lifecycle == PluginLoaderLifecycle.active,
+        ),
+      );
+    }
   }
 
   Future<void> _notifyAutoFlowGrantCleared() async {
@@ -1337,6 +1343,7 @@ class PluginLoaderService {
 
     await _prefs.remove(_loadingPluginKey);
     await _prefs.remove(_loadFailureKey(pluginId));
+    _rebindMachineControlNotices(pluginId: pluginId);
     _log.info('Plugin loaded: $pluginId');
   }
 

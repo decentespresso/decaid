@@ -236,6 +236,87 @@ void main() {
       throwsA(isA<PluginDeviceException>()),
     );
   });
+
+  test('reusing a device id after unregister gets a new identity', () async {
+    final service = PluginDeviceService();
+    addTearDown(service.dispose);
+    Future<Map<String, dynamic>> invoke(
+      PluginDeviceOperation operation,
+      Map<String, dynamic> payload,
+    ) async => const {};
+
+    final first = await service.register(
+      pluginId: 'humidity.plugin',
+      generation: 1,
+      registrationHandle: 'registration',
+      definition: _definition('office'),
+      invoke: invoke,
+    );
+    final firstId = service.activeRegistrationId(
+      pluginId: 'humidity.plugin',
+      generation: 1,
+      deviceId: first.deviceId,
+    );
+    expect(firstId, isNotNull);
+    expect(
+      service.isRegistrationActive(
+        pluginId: 'humidity.plugin',
+        generation: 1,
+        deviceId: first.deviceId,
+        registrationId: firstId!,
+      ),
+      isTrue,
+    );
+
+    await service.unregister(
+      pluginId: 'humidity.plugin',
+      generation: 1,
+      registrationHandle: 'registration',
+    );
+    expect(
+      service.isRegistrationActive(
+        pluginId: 'humidity.plugin',
+        generation: 1,
+        deviceId: first.deviceId,
+        registrationId: firstId,
+      ),
+      isFalse,
+    );
+
+    final second = await service.register(
+      pluginId: 'humidity.plugin',
+      generation: 1,
+      registrationHandle: 'registration',
+      definition: _definition('office'),
+      invoke: invoke,
+    );
+    expect(second.deviceId, first.deviceId);
+    final secondId = service.activeRegistrationId(
+      pluginId: 'humidity.plugin',
+      generation: 1,
+      deviceId: second.deviceId,
+    );
+    expect(secondId, isNotNull);
+    expect(secondId, isNot(firstId));
+    expect(
+      service.isRegistrationActive(
+        pluginId: 'humidity.plugin',
+        generation: 1,
+        deviceId: first.deviceId,
+        registrationId: firstId,
+      ),
+      isFalse,
+    );
+    expect(
+      service.isRegistrationActive(
+        pluginId: 'humidity.plugin',
+        generation: 1,
+        deviceId: second.deviceId,
+        registrationId: secondId!,
+      ),
+      isTrue,
+    );
+  });
 }
 
 Map<String, dynamic> _definition(

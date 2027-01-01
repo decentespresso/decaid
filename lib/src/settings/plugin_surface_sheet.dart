@@ -45,12 +45,24 @@ bool get pluginSurfaceSheetSupported => !Platform.isLinux;
 
 enum PluginSurfaceLaunchOutcome { sheetClosed, externalBrowserOpened, failed }
 
+class PluginSurfaceLoadState {
+  bool _failed = false;
+
+  bool get failed => _failed;
+
+  void recordError(WebResourceRequest request) {
+    if (request.isForMainFrame != true) return;
+    _failed = true;
+  }
+}
+
 Future<PluginSurfaceLaunchOutcome> openPluginSurface(
   BuildContext context,
   Uri uri, {
   String? title,
   bool? useSheet,
   Widget? webView,
+  PluginSurfaceLoadState? loadState,
 }) async {
   final brightness = Theme.of(context).brightness;
   final lang = Localizations.maybeLocaleOf(context)?.toLanguageTag();
@@ -68,6 +80,7 @@ Future<PluginSurfaceLaunchOutcome> openPluginSurface(
         ? PluginSurfaceLaunchOutcome.externalBrowserOpened
         : PluginSurfaceLaunchOutcome.failed;
   }
+  final state = loadState ?? PluginSurfaceLoadState();
   await showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -79,10 +92,13 @@ Future<PluginSurfaceLaunchOutcome> openPluginSurface(
         uri: themedPluginSurfaceUri(uri, brightness: brightness, lang: lang),
         title: title,
         webView: webView,
+        loadState: state,
       ),
     ),
   );
-  return PluginSurfaceLaunchOutcome.sheetClosed;
+  return state.failed
+      ? PluginSurfaceLaunchOutcome.failed
+      : PluginSurfaceLaunchOutcome.sheetClosed;
 }
 
 Future<bool> showPluginSurface(
@@ -107,11 +123,13 @@ class PluginSurfaceSheet extends StatefulWidget {
     required this.uri,
     this.title,
     this.webView,
+    this.loadState,
   });
 
   final Uri uri;
   final String? title;
   final Widget? webView;
+  final PluginSurfaceLoadState? loadState;
 
   @override
   State<PluginSurfaceSheet> createState() => _PluginSurfaceSheetState();
@@ -119,6 +137,8 @@ class PluginSurfaceSheet extends StatefulWidget {
 
 class _PluginSurfaceSheetState extends State<PluginSurfaceSheet> {
   final PluginSurfaceCloseGuard _closeGuard = PluginSurfaceCloseGuard();
+  late final PluginSurfaceLoadState _loadState =
+      widget.loadState ?? PluginSurfaceLoadState();
 
   void _handleJavaScriptMessage(List<dynamic> arguments) {
     if (!isPluginSurfaceCloseMessage(arguments)) return;
@@ -173,6 +193,8 @@ class _PluginSurfaceSheetState extends State<PluginSurfaceSheet> {
       initialSettings: createPluginSurfaceWebViewSettings(),
       shouldInterceptRequest: (controller, request) =>
           interceptPluginSurfaceRequest(uri, request.url),
+      onReceivedError: (_, request, _) => _loadState.recordError(request),
+      onReceivedHttpError: (_, request, _) => _loadState.recordError(request),
       onWebViewCreated: (controller) => controller.addJavaScriptHandler(
         handlerName: pluginSurfaceHandlerName,
         callback: (arguments) {

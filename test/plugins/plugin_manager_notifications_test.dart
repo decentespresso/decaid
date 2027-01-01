@@ -4,11 +4,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/plugins/plugin_manager.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
 import 'package:reaprime/src/notifications/native_notification.dart';
+import 'package:reaprime/src/notifications/notification_actions.dart';
 import 'package:reaprime/src/notifications/notification_center.dart';
+import 'package:reaprime/src/settings/plugin_surface_sheet.dart';
 
 import 'plugin_test_helpers.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late PluginManager manager;
 
   setUp(() => manager = PluginManager(kvStore: FakeKeyValueStoreService()));
@@ -540,4 +543,129 @@ void main() {
     expect(href.path, '/api/v1/plugins/device.owner/device-settings');
     expect(href.queryParameters['deviceId'], 'plugin:device.owner:grinder:one');
   });
+
+  test(
+    'device surface notice rejects activation after retirement or replacement',
+    () async {
+      const id = 'device.retire';
+      await manager.loadPlugin(
+        id: id,
+        manifest: PluginManifest.fromJson({
+          'id': id,
+          'name': 'Device retire',
+          'author': 'Test',
+          'description': 'Test',
+          'version': '1.0.0',
+          'apiVersion': 1,
+          'permissions': ['api', 'emit', 'notifications'],
+          'settings': <String, dynamic>{},
+          'api': [
+            {
+              'id': 'device-settings',
+              'type': 'http',
+              'data': <String, dynamic>{},
+            },
+          ],
+          'drivers': [
+            {
+              'id': 'grinder',
+              'type': 'sensor',
+              'surfaces': [
+                {
+                  'id': 'device-settings',
+                  'role': 'settings',
+                  'endpoint': 'device-settings',
+                },
+              ],
+            },
+          ],
+        }),
+        settings: {},
+        jsCode:
+            '''
+        function createPlugin(host) {
+          let device;
+          const action = (deviceId) => ({
+            id: 'open', label: 'Open', type: 'openPluginSurface',
+            surfaceId: 'device-settings', deviceId
+          });
+          const register = () => host.devices.register({
+            driverId: 'grinder',
+            instanceId: 'one',
+            name: 'Device',
+            vendor: 'Test',
+            dataChannels: [{ key: 'value', type: 'number', unit: '' }],
+            commands: []
+          }, {
+            connect() {},
+            disconnect() {},
+            execute() { return { value: 1 }; }
+          }).then((next) => {
+            device = next;
+            return next;
+          });
+          return {
+            id: '$id',
+            onLoad() {
+              register().then((next) => host.notify({
+                id: 'valid', message: 'Valid', action: action(next.deviceId)
+              }));
+            },
+            onEvent(event) {
+              if (event.name === 'unregister') {
+                device.unregister().then(() => host.emit('unregistered', true));
+              } else if (event.name === 'register') {
+                register().then(() => host.emit('registered', true));
+              }
+            }
+          };
+        }
+      ''',
+      );
+      await waitForNotification(
+        manager.notifications,
+        (notices) => notices.any((notice) => notice.id == 'valid'),
+      );
+      await manager.notifications.settled;
+      final notice = manager.notifications.value.singleWhere(
+        (notice) => notice.id == 'valid',
+      );
+      final opened = <String>[];
+      final actions = NotificationActions(
+        center: manager.notifications,
+        onOpenAccount: () {},
+        onOpenPluginSurface: (notice, href) async {
+          opened.add(href);
+          return PluginSurfaceLaunchOutcome.sheetClosed;
+        },
+      );
+      addTearDown(actions.dispose);
+
+      await actions.activate(notice, notice.actions.single);
+      expect(opened, hasLength(1));
+      expect(actions.errorFor(notice), isNull);
+
+      Future<void> event(String name) async {
+        final emitted = manager.emitStream.firstWhere(
+          (event) => event['pluginId'] == id && event['event'] == name,
+        );
+        manager.dispatchEvent(
+          id,
+          name == 'unregistered' ? 'unregister' : 'register',
+          const {},
+        );
+        await emitted;
+      }
+
+      await event('unregistered');
+      await actions.activate(notice, notice.actions.single);
+      expect(opened, hasLength(1), reason: 'retired device opened');
+      expect(actions.errorFor(notice), isNotNull);
+
+      await event('registered');
+      await actions.activate(notice, notice.actions.single);
+      expect(opened, hasLength(1), reason: 'replacement device opened');
+      expect(actions.errorFor(notice), isNotNull);
+    },
+  );
 }

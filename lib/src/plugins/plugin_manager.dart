@@ -4042,6 +4042,17 @@ class PluginManager {
                   )
                   ?.surfaceAuthority;
             },
+            activeDeviceRegistrationId: (deviceId) {
+              if (generation == null ||
+                  _lifecycle != PluginManagerLifecycle.active) {
+                return null;
+              }
+              return deviceService.activeRegistrationId(
+                pluginId: pluginId,
+                generation: generation,
+                deviceId: deviceId,
+              );
+            },
           );
           await notifications.publish(
             notice,
@@ -4051,6 +4062,28 @@ class PluginManager {
                   _lifecycle == PluginManagerLifecycle.active &&
                   _pluginGenerations[pluginId] == generation &&
                   _plugins[pluginId]?.isAlive == true,
+              canActivate: (action) {
+                if (action.type != NotificationActionType.openPluginSurface) {
+                  return true;
+                }
+                final href = action.href;
+                if (href == null) return false;
+                final deviceId = Uri.parse(href).queryParameters['deviceId'];
+                if (deviceId == null) return true;
+                final registrationId = action.deviceRegistrationId;
+                if (registrationId == null || generation == null) return false;
+                if (_lifecycle != PluginManagerLifecycle.active) return false;
+                if (_pluginGenerations[pluginId] != generation ||
+                    _plugins[pluginId]?.isAlive != true) {
+                  return false;
+                }
+                return deviceService.isRegistrationActive(
+                  pluginId: pluginId,
+                  generation: generation,
+                  deviceId: deviceId,
+                  registrationId: registrationId,
+                );
+              },
               onAction: (action, phase) => dispatchNotificationEvent(
                 'notificationAction',
                 {'id': notice.id, 'actionId': action.id, 'phase': phase},

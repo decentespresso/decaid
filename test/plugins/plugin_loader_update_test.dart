@@ -458,10 +458,133 @@ function createPlugin(host) {
         },
       );
 
+      test('reloads and updates rebind a retained Review notice without another refused request', () async {
+        const reviewId = 'reviewrebind.reaplugin';
+        final api = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => api.close(force: true));
+        var refusals = 0;
+        final refusalEvents = service.pluginManager.emitStream.listen((event) {
+          if (event['pluginId'] == reviewId && event['event'] == 'refused') {
+            refusals++;
+          }
+        });
+        addTearDown(refusalEvents.cancel);
+        api.listen((request) async {
+          await request.drain<void>();
+          request.response.write('{}');
+          await request.response.close();
+        });
+        final dir = Directory('${tempDir.path}/review_rebind_source')
+          ..createSync(recursive: true);
+        final manifest = manifestJson(reviewId)
+          ..['permissions'] = ['api', 'emit'];
+        File('${dir.path}/manifest.json')
+            .writeAsStringSync(jsonEncode(manifest));
+        File('${dir.path}/plugin.js').writeAsStringSync('''
+function createPlugin(host) {
+  return { id: "$reviewId", onLoad() {
+    fetch("http://127.0.0.1:${api.port}/api/v1/machine/state/espresso", { method: "PUT" })
+      .then((r) => host.emit("refused", r.status));
+  }};
+}
+''');
+        await service.addPlugin(dir.path);
+        service.pluginManager.hostApiPort = () => api.port;
+        await service.loadPlugin(reviewId);
+        await waitForNotification(
+          service.pluginManager.notifications,
+          (notices) => notices.any((notice) => notice.sourceId == reviewId),
+        );
+        await service.pluginManager.notifications.settled;
+        await pumpEventQueue();
+        expect(refusals, 1);
+        final initial = service.pluginManager.notifications.value.singleWhere(
+          (notice) => notice.sourceId == reviewId,
+        );
+        expect(
+          service.pluginManager.notifications.isConfirmed(initial),
+          isTrue,
+        );
+
+        final quietPlugin =
+            '''
+function createPlugin(host) {
+  return { id: "$reviewId", onLoad() {} };
+}
+''';
+        File('${service.getPluginDirectory(reviewId)}/plugin.js')
+            .writeAsStringSync(quietPlugin);
+        await service.reloadPlugin(reviewId);
+        await service.pluginManager.notifications.settled;
+        await pumpEventQueue();
+        expect(refusals, 1);
+        final reloaded = service.pluginManager.notifications.value.singleWhere(
+          (notice) => notice.sourceId == reviewId,
+        );
+        expect(reloaded.id, machineControlNoticeId);
+        expect(
+          service.pluginManager.notifications.isConfirmed(reloaded),
+          isTrue,
+        );
+
+        final updatedManifest = manifestJson(reviewId, version: '1.0.1')
+          ..['permissions'] = ['api', 'emit'];
+        await service.updatePluginSource(
+          reviewId,
+          manifestJson: updatedManifest,
+          pluginJs: quietPlugin,
+        );
+        await service.pluginManager.notifications.settled;
+        await pumpEventQueue();
+        expect(refusals, 1);
+        final updated = service.pluginManager.notifications.value.singleWhere(
+          (notice) => notice.sourceId == reviewId,
+        );
+        expect(updated.id, machineControlNoticeId);
+        expect(
+          service.pluginManager.notifications.isConfirmed(updated),
+          isTrue,
+        );
+
+        final actions = NotificationActions(
+          center: service.pluginManager.notifications,
+          onOpenAccount: () {},
+          onReviewMachineControl: (notice) async {
+            final reviewed = service.getPluginManifest(notice.sourceId);
+            if (reviewed == null) return;
+            await service.setMachineControlGrant(
+              notice.sourceId,
+              true,
+              reviewedManifest: reviewed,
+            );
+          },
+        );
+        addTearDown(actions.dispose);
+        await actions.activate(updated, updated.actions.single);
+        await service.pluginManager.notifications.settled;
+        expect(service.machineControlGranted(reviewId), isTrue);
+        expect(
+          service.pluginManager.notifications.value.where(
+            (notice) => notice.sourceId == reviewId,
+          ),
+          isEmpty,
+        );
+      });
+
       test('retained machine-control Review is rebound and activatable after restart', () async {
         final reviewId = 'reviewrestart.reaplugin';
         final api = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
         addTearDown(() => api.close(force: true));
+        var refusals = 0;
+        void trackRefusals(PluginLoaderService target) {
+          final subscription = target.pluginManager.emitStream.listen((event) {
+            if (event['pluginId'] == reviewId && event['event'] == 'refused') {
+              refusals++;
+            }
+          });
+          addTearDown(subscription.cancel);
+        }
+
         api.listen((request) async {
           await request.drain<void>();
           request.response.write('{}');
@@ -473,6 +596,7 @@ function createPlugin(host) {
           kvStore: FakeKeyValueStoreService(),
           notifications: NotificationCenter(preferences: prefs),
         );
+        trackRefusals(service);
         await service.initialize();
         final dir = Directory('${tempDir.path}/review_restart_source')
           ..createSync(recursive: true);
@@ -497,6 +621,8 @@ function createPlugin(host) {
           (notices) => notices.any((notice) => notice.sourceId == reviewId),
         );
         await service.pluginManager.notifications.settled;
+        await pumpEventQueue();
+        expect(refusals, 1);
         final firstNotice = service.pluginManager.notifications.value
             .singleWhere((notice) => notice.sourceId == reviewId);
         expect(firstNotice.id, machineControlNoticeId);
@@ -504,6 +630,22 @@ function createPlugin(host) {
           service.pluginManager.notifications.isConfirmed(firstNotice),
           isTrue,
         );
+
+        final quietPlugin =
+            '''
+function createPlugin(host) {
+  return { id: "$reviewId", onLoad() {} };
+}
+''';
+        final updatedManifest = manifestJson(reviewId, version: '1.0.1')
+          ..['permissions'] = ['api', 'emit'];
+        await service.updatePluginSource(
+          reviewId,
+          manifestJson: updatedManifest,
+          pluginJs: quietPlugin,
+        );
+        await pumpEventQueue();
+        expect(refusals, 1);
 
         await service.dispose();
         final restoredCenter = NotificationCenter(preferences: prefs);
@@ -515,8 +657,11 @@ function createPlugin(host) {
           kvStore: FakeKeyValueStoreService(),
           notifications: restoredCenter,
         );
+        trackRefusals(service);
         await service.initialize();
         await restoredCenter.settled;
+        await pumpEventQueue();
+        expect(refusals, 1, reason: 'restart must not require a new refusal');
 
         final restored = restoredCenter.value.singleWhere(
           (notice) =>
