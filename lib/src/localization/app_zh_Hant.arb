@@ -931,7 +931,6 @@
   "defaultLabel": "預設：{defaultValue}",
   "settingsSaved": "設定已儲存",
   "failedToSaveSettings": "儲存設定失敗：{error}",
-  "notValidJson": "不是有效的 JSON",
   "checkingAccountStatus": "正在檢查帳戶狀態",
   "accountStatusUnavailable": "帳戶狀態不可用",
   "notLoggedIn": "未登入",

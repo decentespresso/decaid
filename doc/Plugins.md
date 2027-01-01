@@ -175,7 +175,7 @@ A Decaid plugin consists of two required files:
   |---|---|---|
   | `hidden: true` | any | Not shown. The stored value is kept on save. Use it for structured or internal values that the plugin's own setup page owns. |
   | `advanced: true` | any | Shown in a collapsed "Advanced" section. |
-  | `multiline: true` | `string` | Multi-line field. The native form refuses to save a value that starts with `{` or `[` but is not valid JSON. |
+  | `multiline: true` | `string` | Multi-line field. Text is accepted as-is without validation. |
   | `valueLabels: {"raw": "Label"}` | `enum`, `boolean` | Display label per stored value. Boolean labels use keys `"true"` and `"false"` (JSON keys; boolean-keyed Dart maps are also accepted). Values without one fall back to the raw enum value or the localized Enabled/Disabled text. The stored value stays unchanged. |
   | `valueDescriptions: {"raw": "One line"}` | `enum`, `boolean` | One explanatory line per stored value. When any enum value has one, the native form shows the enum as a list of choices with subtitles; for boolean settings the active value's line appears under the switch. |
 

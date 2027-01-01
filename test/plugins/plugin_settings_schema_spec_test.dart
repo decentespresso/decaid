@@ -251,14 +251,6 @@ void main() {
     },
   );
 
-  test('only JSON-looking text is validated as JSON', () {
-    expect(isInvalidJsonLikeText('plain text'), isFalse);
-    expect(isInvalidJsonLikeText(''), isFalse);
-    expect(isInvalidJsonLikeText(' [{"a": 1}] '), isFalse);
-    expect(isInvalidJsonLikeText('{"a": '), isTrue);
-    expect(isInvalidJsonLikeText('[1,]'), isTrue);
-  });
-
   test('display hints are documented in the setting schema', () {
     final documented = (_pluginSettingSchema()['properties'] as YamlMap).keys;
     expect(

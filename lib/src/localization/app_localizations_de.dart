@@ -3422,9 +3422,6 @@ class AppLocalizationsDe extends AppLocalizations {
   }
 
   @override
-  String get notValidJson => 'Ungültiges JSON';
-
-  @override
   String get checkingAccountStatus => 'Checking account status';
 
   @override

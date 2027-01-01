@@ -10901,8 +10901,7 @@ components:
           type: boolean
           description: >
             Presentation hint for `string` settings. Generated forms use a
-            multi-line field, and the native form refuses to save a value that
-            starts with `{` or `[` but is not valid JSON.
+            multi-line field. The stored value is unchanged.
         valueLabels:
           type: object
           additionalProperties:

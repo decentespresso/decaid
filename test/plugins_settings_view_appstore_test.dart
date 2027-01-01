@@ -739,7 +739,7 @@ void main() {
       matching: find.byType(type),
     );
 
-    testWidgets('hidden settings are not rendered but are preserved on save', (
+    testWidgets('hidden settings are not rendered or sent in the save patch', (
       tester,
     ) async {
       await openHintsDialog(tester, {'InternalBlob': '{"a":1}'});
@@ -752,41 +752,34 @@ void main() {
       await tester.tap(find.widgetWithText(ShadButton, 'Save'));
       await tester.pumpAndSettle();
 
-      expect(fakePluginLoaderService.savedSettings, {
-        'InternalBlob': '{"a":1}',
-      });
+      expect(fakePluginLoaderService.savedSettings, isEmpty);
     });
 
-    testWidgets(
-      'hidden invalid multiline JSON does not disable Save and stays preserved',
-      (tester) async {
-        await openHintsDialog(tester, {
-          'HiddenInstances': '[{"host": ',
-          'Owner': 'off',
-        });
+    testWidgets('hidden multiline settings are omitted from the save patch', (
+      tester,
+    ) async {
+      await openHintsDialog(tester, {
+        'HiddenInstances': '[{"host": ',
+        'Owner': 'off',
+      });
 
-        expect(
-          find.byKey(const ValueKey('plugin-setting-HiddenInstances')),
-          findsNothing,
-        );
-        expect(find.text('Not valid JSON'), findsNothing);
-        expect(
-          tester
-              .widget<ShadButton>(find.widgetWithText(ShadButton, 'Save'))
-              .onPressed,
-          isNotNull,
-        );
-        await tester.tap(find.widgetWithText(ShadButton, 'Save'));
-        await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('plugin-setting-HiddenInstances')),
+        findsNothing,
+      );
+      expect(
+        tester
+            .widget<ShadButton>(find.widgetWithText(ShadButton, 'Save'))
+            .onPressed,
+        isNotNull,
+      );
+      await tester.tap(find.widgetWithText(ShadButton, 'Save'));
+      await tester.pumpAndSettle();
 
-        expect(fakePluginLoaderService.savedSettings, {
-          'HiddenInstances': '[{"host": ',
-          'Owner': 'off',
-        });
-      },
-    );
+      expect(fakePluginLoaderService.savedSettings, {'Owner': 'off'});
+    });
 
-    testWidgets('hidden enum values are preserved without normalization', (
+    testWidgets('hidden enum values are omitted from the save patch', (
       tester,
     ) async {
       await openHintsDialog(tester, {'HiddenMode': 'legacy', 'Owner': 'off'});
@@ -804,10 +797,7 @@ void main() {
       await tester.tap(find.widgetWithText(ShadButton, 'Save'));
       await tester.pumpAndSettle();
 
-      expect(fakePluginLoaderService.savedSettings, {
-        'HiddenMode': 'legacy',
-        'Owner': 'off',
-      });
+      expect(fakePluginLoaderService.savedSettings, {'Owner': 'off'});
     });
 
     testWidgets('enum values show labels with the raw value as fallback', (
@@ -916,39 +906,181 @@ void main() {
       expect(find.text('Actually on'), findsOneWidget);
     });
 
-    testWidgets('invalid JSON in a multiline field blocks Save', (
+    testWidgets(
+      'multiline strings are presentation-only and accept JSON-looking drafts',
+      (tester) async {
+        await openHintsDialog(tester, {'Instances': '[{"host": '});
+        final input = field('Instances', EditableText);
+
+        expect(find.text('Not valid JSON'), findsNothing);
+        expect(
+          tester
+              .widget<ShadButton>(find.widgetWithText(ShadButton, 'Save'))
+              .onPressed,
+          isNotNull,
+        );
+
+        await tester.enterText(input, '[draft]');
+        await tester.pump();
+        expect(find.text('Not valid JSON'), findsNothing);
+        expect(
+          tester
+              .widget<ShadButton>(find.widgetWithText(ShadButton, 'Save'))
+              .onPressed,
+          isNotNull,
+        );
+        await tester.tap(find.widgetWithText(ShadButton, 'Save'));
+        await tester.pumpAndSettle();
+        expect(fakePluginLoaderService.savedSettings, {'Instances': '[draft]'});
+      },
+    );
+
+    testWidgets('multiline hint is ignored for non-string settings', (
       tester,
     ) async {
-      await openHintsDialog(tester, {});
-      final input = field('Instances', EditableText);
-
-      await tester.enterText(input, '[{"host": ');
-      await tester.pump();
-      expect(find.text('Not valid JSON'), findsOneWidget);
-      expect(
-        tester
-            .widget<ShadButton>(find.widgetWithText(ShadButton, 'Save'))
-            .onPressed,
-        isNull,
+      final manifest = PluginManifest(
+        id: 'multiline-types.reaplugin',
+        name: 'Multiline Types Plugin',
+        author: 'Test',
+        description: 'Test plugin',
+        version: '1.0.0',
+        apiVersion: 1,
+        permissions: {},
+        settings: {
+          'Profile': {
+            'type': 'enum',
+            'label': 'Profile',
+            'values': ['[expert]', 'basic'],
+            'multiline': true,
+          },
+          'Count': {'type': 'number', 'label': 'Count', 'multiline': true},
+          'Enabled': {
+            'type': 'boolean',
+            'label': 'Enabled',
+            'default': false,
+            'multiline': true,
+          },
+        },
+        api: PluginApi(endpoints: []),
       );
+
+      await openHintsDialog(tester, {
+        'Profile': '[expert]',
+        'Count': 2,
+        'Enabled': false,
+      }, manifest: manifest);
+
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('plugin-setting-Profile')),
+          matching: find.byType(ShadSelect<String>),
+        ),
+        findsOneWidget,
+      );
+      final countInput = tester.widget<ShadInput>(field('Count', ShadInput));
+      expect(countInput.maxLines, 1);
+      expect(countInput.minLines, isNull);
+
+      await tester.tap(find.byType(ShadSelect<String>));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ShadOption<String>, 'basic'));
+      await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(ShadButton, 'Save'));
       await tester.pumpAndSettle();
-      expect(fakePluginLoaderService.saveCallCount, 0);
 
-      await tester.enterText(input, '[{"host": "a"}]');
-      await tester.pump();
-      expect(find.text('Not valid JSON'), findsNothing);
-      expect(
-        tester
-            .widget<ShadButton>(find.widgetWithText(ShadButton, 'Save'))
-            .onPressed,
-        isNotNull,
-      );
-      await tester.tap(find.widgetWithText(ShadButton, 'Save'));
-      await tester.pumpAndSettle();
       expect(fakePluginLoaderService.savedSettings, {
-        'Instances': '[{"host": "a"}]',
+        'Profile': 'basic',
+        'Count': 2,
+        'Enabled': false,
       });
     });
+
+    testWidgets('multiline hint is ignored for secure settings', (
+      tester,
+    ) async {
+      final manifest = PluginManifest(
+        id: 'secure-multiline.reaplugin',
+        name: 'Secure Multiline Plugin',
+        author: 'Test',
+        description: 'Test plugin',
+        version: '1.0.0',
+        apiVersion: 1,
+        permissions: {},
+        settings: {
+          'ApiToken': {
+            'type': 'string',
+            'label': 'API token',
+            'secure': true,
+            'multiline': true,
+          },
+        },
+        api: PluginApi(endpoints: []),
+      );
+
+      await openHintsDialog(tester, {
+        'ApiToken': {'isSet': true},
+      }, manifest: manifest);
+
+      final input = tester.widget<ShadInput>(field('ApiToken', ShadInput));
+      expect(input.obscureText, isTrue);
+      expect(input.maxLines, 1);
+      expect(input.minLines, isNull);
+    });
+
+    testWidgets(
+      'advanced secure replacement survives collapsing and reopening',
+      (tester) async {
+        final manifest = PluginManifest(
+          id: 'advanced-secure.reaplugin',
+          name: 'Advanced Secure Plugin',
+          author: 'Test',
+          description: 'Test plugin',
+          version: '1.0.0',
+          apiVersion: 1,
+          permissions: {},
+          settings: {
+            'ApiToken': {
+              'type': 'string',
+              'label': 'API token',
+              'secure': true,
+              'advanced': true,
+            },
+          },
+          api: PluginApi(endpoints: []),
+        );
+
+        await openHintsDialog(tester, {
+          'ApiToken': {'isSet': true},
+        }, manifest: manifest);
+
+        await tester.tap(find.text('Advanced'));
+        await tester.pumpAndSettle();
+        final input = field('ApiToken', EditableText);
+        await tester.enterText(input, 'replacement-token');
+        await tester.pump();
+
+        await tester.tap(find.text('Advanced'));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('plugin-setting-ApiToken')),
+          findsNothing,
+        );
+        await tester.tap(find.text('Advanced'));
+        await tester.pumpAndSettle();
+
+        expect(
+          tester
+              .widget<EditableText>(field('ApiToken', EditableText))
+              .controller
+              .text,
+          'replacement-token',
+        );
+        await tester.tap(find.widgetWithText(ShadButton, 'Save'));
+        await tester.pumpAndSettle();
+        expect(fakePluginLoaderService.savedSettings, {
+          'ApiToken': 'replacement-token',
+        });
+      },
+    );
   });
 }

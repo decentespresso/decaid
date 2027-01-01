@@ -1405,15 +1405,6 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
             type: entry.value['type'] as String?,
           ),
     };
-    final invalidJsonKeys = <String>{
-      for (final entry in settingsSchema.entries)
-        if (!pluginSettingHint(entry.value, 'hidden') &&
-            pluginSettingHint(entry.value, 'multiline') &&
-            newSettings[entry.key] is String &&
-            isInvalidJsonLikeText(newSettings[entry.key] as String))
-          entry.key,
-    };
-
     await showDialog<void>(
       context: context,
       builder: (context) => StatefulBuilder(
@@ -1659,7 +1650,9 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                                 )
                                 .toList(),
                           )
-                        else if (pluginSettingHint(schema, 'multiline'))
+                        else if (schema['type'] == 'string' &&
+                            schema['secure'] != true &&
+                            pluginSettingHint(schema, 'multiline'))
                           ShadInput(
                             placeholder: Text(context.l10n.enterValue),
                             initialValue: getDisplayValue(
@@ -1671,11 +1664,6 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                             onChanged: (value) {
                               setState(() {
                                 newSettings[key] = value;
-                                if (isInvalidJsonLikeText(value)) {
-                                  invalidJsonKeys.add(key);
-                                } else {
-                                  invalidJsonKeys.remove(key);
-                                }
                               });
                             },
                           )
@@ -1690,17 +1678,6 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                                 newSettings[key] = value;
                               });
                             },
-                          ),
-                        if (invalidJsonKeys.contains(key))
-                          Padding(
-                            padding: const EdgeInsets.only(top: 4),
-                            child: Text(
-                              context.l10n.notValidJson,
-                              style: TextStyle(
-                                color: Theme.of(context).colorScheme.error,
-                                fontSize: 12,
-                              ),
-                            ),
                           ),
                         const SizedBox(height: 4),
                         if (defaultValue != null)
@@ -1731,51 +1708,46 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
               ),
               if (settingsSchema.isNotEmpty)
                 ShadButton(
-                  onPressed: invalidJsonKeys.isNotEmpty
-                      ? null
-                      : () async {
-                          try {
-                            final outgoing = Map<String, dynamic>.from(
-                              newSettings,
-                            );
-                            for (final entry in secureDrafts.entries) {
-                              final draft = entry.value;
-                              if (draft.clearRequested) {
-                                outgoing[entry.key] = null;
-                              } else if (draft.text.isEmpty) {
-                                outgoing[entry.key] = {
-                                  'isSet': draft.originalIsSet,
-                                };
-                              } else {
-                                outgoing[entry.key] =
-                                    parseValue(
-                                      draft.text,
-                                      draft.type ?? 'string',
-                                    ) ??
-                                    {'isSet': draft.originalIsSet};
-                              }
-                            }
-                            await widget.pluginLoaderService.savePluginSettings(
-                              pluginId,
-                              outgoing,
-                            );
-                            if (context.mounted == false) {
-                              return;
-                            }
-                            _showSnackBar(context, context.l10n.settingsSaved);
-                            Navigator.pop(context);
-                          } catch (e, st) {
-                            Logger('PluginsSettingsView')
-                                .warning('Failed to save settings', e, st);
-                            if (context.mounted) {
-                              _showSnackBar(
-                                context,
-                                context.l10n.failedToSaveSettings(e),
-                                isError: true,
-                              );
-                            }
-                          }
-                        },
+                  onPressed: () async {
+                    try {
+                      final outgoing = Map<String, dynamic>.from(newSettings);
+                      for (final entry in secureDrafts.entries) {
+                        final draft = entry.value;
+                        if (draft.clearRequested) {
+                          outgoing[entry.key] = null;
+                        } else if (draft.text.isEmpty) {
+                          outgoing[entry.key] = {'isSet': draft.originalIsSet};
+                        } else {
+                          outgoing[entry.key] =
+                              parseValue(draft.text, draft.type ?? 'string') ??
+                              {'isSet': draft.originalIsSet};
+                        }
+                      }
+                      outgoing.removeWhere(
+                        (key, _) =>
+                            pluginSettingHint(settingsSchema[key], 'hidden'),
+                      );
+                      await widget.pluginLoaderService.savePluginSettings(
+                        pluginId,
+                        outgoing,
+                      );
+                      if (context.mounted == false) {
+                        return;
+                      }
+                      _showSnackBar(context, context.l10n.settingsSaved);
+                      Navigator.pop(context);
+                    } catch (e, st) {
+                      Logger('PluginsSettingsView')
+                          .warning('Failed to save settings', e, st);
+                      if (context.mounted) {
+                        _showSnackBar(
+                          context,
+                          context.l10n.failedToSaveSettings(e),
+                          isError: true,
+                        );
+                      }
+                    }
+                  },
                   child: Text(context.l10n.save),
                 ),
             ],
@@ -1805,6 +1777,7 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
           title: Text(context.l10n.advanced),
           tilePadding: EdgeInsets.zero,
           childrenPadding: EdgeInsets.zero,
+          maintainState: true,
           children: advanced,
         ),
     ];

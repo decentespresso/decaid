@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:collection/collection.dart';
 import 'package:reaprime/src/models/device/grinder_device.dart';
 import 'package:reaprime/src/util/safe_path.dart';
@@ -54,17 +52,6 @@ String? _pluginSettingValueText(dynamic schema, String hint, Object? value) {
     if (text is String && text.trim().isNotEmpty) return text.trim();
   }
   return null;
-}
-
-bool isInvalidJsonLikeText(String text) {
-  final trimmed = text.trim();
-  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return false;
-  try {
-    jsonDecode(trimmed);
-    return false;
-  } on FormatException {
-    return true;
-  }
 }
 
 enum PluginDriverType { sensor, scale, grinder }
