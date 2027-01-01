@@ -21,6 +21,8 @@ const _executableEndpoints = [
   'unknown',
   'applicationunknown',
   'wildcard',
+  'malformed',
+  'malformedparam',
   'headerless',
 ];
 
@@ -83,7 +85,9 @@ Future<Handler> _handler(String id, {bool hasSurfaces = true}) async {
               textxml: 'text/xml',
               unknown: 'unknown/unknown',
               applicationunknown: 'application/unknown',
-              wildcard: '*/*'
+              wildcard: '*/*',
+              malformed: 'invalid',
+              malformedparam: 'invalid; charset=utf-8'
             };
             const headers = {
               'Content-Type': types[request.endpoint] || 'text/html; charset=utf-8'
@@ -258,6 +262,8 @@ void main() {
       'unknown/unknown; charset=utf-8',
       'application/unknown',
       '*/*',
+      'invalid',
+      'invalid; charset=utf-8',
     ]) {
       expect(isExecutablePluginDocumentType(type), isTrue, reason: '$type');
     }
@@ -270,6 +276,26 @@ void main() {
       expect(isExecutablePluginDocumentType(type), isFalse, reason: type);
     }
   });
+
+  test(
+    'malformed content types keep CSP after navigation drops embed',
+    () async {
+      const id = 'surface.csp.reaplugin';
+      final handler = await _handler(id);
+      for (final (endpoint, contentType) in [
+        ('malformed', 'invalid'),
+        ('malformedparam', 'invalid; charset=utf-8'),
+      ]) {
+        final response = await _get(handler, id, endpoint, 'ui=1');
+        expect(response.headers['content-type'], contentType, reason: endpoint);
+        expect(
+          response.headers['content-security-policy'],
+          pluginSurfaceContentSecurityPolicy,
+          reason: endpoint,
+        );
+      }
+    },
+  );
 
   test('MIME-sniffed HTML keeps CSP after navigation drops embed', () async {
     const id = 'surface.csp.reaplugin';
@@ -296,6 +322,8 @@ void main() {
       ('unknown', 'unknown/unknown'),
       ('applicationunknown', 'application/unknown'),
       ('wildcard', '*/*'),
+      ('malformed', 'invalid'),
+      ('malformedparam', 'invalid; charset=utf-8'),
     ]) {
       final response = await _get(
         handler,
