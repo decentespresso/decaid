@@ -10890,8 +10890,10 @@ components:
           description: >
             Presentation hint. When true, generated settings forms do not show
             the setting; the plugin owns it through its own pages. The stored
-            value is kept on save. Hosts and skins that do not know the hint
-            show the setting as usual.
+            value is kept on save. Hidden non-secure string enums also preserve
+            legacy out-of-range stored values on load; hidden scalars and
+            secure settings still reconcile to the declared schema. Hosts and
+            skins that do not know the hint show the setting as usual.
         advanced:
           type: boolean
           description: >

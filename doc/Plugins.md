@@ -173,13 +173,13 @@ A Decaid plugin consists of two required files:
 
   | Hint | Applies to | Effect |
   |---|---|---|
-  | `hidden: true` | any | Not shown. The stored value is kept on save. Use it for structured or internal values that the plugin's own setup page owns. |
+  | `hidden: true` | any | Not shown. The stored value is kept on save. Hidden non-secure string enums also preserve legacy out-of-range stored values on load; hidden scalars and secure settings still reconcile to the declared schema. Use it for structured or internal values that the plugin's own setup page owns. |
   | `advanced: true` | any | Shown in a collapsed "Advanced" section. |
   | `multiline: true` | `string` | Multi-line field. Text is accepted as-is without validation. |
   | `valueLabels: {"raw": "Label"}` | `enum`, `boolean` | Display label per stored value. Boolean labels use keys `"true"` and `"false"` (JSON keys; boolean-keyed Dart maps are also accepted). Values without one fall back to the raw enum value or the localized Enabled/Disabled text. The stored value stays unchanged. |
   | `valueDescriptions: {"raw": "One line"}` | `enum`, `boolean` | One explanatory line per stored value. When any enum value has one, the native form shows the enum as a list of choices with subtitles; for boolean settings the active value's line appears under the switch. |
 
-  Hosts that do not know a hint ignore it, because setting schemas are passed through verbatim, so the hints are safe on older hosts. Hints are presentation only: they never change validation of the stored value.
+  Hosts that do not know a hint ignore it, because setting schemas are passed through verbatim, so the hints are safe on older hosts. Hints are presentation only, with the hidden-enum preservation rule above as the sole loader exception: all other stored values reconcile to the schema as before.
 - **api**: HTTP and WebSocket endpoints exposed by the plugin
 
 Unknown permission names make the manifest invalid. Calls without their required
