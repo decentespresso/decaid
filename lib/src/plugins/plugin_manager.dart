@@ -538,8 +538,13 @@ class PluginManager {
         } catch (_) {}
       }
       _pendingOps.clear();
-      // Manager disposal is terminal and no further browse can start, so
-      // unresolved discovery shutdown records need not be kept past this point.
+      // Manager disposal is terminal: release any still-unresolved discovery
+      // observation resources before dropping their records.
+      for (final active in _activeDiscovery.values.toList()) {
+        try {
+          await active.session.abandon();
+        } catch (_) {}
+      }
       _activeDiscovery.clear();
       _httpClient?.close(force: true);
       _httpClient = null;

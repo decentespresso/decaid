@@ -10,6 +10,7 @@ const minPluginDiscoveryTimeout = Duration(milliseconds: 250);
 const maxPluginDiscoveryTimeout = Duration(seconds: 10);
 const pluginDiscoveryStopTimeout = Duration(seconds: 2);
 const maxInFlightPluginDiscoveryResolutions = 8;
+const maxPluginDiscoveryResolutionTombstones = 64;
 
 final _serviceTypePattern = RegExp(
   r'^_[A-Za-z0-9][A-Za-z0-9-]{0,62}\._(tcp|udp)$',
@@ -210,6 +211,12 @@ abstract interface class PluginMdnsBrowseSession {
   bool get shutdownConfirmed;
 
   Future<void> cancel();
+
+  /// Releases observation resources when the owner abandons this session.
+  Future<void> abandon();
+
+  /// Number of tracked resolution tombstones; exposed for regression tests.
+  int get debugTrackedResolutionStateCount;
 }
 
 class PluginDiscoveryTimeoutException implements Exception {
@@ -252,6 +259,12 @@ class PluginMdnsFutureBrowse implements PluginMdnsBrowseSession {
       _result.completeError(const PluginDiscoveryCancelledException());
     }
   }
+
+  @override
+  Future<void> abandon() => cancel();
+
+  @override
+  int get debugTrackedResolutionStateCount => 0;
 }
 
 PluginMdnsBrowseSession startBonsoirMdnsBrowse(
@@ -265,6 +278,20 @@ Future<List<PluginMdnsService>> browseMdnsWithBonsoir(
   Duration timeout,
   bool Function(String name) accepts,
 ) => startBonsoirMdnsBrowse(serviceType, timeout, accepts).result;
+
+class _NativeResolutionAttempt {
+  _NativeResolutionAttempt(this.name);
+
+  final String name;
+  bool released = false;
+  bool lost = false;
+}
+
+class _PrunedResolutionTombstones {
+  _PrunedResolutionTombstones(this.count);
+
+  int count;
+}
 
 class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
   _BonsoirMdnsBrowse(this.serviceType, this.timeout, this.accepts) {
@@ -280,20 +307,33 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
   final Completer<void> _cleanupDone = Completer<void>();
   BonsoirDiscovery? _discovery;
   StreamSubscription<BonsoirDiscoveryEvent>? _subscription;
+  Future<void>? _cancelSubscriptionOperation;
   Timer? _timer;
   Future<void>? _stopOperation;
+  Completer<void>? _nativeStopSignal;
+  bool _nativeStopped = false;
+  bool _streamClosed = false;
+  bool _abandoned = false;
+  Object? _nativeStopError;
+  StackTrace? _nativeStopErrorStack;
+  Object? _terminalStreamError;
+  StackTrace? _terminalStreamErrorStack;
   Object? _stopFailure;
   StackTrace? _stopFailureStack;
   bool _shutdownConfirmed = false;
   bool _started = false;
   bool _cancelled = false;
   bool _closed = false;
+  int _debugTrackedResolutionStateCount = 0;
 
   @override
   Future<List<PluginMdnsService>> get result => _result;
 
   @override
   bool get shutdownConfirmed => _shutdownConfirmed;
+
+  @override
+  int get debugTrackedResolutionStateCount => _debugTrackedResolutionStateCount;
 
   void _abortWith(Object reason) {
     if (_abort.isCompleted) return;
@@ -322,40 +362,153 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
     return completer.future;
   }
 
+  Future<void> _cancelSubscription() {
+    final existing = _cancelSubscriptionOperation;
+    if (existing != null) return existing;
+    final subscription = _subscription;
+    _subscription = null;
+    final operation = () async {
+      try {
+        await subscription?.cancel();
+      } catch (_) {}
+    }();
+    _cancelSubscriptionOperation = operation;
+    return operation;
+  }
+
+  void _notifyNativeStopChanged() {
+    final signal = _nativeStopSignal;
+    if (signal != null && !signal.isCompleted) signal.complete();
+  }
+
+  void _handleNativeStopped() {
+    if (_abandoned || _shutdownConfirmed) return;
+    _nativeStopped = true;
+    _notifyNativeStopChanged();
+  }
+
+  void _handleDiscoveryStreamError(Object error, StackTrace stackTrace) {
+    if (_abandoned || _shutdownConfirmed) return;
+    if (_stopOperation != null) {
+      _nativeStopError = error;
+      _nativeStopErrorStack = stackTrace;
+      _notifyNativeStopChanged();
+      return;
+    }
+    _terminalStreamError = error;
+    _terminalStreamErrorStack = stackTrace;
+    if (!_closed && !_abort.isCompleted) {
+      _abortWith(error);
+    }
+  }
+
+  void _handleDiscoveryStreamDone() {
+    if (_abandoned || _shutdownConfirmed || _nativeStopped) return;
+    final error = StateError(
+      'Discovery event stream closed before shutdown was confirmed',
+    );
+    _streamClosed = true;
+    if (_stopOperation != null) {
+      _nativeStopError ??= error;
+      _nativeStopErrorStack ??= StackTrace.current;
+      _notifyNativeStopChanged();
+      return;
+    }
+    _terminalStreamError ??= error;
+    _terminalStreamErrorStack ??= StackTrace.current;
+    if (!_closed && !_abort.isCompleted) {
+      _abortWith(error);
+    }
+  }
+
   Future<void> _stopNativeWithTimeout() async {
+    if (_abandoned) {
+      await _cancelSubscription();
+      return;
+    }
     final discovery = _discovery;
     if (discovery == null || _shutdownConfirmed) {
       _shutdownConfirmed = true;
+      await _cancelSubscription();
       return;
     }
     var stop = _stopOperation;
     if (stop == null) {
       _stopFailure = null;
       _stopFailureStack = null;
-      stop = _stopOperation = Future<void>.sync(discovery.stop);
+      _nativeStopError = null;
+      _nativeStopErrorStack = null;
+      final signal = _nativeStopSignal = Completer<void>();
+      final ack = Future<void>.sync(discovery.stop);
+      stop = _stopOperation = () async {
+        await ack;
+        if (_abandoned) throw const PluginDiscoveryCancelledException();
+        while (!_nativeStopped) {
+          if (_abandoned) throw const PluginDiscoveryCancelledException();
+          final failure = _nativeStopError ?? _terminalStreamError;
+          if (failure != null) {
+            Error.throwWithStackTrace(
+              failure,
+              _nativeStopErrorStack ??
+                  _terminalStreamErrorStack ??
+                  StackTrace.current,
+            );
+          }
+          if (_streamClosed) {
+            throw StateError(
+              'Discovery event stream closed before shutdown was confirmed',
+            );
+          }
+          if (_subscription == null) return;
+          await signal.future;
+        }
+        if (_abandoned) throw const PluginDiscoveryCancelledException();
+      }();
     }
     try {
       await stop.timeout(pluginDiscoveryStopTimeout);
+      if (_abandoned) throw const PluginDiscoveryCancelledException();
       _shutdownConfirmed = true;
       _stopOperation = null;
+      _nativeStopSignal = null;
       _stopFailure = null;
       _stopFailureStack = null;
+      _nativeStopError = null;
+      _nativeStopErrorStack = null;
+      await _cancelSubscription();
     } catch (error, stackTrace) {
       _stopFailure = error;
       _stopFailureStack = stackTrace;
       if (error is TimeoutException) {
-        // Keep the pending stop future tracked. If it settles later, update
-        // shutdown state instead of allowing a replacement browse to overlap.
+        // Keep the pending stop confirmation tracked until the native stopped
+        // callback or failure arrives.
         unawaited(
           stop.then(
-            (_) {
+            (_) async {
+              if (_abandoned) {
+                if (identical(_stopOperation, stop)) {
+                  _stopOperation = null;
+                  _nativeStopSignal = null;
+                }
+                await _cancelSubscription();
+                return;
+              }
               _shutdownConfirmed = true;
-              if (identical(_stopOperation, stop)) _stopOperation = null;
+              if (identical(_stopOperation, stop)) {
+                _stopOperation = null;
+                _nativeStopSignal = null;
+              }
               _stopFailure = null;
               _stopFailureStack = null;
+              _nativeStopError = null;
+              _nativeStopErrorStack = null;
+              await _cancelSubscription();
             },
             onError: (Object error, StackTrace stackTrace) {
-              if (identical(_stopOperation, stop)) _stopOperation = null;
+              if (identical(_stopOperation, stop)) {
+                _stopOperation = null;
+                _nativeStopSignal = null;
+              }
               _stopFailure = error;
               _stopFailureStack = stackTrace;
             },
@@ -364,6 +517,7 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
       } else if (identical(_stopOperation, stop)) {
         // A rejected stop may be retried by a later cancel attempt.
         _stopOperation = null;
+        _nativeStopSignal = null;
       }
     }
   }
@@ -372,7 +526,15 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
     final resolved = <String, BonsoirService>{};
     final pendingResolves = ListQueue<BonsoirService>();
     final activeResolveNames = <String>{};
-    var inFlightResolves = 0;
+    final inFlightResolveSet = <String>{};
+    final nativeAttempts = ListQueue<Object>();
+    final lostResolveNames = <String>{};
+    var releasedAttemptCount = 0;
+
+    void updateResolutionStateCount() {
+      _debugTrackedResolutionStateCount =
+          nativeAttempts.length + lostResolveNames.length;
+    }
 
     int occupiedSlots() {
       var count = resolved.length;
@@ -383,6 +545,7 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
     }
 
     void retainResolved(BonsoirService service) {
+      if (lostResolveNames.contains(service.name)) return;
       if (resolved.containsKey(service.name)) {
         resolved[service.name] = service;
       } else if (activeResolveNames.contains(service.name) ||
@@ -392,31 +555,163 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
     }
 
     late void Function() drainResolves;
-    void resolveFinished(String name) {
-      inFlightResolves--;
+    bool releaseInFlight(String name) {
+      if (!inFlightResolveSet.remove(name)) return false;
       activeResolveNames.remove(name);
-      if (!_closed) drainResolves();
+      return true;
+    }
+
+    void resolveFinished(String name) {
+      if (releaseInFlight(name) && !_closed) drainResolves();
+    }
+
+    void appendTombstones(ListQueue<Object> queue, int count) {
+      if (count <= 0) return;
+      if (queue.isNotEmpty && queue.last is _PrunedResolutionTombstones) {
+        (queue.last as _PrunedResolutionTombstones).count += count;
+      } else {
+        queue.add(_PrunedResolutionTombstones(count));
+      }
+    }
+
+    void pruneReleasedAttempts() {
+      while (releasedAttemptCount > maxPluginDiscoveryResolutionTombstones) {
+        _NativeResolutionAttempt? victim;
+        for (final entry in nativeAttempts) {
+          if (entry is _NativeResolutionAttempt && entry.released) {
+            victim = entry;
+            break;
+          }
+        }
+        if (victim == null) {
+          releasedAttemptCount = 0;
+          break;
+        }
+        final rebuilt = ListQueue<Object>();
+        var replaced = false;
+        for (final entry in nativeAttempts) {
+          if (!replaced && identical(entry, victim)) {
+            appendTombstones(rebuilt, 1);
+            replaced = true;
+          } else if (entry is _PrunedResolutionTombstones) {
+            appendTombstones(rebuilt, entry.count);
+          } else {
+            rebuilt.add(entry);
+          }
+        }
+        nativeAttempts
+          ..clear()
+          ..addAll(rebuilt);
+        releasedAttemptCount--;
+      }
+    }
+
+    void recordLostName(String name) {
+      lostResolveNames.remove(name);
+      lostResolveNames.add(name);
+      while (lostResolveNames.length > maxPluginDiscoveryResolutionTombstones) {
+        lostResolveNames.remove(lostResolveNames.first);
+      }
+    }
+
+    _NativeResolutionAttempt? takeLiveAttempt(String name) {
+      for (final entry in nativeAttempts) {
+        if (entry is _NativeResolutionAttempt &&
+            entry.name == name &&
+            !entry.released) {
+          nativeAttempts.remove(entry);
+          updateResolutionStateCount();
+          return entry;
+        }
+      }
+      return null;
+    }
+
+    bool takeReleasedTombstone(String name) {
+      _NativeResolutionAttempt? named;
+      for (final entry in nativeAttempts) {
+        if (entry is _NativeResolutionAttempt &&
+            entry.name == name &&
+            entry.released) {
+          named = entry;
+          break;
+        }
+      }
+      if (named != null) {
+        nativeAttempts.remove(named);
+        releasedAttemptCount--;
+        updateResolutionStateCount();
+        return true;
+      }
+      _PrunedResolutionTombstones? sentinel;
+      for (final entry in nativeAttempts) {
+        if (entry is _PrunedResolutionTombstones && entry.count > 0) {
+          sentinel = entry;
+          break;
+        }
+      }
+      if (sentinel != null) {
+        sentinel.count--;
+        if (sentinel.count <= 0) nativeAttempts.remove(sentinel);
+        updateResolutionStateCount();
+        return true;
+      }
+      return false;
+    }
+
+    void releaseAttempt(_NativeResolutionAttempt attempt, {bool lost = false}) {
+      if (!attempt.released) {
+        attempt.released = true;
+        releasedAttemptCount++;
+      }
+      if (lost) attempt.lost = true;
+      resolveFinished(attempt.name);
+      pruneReleasedAttempts();
+      updateResolutionStateCount();
     }
 
     drainResolves = () {
       final discovery = _discovery;
       if (_closed || discovery == null) return;
-      while (inFlightResolves < maxInFlightPluginDiscoveryResolutions &&
+      while (inFlightResolveSet.length <
+              maxInFlightPluginDiscoveryResolutions &&
           pendingResolves.isNotEmpty) {
         final service = pendingResolves.removeFirst();
         final name = service.name;
-        inFlightResolves++;
+        inFlightResolveSet.add(name);
+        final awaitsNativeOutcome = service.hostAddresses.isEmpty;
+        _NativeResolutionAttempt? attempt;
+        if (awaitsNativeOutcome) {
+          attempt = _NativeResolutionAttempt(name);
+          nativeAttempts.add(attempt);
+          updateResolutionStateCount();
+        }
         Future<void> operation;
         try {
           operation = service.resolve(discovery.serviceResolver);
         } catch (_) {
-          resolveFinished(name);
+          if (attempt != null) {
+            releaseAttempt(attempt);
+          } else {
+            resolveFinished(name);
+          }
           continue;
         }
         unawaited(
           operation.then<void>(
-            (_) => resolveFinished(name),
-            onError: (Object _, StackTrace _) => resolveFinished(name),
+            (_) {
+              if (!awaitsNativeOutcome) {
+                retainResolved(service);
+                resolveFinished(name);
+              }
+            },
+            onError: (Object _, StackTrace _) {
+              if (attempt != null) {
+                releaseAttempt(attempt);
+              } else {
+                resolveFinished(name);
+              }
+            },
           ),
         );
       }
@@ -439,39 +734,105 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
       if (stream == null) {
         throw StateError('Bonsoir discovery did not expose an event stream');
       }
-      _subscription = stream.listen((event) {
-        switch (event) {
-          case BonsoirDiscoveryServiceFoundEvent():
-            final name = event.service.name;
-            if (!accepts(name) ||
-                resolved.containsKey(name) ||
-                activeResolveNames.contains(name) ||
-                occupiedSlots() >= maxPluginDiscoveryResults) {
-              break;
-            }
-            activeResolveNames.add(name);
-            pendingResolves.add(event.service);
-            drainResolves();
-          case BonsoirDiscoveryServiceResolvedEvent():
-            if (accepts(event.service.name)) {
+      _subscription = stream.listen(
+        (event) {
+          switch (event) {
+            case BonsoirDiscoveryStoppedEvent():
+              _handleNativeStopped();
+            case BonsoirDiscoveryServiceFoundEvent():
+              if (_closed) break;
+              final name = event.service.name;
+              if (!accepts(name) ||
+                  resolved.containsKey(name) ||
+                  activeResolveNames.contains(name) ||
+                  occupiedSlots() >= maxPluginDiscoveryResults) {
+                break;
+              }
+              lostResolveNames.remove(name);
+              updateResolutionStateCount();
+              activeResolveNames.add(name);
+              pendingResolves.add(event.service);
+              drainResolves();
+            case BonsoirDiscoveryServiceResolvedEvent():
+              if (_closed) break;
+              final name = event.service.name;
+              if (!accepts(name)) break;
+              final attempt = takeLiveAttempt(name);
+              final wasLost = lostResolveNames.contains(name);
+              if (attempt != null) {
+                resolveFinished(name);
+                if (!wasLost) {
+                  retainResolved(event.service);
+                }
+              } else {
+                final consumedTombstone = takeReleasedTombstone(name);
+                if (!wasLost && !consumedTombstone) {
+                  retainResolved(event.service);
+                }
+              }
+            case BonsoirDiscoveryServiceResolveFailedEvent():
+              if (_closed) break;
+              if (nativeAttempts.isEmpty) break;
+              final entry = nativeAttempts.removeFirst();
+              if (entry is _PrunedResolutionTombstones) {
+                entry.count--;
+                if (entry.count > 0) nativeAttempts.addFirst(entry);
+              } else if (entry is _NativeResolutionAttempt) {
+                if (entry.released) {
+                  releasedAttemptCount--;
+                } else {
+                  resolveFinished(entry.name);
+                }
+              }
+              updateResolutionStateCount();
+            case BonsoirDiscoveryServiceUpdatedEvent():
+              if (_closed) break;
+              final name = event.service.name;
+              if (!accepts(name) || lostResolveNames.contains(name)) break;
               retainResolved(event.service);
-            }
-          case BonsoirDiscoveryServiceUpdatedEvent():
-            if (accepts(event.service.name)) {
-              retainResolved(event.service);
-            }
-          case BonsoirDiscoveryServiceLostEvent():
-            final lostName = event.service.name;
-            resolved.remove(lostName);
-            if (pendingResolves.any((service) => service.name == lostName)) {
-              pendingResolves.removeWhere(
-                (service) => service.name == lostName,
-              );
-              activeResolveNames.remove(lostName);
-            }
-          default:
-        }
-      });
+            case BonsoirDiscoveryServiceLostEvent():
+              if (_closed) break;
+              final lostName = event.service.name;
+              if (!accepts(lostName)) break;
+              recordLostName(lostName);
+              resolved.remove(lostName);
+              if (pendingResolves.any((service) => service.name == lostName)) {
+                pendingResolves.removeWhere(
+                  (service) => service.name == lostName,
+                );
+                activeResolveNames.remove(lostName);
+              } else if (inFlightResolveSet.contains(lostName)) {
+                _NativeResolutionAttempt? liveAttempt;
+                for (final entry in nativeAttempts) {
+                  if (entry is _NativeResolutionAttempt &&
+                      entry.name == lostName &&
+                      !entry.released) {
+                    liveAttempt = entry;
+                    break;
+                  }
+                }
+                if (liveAttempt != null) {
+                  releaseAttempt(liveAttempt, lost: true);
+                } else {
+                  resolveFinished(lostName);
+                }
+              } else {
+                for (final entry in nativeAttempts) {
+                  if (entry is _NativeResolutionAttempt &&
+                      entry.name == lostName &&
+                      !entry.lost) {
+                    entry.lost = true;
+                    break;
+                  }
+                }
+              }
+              updateResolutionStateCount();
+            default:
+          }
+        },
+        onError: _handleDiscoveryStreamError,
+        onDone: _handleDiscoveryStreamDone,
+      );
       await _race(discovery.start());
       if (_cancelled) throw const PluginDiscoveryCancelledException();
       _started = true;
@@ -482,11 +843,6 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
       _closed = true;
       pendingResolves.clear();
       _timer?.cancel();
-      final subscription = _subscription;
-      _subscription = null;
-      try {
-        await subscription?.cancel();
-      } catch (_) {}
       await _stopNativeWithTimeout();
       if (!_cleanupDone.isCompleted) _cleanupDone.complete();
     }
@@ -513,5 +869,16 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
         pluginDiscoveryStopTimeout,
       );
     }
+    await _cancelSubscription();
+  }
+
+  @override
+  Future<void> abandon() async {
+    _abandoned = true;
+    _cancelled = true;
+    _abortWith(const PluginDiscoveryCancelledException());
+    await _cancelSubscription();
+    _notifyNativeStopChanged();
+    if (!_cleanupDone.isCompleted) _cleanupDone.complete();
   }
 }

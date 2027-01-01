@@ -11,6 +11,13 @@ import 'package:reaprime/src/plugins/plugin_manifest.dart';
 import '../helpers/completing_cancel_stream.dart';
 import 'plugin_test_helpers.dart';
 
+class _PendingFakeResolve {
+  _PendingFakeResolve(this.name);
+
+  final String name;
+  final Completer<void> completer = Completer<void>();
+}
+
 class _FakeBonsoirAction extends BonsoirAction<BonsoirDiscoveryEvent>
     with ServiceResolver {
   _FakeBonsoirAction({
@@ -24,7 +31,7 @@ class _FakeBonsoirAction extends BonsoirAction<BonsoirDiscoveryEvent>
   final String type;
   final StreamController<BonsoirDiscoveryEvent> _controller =
       StreamController<BonsoirDiscoveryEvent>.broadcast(sync: true);
-  final List<Completer<void>> _pendingResolves = [];
+  final List<_PendingFakeResolve> _pendingResolves = [];
   final List<String> resolvedNames = [];
   bool _ready = false;
   bool _started = false;
@@ -36,23 +43,50 @@ class _FakeBonsoirAction extends BonsoirAction<BonsoirDiscoveryEvent>
   int inFlightResolves = 0;
   int maxInFlightResolves = 0;
   bool failStop = false;
+  bool rejectStop = false;
+  bool suppressStopOutcome = false;
   bool stopFinished = false;
   Completer<void>? stopGate;
+
+  bool get hasEventSubscription => _controller.hasListener;
 
   void emitEvent(BonsoirDiscoveryEvent event) {
     if (!_controller.isClosed) _controller.add(event);
   }
 
-  void completePendingResolves({bool fail = false}) {
+  void emitError(Object error, {bool close = false}) {
+    if (_controller.isClosed) return;
+    _controller.addError(error);
+    if (close) unawaited(_controller.close());
+  }
+
+  void closeEventStream() {
+    if (!_controller.isClosed) unawaited(_controller.close());
+  }
+
+  void acknowledgePendingResolves({bool fail = false}) {
     final pending = _pendingResolves.toList();
     _pendingResolves.clear();
     for (final resolve in pending) {
-      if (resolve.isCompleted) continue;
+      if (resolve.completer.isCompleted) continue;
       if (fail) {
-        resolve.completeError(StateError('resolve failed'));
+        resolve.completer.completeError(StateError('resolve failed'));
       } else {
-        resolve.complete();
+        resolve.completer.complete();
       }
+    }
+  }
+
+  void acknowledgeNamedResolve(String name, {bool fail = false}) {
+    for (final resolve in _pendingResolves) {
+      if (resolve.name != name || resolve.completer.isCompleted) continue;
+      _pendingResolves.remove(resolve);
+      if (fail) {
+        resolve.completer.completeError(StateError('resolve failed'));
+      } else {
+        resolve.completer.complete();
+      }
+      return;
     }
   }
 
@@ -64,9 +98,9 @@ class _FakeBonsoirAction extends BonsoirAction<BonsoirDiscoveryEvent>
     if (inFlightResolves > maxInFlightResolves) {
       maxInFlightResolves = inFlightResolves;
     }
-    final resolve = Completer<void>();
+    final resolve = _PendingFakeResolve(service.name);
     _pendingResolves.add(resolve);
-    return resolve.future.whenComplete(() {
+    return resolve.completer.future.whenComplete(() {
       inFlightResolves--;
       _pendingResolves.remove(resolve);
     });
@@ -125,21 +159,40 @@ class _FakeBonsoirAction extends BonsoirAction<BonsoirDiscoveryEvent>
   Future<void> stop() async {
     stopCalls++;
     platform.record('stop:$index');
+    if (rejectStop) {
+      throw StateError('stop rejected');
+    }
+    // Android acknowledges stop() before the native stopped/failure callback.
+    unawaited(Future<void>.microtask(_finishStop));
+  }
+
+  Future<void> _finishStop() async {
     final gate = stopGate;
     if (gate != null) await gate.future;
-    if (failStop) {
+    if (suppressStopOutcome) {
       platform.notify();
-      throw StateError('native stop failed');
+      return;
+    }
+    if (failStop) {
+      if (!_controller.isClosed) {
+        _controller.addError(StateError('native stop failed'));
+      }
+      platform.notify();
+      return;
     }
     if (!_stopped) {
       _stopped = true;
-      if (_started) {
-        platform.active--;
-      }
+      if (_started) platform.active--;
     }
-    if (!_controller.isClosed) await _controller.close();
-    stopFinished = true;
-    platform.notify();
+    if (!_controller.isClosed) {
+      _controller.add(const BonsoirDiscoveryStoppedEvent());
+      stopFinished = true;
+      platform.notify();
+      await _controller.close();
+    } else {
+      stopFinished = true;
+      platform.notify();
+    }
   }
 }
 
@@ -784,6 +837,57 @@ void main() {
     );
 
     test(
+      'rejected stop request keeps browse blocked until shutdown is confirmed',
+      () async {
+        await load(browseJs);
+        await platform.waitFor(() => platform.actions.length == 1);
+        final first = platform.actions.single;
+        await platform.waitFor(() => first.startCalls == 1);
+        first.rejectStop = true;
+        await expectLater(
+          manager.unloadPlugin('e64.discovery'),
+          throwsA(isA<StateError>()),
+        );
+        expect(first.stopCalls, 2);
+        expect(first.isStopped, isFalse);
+        expect(platform.active, 1);
+
+        await load(reportBrowseJs);
+        final blockedResult = Completer<Map<String, dynamic>>();
+        final subscription = manager.emitStream.listen((event) {
+          if (event['event'] == 'result' && !blockedResult.isCompleted) {
+            blockedResult.complete(
+              jsonDecode(event['payload'] as String) as Map<String, dynamic>,
+            );
+          }
+        });
+        addTearDown(subscription.cancel);
+
+        manager.dispatchEvent('e64.discovery', 'again', const {});
+        final blocked = await blockedResult.future.timeout(
+          const Duration(seconds: 5),
+        );
+        expect(blocked['code'], 'busy');
+        expect(platform.actions, hasLength(1));
+        expect(platform.maxActive, 1);
+
+        first.rejectStop = false;
+        manager.dispatchEvent('e64.discovery', 'again', const {});
+        await platform.waitFor(() => platform.actions.length == 2);
+        await platform.waitFor(() => platform.actions[1].startCalls == 1);
+        expect(first.isStopped, isTrue);
+        expect(first.stopCalls, 5);
+        expect(platform.actions[1].isStopped, isFalse);
+        expect(platform.active, 1);
+        expect(platform.maxActive, 1);
+
+        await manager.unloadPlugin('e64.discovery');
+        expect(platform.actions[1].isStopped, isTrue);
+        expect(platform.active, 0);
+      },
+    );
+
+    test(
       'stop confirmed after timeout releases stale browse and recovers reload',
       () async {
         await load(browseJs);
@@ -1020,6 +1124,23 @@ void main() {
       expect(platform.active, 0);
       expect(manager.activeDiscoveryCount, 0);
     });
+    test(
+      'manager disposal cancels unresolved discovery event subscription',
+      () async {
+        await load(browseJs);
+        await platform.waitFor(() => platform.actions.length == 1);
+        final action = platform.actions.single;
+        await platform.waitFor(() => action.startCalls == 1);
+        action.failStop = true;
+
+        await expectLater(manager.dispose(), throwsA(isA<StateError>()));
+        await pumpEventQueue();
+        expect(action.hasEventSubscription, isFalse);
+        expect(manager.activeDiscoveryCount, 0);
+        expect(manager.lifecycle, PluginManagerLifecycle.disposed);
+        manager = PluginManager(kvStore: FakeKeyValueStoreService());
+      },
+    );
   });
 
   group('native Bonsoir session lifecycle', () {
@@ -1114,6 +1235,178 @@ void main() {
       },
     );
 
+    test(
+      'immediate stop acknowledgement waits for native stopped callback',
+      () {
+        fakeAsync((async) {
+          final session = startBonsoirMdnsBrowse(
+            '_https._tcp',
+            const Duration(seconds: 10),
+            (_) => true,
+          );
+          unawaited(
+            session.result.then<void>(
+              (_) {},
+              onError: (Object _, StackTrace _) {},
+            ),
+          );
+          async.flushMicrotasks();
+          final action = platform.actions.single;
+          expect(action.startCalls, 1);
+          final gate = Completer<void>();
+          action.stopGate = gate;
+
+          var cancelDone = false;
+          Object? cancelError;
+          unawaited(
+            session.cancel().then<void>(
+              (_) {
+                cancelDone = true;
+              },
+              onError: (Object error, StackTrace _) {
+                cancelDone = true;
+                cancelError = error;
+              },
+            ),
+          );
+          async.flushMicrotasks();
+          expect(action.stopCalls, 1);
+          expect(cancelDone, isFalse);
+          expect(session.shutdownConfirmed, isFalse);
+
+          gate.complete();
+          async.flushMicrotasks();
+          expect(cancelDone, isTrue);
+          expect(cancelError, isNull);
+          expect(session.shutdownConfirmed, isTrue);
+          expect(action.isStopped, isTrue);
+        });
+      },
+    );
+
+    test('native stop failure after immediate acknowledgement stays unconfirmed and retries', () {
+      fakeAsync((async) {
+        final session = startBonsoirMdnsBrowse(
+          '_https._tcp',
+          const Duration(seconds: 10),
+          (_) => true,
+        );
+        unawaited(
+          session.result.then<void>(
+            (_) {},
+            onError: (Object _, StackTrace _) {},
+          ),
+        );
+        async.flushMicrotasks();
+        final action = platform.actions.single;
+        action.failStop = true;
+
+        var cancelDone = false;
+        Object? cancelError;
+        unawaited(
+          session.cancel().then<void>(
+            (_) {
+              cancelDone = true;
+            },
+            onError: (Object error, StackTrace _) {
+              cancelDone = true;
+              cancelError = error;
+            },
+          ),
+        );
+        async.flushMicrotasks();
+        expect(cancelDone, isTrue);
+        expect(cancelError, isA<StateError>());
+        expect(session.shutdownConfirmed, isFalse);
+        expect(action.isStopped, isFalse);
+        expect(action.stopCalls, 2);
+
+        action.failStop = false;
+        final gate = Completer<void>();
+        action.stopGate = gate;
+        var retryDone = false;
+        Object? retryError;
+        unawaited(
+          session.cancel().then<void>(
+            (_) {
+              retryDone = true;
+            },
+            onError: (Object error, StackTrace _) {
+              retryDone = true;
+              retryError = error;
+            },
+          ),
+        );
+        async.flushMicrotasks();
+        expect(action.stopCalls, 3);
+        expect(retryDone, isFalse);
+        expect(session.shutdownConfirmed, isFalse);
+
+        gate.complete();
+        async.flushMicrotasks();
+        expect(retryDone, isTrue);
+        expect(retryError, isNull);
+        expect(session.shutdownConfirmed, isTrue);
+        expect(action.isStopped, isTrue);
+      });
+    });
+
+    test('abandon while stop pending never confirms shutdown', () {
+      fakeAsync((async) {
+        final session = startBonsoirMdnsBrowse(
+          '_https._tcp',
+          const Duration(seconds: 10),
+          (_) => true,
+        );
+        unawaited(
+          session.result.then<void>(
+            (_) {},
+            onError: (Object _, StackTrace _) {},
+          ),
+        );
+        async.flushMicrotasks();
+        final action = platform.actions.single;
+        final gate = Completer<void>();
+        action.stopGate = gate;
+
+        var cancelDone = false;
+        Object? cancelError;
+        unawaited(
+          session.cancel().then<void>(
+            (_) {
+              cancelDone = true;
+            },
+            onError: (Object error, StackTrace _) {
+              cancelDone = true;
+              cancelError = error;
+            },
+          ),
+        );
+        async.flushMicrotasks();
+        expect(action.stopCalls, 1);
+        expect(cancelDone, isFalse);
+        expect(session.shutdownConfirmed, isFalse);
+
+        var abandonDone = false;
+        unawaited(
+          session.abandon().then<void>((_) {
+            abandonDone = true;
+          }),
+        );
+        async.flushMicrotasks();
+        expect(abandonDone, isTrue);
+        expect(session.shutdownConfirmed, isFalse);
+        expect(cancelDone, isTrue);
+        expect(cancelError, isNotNull);
+        expect(action.hasEventSubscription, isFalse);
+
+        gate.complete();
+        async.flushMicrotasks();
+        expect(session.shutdownConfirmed, isFalse);
+        expect(action.hasEventSubscription, isFalse);
+      });
+    });
+
     test('bounds in-flight resolutions and retained results', () {
       fakeAsync((async) {
         final session = startBonsoirMdnsBrowse(
@@ -1154,24 +1447,55 @@ void main() {
           maxInFlightPluginDiscoveryResolutions,
         );
 
+        final finished = <String>{};
+        void finishStartedOutcomes() {
+          for (final name in action.resolvedNames.toList()) {
+            if (!finished.add(name)) continue;
+            action.emitEvent(
+              BonsoirDiscoveryServiceResolvedEvent(
+                service: BonsoirService(
+                  name: name,
+                  type: '_https._tcp',
+                  port: 443,
+                  hostname: 'host.local',
+                  hostAddresses: const ['192.168.1.5'],
+                ),
+              ),
+            );
+          }
+          async.flushMicrotasks();
+        }
+
+        action.acknowledgePendingResolves();
+        async.flushMicrotasks();
+        expect(
+          action.resolveCalls,
+          maxInFlightPluginDiscoveryResolutions,
+          reason: 'acknowledgements do not release resolution slots',
+        );
+
         while (action.resolveCalls < maxPluginDiscoveryResults) {
           final before = action.resolveCalls;
-          action.completePendingResolves();
+          action.acknowledgePendingResolves();
           async.flushMicrotasks();
+          expect(action.resolveCalls, before);
+          finishStartedOutcomes();
           expect(action.resolveCalls, greaterThan(before));
           expect(
             action.resolveCalls,
             lessThanOrEqualTo(maxPluginDiscoveryResults),
           );
         }
-        action.completePendingResolves();
+        action.acknowledgePendingResolves();
         async.flushMicrotasks();
+        expect(action.resolveCalls, maxPluginDiscoveryResults);
+        finishStartedOutcomes();
         expect(action.resolveCalls, maxPluginDiscoveryResults);
         expect(
           action.maxInFlightResolves,
           lessThanOrEqualTo(maxInFlightPluginDiscoveryResolutions),
         );
-        // Completed resolutions without a retained result release their slots.
+        // Every resolution retained a result, so all 32 slots stay occupied.
         action.emitEvent(
           BonsoirDiscoveryServiceFoundEvent(
             service: BonsoirService(
@@ -1182,9 +1506,7 @@ void main() {
           ),
         );
         async.flushMicrotasks();
-        expect(action.resolveCalls, maxPluginDiscoveryResults + 1);
-        action.completePendingResolves();
-        async.flushMicrotasks();
+        expect(action.resolveCalls, maxPluginDiscoveryResults);
 
         for (var i = 0; i < 100; i++) {
           action.emitEvent(
@@ -1206,6 +1528,78 @@ void main() {
         expect(result, hasLength(maxPluginDiscoveryResults));
       });
     });
+
+    test(
+      'resolve acknowledgements do not release capacity before outcomes',
+      () {
+        fakeAsync((async) {
+          final session = startBonsoirMdnsBrowse(
+            '_https._tcp',
+            const Duration(seconds: 1),
+            (name) => name.startsWith('Mahlkoenig grinder'),
+          );
+          unawaited(
+            session.result.then<void>(
+              (_) {},
+              onError: (Object _, StackTrace _) {},
+            ),
+          );
+          async.flushMicrotasks();
+          final action = platform.actions.single;
+
+          for (var i = 0; i < 40; i++) {
+            action.emitEvent(
+              BonsoirDiscoveryServiceFoundEvent(
+                service: BonsoirService(
+                  name: 'Mahlkoenig grinder ack $i',
+                  type: '_https._tcp',
+                  port: 443,
+                ),
+              ),
+            );
+          }
+          expect(action.resolveCalls, maxInFlightPluginDiscoveryResolutions);
+
+          action.acknowledgePendingResolves();
+          async.flushMicrotasks();
+          expect(
+            action.resolveCalls,
+            maxInFlightPluginDiscoveryResolutions,
+            reason: 'native resolve acknowledgements are not outcomes',
+          );
+          action.emitEvent(
+            BonsoirDiscoveryServiceFoundEvent(
+              service: BonsoirService(
+                name: 'Mahlkoenig grinder extra ack',
+                type: '_https._tcp',
+                port: 443,
+              ),
+            ),
+          );
+          async.flushMicrotasks();
+          expect(action.resolveCalls, maxInFlightPluginDiscoveryResolutions);
+
+          action.emitEvent(
+            BonsoirDiscoveryServiceResolvedEvent(
+              service: BonsoirService(
+                name: 'Mahlkoenig grinder ack 0',
+                type: '_https._tcp',
+                port: 443,
+                hostname: 'ack0.local',
+                hostAddresses: const ['192.168.3.1'],
+              ),
+            ),
+          );
+          async.flushMicrotasks();
+          expect(
+            action.resolveCalls,
+            maxInFlightPluginDiscoveryResolutions + 1,
+          );
+          async.elapse(const Duration(seconds: 1));
+          async.flushMicrotasks();
+        });
+      },
+    );
 
     test('resolution failures release capacity for later services', () {
       fakeAsync((async) {
@@ -1242,14 +1636,25 @@ void main() {
           );
         }
         expect(action.resolveCalls, maxInFlightPluginDiscoveryResolutions);
-        while (action.resolveCalls < maxPluginDiscoveryResults) {
+        var waves = 0;
+        while (action.resolveCalls < maxPluginDiscoveryResults && waves < 10) {
           final before = action.resolveCalls;
-          action.completePendingResolves(fail: true);
+          action.acknowledgePendingResolves();
+          async.flushMicrotasks();
+          for (var i = 0; i < maxInFlightPluginDiscoveryResolutions; i++) {
+            action.emitEvent(const BonsoirDiscoveryServiceResolveFailedEvent());
+          }
           async.flushMicrotasks();
           expect(action.resolveCalls, greaterThan(before));
+          waves++;
         }
-        action.completePendingResolves(fail: true);
+        action.acknowledgePendingResolves();
         async.flushMicrotasks();
+        for (var i = 0; i < maxInFlightPluginDiscoveryResolutions; i++) {
+          action.emitEvent(const BonsoirDiscoveryServiceResolveFailedEvent());
+        }
+        async.flushMicrotasks();
+        expect(action.resolveCalls, maxPluginDiscoveryResults);
 
         action.emitEvent(
           BonsoirDiscoveryServiceFoundEvent(
@@ -1262,7 +1667,7 @@ void main() {
         );
         async.flushMicrotasks();
         expect(action.resolveCalls, maxPluginDiscoveryResults + 1);
-        action.completePendingResolves();
+        action.acknowledgePendingResolves();
         async.flushMicrotasks();
         action.emitEvent(
           BonsoirDiscoveryServiceResolvedEvent(
@@ -1283,7 +1688,87 @@ void main() {
       });
     });
 
-    test('service loss releases retained and queued capacity', () {
+    test('resolve request errors release capacity without double release', () {
+      fakeAsync((async) {
+        final session = startBonsoirMdnsBrowse(
+          '_https._tcp',
+          const Duration(seconds: 1),
+          (name) => name.startsWith('Mahlkoenig grinder'),
+        );
+        List<PluginMdnsService>? result;
+        Object? error;
+        unawaited(
+          session.result.then<void>(
+            (services) {
+              result = services;
+            },
+            onError: (Object e, StackTrace _) {
+              error = e;
+            },
+          ),
+        );
+        async.flushMicrotasks();
+        final action = platform.actions.single;
+
+        for (var i = 0; i < 18; i++) {
+          action.emitEvent(
+            BonsoirDiscoveryServiceFoundEvent(
+              service: BonsoirService(
+                name: 'Mahlkoenig grinder req $i',
+                type: '_https._tcp',
+                port: 443,
+              ),
+            ),
+          );
+        }
+        expect(action.resolveCalls, maxInFlightPluginDiscoveryResolutions);
+
+        action.acknowledgePendingResolves(fail: true);
+        async.flushMicrotasks();
+        expect(action.resolveCalls, maxInFlightPluginDiscoveryResolutions * 2);
+
+        action.emitEvent(
+          BonsoirDiscoveryServiceResolvedEvent(
+            service: BonsoirService(
+              name: 'Mahlkoenig grinder req 0',
+              type: '_https._tcp',
+              port: 443,
+              hostname: 'req0.local',
+              hostAddresses: const ['192.168.4.1'],
+            ),
+          ),
+        );
+        async.flushMicrotasks();
+        expect(
+          action.resolveCalls,
+          maxInFlightPluginDiscoveryResolutions * 2,
+          reason: 'late outcome after request error must not release twice',
+        );
+
+        action.emitEvent(
+          BonsoirDiscoveryServiceResolvedEvent(
+            service: BonsoirService(
+              name: 'Mahlkoenig grinder req 8',
+              type: '_https._tcp',
+              port: 443,
+              hostname: 'req8.local',
+              hostAddresses: const ['192.168.4.8'],
+            ),
+          ),
+        );
+        async.flushMicrotasks();
+        expect(
+          action.resolveCalls,
+          maxInFlightPluginDiscoveryResolutions * 2 + 1,
+        );
+        async.elapse(const Duration(seconds: 1));
+        async.flushMicrotasks();
+        expect(error, isNull);
+        expect(result, isNotNull);
+      });
+    });
+
+    test('service loss releases retained results and queued capacity', () {
       fakeAsync((async) {
         final session = startBonsoirMdnsBrowse(
           '_https._tcp',
@@ -1350,8 +1835,9 @@ void main() {
         );
         async.flushMicrotasks();
         expect(action.resolveCalls, 1);
-        action.completePendingResolves();
+        action.acknowledgePendingResolves();
         async.flushMicrotasks();
+        expect(action.resolveCalls, 1);
         action.emitEvent(
           BonsoirDiscoveryServiceResolvedEvent(
             service: BonsoirService(
@@ -1378,6 +1864,1057 @@ void main() {
         );
       });
     });
+
+    test('in-flight loss releases capacity and late outcome does not double release', () {
+      fakeAsync((async) {
+        final session = startBonsoirMdnsBrowse(
+          '_https._tcp',
+          const Duration(seconds: 1),
+          (name) => name.startsWith('Mahlkoenig grinder'),
+        );
+        List<PluginMdnsService>? result;
+        Object? error;
+        unawaited(
+          session.result.then<void>(
+            (services) {
+              result = services;
+            },
+            onError: (Object e, StackTrace _) {
+              error = e;
+            },
+          ),
+        );
+        async.flushMicrotasks();
+        final action = platform.actions.single;
+
+        for (var i = 0; i < 10; i++) {
+          action.emitEvent(
+            BonsoirDiscoveryServiceFoundEvent(
+              service: BonsoirService(
+                name: 'Mahlkoenig grinder lost $i',
+                type: '_https._tcp',
+                port: 443,
+              ),
+            ),
+          );
+        }
+        action.acknowledgePendingResolves();
+        async.flushMicrotasks();
+        expect(action.resolveCalls, maxInFlightPluginDiscoveryResolutions);
+
+        action.emitEvent(
+          BonsoirDiscoveryServiceLostEvent(
+            service: BonsoirService(
+              name: 'Mahlkoenig grinder lost 0',
+              type: '_https._tcp',
+              port: 443,
+            ),
+          ),
+        );
+        async.flushMicrotasks();
+        expect(action.resolveCalls, maxInFlightPluginDiscoveryResolutions + 1);
+        action.acknowledgePendingResolves();
+        async.flushMicrotasks();
+
+        action.emitEvent(
+          BonsoirDiscoveryServiceResolvedEvent(
+            service: BonsoirService(
+              name: 'Mahlkoenig grinder lost 0',
+              type: '_https._tcp',
+              port: 443,
+              hostname: 'lost0.local',
+              hostAddresses: const ['192.168.5.1'],
+            ),
+          ),
+        );
+        async.flushMicrotasks();
+        expect(
+          action.resolveCalls,
+          maxInFlightPluginDiscoveryResolutions + 1,
+          reason: 'late resolution outcome after loss must not release twice',
+        );
+
+        action.emitEvent(
+          BonsoirDiscoveryServiceResolvedEvent(
+            service: BonsoirService(
+              name: 'Mahlkoenig grinder lost 8',
+              type: '_https._tcp',
+              port: 443,
+              hostname: 'lost8.local',
+              hostAddresses: const ['192.168.5.8'],
+            ),
+          ),
+        );
+        async.flushMicrotasks();
+        expect(action.resolveCalls, maxInFlightPluginDiscoveryResolutions + 2);
+        async.elapse(const Duration(seconds: 1));
+        async.flushMicrotasks();
+        expect(error, isNull);
+        expect(result, isNotNull);
+        expect(
+          result!.map((service) => service.name),
+          isNot(contains('Mahlkoenig grinder lost 0')),
+        );
+        expect(
+          result!.map((service) => service.name),
+          contains('Mahlkoenig grinder lost 8'),
+        );
+      });
+    });
+
+    test('in-flight loss then late ResolveFailedEvent does not release another slot', () {
+      fakeAsync((async) {
+        final session = startBonsoirMdnsBrowse(
+          '_https._tcp',
+          const Duration(seconds: 1),
+          (name) => name.startsWith('Mahlkoenig grinder'),
+        );
+        Object? error;
+        unawaited(
+          session.result.then<void>(
+            (_) {},
+            onError: (Object e, StackTrace _) {
+              error = e;
+            },
+          ),
+        );
+        async.flushMicrotasks();
+        final action = platform.actions.single;
+
+        for (var i = 0; i < 10; i++) {
+          action.emitEvent(
+            BonsoirDiscoveryServiceFoundEvent(
+              service: BonsoirService(
+                name: 'Mahlkoenig grinder lostfail $i',
+                type: '_https._tcp',
+                port: 443,
+              ),
+            ),
+          );
+        }
+        action.acknowledgePendingResolves();
+        async.flushMicrotasks();
+        expect(action.resolveCalls, maxInFlightPluginDiscoveryResolutions);
+
+        action.emitEvent(
+          BonsoirDiscoveryServiceLostEvent(
+            service: BonsoirService(
+              name: 'Mahlkoenig grinder lostfail 0',
+              type: '_https._tcp',
+              port: 443,
+            ),
+          ),
+        );
+        async.flushMicrotasks();
+        expect(action.resolveCalls, maxInFlightPluginDiscoveryResolutions + 1);
+        action.acknowledgePendingResolves();
+        async.flushMicrotasks();
+
+        action.emitEvent(const BonsoirDiscoveryServiceResolveFailedEvent());
+        async.flushMicrotasks();
+        expect(
+          action.resolveCalls,
+          maxInFlightPluginDiscoveryResolutions + 1,
+          reason: 'late failure for the lost attempt is a no-op',
+        );
+
+        action.emitEvent(const BonsoirDiscoveryServiceResolveFailedEvent());
+        async.flushMicrotasks();
+        expect(action.resolveCalls, maxInFlightPluginDiscoveryResolutions + 2);
+        async.elapse(const Duration(seconds: 1));
+        async.flushMicrotasks();
+        expect(error, isNull);
+      });
+    });
+
+    test('request error then late ResolveFailedEvent does not release another slot', () {
+      fakeAsync((async) {
+        final session = startBonsoirMdnsBrowse(
+          '_https._tcp',
+          const Duration(seconds: 1),
+          (name) => name.startsWith('Mahlkoenig grinder'),
+        );
+        Object? error;
+        unawaited(
+          session.result.then<void>(
+            (_) {},
+            onError: (Object e, StackTrace _) {
+              error = e;
+            },
+          ),
+        );
+        async.flushMicrotasks();
+        final action = platform.actions.single;
+
+        for (var i = 0; i < 18; i++) {
+          action.emitEvent(
+            BonsoirDiscoveryServiceFoundEvent(
+              service: BonsoirService(
+                name: 'Mahlkoenig grinder reqfail $i',
+                type: '_https._tcp',
+                port: 443,
+              ),
+            ),
+          );
+        }
+        action.acknowledgePendingResolves(fail: true);
+        async.flushMicrotasks();
+        expect(action.resolveCalls, maxInFlightPluginDiscoveryResolutions * 2);
+
+        for (var i = 0; i < maxInFlightPluginDiscoveryResolutions + 1; i++) {
+          action.emitEvent(const BonsoirDiscoveryServiceResolveFailedEvent());
+          async.flushMicrotasks();
+          if (i < maxInFlightPluginDiscoveryResolutions) {
+            expect(
+              action.resolveCalls,
+              maxInFlightPluginDiscoveryResolutions * 2,
+              reason: 'tombstoned request errors consume late failures',
+            );
+          } else {
+            expect(
+              action.resolveCalls,
+              maxInFlightPluginDiscoveryResolutions * 2 + 1,
+            );
+          }
+        }
+        async.elapse(const Duration(seconds: 1));
+        async.flushMicrotasks();
+        expect(error, isNull);
+      });
+    });
+
+    test(
+      'pre-populated host addresses retain results without native outcomes',
+      () {
+        fakeAsync((async) {
+          final session = startBonsoirMdnsBrowse(
+            '_https._tcp',
+            const Duration(seconds: 1),
+            (name) => name.startsWith('Mahlkoenig grinder'),
+          );
+          List<PluginMdnsService>? result;
+          Object? error;
+          unawaited(
+            session.result.then<void>(
+              (services) {
+                result = services;
+              },
+              onError: (Object e, StackTrace _) {
+                error = e;
+              },
+            ),
+          );
+          async.flushMicrotasks();
+          final action = platform.actions.single;
+
+          for (var i = 0; i < 40; i++) {
+            action.emitEvent(
+              BonsoirDiscoveryServiceFoundEvent(
+                service: BonsoirService(
+                  name: 'Mahlkoenig grinder ready $i',
+                  type: '_https._tcp',
+                  port: 443,
+                  hostname: 'ready$i.local',
+                  hostAddresses: ['192.168.7.${(i % 200) + 1}'],
+                ),
+              ),
+            );
+          }
+          async.flushMicrotasks();
+          expect(action.resolveCalls, 0);
+          async.elapse(const Duration(seconds: 1));
+          async.flushMicrotasks();
+          expect(error, isNull);
+          expect(result, isNotNull);
+          expect(result, hasLength(maxPluginDiscoveryResults));
+          expect(
+            result!.map((service) => service.name),
+            contains('Mahlkoenig grinder ready 0'),
+          );
+          expect(
+            result!.map((service) => service.name),
+            isNot(contains('Mahlkoenig grinder ready 32')),
+          );
+        });
+      },
+    );
+
+    test(
+      'stream error before stop is consumed as shutdown failure without wait',
+      () {
+        fakeAsync((async) {
+          final session = startBonsoirMdnsBrowse(
+            '_https._tcp',
+            const Duration(seconds: 10),
+            (_) => true,
+          );
+          var resultDone = false;
+          Object? resultError;
+          unawaited(
+            session.result.then<void>(
+              (_) {
+                resultDone = true;
+              },
+              onError: (Object e, StackTrace _) {
+                resultDone = true;
+                resultError = e;
+              },
+            ),
+          );
+          async.flushMicrotasks();
+          final action = platform.actions.single;
+          action.suppressStopOutcome = true;
+
+          action.emitError(StateError('stream failed'));
+          async.flushMicrotasks();
+          expect(resultDone, isTrue);
+          expect(resultError, isNotNull);
+          expect(session.shutdownConfirmed, isFalse);
+          expect(action.stopCalls, 1);
+
+          var cancelDone = false;
+          Object? cancelError;
+          unawaited(
+            session.cancel().then<void>(
+              (_) {
+                cancelDone = true;
+              },
+              onError: (Object error, StackTrace _) {
+                cancelDone = true;
+                cancelError = error;
+              },
+            ),
+          );
+          async.flushMicrotasks();
+          expect(cancelDone, isTrue);
+          expect(cancelError, isA<StateError>());
+          expect(action.stopCalls, 2);
+          expect(session.shutdownConfirmed, isFalse);
+        });
+      },
+    );
+
+    test(
+      'stream closure before stop is consumed as shutdown failure without wait',
+      () {
+        fakeAsync((async) {
+          final session = startBonsoirMdnsBrowse(
+            '_https._tcp',
+            const Duration(seconds: 10),
+            (_) => true,
+          );
+          var resultDone = false;
+          Object? resultError;
+          unawaited(
+            session.result.then<void>(
+              (_) {
+                resultDone = true;
+              },
+              onError: (Object e, StackTrace _) {
+                resultDone = true;
+                resultError = e;
+              },
+            ),
+          );
+          async.flushMicrotasks();
+          final action = platform.actions.single;
+          action.suppressStopOutcome = true;
+
+          action.closeEventStream();
+          async.flushMicrotasks();
+          expect(resultDone, isTrue);
+          expect(resultError, isNotNull);
+          expect(session.shutdownConfirmed, isFalse);
+          expect(action.stopCalls, 1);
+
+          var cancelDone = false;
+          Object? cancelError;
+          unawaited(
+            session.cancel().then<void>(
+              (_) {
+                cancelDone = true;
+              },
+              onError: (Object error, StackTrace _) {
+                cancelDone = true;
+                cancelError = error;
+              },
+            ),
+          );
+          async.flushMicrotasks();
+          expect(cancelDone, isTrue);
+          expect(cancelError, isA<StateError>());
+          expect(action.stopCalls, 2);
+          expect(session.shutdownConfirmed, isFalse);
+        });
+      },
+    );
+
+    test('rejected stop request stays unconfirmed and retries', () {
+      fakeAsync((async) {
+        final session = startBonsoirMdnsBrowse(
+          '_https._tcp',
+          const Duration(seconds: 10),
+          (_) => true,
+        );
+        unawaited(
+          session.result.then<void>(
+            (_) {},
+            onError: (Object _, StackTrace _) {},
+          ),
+        );
+        async.flushMicrotasks();
+        final action = platform.actions.single;
+        action.rejectStop = true;
+
+        var cancelDone = false;
+        Object? cancelError;
+        unawaited(
+          session.cancel().then<void>(
+            (_) {
+              cancelDone = true;
+            },
+            onError: (Object error, StackTrace _) {
+              cancelDone = true;
+              cancelError = error;
+            },
+          ),
+        );
+        async.flushMicrotasks();
+        expect(cancelDone, isTrue);
+        expect(cancelError, isA<StateError>());
+        expect(session.shutdownConfirmed, isFalse);
+        expect(action.isStopped, isFalse);
+        expect(action.stopCalls, 2);
+
+        action.rejectStop = false;
+        final gate = Completer<void>();
+        action.stopGate = gate;
+        var retryDone = false;
+        Object? retryError;
+        unawaited(
+          session.cancel().then<void>(
+            (_) {
+              retryDone = true;
+            },
+            onError: (Object error, StackTrace _) {
+              retryDone = true;
+              retryError = error;
+            },
+          ),
+        );
+        async.flushMicrotasks();
+        expect(action.stopCalls, 3);
+        expect(retryDone, isFalse);
+        expect(session.shutdownConfirmed, isFalse);
+
+        gate.complete();
+        async.flushMicrotasks();
+        expect(retryDone, isTrue);
+        expect(retryError, isNull);
+        expect(session.shutdownConfirmed, isTrue);
+        expect(action.isStopped, isTrue);
+      });
+    });
+
+    test('Lost A then Found A then Resolved A resolves live attempt', () {
+      fakeAsync((async) {
+        final session = startBonsoirMdnsBrowse(
+          '_https._tcp',
+          const Duration(seconds: 1),
+          (name) => name.startsWith('Mahlkoenig grinder'),
+        );
+        List<PluginMdnsService>? result;
+        Object? error;
+        unawaited(
+          session.result.then<void>(
+            (services) {
+              result = services;
+            },
+            onError: (Object e, StackTrace _) {
+              error = e;
+            },
+          ),
+        );
+        async.flushMicrotasks();
+        final action = platform.actions.single;
+        const a = 'Mahlkoenig grinder reuse A';
+        const b = 'Mahlkoenig grinder reuse B';
+
+        action.emitEvent(
+          BonsoirDiscoveryServiceFoundEvent(
+            service: BonsoirService(name: a, type: '_https._tcp', port: 443),
+          ),
+        );
+        for (var i = 0; i < 8; i++) {
+          action.emitEvent(
+            BonsoirDiscoveryServiceFoundEvent(
+              service: BonsoirService(
+                name: 'Mahlkoenig grinder reuse filler $i',
+                type: '_https._tcp',
+                port: 443,
+              ),
+            ),
+          );
+        }
+        expect(action.resolveCalls, maxInFlightPluginDiscoveryResolutions);
+        action.acknowledgePendingResolves();
+        async.flushMicrotasks();
+
+        action.emitEvent(
+          BonsoirDiscoveryServiceLostEvent(
+            service: BonsoirService(name: a, type: '_https._tcp', port: 443),
+          ),
+        );
+        async.flushMicrotasks();
+        expect(action.resolveCalls, maxInFlightPluginDiscoveryResolutions + 1);
+
+        action.emitEvent(
+          BonsoirDiscoveryServiceFoundEvent(
+            service: BonsoirService(name: a, type: '_https._tcp', port: 443),
+          ),
+        );
+        action.emitEvent(
+          BonsoirDiscoveryServiceFoundEvent(
+            service: BonsoirService(name: b, type: '_https._tcp', port: 443),
+          ),
+        );
+        async.flushMicrotasks();
+
+        action.emitEvent(
+          BonsoirDiscoveryServiceResolvedEvent(
+            service: BonsoirService(
+              name: 'Mahlkoenig grinder reuse filler 0',
+              type: '_https._tcp',
+              port: 443,
+              hostname: 'filler0.local',
+              hostAddresses: ['192.168.8.1'],
+            ),
+          ),
+        );
+        async.flushMicrotasks();
+        expect(action.resolveCalls, maxInFlightPluginDiscoveryResolutions + 2);
+        action.acknowledgePendingResolves();
+        async.flushMicrotasks();
+
+        action.emitEvent(
+          BonsoirDiscoveryServiceResolvedEvent(
+            service: BonsoirService(
+              name: a,
+              type: '_https._tcp',
+              port: 443,
+              hostname: 'reuse.local',
+              hostAddresses: ['192.168.8.50'],
+            ),
+          ),
+        );
+        async.flushMicrotasks();
+        expect(action.resolveCalls, maxInFlightPluginDiscoveryResolutions + 3);
+
+        async.elapse(const Duration(seconds: 1));
+        async.flushMicrotasks();
+        expect(error, isNull);
+        expect(result, isNotNull);
+        expect(result!.map((service) => service.name), contains(a));
+      });
+    });
+
+    test(
+      'request error A then Found A then Resolved A releases live attempt',
+      () {
+        fakeAsync((async) {
+          final session = startBonsoirMdnsBrowse(
+            '_https._tcp',
+            const Duration(seconds: 1),
+            (name) => name.startsWith('Mahlkoenig grinder'),
+          );
+          List<PluginMdnsService>? result;
+          Object? error;
+          unawaited(
+            session.result.then<void>(
+              (services) {
+                result = services;
+              },
+              onError: (Object e, StackTrace _) {
+                error = e;
+              },
+            ),
+          );
+          async.flushMicrotasks();
+          final action = platform.actions.single;
+          const a = 'Mahlkoenig grinder retry A';
+          const b = 'Mahlkoenig grinder retry B';
+          const c = 'Mahlkoenig grinder retry C';
+
+          action.emitEvent(
+            BonsoirDiscoveryServiceFoundEvent(
+              service: BonsoirService(name: a, type: '_https._tcp', port: 443),
+            ),
+          );
+          for (var i = 0; i < 9; i++) {
+            action.emitEvent(
+              BonsoirDiscoveryServiceFoundEvent(
+                service: BonsoirService(
+                  name: 'Mahlkoenig grinder retry filler $i',
+                  type: '_https._tcp',
+                  port: 443,
+                ),
+              ),
+            );
+          }
+          expect(action.resolveCalls, maxInFlightPluginDiscoveryResolutions);
+          action.acknowledgeNamedResolve(a, fail: true);
+          async.flushMicrotasks();
+          expect(
+            action.resolveCalls,
+            maxInFlightPluginDiscoveryResolutions + 1,
+          );
+
+          action.emitEvent(
+            BonsoirDiscoveryServiceFoundEvent(
+              service: BonsoirService(name: a, type: '_https._tcp', port: 443),
+            ),
+          );
+          action.emitEvent(
+            BonsoirDiscoveryServiceFoundEvent(
+              service: BonsoirService(name: b, type: '_https._tcp', port: 443),
+            ),
+          );
+          action.emitEvent(
+            BonsoirDiscoveryServiceFoundEvent(
+              service: BonsoirService(name: c, type: '_https._tcp', port: 443),
+            ),
+          );
+          async.flushMicrotasks();
+
+          action.emitEvent(
+            BonsoirDiscoveryServiceResolvedEvent(
+              service: BonsoirService(
+                name: 'Mahlkoenig grinder retry filler 0',
+                type: '_https._tcp',
+                port: 443,
+                hostname: 'retryf0.local',
+                hostAddresses: ['192.168.9.1'],
+              ),
+            ),
+          );
+          async.flushMicrotasks();
+          expect(
+            action.resolveCalls,
+            maxInFlightPluginDiscoveryResolutions + 2,
+          );
+          action.emitEvent(
+            BonsoirDiscoveryServiceResolvedEvent(
+              service: BonsoirService(
+                name: 'Mahlkoenig grinder retry filler 1',
+                type: '_https._tcp',
+                port: 443,
+                hostname: 'retryf1.local',
+                hostAddresses: ['192.168.9.2'],
+              ),
+            ),
+          );
+          async.flushMicrotasks();
+          expect(
+            action.resolveCalls,
+            maxInFlightPluginDiscoveryResolutions + 3,
+          );
+          action.acknowledgePendingResolves();
+          async.flushMicrotasks();
+
+          action.emitEvent(
+            BonsoirDiscoveryServiceResolvedEvent(
+              service: BonsoirService(
+                name: a,
+                type: '_https._tcp',
+                port: 443,
+                hostname: 'retrya.local',
+                hostAddresses: ['192.168.9.50'],
+              ),
+            ),
+          );
+          async.flushMicrotasks();
+          expect(
+            action.resolveCalls,
+            maxInFlightPluginDiscoveryResolutions + 4,
+            reason: 'live attempt for A must release and start queued B',
+          );
+
+          action.emitEvent(
+            BonsoirDiscoveryServiceResolvedEvent(
+              service: BonsoirService(
+                name: a,
+                type: '_https._tcp',
+                port: 443,
+                hostname: 'retrya-old.local',
+                hostAddresses: ['192.168.9.51'],
+              ),
+            ),
+          );
+          async.flushMicrotasks();
+          expect(
+            action.resolveCalls,
+            maxInFlightPluginDiscoveryResolutions + 4,
+            reason: 'stale old outcome must not release another slot',
+          );
+
+          action.emitEvent(
+            BonsoirDiscoveryServiceResolvedEvent(
+              service: BonsoirService(
+                name: b,
+                type: '_https._tcp',
+                port: 443,
+                hostname: 'retryb.local',
+                hostAddresses: ['192.168.9.60'],
+              ),
+            ),
+          );
+          async.flushMicrotasks();
+          expect(
+            action.resolveCalls,
+            maxInFlightPluginDiscoveryResolutions + 5,
+          );
+
+          async.elapse(const Duration(seconds: 1));
+          async.flushMicrotasks();
+          expect(error, isNull);
+          expect(result, isNotNull);
+          expect(result!.map((service) => service.name), contains(a));
+        });
+      },
+    );
+
+    test('resolution tombstones stay bounded across Found/Lost churn', () {
+      fakeAsync((async) {
+        final session = startBonsoirMdnsBrowse(
+          '_https._tcp',
+          const Duration(seconds: 1),
+          (name) => name.startsWith('Mahlkoenig grinder'),
+        );
+        unawaited(
+          session.result.then<void>(
+            (_) {},
+            onError: (Object _, StackTrace _) {},
+          ),
+        );
+        async.flushMicrotasks();
+        final action = platform.actions.single;
+
+        for (var i = 0; i < 500; i++) {
+          final name = 'Mahlkoenig grinder churn $i';
+          action.emitEvent(
+            BonsoirDiscoveryServiceFoundEvent(
+              service: BonsoirService(
+                name: name,
+                type: '_https._tcp',
+                port: 443,
+              ),
+            ),
+          );
+          action.emitEvent(
+            BonsoirDiscoveryServiceLostEvent(
+              service: BonsoirService(
+                name: name,
+                type: '_https._tcp',
+                port: 443,
+              ),
+            ),
+          );
+        }
+        async.flushMicrotasks();
+        expect(action.resolveCalls, 500);
+        expect(
+          session.debugTrackedResolutionStateCount,
+          lessThanOrEqualTo(2 * maxPluginDiscoveryResolutionTombstones + 1),
+        );
+
+        action.emitEvent(const BonsoirDiscoveryServiceResolveFailedEvent());
+        async.flushMicrotasks();
+        expect(action.resolveCalls, 500);
+
+        async.elapse(const Duration(seconds: 1));
+        async.flushMicrotasks();
+      });
+    });
+
+    test('pruned tombstones preserve FIFO positions for late failures', () {
+      fakeAsync((async) {
+        final session = startBonsoirMdnsBrowse(
+          '_https._tcp',
+          const Duration(seconds: 1),
+          (name) => name.startsWith('Mahlkoenig grinder'),
+        );
+        Object? error;
+        unawaited(
+          session.result.then<void>(
+            (_) {},
+            onError: (Object e, StackTrace _) {
+              error = e;
+            },
+          ),
+        );
+        async.flushMicrotasks();
+        final action = platform.actions.single;
+        final releasedCount = maxPluginDiscoveryResolutionTombstones + 5;
+
+        for (var i = 0; i < releasedCount; i++) {
+          final name = 'Mahlkoenig grinder pruned tomb $i';
+          action.emitEvent(
+            BonsoirDiscoveryServiceFoundEvent(
+              service: BonsoirService(
+                name: name,
+                type: '_https._tcp',
+                port: 443,
+              ),
+            ),
+          );
+          action.emitEvent(
+            BonsoirDiscoveryServiceLostEvent(
+              service: BonsoirService(
+                name: name,
+                type: '_https._tcp',
+                port: 443,
+              ),
+            ),
+          );
+        }
+        async.flushMicrotasks();
+        expect(action.resolveCalls, releasedCount);
+
+        for (var i = 0; i < maxInFlightPluginDiscoveryResolutions; i++) {
+          action.emitEvent(
+            BonsoirDiscoveryServiceFoundEvent(
+              service: BonsoirService(
+                name: 'Mahlkoenig grinder live $i',
+                type: '_https._tcp',
+                port: 443,
+              ),
+            ),
+          );
+        }
+        for (var i = 0; i < 5; i++) {
+          action.emitEvent(
+            BonsoirDiscoveryServiceFoundEvent(
+              service: BonsoirService(
+                name: 'Mahlkoenig grinder pending $i',
+                type: '_https._tcp',
+                port: 443,
+              ),
+            ),
+          );
+        }
+        async.flushMicrotasks();
+        expect(
+          action.resolveCalls,
+          releasedCount + maxInFlightPluginDiscoveryResolutions,
+        );
+        expect(
+          session.debugTrackedResolutionStateCount,
+          lessThanOrEqualTo(
+            2 * maxPluginDiscoveryResolutionTombstones +
+                maxInFlightPluginDiscoveryResolutions +
+                1,
+          ),
+        );
+
+        for (var i = 0; i < releasedCount; i++) {
+          action.emitEvent(const BonsoirDiscoveryServiceResolveFailedEvent());
+        }
+        async.flushMicrotasks();
+        expect(
+          action.resolveCalls,
+          releasedCount + maxInFlightPluginDiscoveryResolutions,
+          reason: 'pruned tombstones must absorb late failures',
+        );
+
+        action.emitEvent(const BonsoirDiscoveryServiceResolveFailedEvent());
+        async.flushMicrotasks();
+        expect(
+          action.resolveCalls,
+          releasedCount + maxInFlightPluginDiscoveryResolutions + 1,
+          reason: 'the next late failure reaches the oldest live attempt',
+        );
+        async.elapse(const Duration(seconds: 1));
+        async.flushMicrotasks();
+        expect(error, isNull);
+      });
+    });
+
+    test('non-matching Lost events do not consume lost tombstone budget', () {
+      fakeAsync((async) {
+        final session = startBonsoirMdnsBrowse(
+          '_https._tcp',
+          const Duration(seconds: 1),
+          (name) => name.startsWith('Mahlkoenig grinder'),
+        );
+        List<PluginMdnsService>? result;
+        Object? error;
+        unawaited(
+          session.result.then<void>(
+            (services) {
+              result = services;
+            },
+            onError: (Object e, StackTrace _) {
+              error = e;
+            },
+          ),
+        );
+        async.flushMicrotasks();
+        final action = platform.actions.single;
+
+        for (var i = 0; i < maxPluginDiscoveryResolutionTombstones; i++) {
+          final name = 'Mahlkoenig grinder lost budget $i';
+          final service = BonsoirService(
+            name: name,
+            type: '_https._tcp',
+            port: 443,
+            hostAddresses: const ['192.168.10.1'],
+          );
+          action.emitEvent(BonsoirDiscoveryServiceFoundEvent(service: service));
+          action.emitEvent(BonsoirDiscoveryServiceLostEvent(service: service));
+        }
+        async.flushMicrotasks();
+        expect(action.resolveCalls, 0);
+        expect(
+          session.debugTrackedResolutionStateCount,
+          maxPluginDiscoveryResolutionTombstones,
+        );
+
+        for (var i = 0; i < 200; i++) {
+          action.emitEvent(
+            BonsoirDiscoveryServiceLostEvent(
+              service: BonsoirService(
+                name: 'Other peer $i',
+                type: '_https._tcp',
+                port: 443,
+              ),
+            ),
+          );
+        }
+        async.flushMicrotasks();
+        expect(
+          session.debugTrackedResolutionStateCount,
+          maxPluginDiscoveryResolutionTombstones,
+        );
+
+        action.emitEvent(
+          BonsoirDiscoveryServiceResolvedEvent(
+            service: BonsoirService(
+              name: 'Mahlkoenig grinder lost budget 0',
+              type: '_https._tcp',
+              port: 443,
+              hostname: 'lostbudget.local',
+              hostAddresses: const ['192.168.10.50'],
+            ),
+          ),
+        );
+        async.elapse(const Duration(seconds: 1));
+        async.flushMicrotasks();
+        expect(error, isNull);
+        expect(result, isNotNull);
+        expect(
+          result!.map((service) => service.name),
+          isNot(contains('Mahlkoenig grinder lost budget 0')),
+        );
+        expect(result, isEmpty);
+      });
+    });
+
+    test(
+      'late ResolvedEvent consumes lost tombstone position before new attempts',
+      () {
+        fakeAsync((async) {
+          final session = startBonsoirMdnsBrowse(
+            '_https._tcp',
+            const Duration(seconds: 1),
+            (name) => name.startsWith('Mahlkoenig grinder'),
+          );
+          List<PluginMdnsService>? result;
+          Object? error;
+          unawaited(
+            session.result.then<void>(
+              (services) {
+                result = services;
+              },
+              onError: (Object e, StackTrace _) {
+                error = e;
+              },
+            ),
+          );
+          async.flushMicrotasks();
+          final action = platform.actions.single;
+          const a = 'Mahlkoenig grinder fifo A';
+          const b = 'Mahlkoenig grinder fifo B';
+          const c = 'Mahlkoenig grinder fifo C';
+
+          action.emitEvent(
+            BonsoirDiscoveryServiceFoundEvent(
+              service: BonsoirService(name: a, type: '_https._tcp', port: 443),
+            ),
+          );
+          expect(action.resolveCalls, 1);
+          action.emitEvent(
+            BonsoirDiscoveryServiceLostEvent(
+              service: BonsoirService(name: a, type: '_https._tcp', port: 443),
+            ),
+          );
+          async.flushMicrotasks();
+
+          action.emitEvent(
+            BonsoirDiscoveryServiceResolvedEvent(
+              service: BonsoirService(
+                name: a,
+                type: '_https._tcp',
+                port: 443,
+                hostname: 'fifo-a.local',
+                hostAddresses: ['192.168.11.1'],
+              ),
+            ),
+          );
+          async.flushMicrotasks();
+
+          action.emitEvent(
+            BonsoirDiscoveryServiceFoundEvent(
+              service: BonsoirService(name: b, type: '_https._tcp', port: 443),
+            ),
+          );
+          for (var i = 0; i < maxInFlightPluginDiscoveryResolutions - 1; i++) {
+            action.emitEvent(
+              BonsoirDiscoveryServiceFoundEvent(
+                service: BonsoirService(
+                  name: 'Mahlkoenig grinder fifo filler $i',
+                  type: '_https._tcp',
+                  port: 443,
+                ),
+              ),
+            );
+          }
+          action.emitEvent(
+            BonsoirDiscoveryServiceFoundEvent(
+              service: BonsoirService(name: c, type: '_https._tcp', port: 443),
+            ),
+          );
+          async.flushMicrotasks();
+          expect(
+            action.resolveCalls,
+            maxInFlightPluginDiscoveryResolutions + 1,
+          );
+
+          action.emitEvent(const BonsoirDiscoveryServiceResolveFailedEvent());
+          async.flushMicrotasks();
+          expect(
+            action.resolveCalls,
+            maxInFlightPluginDiscoveryResolutions + 2,
+            reason: 'failure must release B and start queued C',
+          );
+
+          async.elapse(const Duration(seconds: 1));
+          async.flushMicrotasks();
+          expect(error, isNull);
+          expect(result, isNotNull);
+          expect(result!.map((service) => service.name), isNot(contains(a)));
+        });
+      },
+    );
 
     test('queued service loss releases resolution capacity', () {
       fakeAsync((async) {
@@ -1431,16 +2968,32 @@ void main() {
           action.resolvedNames,
           isNot(contains('Mahlkoenig grinder queued 8')),
         );
+        final completed = <String>{};
         var rounds = 0;
         while (!action.resolvedNames.contains(
               'Mahlkoenig grinder replacement',
             ) &&
             rounds < maxPluginDiscoveryResults + 1) {
-          action.completePendingResolves();
+          action.acknowledgePendingResolves();
+          async.flushMicrotasks();
+          for (final name in action.resolvedNames.toList()) {
+            if (!completed.add(name)) continue;
+            action.emitEvent(
+              BonsoirDiscoveryServiceResolvedEvent(
+                service: BonsoirService(
+                  name: name,
+                  type: '_https._tcp',
+                  port: 443,
+                  hostname: 'queued.local',
+                  hostAddresses: const ['192.168.6.1'],
+                ),
+              ),
+            );
+          }
           async.flushMicrotasks();
           rounds++;
         }
-        action.completePendingResolves();
+        action.acknowledgePendingResolves();
         async.flushMicrotasks();
         expect(
           action.resolvedNames,
