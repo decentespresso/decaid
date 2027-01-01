@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:reaprime/src/localization/l10n.dart';
+import 'package:reaprime/src/plugins/plugin_surface_marker.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 const pluginSurfaceOrigin = 'http://localhost:8080';
@@ -43,6 +44,19 @@ Uri themedPluginSurfaceUri(
 
 bool get pluginSurfaceSheetSupported => !Platform.isLinux;
 
+Future<String> resolvePluginSurfaceUserAgent({
+  Future<String> Function()? readDefaultUserAgent,
+}) async {
+  try {
+    final base =
+        await (readDefaultUserAgent ??
+            InAppWebViewController.getDefaultUserAgent)();
+    return composePluginSurfaceUserAgent(base);
+  } catch (_) {
+    return composePluginSurfaceUserAgent(pluginSurfaceFallbackUserAgent);
+  }
+}
+
 Future<bool> showPluginSurface(
   BuildContext context,
   Uri uri, {
@@ -63,6 +77,10 @@ Future<bool> showPluginSurface(
       mode: LaunchMode.inAppBrowserView,
     );
   }
+  final userAgent = webView == null
+      ? await resolvePluginSurfaceUserAgent()
+      : null;
+  if (!context.mounted) return false;
   await showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -74,6 +92,7 @@ Future<bool> showPluginSurface(
         uri: themedPluginSurfaceUri(uri, brightness: brightness, lang: lang),
         title: title,
         webView: webView,
+        userAgent: userAgent,
       ),
     ),
   );
@@ -86,11 +105,13 @@ class PluginSurfaceSheet extends StatefulWidget {
     required this.uri,
     this.title,
     this.webView,
+    this.userAgent,
   });
 
   final Uri uri;
   final String? title;
   final Widget? webView;
+  final String? userAgent;
 
   @override
   State<PluginSurfaceSheet> createState() => _PluginSurfaceSheetState();
@@ -154,7 +175,9 @@ class _PluginSurfaceSheetState extends State<PluginSurfaceSheet> {
     final uri = widget.uri;
     return InAppWebView(
       initialUrlRequest: URLRequest(url: WebUri(uri.toString())),
-      initialSettings: createPluginSurfaceWebViewSettings(),
+      initialSettings: createPluginSurfaceWebViewSettings(
+        userAgent: widget.userAgent,
+      ),
       shouldInterceptRequest: (controller, request) =>
           interceptPluginSurfaceRequest(uri, request.url),
       onWebViewCreated: (controller) => controller.addJavaScriptHandler(
@@ -217,8 +240,11 @@ PluginSurfaceNavigation classifyPluginSurfaceNavigation(
   return PluginSurfaceNavigation.block;
 }
 
-InAppWebViewSettings createPluginSurfaceWebViewSettings() =>
+InAppWebViewSettings createPluginSurfaceWebViewSettings({String? userAgent}) =>
     InAppWebViewSettings(
+      userAgent: composePluginSurfaceUserAgent(
+        userAgent ?? pluginSurfaceFallbackUserAgent,
+      ),
       javaScriptEnabled: true,
       javaScriptCanOpenWindowsAutomatically: false,
       javaScriptBridgeForMainFrameOnly: true,

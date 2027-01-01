@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:reaprime/src/plugins/plugin_surface_marker.dart';
 import 'package:reaprime/src/settings/plugin_surface_sheet.dart';
 
 void main() {
@@ -48,6 +49,39 @@ void main() {
     );
   });
 
+  test(
+    'sheet user agent uses platform default plus marker cross-platform',
+    () async {
+      final resolved = await resolvePluginSurfaceUserAgent(
+        readDefaultUserAgent: () async => 'Mozilla/5.0 PlatformDefault',
+      );
+      expect(
+        resolved,
+        'Mozilla/5.0 PlatformDefault $pluginSurfaceSheetUserAgentToken',
+      );
+      expect(isPluginSurfaceSheetRequest(resolved), isTrue);
+
+      final fallback = await resolvePluginSurfaceUserAgent(
+        readDefaultUserAgent: () async => throw UnsupportedError('no default'),
+      );
+      expect(
+        fallback,
+        '$pluginSurfaceFallbackUserAgent $pluginSurfaceSheetUserAgentToken',
+      );
+      expect(isPluginSurfaceSheetRequest(fallback), isTrue);
+
+      expect(composePluginSurfaceUserAgent(resolved), resolved);
+      expect(
+        composePluginSurfaceUserAgent(''),
+        '$pluginSurfaceFallbackUserAgent $pluginSurfaceSheetUserAgentToken',
+      );
+      expect(
+        createPluginSurfaceWebViewSettings(userAgent: 'Custom/1').userAgent,
+        'Custom/1 $pluginSurfaceSheetUserAgentToken',
+      );
+    },
+  );
+
   test('navigation stays on the surface origin', () {
     expect(
       isSameSurfaceOrigin(surface, Uri.parse('http://localhost:8080/x')),
@@ -73,6 +107,11 @@ void main() {
   test('webview settings disable file, content and subframe bridges', () {
     final settings = createPluginSurfaceWebViewSettings();
 
+    expect(
+      settings.userAgent,
+      '$pluginSurfaceFallbackUserAgent $pluginSurfaceSheetUserAgentToken',
+    );
+    expect(settings.applicationNameForUserAgent, isEmpty);
     expect(settings.javaScriptEnabled, isTrue);
     expect(settings.javaScriptCanOpenWindowsAutomatically, isFalse);
     expect(settings.javaScriptBridgeForMainFrameOnly, isTrue);

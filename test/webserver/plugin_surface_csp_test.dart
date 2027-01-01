@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/plugins/plugin_loader_service.dart';
 import 'package:reaprime/src/plugins/plugin_manager.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
+import 'package:reaprime/src/plugins/plugin_surface_marker.dart';
 import 'package:reaprime/src/services/webserver_service.dart';
 import 'package:shelf_plus/shelf_plus.dart';
 
@@ -11,7 +12,14 @@ import '../plugins/plugin_test_helpers.dart';
 
 class _FakePluginLoaderService extends Fake implements PluginLoaderService {}
 
-const _executableEndpoints = ['ui', 'xhtml', 'svg', 'xml', 'textxml'];
+const _executableEndpoints = [
+  'ui',
+  'xhtml',
+  'svg',
+  'xml',
+  'textxml',
+  'headerless',
+];
 
 PluginManifest _manifest(String id, {required bool hasSurfaces}) =>
     PluginManifest.fromJson({
@@ -27,6 +35,8 @@ PluginManifest _manifest(String id, {required bool hasSurfaces}) =>
           ..._executableEndpoints,
           'next',
           'policy',
+          'prefixpolicy',
+          'exactpolicy',
           'data',
         ])
           {'id': endpoint, 'type': 'http', 'data': <String, dynamic>{}},
@@ -57,6 +67,12 @@ Future<Handler> _handler(String id, {bool hasSurfaces = true}) async {
                 body: JSON.stringify({ok: true})
               };
             }
+            if (request.endpoint === 'headerless') {
+              return {
+                status: 200,
+                body: '<html><body>headerless</body></html>'
+              };
+            }
             const types = {
               xhtml: 'application/xhtml+xml',
               svg: 'image/svg+xml',
@@ -68,6 +84,14 @@ Future<Handler> _handler(String id, {bool hasSurfaces = true}) async {
             };
             if (request.endpoint === 'policy') {
               headers['Content-Security-Policy'] = "script-src 'self'";
+            }
+            if (request.endpoint === 'prefixpolicy') {
+              headers['Content-Security-Policy'] =
+                'script-src *; ' + ${jsonEncode(pluginSurfaceContentSecurityPolicy)};
+            }
+            if (request.endpoint === 'exactpolicy') {
+              headers['Content-Security-Policy'] =
+                ${jsonEncode(pluginSurfaceContentSecurityPolicy)};
             }
             return {
               status: 200,
@@ -91,16 +115,61 @@ Future<Response> _get(
   Handler handler,
   String id,
   String endpoint,
-  String query,
-) async => handler(
+  String query, {
+  Map<String, String>? headers,
+}) async => handler(
   Request(
     'GET',
     Uri.parse(
       'http://localhost:8080/api/v1/plugins/$id/$endpoint'
       '${query.isEmpty ? '' : '?$query'}',
     ),
+    headers: headers,
   ),
 );
+
+Future<Handler> _twoPluginHandler() async {
+  final manager = PluginManager(kvStore: FakeKeyValueStoreService());
+  addTearDown(manager.dispose);
+  Future<void> load(String id, {required bool hasSurfaces}) async {
+    await manager.loadPlugin(
+      id: id,
+      manifest: _manifest(id, hasSurfaces: hasSurfaces),
+      settings: {},
+      jsCode:
+          '''
+        function createPlugin(host) {
+          return {
+            id: ${jsonEncode(id)},
+            handleHttpRequest: (request) => request.endpoint === 'headerless'
+              ? {
+                  status: 200,
+                  body: '<html><body>headerless</body></html>'
+                }
+              : {
+                  status: 200,
+                  headers: {'Content-Type': request.endpoint === 'data'
+                    ? 'application/json'
+                    : 'text/html; charset=utf-8'},
+                  body: request.endpoint === 'data'
+                    ? JSON.stringify({ok: true})
+                    : '<html><body>page</body></html>'
+                }
+          };
+        }
+      ''',
+    );
+  }
+
+  await load('surface.owner.reaplugin', hasSurfaces: true);
+  await load('ordinary.other.reaplugin', hasSurfaces: false);
+  final app = Router().plus;
+  PluginsHandler(
+    pluginManager: manager,
+    pluginService: _FakePluginLoaderService(),
+  ).addRoutes(app);
+  return app.call;
+}
 
 void main() {
   test('embedded plugin HTML gets host-enforced CSP', () async {
@@ -122,6 +191,7 @@ void main() {
     expect(policy, contains("frame-src 'self'"));
     expect(policy, contains("form-action 'self'"));
     expect(policy, contains("object-src 'none'"));
+    expect(policy, contains("worker-src 'none'"));
   });
 
   test('surface plugin keeps CSP after navigation drops embed', () async {
@@ -168,6 +238,9 @@ void main() {
 
   test('executable document MIME detection covers XML and SVG variants', () {
     for (final type in [
+      null,
+      '',
+      '   ',
       'text/html',
       'text/html; charset=utf-8',
       'application/xhtml+xml',
@@ -176,18 +249,48 @@ void main() {
       'text/xml',
       'application/foo+xml',
     ]) {
-      expect(isExecutablePluginDocumentType(type), isTrue, reason: type);
+      expect(isExecutablePluginDocumentType(type), isTrue, reason: '$type');
     }
     for (final type in [
-      null,
-      '',
       'application/json',
       'text/css',
       'text/javascript',
       'application/wasm',
     ]) {
-      expect(isExecutablePluginDocumentType(type), isFalse, reason: '$type');
+      expect(isExecutablePluginDocumentType(type), isFalse, reason: type);
     }
+  });
+
+  test(
+    'headerless HTML keeps CSP after surface navigation drops embed',
+    () async {
+      const id = 'surface.csp.reaplugin';
+      final handler = await _handler(id);
+      final response = await _get(handler, id, 'headerless', 'ui=1');
+      expect(response.statusCode, 200);
+      expect(response.headers['content-type'], isNull);
+      expect(
+        response.headers['content-security-policy'],
+        pluginSurfaceContentSecurityPolicy,
+      );
+    },
+  );
+
+  test('sheet marker treats headerless HTML to a surface-less plugin as executable', () async {
+    final handler = await _twoPluginHandler();
+    final response = await _get(
+      handler,
+      'ordinary.other.reaplugin',
+      'headerless',
+      'ui=1',
+      headers: {'user-agent': 'Mozilla/5.0 $pluginSurfaceSheetUserAgentToken'},
+    );
+    expect(response.statusCode, 200);
+    expect(response.headers['content-type'], isNull);
+    expect(
+      response.headers['content-security-policy'],
+      pluginSurfaceContentSecurityPolicy,
+    );
   });
 
   test('a plugin policy is kept and intersected with host CSP', () async {
@@ -197,6 +300,30 @@ void main() {
     expect(
       response.headers['content-security-policy'],
       "script-src 'self', $pluginSurfaceContentSecurityPolicy",
+    );
+  });
+
+  test(
+    'permissive prefix before the host policy string is still intersected',
+    () async {
+      const id = 'surface.csp.reaplugin';
+      final handler = await _handler(id);
+      final response = await _get(handler, id, 'prefixpolicy', 'ui=1');
+      expect(
+        response.headers['content-security-policy'],
+        'script-src *; $pluginSurfaceContentSecurityPolicy, '
+        '$pluginSurfaceContentSecurityPolicy',
+      );
+    },
+  );
+
+  test('exact existing host policy is not duplicated', () async {
+    const id = 'surface.csp.reaplugin';
+    final handler = await _handler(id);
+    final response = await _get(handler, id, 'exactpolicy', 'ui=1');
+    expect(
+      response.headers['content-security-policy'],
+      pluginSurfaceContentSecurityPolicy,
     );
   });
 
@@ -249,4 +376,81 @@ void main() {
       );
     },
   );
+
+  test(
+    'sheet navigation to a surface-less plugin keeps host CSP without embed',
+    () async {
+      final handler = await _twoPluginHandler();
+      const sheetUa = 'Mozilla/5.0 $pluginSurfaceSheetUserAgentToken';
+      final navigated = await _get(
+        handler,
+        'ordinary.other.reaplugin',
+        'ui',
+        'ui=1',
+        headers: {'user-agent': sheetUa},
+      );
+      expect(navigated.statusCode, 200);
+      expect(
+        navigated.headers['content-security-policy'],
+        pluginSurfaceContentSecurityPolicy,
+      );
+
+      final ordinaryBrowser = await _get(
+        handler,
+        'ordinary.other.reaplugin',
+        'ui',
+        'ui=1',
+      );
+      expect(ordinaryBrowser.statusCode, 200);
+      expect(ordinaryBrowser.headers['content-security-policy'], isNull);
+    },
+  );
+
+  test(
+    'sheet iframe to a surface-less plugin keeps host CSP without embed',
+    () async {
+      final handler = await _twoPluginHandler();
+      final iframe = await _get(
+        handler,
+        'ordinary.other.reaplugin',
+        'xhtml',
+        'ui=1',
+        headers: {
+          'user-agent': 'Mozilla/5.0 $pluginSurfaceSheetUserAgentToken',
+          'referer': 'http://localhost:8080/api/v1/plugins/surface.owner.reaplugin/ui?embed=1',
+          'sec-fetch-dest': 'iframe',
+        },
+      );
+      expect(iframe.statusCode, 200);
+      expect(
+        iframe.headers['content-security-policy'],
+        pluginSurfaceContentSecurityPolicy,
+      );
+    },
+  );
+
+  test('sheet marker covers executable documents on any API route', () async {
+    final middleware = pluginSurfaceSheetCspMiddleware();
+    final handler = middleware(
+      (Request request) async =>
+          Response.ok('<html></html>', headers: {'content-type': 'text/html'}),
+    );
+    final marked = await handler(
+      Request(
+        'GET',
+        Uri.parse('http://localhost:8080/some-page'),
+        headers: {
+          'user-agent': 'Mozilla/5.0 $pluginSurfaceSheetUserAgentToken',
+        },
+      ),
+    );
+    expect(
+      marked.headers['content-security-policy'],
+      pluginSurfaceContentSecurityPolicy,
+    );
+    final ordinary = await handler(
+      Request('GET', Uri.parse('http://localhost:8080/some-page')),
+    );
+    expect(ordinary.headers['content-security-policy'], isNull);
+  });
 }

@@ -36,7 +36,8 @@ private const val PLUGIN_SURFACE_CSP =
         "frame-src 'self'; " +
         "form-action 'self'; " +
         "base-uri 'self'; " +
-        "object-src 'none'"
+        "object-src 'none'; " +
+        "worker-src 'none'"
 
 private data class TestReply(
     val status: Int = 200,
