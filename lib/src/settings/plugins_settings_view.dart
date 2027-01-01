@@ -39,6 +39,20 @@ dynamic parseValue(String value, String type) {
   return value;
 }
 
+String pluginSurfaceButtonLabel(
+  String roleLabel,
+  Map<String, String> link, {
+  required bool sharedRole,
+}) {
+  if (!sharedRole) return roleLabel;
+  final declaredLabel = link['label']?.trim();
+  final qualifier = declaredLabel != null && declaredLabel.isNotEmpty
+      ? declaredLabel
+      : link['id'];
+  if (qualifier == null || qualifier.isEmpty) return roleLabel;
+  return '$roleLabel · $qualifier';
+}
+
 class _SecureDraft {
   _SecureDraft({required this.originalIsSet, this.type});
 
@@ -553,6 +567,10 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
       'settings': context.l10n.settings,
       'diagnostics': context.l10n.pluginDiagnosticsSurface,
     };
+    final roleCounts = <String, int>{};
+    for (final link in links) {
+      roleCounts.update(link['role']!, (count) => count + 1, ifAbsent: () => 1);
+    }
     return Padding(
       padding: const EdgeInsets.only(top: 12),
       child: Wrap(
@@ -563,7 +581,13 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
             for (final link in links.where((link) => link['role'] == role))
               (role == 'setup' ? ShadButton.new : ShadButton.outline)(
                 onPressed: () => _openPluginSurface(context, plugin, link),
-                child: Text(labels[role]!),
+                child: Text(
+                  pluginSurfaceButtonLabel(
+                    labels[role]!,
+                    link,
+                    sharedRole: (roleCounts[role] ?? 0) > 1,
+                  ),
+                ),
               ),
         ],
       ),

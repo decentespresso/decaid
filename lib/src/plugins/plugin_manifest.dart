@@ -38,6 +38,9 @@ enum PluginScaleCapability {
 
 enum PluginGrinderCapability { startStop, grindSetting, rpmControl }
 
+bool _hasUnpairedSurrogate(String value) =>
+    value.runes.any((rune) => rune >= 0xD800 && rune <= 0xDFFF);
+
 List<PluginDeviceSurface> parsePluginSurfaces(dynamic json) {
   if (json == null) return const [];
   if (json is! List || json.length > 8) {
@@ -103,13 +106,12 @@ class PluginDeviceSurface {
         ) ||
         json['id'] is! String ||
         !isSafePathComponent(json['id'] as String) ||
+        _hasUnpairedSurrogate(json['id'] as String) ||
         json['role'] is! String ||
         !roles.contains(json['role']) ||
         json['endpoint'] is! String ||
         !isSafePathComponent(json['endpoint'] as String) ||
-        (json['endpoint'] as String).runes.any(
-          (rune) => rune >= 0xD800 && rune <= 0xDFFF,
-        ) ||
+        _hasUnpairedSurrogate(json['endpoint'] as String) ||
         const {
           'settings',
           'source',

@@ -679,10 +679,11 @@ void main() {
     Future<List<Uri>> pumpSurfaces(
       WidgetTester tester, {
       required bool loaded,
+      PluginManifest? manifest,
     }) async {
       final opened = <Uri>[];
       fakePluginLoaderService = FakePluginLoaderService(
-        plugins: [surfacesManifest()],
+        plugins: [manifest ?? surfacesManifest()],
         loaded: loaded,
       );
       await tester.pumpWidget(
@@ -724,6 +725,59 @@ void main() {
 
       expect(find.widgetWithText(ShadButton, 'Set up'), findsNothing);
       expect(find.widgetWithText(ShadButton, 'Diagnostics'), findsNothing);
+    });
+
+    testWidgets('multiple diagnostics surfaces show labels or ids', (
+      tester,
+    ) async {
+      final manifest = PluginManifest.fromJson({
+        'id': 'multi.reaplugin',
+        'name': 'Multi diagnostics',
+        'author': 'Test',
+        'description': 'Test plugin',
+        'version': '1.0.0',
+        'apiVersion': 1,
+        'permissions': ['api'],
+        'settings': <String, dynamic>{},
+        'api': [
+          for (final id in ['diag1', 'diag2', 'diag3'])
+            {'id': id, 'type': 'http', 'data': <String, dynamic>{}},
+        ],
+        'surfaces': [
+          {
+            'id': 'connection',
+            'role': 'diagnostics',
+            'endpoint': 'diag1',
+            'label': 'Connection',
+          },
+          {
+            'id': 'device',
+            'role': 'diagnostics',
+            'endpoint': 'diag2',
+            'label': 'Device',
+          },
+          {'id': 'raw-id', 'role': 'diagnostics', 'endpoint': 'diag3'},
+        ],
+      });
+      final opened = await pumpSurfaces(
+        tester,
+        loaded: true,
+        manifest: manifest,
+      );
+
+      for (final label in [
+        'Diagnostics · Connection',
+        'Diagnostics · Device',
+        'Diagnostics · raw-id',
+      ]) {
+        await tester.tap(find.widgetWithText(ShadButton, label));
+        await tester.pump();
+      }
+      expect(opened.map((uri) => uri.queryParameters['surface']), [
+        'connection',
+        'device',
+        'raw-id',
+      ]);
     });
   });
 }

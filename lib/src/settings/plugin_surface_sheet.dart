@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
@@ -7,6 +9,21 @@ import 'package:url_launcher/url_launcher.dart';
 
 const pluginSurfaceOrigin = 'http://localhost:8080';
 const pluginSurfaceHandlerName = 'pluginSurface';
+
+final String pluginSurfaceOriginPattern = _escapeRegex(pluginSurfaceOrigin);
+final String pluginSurfaceSubFrameCancelPattern =
+    '^(?!$pluginSurfaceOriginPattern(?:[/?#]|\$)).*\$';
+final Set<String> pluginSurfaceOriginAllowList = Set.unmodifiable({
+  pluginSurfaceOrigin,
+});
+final Set<String> pluginSurfaceHandlerOriginAllowList = Set.unmodifiable({
+  '^$pluginSurfaceOriginPattern\$',
+});
+
+String _escapeRegex(String value) => value.replaceAllMapped(
+  RegExp(r'[\\.^$*+?()\[\]{}|]'),
+  (match) => '\\${match[0]}',
+);
 
 typedef PluginSurfaceLauncher = Future<bool> Function(Uri uri);
 
@@ -63,7 +80,7 @@ Future<bool> showPluginSurface(
   return true;
 }
 
-class PluginSurfaceSheet extends StatelessWidget {
+class PluginSurfaceSheet extends StatefulWidget {
   const PluginSurfaceSheet({
     super.key,
     required this.uri,
@@ -76,7 +93,21 @@ class PluginSurfaceSheet extends StatelessWidget {
   final Widget? webView;
 
   @override
+  State<PluginSurfaceSheet> createState() => _PluginSurfaceSheetState();
+}
+
+class _PluginSurfaceSheetState extends State<PluginSurfaceSheet> {
+  final PluginSurfaceCloseGuard _closeGuard = PluginSurfaceCloseGuard();
+
+  void _handleJavaScriptMessage(List<dynamic> arguments) {
+    if (!isPluginSurfaceCloseMessage(arguments)) return;
+    if (!_closeGuard.take(context)) return;
+    Navigator.of(context).pop();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final uri = widget.uri;
     return Column(
       children: [
         Padding(
@@ -85,7 +116,7 @@ class PluginSurfaceSheet extends StatelessWidget {
             children: [
               Expanded(
                 child: Text(
-                  title ?? '',
+                  widget.title ?? '',
                   style: Theme.of(context).textTheme.titleMedium,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -109,22 +140,22 @@ class PluginSurfaceSheet extends StatelessWidget {
           ),
         ),
         const Divider(height: 1),
-        Expanded(child: webView ?? _buildWebView(context)),
+        Expanded(child: widget.webView ?? _buildWebView(context)),
       ],
     );
   }
 
   Widget _buildWebView(BuildContext context) {
-    final navigator = Navigator.of(context);
+    final uri = widget.uri;
     return InAppWebView(
       initialUrlRequest: URLRequest(url: WebUri(uri.toString())),
       initialSettings: createPluginSurfaceWebViewSettings(),
+      shouldInterceptRequest: (controller, request) =>
+          interceptPluginSurfaceRequest(uri, request.url),
       onWebViewCreated: (controller) => controller.addJavaScriptHandler(
         handlerName: pluginSurfaceHandlerName,
         callback: (arguments) {
-          if (isPluginSurfaceCloseMessage(arguments) && navigator.canPop()) {
-            navigator.pop();
-          }
+          _handleJavaScriptMessage(arguments);
           return null;
         },
       ),
@@ -145,6 +176,18 @@ class PluginSurfaceSheet extends StatelessWidget {
         }
       },
     );
+  }
+}
+
+class PluginSurfaceCloseGuard {
+  bool _closed = false;
+
+  bool take(BuildContext context) {
+    if (_closed || !context.mounted) return false;
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isCurrent) return false;
+    _closed = true;
+    return true;
   }
 }
 
@@ -174,15 +217,33 @@ InAppWebViewSettings createPluginSurfaceWebViewSettings() =>
       javaScriptEnabled: true,
       javaScriptCanOpenWindowsAutomatically: false,
       javaScriptBridgeForMainFrameOnly: true,
+      javaScriptBridgeOriginAllowList: pluginSurfaceOriginAllowList,
       javaScriptHandlersForMainFrameOnly: true,
+      javaScriptHandlersOriginAllowList: pluginSurfaceHandlerOriginAllowList,
+      pluginScriptsForMainFrameOnly: true,
+      pluginScriptsOriginAllowList: pluginSurfaceOriginAllowList,
+      regexToCancelSubFramesLoading: pluginSurfaceSubFrameCancelPattern,
       allowFileAccess: false,
       allowContentAccess: false,
       allowFileAccessFromFileURLs: false,
       allowUniversalAccessFromFileURLs: false,
       useShouldOverrideUrlLoading: true,
+      useShouldInterceptRequest: true,
       transparentBackground: true,
       cacheEnabled: false,
     );
+
+WebResourceResponse? interceptPluginSurfaceRequest(Uri surface, Uri target) {
+  if (isSameSurfaceOrigin(surface, target)) return null;
+  return WebResourceResponse(
+    contentType: 'text/plain',
+    contentEncoding: 'utf-8',
+    statusCode: 403,
+    reasonPhrase: 'Forbidden',
+    headers: const {'Cache-Control': 'no-store'},
+    data: Uint8List.fromList(utf8.encode('Blocked by Decaid')),
+  );
+}
 
 bool isPluginSurfaceCloseMessage(List<dynamic> arguments) =>
     arguments.isNotEmpty &&

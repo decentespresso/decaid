@@ -121,6 +121,16 @@ void main() {
           {'id': 'd$i', 'role': 'diagnostics', 'endpoint': 'diag'},
       ],
     ),
+    'unpaired high surrogate id': manifestJson(
+      surfaces: [
+        {'id': 'diag\uD800', 'role': 'diagnostics', 'endpoint': 'diag'},
+      ],
+    ),
+    'unpaired low surrogate id': manifestJson(
+      surfaces: [
+        {'id': 'diag\uDC00', 'role': 'diagnostics', 'endpoint': 'diag'},
+      ],
+    ),
   };
   for (final entry in invalid.entries) {
     test('rejects ${entry.key}', () {
@@ -165,6 +175,34 @@ void main() {
         'href': '/api/v1/plugins/surface%20owner/diag?ui=1&surface=diagnostics',
       },
     ]);
+  });
+
+  test('surface ids survive the id-to-query round trip', () {
+    final ids = [
+      'diagnostics',
+      'diag-😀',
+      'diag space',
+      'diag%2Fid',
+      'diag.label',
+    ];
+    final manifest = PluginManifest.fromJson(
+      manifestJson(
+        id: 'surface owner',
+        endpoints: ['diag1', 'diag2', 'diag3', 'diag4', 'diag5'],
+        surfaces: [
+          for (var i = 0; i < ids.length; i++)
+            {'id': ids[i], 'role': 'diagnostics', 'endpoint': 'diag${i + 1}'},
+        ],
+      ),
+    );
+    final links = pluginSurfaceLinks(manifest);
+    expect(links, hasLength(ids.length));
+    for (var i = 0; i < ids.length; i++) {
+      final href = Uri.parse('http://localhost:8080')
+          .resolve(links[i]['href']!);
+      expect(href.queryParameters['surface'], ids[i]);
+      expect(href.pathSegments.last, 'diag${i + 1}');
+    }
   });
 
   test('OpenAPI separates manifest declarations from host surface links', () {

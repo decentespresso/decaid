@@ -1816,7 +1816,9 @@ are not tied to a device, so a setup page works before any device exists:
 - Each entry has exactly the keys `id`, `role`, `endpoint` and optional
   `label`, validated like driver surfaces: a safe `id`, a safe non-reserved
   `endpoint` naming a declared HTTP endpoint of the same plugin, and the `api`
-  permission. An invalid declaration makes the manifest invalid.
+  permission. Surface ids must be valid UTF-16 without unpaired surrogates so
+  they round-trip through the `surface` query parameter. An invalid declaration
+  makes the manifest invalid.
 - The host builds the URL: `/api/v1/plugins/<id>/<endpoint>?ui=1&surface=<id>`.
   Plugins cannot supply URLs, hosts or routes.
 - The manifest declaration shape is `PluginSurfaceDeclaration`:
@@ -1827,8 +1829,10 @@ are not tied to a device, so a setup page works before any device exists:
 - `GET /api/v1/plugins` lists them per plugin as `surfaces: [{id, role,
   label?, href}]`. The native Plugins screen shows **Set up**, **Settings** and
   **Diagnostics** buttons on a loaded plugin's card and opens them in the
-  [native surface sheet](#native-surface-sheet). The generated settings form
-  stays in the card's menu.
+  [native surface sheet](#native-surface-sheet). When a plugin declares several
+  surfaces with the same role, each button also shows the declared label (or
+  the surface id when it has no label). The generated settings form stays in
+  the card's menu.
 - Driver surfaces keep the roles `settings` and `diagnostics` only. Do not put
   `setup` in a driver surface: hosts reject the whole manifest.
 
@@ -1857,15 +1861,20 @@ successful save:
 window.flutter_inappwebview?.callHandler("pluginSurface", { type: "close" });
 ```
 
-Only `{type: "close"}` is understood. The WebView stays on the surface origin:
-same-origin main-frame and subframe navigation is loaded, while cross-origin
-subframes and non-`http`/`https` schemes (`file:`, `content:`, `javascript:`,
-custom schemes) are blocked. Cross-origin main-frame `http` and `https`
-navigation opens in the external browser instead of inside the sheet. File and
-content access are disabled, and the JavaScript bridge is available to the main
-frame only. On Linux, where the WebView is a no-op, and for **Open in browser**,
-the page opens in the platform browser with `theme` and `lang` but without
-`embed`.
+Only `{type: "close"}` is understood and only the current sheet route closes,
+so repeated or delayed messages cannot pop the underlying page. The WebView
+stays on the surface origin: same-origin main-frame and subframe navigation is
+loaded, while cross-origin subframes and non-`http`/`https` schemes (`file:`,
+`content:`, `javascript:`, custom schemes) are blocked. Cross-origin main-frame
+`http` and `https` navigation opens in the external browser instead of inside
+the sheet; cross-origin main-frame form POSTs are blocked because Android skips
+the navigation callback for them. On Android the pinned `flutter_inappwebview`
+integration also cancels cross-origin subframe loads natively, intercepts
+requests to reject every non-surface-origin target, and restricts the
+JavaScript bridge, handlers and internal scripts to the surface origin and main
+frame. File and content access are disabled. On Linux, where the WebView is a
+no-op, and for **Open in browser**, the page opens in the platform browser with
+`theme` and `lang` but without `embed`.
 
 ### The `return` parameter
 

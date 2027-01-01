@@ -77,14 +77,92 @@ void main() {
     expect(settings.javaScriptCanOpenWindowsAutomatically, isFalse);
     expect(settings.javaScriptBridgeForMainFrameOnly, isTrue);
     expect(settings.javaScriptHandlersForMainFrameOnly, isTrue);
+    expect(
+      settings.javaScriptBridgeOriginAllowList,
+      pluginSurfaceOriginAllowList,
+    );
+    expect(
+      settings.javaScriptHandlersOriginAllowList,
+      pluginSurfaceHandlerOriginAllowList,
+    );
+    expect(settings.pluginScriptsOriginAllowList, pluginSurfaceOriginAllowList);
+    expect(settings.pluginScriptsForMainFrameOnly, isTrue);
+    expect(
+      settings.regexToCancelSubFramesLoading,
+      pluginSurfaceSubFrameCancelPattern,
+    );
     expect(settings.allowFileAccess, isFalse);
     expect(settings.allowContentAccess, isFalse);
     expect(settings.allowFileAccessFromFileURLs, isFalse);
     expect(settings.allowUniversalAccessFromFileURLs, isFalse);
     expect(settings.useShouldOverrideUrlLoading, isTrue);
+    expect(settings.useShouldInterceptRequest, isTrue);
     expect(settings.transparentBackground, isTrue);
     expect(settings.cacheEnabled, isFalse);
   });
+
+  test('native subframe cancellation only permits the surface origin', () {
+    final pattern = RegExp(pluginSurfaceSubFrameCancelPattern);
+    for (final allowed in [
+      'http://localhost:8080',
+      'http://localhost:8080/',
+      'http://localhost:8080/api/v1/plugins/p/setup',
+      'http://localhost:8080?ui=1&surface=setup',
+      'http://localhost:8080#section',
+    ]) {
+      expect(pattern.hasMatch(allowed), isFalse, reason: allowed);
+    }
+    for (final blocked in [
+      'https://example.com/',
+      'http://localhost:8081/other',
+      'http://localhost:8080.evil.example/',
+      'http://localhost:80800/',
+      'http://localhost:8080@evil.example/',
+      'http://user@localhost:8080/',
+      'https://localhost:8080/x',
+      'data:text/html,<iframe></iframe>',
+      'file:///etc/passwd',
+    ]) {
+      expect(pattern.hasMatch(blocked), isTrue, reason: blocked);
+    }
+  });
+
+  test('handler origin allow list matches only the exact surface origin', () {
+    final pattern = RegExp(pluginSurfaceHandlerOriginAllowList.single);
+    expect(pattern.hasMatch('http://localhost:8080'), isTrue);
+    expect(pattern.hasMatch('http://localhost:8080.evil.example'), isFalse);
+    expect(pattern.hasMatch('http://user@localhost:8080'), isFalse);
+    expect(pattern.hasMatch('https://localhost:8080'), isFalse);
+  });
+
+  test(
+    'request interception blocks cross-origin resources and POST targets',
+    () {
+      expect(
+        interceptPluginSurfaceRequest(
+          surface,
+          Uri.parse('http://localhost:8080/api/v1/plugins/p/submit'),
+        ),
+        isNull,
+      );
+      for (final target in [
+        'https://example.com/form',
+        'http://localhost:8081/submit',
+        'http://user:secret@localhost:8080/submit',
+        'file:///etc/passwd',
+        'data:text/html,blocked',
+      ]) {
+        final response = interceptPluginSurfaceRequest(
+          surface,
+          Uri.parse(target),
+        );
+        expect(response, isNotNull, reason: target);
+        expect(response!.statusCode, 403, reason: target);
+        expect(response.reasonPhrase, 'Forbidden', reason: target);
+        expect(response.data, isNotEmpty, reason: target);
+      }
+    },
+  );
 
   group('classifyPluginSurfaceNavigation', () {
     test('allows same-origin main frames and subframes', () {
@@ -204,5 +282,54 @@ void main() {
     await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
     expect(find.byType(PluginSurfaceSheet), findsNothing);
+  });
+
+  testWidgets('close guard ignores repeated and delayed closes', (
+    tester,
+  ) async {
+    final navigatorKey = GlobalKey<NavigatorState>();
+    BuildContext? sheetContext;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: navigatorKey,
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (context) {
+                    sheetContext = context;
+                    return const Scaffold(body: Text('sheet'));
+                  },
+                ),
+              ),
+              child: const Text('home'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('home'));
+    await tester.pumpAndSettle();
+
+    final guard = PluginSurfaceCloseGuard();
+    expect(guard.take(sheetContext!), isTrue);
+    navigatorKey.currentState!.pop();
+    await tester.pump();
+    expect(guard.take(sheetContext!), isFalse);
+    await tester.pumpAndSettle();
+    expect(find.text('home'), findsOneWidget);
+
+    await tester.tap(find.text('home'));
+    await tester.pumpAndSettle();
+    final delayedContext = sheetContext!;
+    final delayedGuard = PluginSurfaceCloseGuard();
+    navigatorKey.currentState!.pop();
+    await tester.pump();
+    expect(delayedGuard.take(delayedContext), isFalse);
+    await tester.pumpAndSettle();
+    expect(find.text('home'), findsOneWidget);
+    expect(delayedGuard.take(delayedContext), isFalse);
   });
 }
