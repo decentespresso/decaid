@@ -18,6 +18,9 @@ const _executableEndpoints = [
   'svg',
   'xml',
   'textxml',
+  'unknown',
+  'applicationunknown',
+  'wildcard',
   'headerless',
 ];
 
@@ -77,7 +80,10 @@ Future<Handler> _handler(String id, {bool hasSurfaces = true}) async {
               xhtml: 'application/xhtml+xml',
               svg: 'image/svg+xml',
               xml: 'application/xml',
-              textxml: 'text/xml'
+              textxml: 'text/xml',
+              unknown: 'unknown/unknown',
+              applicationunknown: 'application/unknown',
+              wildcard: '*/*'
             };
             const headers = {
               'Content-Type': types[request.endpoint] || 'text/html; charset=utf-8'
@@ -248,6 +254,10 @@ void main() {
       'application/xml',
       'text/xml',
       'application/foo+xml',
+      'unknown/unknown',
+      'unknown/unknown; charset=utf-8',
+      'application/unknown',
+      '*/*',
     ]) {
       expect(isExecutablePluginDocumentType(type), isTrue, reason: '$type');
     }
@@ -258,6 +268,50 @@ void main() {
       'application/wasm',
     ]) {
       expect(isExecutablePluginDocumentType(type), isFalse, reason: type);
+    }
+  });
+
+  test('MIME-sniffed HTML keeps CSP after navigation drops embed', () async {
+    const id = 'surface.csp.reaplugin';
+    final handler = await _handler(id);
+    for (final (endpoint, contentType) in [
+      ('unknown', 'unknown/unknown'),
+      ('applicationunknown', 'application/unknown'),
+      ('wildcard', '*/*'),
+    ]) {
+      final response = await _get(handler, id, endpoint, 'ui=1');
+      expect(response.headers['content-type'], contentType, reason: endpoint);
+      expect(
+        response.headers['content-security-policy'],
+        pluginSurfaceContentSecurityPolicy,
+        reason: endpoint,
+      );
+    }
+  });
+
+  test('sheet marker treats MIME-sniffed HTML to a surface-less plugin as executable', () async {
+    const id = 'ordinary.page.reaplugin';
+    final handler = await _handler(id, hasSurfaces: false);
+    for (final (endpoint, contentType) in [
+      ('unknown', 'unknown/unknown'),
+      ('applicationunknown', 'application/unknown'),
+      ('wildcard', '*/*'),
+    ]) {
+      final response = await _get(
+        handler,
+        id,
+        endpoint,
+        'ui=1',
+        headers: {
+          'user-agent': 'Mozilla/5.0 $pluginSurfaceSheetUserAgentToken',
+        },
+      );
+      expect(response.headers['content-type'], contentType, reason: endpoint);
+      expect(
+        response.headers['content-security-policy'],
+        pluginSurfaceContentSecurityPolicy,
+        reason: endpoint,
+      );
     }
   });
 

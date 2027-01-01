@@ -29,6 +29,9 @@ bool isExecutablePluginDocumentType(String? contentType) {
       mime == 'image/svg+xml' ||
       mime == 'application/xml' ||
       mime == 'text/xml' ||
+      mime == 'unknown/unknown' ||
+      mime == 'application/unknown' ||
+      mime == '*/*' ||
       mime.endsWith('+xml');
 }
 
