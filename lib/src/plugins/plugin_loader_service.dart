@@ -1955,7 +1955,13 @@ class PluginLoaderService {
   dynamic _reconciledPersistedValue(String key, dynamic schema, dynamic value) {
     if (value == null) return null;
     if (schema is! Map) return value;
-    if (pluginSettingHint(schema, 'hidden')) return value;
+    // Hidden string enums preserve legacy choices that are no longer listed,
+    // but hidden scalar and secure settings still reconcile their stored type.
+    if (pluginSettingHint(schema, 'hidden') &&
+        schema['type'] == 'enum' &&
+        value is String) {
+      return value;
+    }
     if (schema['type'] == 'enum') {
       final enumValues = parsePluginEnumValues(key, schema);
       if (enumValues.contains(value)) return value;

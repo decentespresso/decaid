@@ -98,4 +98,29 @@ void main() {
     expect(reloaded['HiddenMode'], 'legacy');
     expect(reloaded['Visible'], 'b');
   });
+
+  test('hidden scalar setting reconciles after a manifest retype', () async {
+    final manifest = jsonDecode(_manifest()) as Map<String, dynamic>;
+    manifest['settings'] = {
+      'HiddenCount': {'type': 'number', 'default': 7, 'hidden': true},
+      'Visible': {
+        'type': 'enum',
+        'values': ['a', 'b'],
+        'default': 'a',
+      },
+    };
+    final dir = Directory('${tempDir.path}/plugins/$_id');
+    File('${dir.path}/manifest.json').writeAsStringSync(jsonEncode(manifest));
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      'plugin.settings.$_id',
+      jsonEncode({'HiddenCount': 'not-a-number', 'Visible': 'a'}),
+    );
+
+    await service.initialize();
+
+    final loaded = await service.pluginSettings(_id);
+    expect(loaded['HiddenCount'], 7);
+    expect(loaded['Visible'], 'a');
+  });
 }
