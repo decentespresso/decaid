@@ -3402,7 +3402,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get deviceSettings => '设备设定';
 
   @override
+  String get deviceDiagnostics => '设备诊断';
+
+  @override
   String get unableToOpenDeviceSettings => '无法打开设备设定。';
+
+  @override
+  String get unableToOpenDeviceDiagnostics => '无法打开设备诊断。';
 
   @override
   String get preferenceSavedTakesEffectOnNextApp => '偏好已保存。下次启动应用时生效。';
@@ -7674,7 +7680,13 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
   String get deviceSettings => '裝置設定';
 
   @override
+  String get deviceDiagnostics => '裝置診斷';
+
+  @override
   String get unableToOpenDeviceSettings => '無法開啟裝置設定。';
+
+  @override
+  String get unableToOpenDeviceDiagnostics => '無法開啟裝置診斷。';
 
   @override
   String get preferenceSavedTakesEffectOnNextApp => '偏好已儲存。下次啟動應用程式時生效。';

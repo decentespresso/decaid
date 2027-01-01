@@ -5953,8 +5953,20 @@ abstract class AppLocalizations {
   /// Not in the DE1 translation sheet; zh and zh_Hant need native review.
   ///
   /// In en, this message translates to:
+  /// **'Device diagnostics'**
+  String get deviceDiagnostics;
+
+  /// Not in the DE1 translation sheet; zh and zh_Hant need native review.
+  ///
+  /// In en, this message translates to:
   /// **'Unable to open device settings.'**
   String get unableToOpenDeviceSettings;
+
+  /// Not in the DE1 translation sheet; zh and zh_Hant need native review.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to open device diagnostics.'**
+  String get unableToOpenDeviceDiagnostics;
 
   /// Not in the DE1 translation sheet; zh and zh_Hant need native review.
   ///

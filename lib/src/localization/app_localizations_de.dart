@@ -3562,7 +3562,14 @@ class AppLocalizationsDe extends AppLocalizations {
   String get deviceSettings => 'Device settings';
 
   @override
+  String get deviceDiagnostics => 'Device diagnostics';
+
+  @override
   String get unableToOpenDeviceSettings => 'Unable to open device settings.';
+
+  @override
+  String get unableToOpenDeviceDiagnostics =>
+      'Unable to open device diagnostics.';
 
   @override
   String get preferenceSavedTakesEffectOnNextApp =>
