@@ -186,7 +186,7 @@ void main() {
   );
 
   testWidgets(
-    'persistence failures show feedback and still prompt after a failed claim',
+    'persistence failures show feedback and wait for retry before prompting',
     (tester) async {
       final prompts = <bool>[];
       final service = _FailOnceExemptionSettingsService();
@@ -203,8 +203,14 @@ void main() {
       await tester.tap(toggle);
       await tester.pumpAndSettle();
       expect(controller.keepServiceRunning, isTrue);
-      expect(prompts, hasLength(1));
+      expect(prompts, isEmpty);
       expect(find.textContaining('Failed to save settings'), findsOneWidget);
+
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(prompts, hasLength(1));
 
       final failing = _FailSetKeepServiceRunningSettingsService();
       await tester.pumpWidget(const SizedBox());

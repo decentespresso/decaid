@@ -205,7 +205,7 @@ class AdvancedPage extends StatelessWidget {
                             ),
                           );
                         }
-                        prompt = true;
+                        return;
                       }
                       if (prompt) await requestBatteryOptimizationExemption();
                     },
