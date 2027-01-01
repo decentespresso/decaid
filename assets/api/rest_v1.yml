@@ -10885,6 +10885,46 @@ components:
           items:
             type: string
           description: Allowed values. Required when `type` is `enum`, otherwise absent.
+        hidden:
+          type: boolean
+          description: >
+            Presentation hint. When true, generated settings forms do not show
+            the setting; the plugin owns it through its own pages. The stored
+            value is kept on save. Hidden non-secure string enums also preserve
+            legacy out-of-range stored values on load; hidden scalars and
+            secure settings still reconcile to the declared schema. Hosts and
+            skins that do not know the hint show the setting as usual.
+        advanced:
+          type: boolean
+          description: >
+            Presentation hint. When true, generated forms place the setting in
+            a collapsed "Advanced" section.
+        multiline:
+          type: boolean
+          description: >
+            Presentation hint for `string` settings. Generated forms use a
+            multi-line field. The stored value is unchanged.
+        valueLabels:
+          type: object
+          additionalProperties:
+            type: string
+          description: >
+            Presentation hint for `enum` and `boolean` settings: display label
+            per stored value. For boolean settings the keys are the JSON strings
+            `"true"` and `"false"`. Values without a label fall back as before
+            (the raw enum value or the localized Enabled/Disabled text). The
+            stored value is always unchanged.
+        valueDescriptions:
+          type: object
+          additionalProperties:
+            type: string
+          description: >
+            Presentation hint for `enum` and `boolean` settings: one
+            explanatory line per stored value (for boolean settings, keys are
+            the JSON strings `"true"` and `"false"`). When an enum value has
+            one, the native form renders the enum as a list of choices with
+            subtitles; for boolean settings the active value's line appears
+            under the switch.
       example:
         type: boolean
         label: Upload shots automatically

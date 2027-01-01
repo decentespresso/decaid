@@ -171,4 +171,97 @@ void main() {
           'human-friendly name',
     );
   });
+
+  test('display hints resolve with raw-value fallback', () {
+    final schema = {
+      'hidden': true,
+      'advanced': 'yes',
+      'valueLabels': {'off': ' Off ', 'on': ''},
+      'valueDescriptions': {'on': 'Turns it on', 'off': 42},
+    };
+    expect(pluginSettingHint(schema, 'hidden'), isTrue);
+    expect(pluginSettingHint(schema, 'advanced'), isFalse);
+    expect(pluginSettingHint('not a map', 'hidden'), isFalse);
+    expect(pluginSettingValueLabel(schema, 'off'), 'Off');
+    expect(pluginSettingValueLabel(schema, 'on'), 'on');
+    expect(pluginSettingValueLabel({'valueLabels': []}, 'x'), 'x');
+    expect(pluginSettingValueDescription(schema, 'on'), 'Turns it on');
+    expect(pluginSettingValueDescription(schema, 'off'), isNull);
+  });
+
+  test(
+    'valueLabels and valueDescriptions skip blank or non-string entries',
+    () {
+      final schema = {
+        'valueLabels': {'a': ' ', 'b': 42, 'c': null, 'd': ' D '},
+        'valueDescriptions': {'a': ' ', 'b': 42, 'c': null, 'd': ' Explain '},
+      };
+      expect(pluginSettingValueLabel(schema, 'a'), 'a');
+      expect(pluginSettingValueLabel(schema, 'b'), 'b');
+      expect(pluginSettingValueLabel(schema, 'c'), 'c');
+      expect(pluginSettingValueLabel(schema, 'd'), 'D');
+      expect(pluginSettingValueLabel(schema, 'missing'), 'missing');
+      expect(pluginSettingValueDescription(schema, 'a'), isNull);
+      expect(pluginSettingValueDescription(schema, 'b'), isNull);
+      expect(pluginSettingValueDescription(schema, 'c'), isNull);
+      expect(pluginSettingValueDescription(schema, 'd'), 'Explain');
+    },
+  );
+
+  test(
+    'boolean valueLabels and valueDescriptions accept string and bool keys',
+    () {
+      final stringKeys = {
+        'valueLabels': {'true': ' On label ', 'false': ' Off label '},
+        'valueDescriptions': {'true': ' On description ', 'false': ''},
+      };
+      expect(pluginSettingBooleanValueLabel(stringKeys, true), 'On label');
+      expect(pluginSettingBooleanValueLabel(stringKeys, false), 'Off label');
+      expect(
+        pluginSettingBooleanValueDescription(stringKeys, true),
+        'On description',
+      );
+      expect(pluginSettingBooleanValueDescription(stringKeys, false), isNull);
+
+      final boolKeys = {
+        'valueLabels': {true: 'Really on'},
+        'valueDescriptions': {false: 'Really off'},
+      };
+      expect(pluginSettingBooleanValueLabel(boolKeys, true), 'Really on');
+      expect(pluginSettingBooleanValueLabel(boolKeys, false), isNull);
+      expect(
+        pluginSettingBooleanValueDescription(boolKeys, false),
+        'Really off',
+      );
+      expect(pluginSettingBooleanValueDescription(boolKeys, true), isNull);
+
+      expect(
+        pluginSettingBooleanValueLabel({
+          'valueLabels': {'true': 42},
+        }, true),
+        isNull,
+      );
+      expect(
+        pluginSettingBooleanValueLabel({
+          'valueLabels': {'true': ' '},
+        }, true),
+        isNull,
+      );
+      expect(pluginSettingBooleanValueLabel('not a map', true), isNull);
+    },
+  );
+
+  test('display hints are documented in the setting schema', () {
+    final documented = (_pluginSettingSchema()['properties'] as YamlMap).keys;
+    expect(
+      documented,
+      containsAll([
+        'hidden',
+        'advanced',
+        'multiline',
+        'valueLabels',
+        'valueDescriptions',
+      ]),
+    );
+  });
 }

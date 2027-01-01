@@ -1370,7 +1370,9 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
     final Map<String, dynamic> newSettings = Map.from(settings);
     final enumValuesByKey = <String, List<String>>{
       for (final entry in settingsSchema.entries)
-        if (entry.value['type'] == 'enum' && entry.value['secure'] != true)
+        if (entry.value['type'] == 'enum' &&
+            entry.value['secure'] != true &&
+            !pluginSettingHint(entry.value, 'hidden'))
           entry.key: parsePluginEnumValues(entry.key, entry.value),
     };
     for (final entry in enumValuesByKey.entries) {
@@ -1403,7 +1405,6 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
             type: entry.value['type'] as String?,
           ),
     };
-
     await showDialog<void>(
       context: context,
       builder: (context) => StatefulBuilder(
@@ -1422,7 +1423,7 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
               width: double.maxFinite,
               child: ListView(
                 shrinkWrap: true,
-                children: settingsSchema.entries.map((entry) {
+                children: _groupedSettingFields(settingsSchema, (entry) {
                   final key = entry.key;
                   final schema = entry.value;
                   final currentValue = newSettings[key];
@@ -1442,10 +1443,40 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
 
                   String getDisplayValue(dynamic value) {
                     if (value == null) return '';
+                    if (value is String && enumValues.contains(value)) {
+                      return pluginSettingValueLabel(schema, value);
+                    }
+                    if (value is bool) {
+                      return pluginSettingBooleanValueLabel(schema, value) ??
+                          (value
+                              ? context.l10n.enabled
+                              : context.l10n.disabled);
+                    }
                     return value.toString();
                   }
 
+                  final booleanValue = currentValue is bool
+                      ? currentValue
+                      : defaultValue is bool
+                      ? defaultValue
+                      : false;
+                  final booleanLabel = pluginSettingBooleanValueLabel(
+                    schema,
+                    booleanValue,
+                  );
+                  final booleanDescription =
+                      pluginSettingBooleanValueDescription(
+                        schema,
+                        booleanValue,
+                      );
+
+                  final hasValueDescriptions = enumValues.any(
+                    (value) =>
+                        pluginSettingValueDescription(schema, value) != null,
+                  );
+
                   return Padding(
+                    key: ValueKey('plugin-setting-$key'),
                     padding: const EdgeInsets.only(bottom: 16),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1511,7 +1542,7 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                           Row(
                             children: [
                               ShadSwitch(
-                                value: currentValue ?? defaultValue ?? false,
+                                value: booleanValue,
                                 onChanged: (value) {
                                   setState(() {
                                     newSettings[key] = value;
@@ -1519,11 +1550,30 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                                 },
                               ),
                               const SizedBox(width: 8),
-                              Text(
-                                currentValue ?? defaultValue ?? false
-                                    ? context.l10n.enabled
-                                    : context.l10n.disabled,
-                                style: const TextStyle(fontSize: 14),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      booleanLabel ??
+                                          (booleanValue
+                                              ? context.l10n.enabled
+                                              : context.l10n.disabled),
+                                      style: const TextStyle(fontSize: 14),
+                                    ),
+                                    if (booleanDescription != null)
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 2),
+                                        child: Text(
+                                          booleanDescription,
+                                          style: TextStyle(
+                                            color: Colors.grey[600],
+                                            fontSize: 12,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
                               ),
                             ],
                           )
@@ -1543,13 +1593,45 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                               }
                             },
                           )
+                        else if (schema['type'] == 'enum' &&
+                            hasValueDescriptions)
+                          ShadRadioGroup<String>(
+                            initialValue: selectedEnumValue,
+                            spacing: 8,
+                            onChanged: (value) {
+                              if (value != null) {
+                                setState(() {
+                                  newSettings[key] = value;
+                                });
+                              }
+                            },
+                            items: [
+                              for (final value in enumValues)
+                                ShadRadio<String>(
+                                  value: value,
+                                  label: Text(
+                                    pluginSettingValueLabel(schema, value),
+                                  ),
+                                  sublabel:
+                                      switch (pluginSettingValueDescription(
+                                        schema,
+                                        value,
+                                      )) {
+                                        final String description => Text(
+                                          description,
+                                        ),
+                                        null => null,
+                                      },
+                                ),
+                            ],
+                          )
                         else if (schema['type'] == 'enum')
                           ShadSelect<String>(
                             initialValue: selectedEnumValue,
                             enabled: enumValues.isNotEmpty,
                             placeholder: Text(context.l10n.selectAValue),
                             selectedOptionBuilder: (context, value) =>
-                                Text(value),
+                                Text(pluginSettingValueLabel(schema, value)),
                             onChanged: (value) {
                               if (value != null) {
                                 setState(() {
@@ -1561,10 +1643,29 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                                 .map(
                                   (value) => ShadOption<String>(
                                     value: value,
-                                    child: Text(value),
+                                    child: Text(
+                                      pluginSettingValueLabel(schema, value),
+                                    ),
                                   ),
                                 )
                                 .toList(),
+                          )
+                        else if (schema['type'] == 'string' &&
+                            schema['secure'] != true &&
+                            pluginSettingHint(schema, 'multiline'))
+                          ShadInput(
+                            placeholder: Text(context.l10n.enterValue),
+                            initialValue: getDisplayValue(
+                              currentValue ?? defaultValue,
+                            ),
+                            minLines: 3,
+                            maxLines: null,
+                            keyboardType: TextInputType.multiline,
+                            onChanged: (value) {
+                              setState(() {
+                                newSettings[key] = value;
+                              });
+                            },
                           )
                         else
                           ShadInput(
@@ -1593,7 +1694,7 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                       ],
                     ),
                   );
-                }).toList(),
+                }),
               ),
             ),
             actions: [
@@ -1622,6 +1723,10 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
                               {'isSet': draft.originalIsSet};
                         }
                       }
+                      outgoing.removeWhere(
+                        (key, _) =>
+                            pluginSettingHint(settingsSchema[key], 'hidden'),
+                      );
                       await widget.pluginLoaderService.savePluginSettings(
                         pluginId,
                         outgoing,
@@ -1650,6 +1755,32 @@ class _PluginsSettingsViewState extends State<PluginsSettingsView> {
         },
       ),
     );
+  }
+
+  List<Widget> _groupedSettingFields(
+    Map<String, dynamic> schema,
+    Widget Function(MapEntry<String, dynamic> entry) buildField,
+  ) {
+    final visible = schema.entries.where(
+      (entry) => !pluginSettingHint(entry.value, 'hidden'),
+    );
+    final advanced = visible
+        .where((entry) => pluginSettingHint(entry.value, 'advanced'))
+        .map(buildField)
+        .toList();
+    return [
+      ...visible
+          .where((entry) => !pluginSettingHint(entry.value, 'advanced'))
+          .map(buildField),
+      if (advanced.isNotEmpty)
+        ExpansionTile(
+          title: Text(context.l10n.advanced),
+          tilePadding: EdgeInsets.zero,
+          childrenPadding: EdgeInsets.zero,
+          maintainState: true,
+          children: advanced,
+        ),
+    ];
   }
 
   Widget _buildDecentAccountStatus(Future<DecentAccountStatus> status) {

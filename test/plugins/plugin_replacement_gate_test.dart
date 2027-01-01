@@ -1114,6 +1114,93 @@ function createPlugin(host) {
       expect((await loader.pluginSettings(id))['name'], 'kept');
     });
 
+    test(
+      'a hidden secure retype still asks before clearing the secret',
+      () async {
+        await installConfigured();
+        final retyped = manifestJson(version: '1.0.1');
+        (retyped['settings'] as Map)['token'] = {
+          'type': 'number',
+          'secure': true,
+          'hidden': true,
+        };
+
+        await expectLater(
+          loader.updatePluginSource(
+            id,
+            manifestJson: retyped,
+            pluginJs: pluginJs(),
+            approveReplacement: (_) => null,
+          ),
+          throwsA(
+            isA<PluginReplacementApprovalRequiredException>().having(
+              (e) => e.replacement.dropsSecureSettings,
+              'dropsSecureSettings',
+              isTrue,
+            ),
+          ),
+        );
+        expect((await loader.pluginSettings(id))['token'], {'isSet': true});
+
+        final removed = <String>[];
+        await loader.updatePluginSource(
+          id,
+          manifestJson: retyped,
+          pluginJs: pluginJs(),
+          approveReplacement: (_) => PluginReplacementDecision(
+            keepSecureSettings: true,
+            onSecureSettingsCleared: removed.addAll,
+          ),
+        );
+        expect(removed, ['token']);
+        expect(await loader.hasStoredSecureSettings(id), isFalse);
+      },
+    );
+
+    test(
+      'a hidden secure enum retype still asks before clearing the secret',
+      () async {
+        await installConfigured();
+        final retyped = manifestJson(version: '1.0.1');
+        (retyped['settings'] as Map)['token'] = {
+          'type': 'enum',
+          'values': ['a', 'b'],
+          'secure': true,
+          'hidden': true,
+        };
+
+        await expectLater(
+          loader.updatePluginSource(
+            id,
+            manifestJson: retyped,
+            pluginJs: pluginJs(),
+            approveReplacement: (_) => null,
+          ),
+          throwsA(
+            isA<PluginReplacementApprovalRequiredException>().having(
+              (e) => e.replacement.dropsSecureSettings,
+              'dropsSecureSettings',
+              isTrue,
+            ),
+          ),
+        );
+        expect((await loader.pluginSettings(id))['token'], {'isSet': true});
+
+        final removed = <String>[];
+        await loader.updatePluginSource(
+          id,
+          manifestJson: retyped,
+          pluginJs: pluginJs(),
+          approveReplacement: (_) => PluginReplacementDecision(
+            keepSecureSettings: true,
+            onSecureSettingsCleared: removed.addAll,
+          ),
+        );
+        expect(removed, ['token']);
+        expect(await loader.hasStoredSecureSettings(id), isFalse);
+      },
+    );
+
     test('a secret saved before the cutover under a key the new manifest '
         'drops is not deleted without a choice', () async {
       final store = _MemoryCredentialStore();
