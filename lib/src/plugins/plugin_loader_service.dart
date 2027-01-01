@@ -318,12 +318,7 @@ class PluginLoaderService {
       }
     }
     for (final notice in pluginManager.notifications.value) {
-      if (notice.namespace == NotificationNamespace.plugin &&
-          notice.id == machineControlNoticeId &&
-          notice.actions.any(
-            (action) =>
-                action.type == NotificationActionType.reviewMachineControl,
-          ) &&
+      if (isHostMachineControlReviewNotice(notice) &&
           _availablePluginsCache.containsKey(notice.sourceId)) {
         pluginManager.notifications.bind(
           notice,
@@ -774,42 +769,10 @@ class PluginLoaderService {
 
   Future<void> _reconcileNotificationPermission(PluginManifest manifest) async {
     if (manifest.permissions.contains(PluginPermissions.notifications)) return;
-    final notices = pluginManager.notifications.value
-        .where(
-          (notice) =>
-              notice.namespace == NotificationNamespace.plugin &&
-              notice.sourceId == manifest.id,
-        )
-        .toList();
-    final preservesMachineControl = notices.any(
-      (notice) =>
-          notice.id == machineControlNoticeId &&
-          notice.actions.any(
-            (action) =>
-                action.type == NotificationActionType.reviewMachineControl,
-          ),
+    await removePluginNoticesPreservingMachineControl(
+      pluginManager.notifications,
+      manifest.id,
     );
-    if (!preservesMachineControl) {
-      await pluginManager.notifications.removeSource(
-        NotificationNamespace.plugin,
-        manifest.id,
-      );
-      return;
-    }
-    for (final notice in notices) {
-      if (notice.id == machineControlNoticeId &&
-          notice.actions.any(
-            (action) =>
-                action.type == NotificationActionType.reviewMachineControl,
-          )) {
-        continue;
-      }
-      await pluginManager.notifications.removeSource(
-        NotificationNamespace.plugin,
-        manifest.id,
-        notice.id,
-      );
-    }
   }
 
   static void _deleteQuietly(File file) {

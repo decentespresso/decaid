@@ -477,7 +477,7 @@ function createPlugin(host) {
         final dir = Directory('${tempDir.path}/review_restart_source')
           ..createSync(recursive: true);
         final manifest = manifestJson(reviewId)
-          ..['permissions'] = ['api', 'emit', 'notifications'];
+          ..['permissions'] = ['api', 'emit'];
         File('${dir.path}/manifest.json')
             .writeAsStringSync(jsonEncode(manifest));
         File('${dir.path}/plugin.js').writeAsStringSync('''

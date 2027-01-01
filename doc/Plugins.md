@@ -349,8 +349,13 @@ notices the host posts under the plugin's name, such as the
 (`validation`) and `host.dismissNotification` leaves them in place, with or
 without an ID. Shutdown and reload retain messages but retire action bindings;
 explicit unload, disable, uninstall, removal of the notification permission,
-programmatic resolution remove the relevant messages. Startup also removes
-retained notices from missing or disabled plugins.
+programmatic resolution remove the relevant messages. A host-owned
+`host.machine-control` Review notice is the exception: it is not plugin-posted,
+so removing the plugin's `notifications` permission or loading a plugin without
+it preserves that Review notice. Startup also removes retained notices from
+missing or disabled plugins, then rebinds retained host machine-control Review
+notices for installed, loaded or auto-loaded plugins so Review remains
+available after a restart.
 Failed saves preserve the previous visible state and report an error. Corrupt or
 unknown saved snapshots remain untouched rather than resetting the center.
 

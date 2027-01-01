@@ -52,6 +52,38 @@ enum _PendingOpKind { fetch, pluginHttp, decentProxy, localApi }
 /// grant.
 const machineControlNoticeId = 'host.machine-control';
 
+bool isHostMachineControlReviewNotice(NativeNotification notice) =>
+    notice.namespace == NotificationNamespace.plugin &&
+    notice.id == machineControlNoticeId &&
+    notice.actions.any(
+      (action) => action.type == NotificationActionType.reviewMachineControl,
+    );
+
+Future<void> removePluginNoticesPreservingMachineControl(
+  NotificationCenter notifications,
+  String pluginId,
+) async {
+  final notices = notifications.value
+      .where(
+        (notice) =>
+            notice.namespace == NotificationNamespace.plugin &&
+            notice.sourceId == pluginId,
+      )
+      .toList();
+  if (!notices.any(isHostMachineControlReviewNotice)) {
+    await notifications.removeSource(NotificationNamespace.plugin, pluginId);
+    return;
+  }
+  for (final notice in notices) {
+    if (isHostMachineControlReviewNotice(notice)) continue;
+    await notifications.removeSource(
+      NotificationNamespace.plugin,
+      pluginId,
+      notice.id,
+    );
+  }
+}
+
 bool _noMachineControl(String _) => false;
 
 enum PluginManagerLifecycle { active, disposing, disposed }
@@ -3681,7 +3713,7 @@ class PluginManager {
           );
         }
         if (!manifest.permissions.contains(PluginPermissions.notifications)) {
-          await notifications.removeSource(NotificationNamespace.plugin, id);
+          await removePluginNoticesPreservingMachineControl(notifications, id);
         }
       }
       _log.info("loaded: $id");
