@@ -176,12 +176,38 @@ class AdvancedPage extends StatelessWidget {
                   child: ShadSwitch(
                     value: controller.keepServiceRunning,
                     onChanged: (v) async {
-                      await controller.setKeepServiceRunning(v);
-                      if (v &&
-                          await controller
-                              .claimKeepServiceRunningBatteryExemptionPrompt()) {
-                        await requestBatteryOptimizationExemption();
+                      try {
+                        await controller.setKeepServiceRunning(v);
+                      } catch (error) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                context.l10n.failedToSaveSettings(error),
+                              ),
+                            ),
+                          );
+                        }
+                        return;
                       }
+                      if (!v) return;
+                      var prompt = false;
+                      try {
+                        prompt = await controller
+                            .claimKeepServiceRunningBatteryExemptionPrompt();
+                      } catch (error) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                context.l10n.failedToSaveSettings(error),
+                              ),
+                            ),
+                          );
+                        }
+                        prompt = true;
+                      }
+                      if (prompt) await requestBatteryOptimizationExemption();
                     },
                     label: Text(context.l10n.keepServiceRunning),
                   ),

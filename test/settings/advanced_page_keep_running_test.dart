@@ -15,6 +15,7 @@ void main() {
     WidgetTester tester, {
     List<bool>? batteryPrompts,
     MockSettingsService? service,
+    bool requireAttemptedFlag = true,
   }) async {
     final settingsService = service ?? MockSettingsService();
     final controller = SettingsController(settingsService);
@@ -22,18 +23,20 @@ void main() {
     await controller.loadSettings();
     await tester.pumpWidget(
       ShadApp(
-        home: AdvancedPage(
-          controller: controller,
-          requestBatteryOptimizationExemption: () async {
-            batteryPrompts?.add(true);
-            final attempted = await settingsService
-                .keepServiceRunningBatteryExemptionRequested();
-            if (!attempted) {
-              throw StateError(
-                'the attempted prompt must be persisted before asking',
-              );
-            }
-          },
+        home: ScaffoldMessenger(
+          child: AdvancedPage(
+            controller: controller,
+            requestBatteryOptimizationExemption: () async {
+              batteryPrompts?.add(true);
+              final attempted = await settingsService
+                  .keepServiceRunningBatteryExemptionRequested();
+              if (requireAttemptedFlag && !attempted) {
+                throw StateError(
+                  'the attempted prompt must be persisted before asking',
+                );
+              }
+            },
+          ),
         ),
       ),
     );
@@ -182,6 +185,48 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.android),
   );
 
+  testWidgets(
+    'persistence failures show feedback and still prompt after a failed claim',
+    (tester) async {
+      final prompts = <bool>[];
+      final service = _FailOnceExemptionSettingsService();
+      final (controller, _) = await pumpPage(
+        tester,
+        batteryPrompts: prompts,
+        service: service,
+        requireAttemptedFlag: false,
+      );
+      final toggle = find.widgetWithText(ShadSwitch, label);
+      await tester.ensureVisible(toggle);
+      await tester.pumpAndSettle();
+
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(controller.keepServiceRunning, isTrue);
+      expect(prompts, hasLength(1));
+      expect(find.textContaining('Failed to save settings'), findsOneWidget);
+
+      final failing = _FailSetKeepServiceRunningSettingsService();
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+      final (controller2, _) = await pumpPage(
+        tester,
+        batteryPrompts: prompts,
+        service: failing,
+        requireAttemptedFlag: false,
+      );
+      final toggle2 = find.widgetWithText(ShadSwitch, label);
+      await tester.ensureVisible(toggle2);
+      await tester.pumpAndSettle();
+      await tester.tap(toggle2);
+      await tester.pumpAndSettle();
+      expect(controller2.keepServiceRunning, isFalse);
+      expect(prompts, hasLength(1));
+      expect(find.textContaining('Failed to save settings'), findsOneWidget);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
   testWidgets('toggle is hidden off Android', (tester) async {
     await pumpPage(tester);
     expect(find.text(label), findsNothing);
@@ -201,5 +246,27 @@ class _DelayedExemptionSettingsService extends MockSettingsService {
       await writeRelease.future;
     }
     await super.setKeepServiceRunningBatteryExemptionRequested(value);
+  }
+}
+
+class _FailOnceExemptionSettingsService extends MockSettingsService {
+  var failed = false;
+
+  @override
+  Future<void> setKeepServiceRunningBatteryExemptionRequested(
+    bool value,
+  ) async {
+    if (!failed) {
+      failed = true;
+      throw StateError('simulated exemption persistence failure');
+    }
+    await super.setKeepServiceRunningBatteryExemptionRequested(value);
+  }
+}
+
+class _FailSetKeepServiceRunningSettingsService extends MockSettingsService {
+  @override
+  Future<void> setKeepServiceRunning(bool value) async {
+    throw StateError('simulated keep-running persistence failure');
   }
 }
