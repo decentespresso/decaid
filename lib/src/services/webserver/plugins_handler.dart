@@ -20,13 +20,32 @@ const pluginSurfaceContentSecurityPolicy =
     "base-uri 'self'; "
     "object-src 'none'";
 
+bool isExecutablePluginDocumentType(String? contentType) {
+  final mime = contentType?.split(';').first.trim().toLowerCase();
+  if (mime == null || mime.isEmpty) return false;
+  return mime == 'text/html' ||
+      mime == 'application/xhtml+xml' ||
+      mime == 'image/svg+xml' ||
+      mime == 'application/xml' ||
+      mime == 'text/xml' ||
+      mime.endsWith('+xml');
+}
+
+bool pluginDeclaresSurfaces(PluginManifest manifest) =>
+    manifest.surfaces.isNotEmpty ||
+    manifest.drivers.any((driver) => driver.surfaces.isNotEmpty);
+
 Response applyPluginSurfaceContentSecurityPolicy(
   Response response, {
-  required bool embeddedRequest,
+  bool embeddedRequest = false,
+  bool surfacePlugin = false,
 }) {
-  final contentType = response.headers['content-type']?.toLowerCase() ?? '';
-  final isHtml = contentType.split(';').first.trim() == 'text/html';
-  if (!embeddedRequest && !isHtml) return response;
+  final executableDocument = isExecutablePluginDocumentType(
+    response.headers['content-type'],
+  );
+  if (!embeddedRequest && !(surfacePlugin && executableDocument)) {
+    return response;
+  }
   final existing = response.headers['content-security-policy'];
   final policy = existing == null || existing.trim().isEmpty
       ? pluginSurfaceContentSecurityPolicy
@@ -747,6 +766,7 @@ final class PluginsHandler {
       return applyPluginSurfaceContentSecurityPolicy(
         Response(status, body: responseBody, headers: responseHeaders),
         embeddedRequest: req.url.queryParameters['embed'] == '1',
+        surfacePlugin: pluginDeclaresSurfaces(manifest),
       );
     } on PluginHttpError catch (e) {
       _log.warning("Plugin $id HTTP request failed", e);

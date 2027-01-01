@@ -1960,30 +1960,35 @@ window.flutter_inappwebview?.callHandler("pluginSurface", { type: "close" });
 ```
 
 Only `{type: "close"}` is understood and only the current sheet route closes,
-so repeated or delayed messages cannot pop the underlying page. The WebView
-stays on the surface origin: same-origin main-frame and subframe navigation is
-loaded, while cross-origin subframes and non-`http`/`https` schemes (`file:`,
-`content:`, `javascript:`, custom schemes) are blocked. Cross-origin main-frame
-`http` and `https` navigation opens in the external browser instead of inside
-the sheet; cross-origin main-frame form POSTs are blocked because Android skips
-the navigation callback for them. On Android the pinned `flutter_inappwebview`
-integration also cancels cross-origin subframe loads natively, intercepts
-requests to reject every non-surface-origin target, and restricts the
-JavaScript bridge, handlers and internal scripts to the surface origin and main
-frame. File and content access are disabled. On Linux, where the WebView is a
-no-op, and for **Open in browser**, the page opens in the platform browser with
-`theme` and `lang` but without `embed`.
+so repeated or delayed messages cannot pop the underlying page; a retained
+Close callback becomes a no-op once the sheet is disposed. The WebView stays on
+the surface origin: same-origin main-frame and subframe navigation is loaded,
+while cross-origin subframes and non-`http`/`https` schemes (`file:`, `content:`,
+`javascript:`, custom schemes) are blocked. Cross-origin main-frame `http` and
+`https` navigation opens in the external browser instead of inside the sheet;
+cross-origin main-frame form POSTs are blocked by the host CSP below because
+Android skips the navigation callback for them. On Android the pinned
+`flutter_inappwebview` integration intercepts requests to reject every
+non-surface-origin target and restricts the JavaScript bridge, handlers and
+internal scripts to the surface origin and main frame. File and content access
+are disabled. On Linux, where the WebView is a no-op, and for **Open in
+browser**, the page opens in the platform browser with `theme` and `lang` but
+without `embed`.
 
-Plugin HTML responses and embedded plugin requests also receive a host-enforced
-`Content-Security-Policy`: `default-src 'self'`; inline scripts and styles are
-allowed (`'unsafe-inline'`), and images/fonts/media allow `'self'` plus
-`data:`/`blob:` where needed, while `connect-src`, `frame-src`, `form-action`
-and `base-uri` stay same-origin and `object-src` is `'none'`. A plugin's own
-`Content-Security-Policy` header is preserved and intersected with this host
-policy, so plugins can tighten but not loosen it. External CDN scripts, styles,
-fonts, images, frames, forms and `fetch` targets are blocked, as are `eval` and
-`new Function`. This applies both inside the native sheet (`embed=1`) and to
-HTML pages opened via **Open in browser**.
+Plugins that declare surfaces (plugin-level or driver surfaces) receive a
+host-enforced `Content-Security-Policy` on every executable document they serve
+(`text/html`, `application/xhtml+xml`, `image/svg+xml`, XML variants and
+embedded surface requests), including same-origin navigation that drops the
+`embed` query and pages opened via **Open in browser**: `default-src 'self'`;
+inline scripts and styles are allowed (`'unsafe-inline'`), and images/fonts/media
+allow `'self'` plus `data:`/`blob:` where needed, while `connect-src`,
+`frame-src`, `form-action` and `base-uri` stay same-origin and `object-src` is
+`'none'`. A plugin's own `Content-Security-Policy` header is preserved and
+intersected with this host policy, so plugins can tighten but not loosen it.
+External CDN scripts, styles, fonts, images, frames, forms and `fetch` targets
+are blocked, as are `eval` and `new Function`. Plugins that declare no surfaces
+keep ordinary plugin pages unchanged (unless an explicit embedded surface
+request applies the policy).
 
 ### The `return` parameter
 
