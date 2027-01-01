@@ -105,6 +105,7 @@ class _PluginSurfaceSheetState extends State<PluginSurfaceSheet> {
   }
 
   void _close() {
+    if (!mounted) return;
     if (!_closeGuard.take(context)) return;
     Navigator.of(context).pop();
   }

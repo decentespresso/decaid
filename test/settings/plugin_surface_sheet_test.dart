@@ -336,6 +336,57 @@ void main() {
     },
   );
 
+  testWidgets('retained close callback is inert after the sheet is disposed', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (pageContext) => Scaffold(
+                    body: TextButton(
+                      onPressed: () => showPluginSurface(
+                        pageContext,
+                        surface,
+                        title: 'E64 setup',
+                        useSheet: true,
+                        webView: const Text('page'),
+                      ),
+                      child: const Text('open'),
+                    ),
+                  ),
+                ),
+              ),
+              child: const Text('base'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('base'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    final closeButton = tester.widget<IconButton>(
+      find.widgetWithIcon(IconButton, Icons.close),
+    );
+    final retainedClose = closeButton.onPressed!;
+    retainedClose();
+    await tester.pumpAndSettle();
+    expect(find.byType(PluginSurfaceSheet), findsNothing);
+    expect(find.text('open'), findsOneWidget);
+
+    expect(retainedClose, returnsNormally);
+    await tester.pump();
+    expect(find.text('open'), findsOneWidget);
+    expect(find.text('base'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('close guard ignores repeated and delayed closes', (
     tester,
   ) async {

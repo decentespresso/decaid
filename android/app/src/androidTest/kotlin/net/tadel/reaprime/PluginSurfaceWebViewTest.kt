@@ -1,6 +1,7 @@
 package net.tadel.reaprime
 
 import android.webkit.ValueCallback
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -152,7 +153,10 @@ class PluginSurfaceWebViewTest {
         return server
     }
 
-    private fun newWebView(onFinished: CountDownLatch, ignoreDartResult: Boolean = true): InAppWebView {
+    private fun newWebView(
+        onFinished: CountDownLatch,
+        cancelSubframes: Boolean = false,
+    ): InAppWebView {
         lateinit var view: InAppWebView
         instrumentation.runOnMainSync {
             view = InAppWebView(context)
@@ -162,8 +166,11 @@ class PluginSurfaceWebViewTest {
             view.settings.allowFileAccess = false
             view.settings.allowContentAccess = false
             view.customSettings.useShouldOverrideUrlLoading = true
-            view.customSettings.regexToCancelSubFramesLoading =
-                Pattern.compile("^(?!http://127\\.0\\.0\\.1:\\d+(?:[/?#]|$))[\\s\\S]*$")
+            view.customSettings.regexToCancelSubFramesLoading = if (cancelSubframes) {
+                Pattern.compile("^(?!http://127\\.0\\.0\\.1:8080(?:[/?#]|$))[\\s\\S]*$")
+            } else {
+                null
+            }
             view.layout(0, 0, 800, 600)
         }
         cleanup += {
@@ -181,7 +188,7 @@ class PluginSurfaceWebViewTest {
                     isRedirect: Boolean,
                 ) {
                     // Dart's asynchronous callback cannot change the Java return
-                    // value; the native regex must decide subframe loads.
+                    // value; the native regex decides subframe loads when set.
                 }
 
                 override fun onPageFinished(webView: WebView, url: String) {
@@ -192,23 +199,6 @@ class PluginSurfaceWebViewTest {
         }
         return view
     }
-
-    private fun newWebView(
-        origin: String,
-        onFinished: CountDownLatch,
-    ): InAppWebView {
-        val view = newWebView(onFinished)
-        instrumentation.runOnMainSync {
-            view.customSettings.regexToCancelSubFramesLoading =
-                Pattern.compile(
-                    "^(?!${originPattern(origin)}(?:[/?#]|$))[\\s\\S]*$",
-                )
-        }
-        return view
-    }
-
-    private fun originPattern(origin: String): String =
-        origin.replace(".", "\\.")
 
     private fun load(view: WebView, url: String) {
         instrumentation.runOnMainSync { view.loadUrl(url) }
@@ -234,6 +224,41 @@ class PluginSurfaceWebViewTest {
             Thread.sleep(50)
         }
         assertTrue("condition not reached in ${timeoutMs}ms", condition())
+    }
+
+    private class FakeWebResourceRequest(
+        private val url: String,
+        private val mainFrame: Boolean,
+    ) : WebResourceRequest {
+        override fun getUrl() = android.net.Uri.parse(url)
+        override fun isForMainFrame() = mainFrame
+        override fun isRedirect() = false
+        override fun hasGesture() = false
+        override fun getMethod() = "GET"
+        override fun getRequestHeaders(): MutableMap<String, String> = mutableMapOf()
+    }
+
+    @Test
+    fun nativeRegexCancelsCrossOriginSubframeNavigation() {
+        val finished = CountDownLatch(1)
+        val view = newWebView(finished, cancelSubframes = true)
+        instrumentation.runOnMainSync {
+            val client = view.webViewClient as InAppWebViewClientCompat
+            assertTrue(
+                "cross-origin subframe must be cancelled natively",
+                client.shouldOverrideUrlLoading(
+                    view,
+                    FakeWebResourceRequest("https://evil.example/frame", mainFrame = false),
+                ),
+            )
+            assertFalse(
+                "same-origin subframe must still be allowed",
+                client.shouldOverrideUrlLoading(
+                    view,
+                    FakeWebResourceRequest("http://127.0.0.1:8080/frame", mainFrame = false),
+                ),
+            )
+        }
     }
 
     @Test
@@ -269,17 +294,17 @@ class PluginSurfaceWebViewTest {
             }
         }
 
-        // The pinned Android client ignores subframe decisions; without the
-        // host CSP the cross-origin iframe reaches the other origin.
+        // Native subframe cancellation is disabled for both views so this
+        // isolates the host CSP boundary itself.
         val unprotectedFinished = CountDownLatch(1)
-        val unprotectedView = newWebView(surface.origin, unprotectedFinished)
+        val unprotectedView = newWebView(unprotectedFinished)
         load(unprotectedView, "${surface.origin}/unprotected")
         assertTrue(unprotectedFinished.await(10, TimeUnit.SECONDS))
         waitFor { external.requests.any { it == "GET /frame" } }
 
         external.clearRequests()
         val protectedFinished = CountDownLatch(1)
-        val protectedView = newWebView(surface.origin, protectedFinished)
+        val protectedView = newWebView(protectedFinished)
         load(protectedView, "${surface.origin}/protected")
         assertTrue(protectedFinished.await(10, TimeUnit.SECONDS))
         waitFor { surface.requests.contains("GET /local-frame") }
@@ -397,7 +422,7 @@ class PluginSurfaceWebViewTest {
         // POST navigations skip both Android callbacks; only the host CSP
         // blocks the submission before the request leaves the surface.
         val unprotectedFinished = CountDownLatch(1)
-        val unprotectedView = newWebView(surface.origin, unprotectedFinished)
+        val unprotectedView = newWebView(unprotectedFinished)
         load(unprotectedView, "${surface.origin}/unprotected-post")
         assertTrue(unprotectedFinished.await(10, TimeUnit.SECONDS))
         waitFor { postCount > 0 }
@@ -405,7 +430,7 @@ class PluginSurfaceWebViewTest {
         postCount = 0
 
         val protectedFinished = CountDownLatch(1)
-        val protectedView = newWebView(surface.origin, protectedFinished)
+        val protectedView = newWebView(protectedFinished)
         load(protectedView, "${surface.origin}/protected-post")
         assertTrue(protectedFinished.await(10, TimeUnit.SECONDS))
         Thread.sleep(500)
