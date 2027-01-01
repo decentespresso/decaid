@@ -1881,7 +1881,8 @@ Plugins that declare surfaces (plugin-level or driver surfaces) receive a
 host-enforced `Content-Security-Policy` on every executable document they serve
 (`text/html`, `application/xhtml+xml`, `image/svg+xml`, XML variants, responses
 without a usable `Content-Type` or with sniffable types such as
-`unknown/unknown`, `application/unknown` or `*/*`, and embedded surface
+`unknown/unknown`, `application/unknown`, `*/*`, or malformed content types
+such as `invalid`, and embedded surface
 requests), including same-origin navigation that drops the
 `embed` query and pages opened via **Open in browser**. Every request from the
 native surface sheet carries an explicit `User-Agent` composed from the

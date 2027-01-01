@@ -21,9 +21,15 @@ const pluginSurfaceContentSecurityPolicy =
     "object-src 'none'; "
     "worker-src 'none'";
 
+final RegExp _validMimeType = RegExp(
+  r'^[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+$',
+);
+
 bool isExecutablePluginDocumentType(String? contentType) {
   final mime = contentType?.split(';').first.trim().toLowerCase();
-  if (mime == null || mime.isEmpty) return true;
+  if (mime == null || mime.isEmpty || !_validMimeType.hasMatch(mime)) {
+    return true;
+  }
   return mime == 'text/html' ||
       mime == 'application/xhtml+xml' ||
       mime == 'image/svg+xml' ||
