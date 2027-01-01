@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -52,6 +53,7 @@ class _ControlledKeyValueStore extends FakeKeyValueStoreService {
   _ControlledKeyValueStore({this.failingKeys = const {}});
 
   final Set<String> failingKeys;
+  final Map<String, Completer<void>> gates = {};
   final List<String> writes = [];
 
   @override
@@ -59,6 +61,8 @@ class _ControlledKeyValueStore extends FakeKeyValueStoreService {
     String namespace = 'default',
     required String key,
   }) async {
+    final gate = gates[key];
+    if (gate != null) await gate.future;
     if (failingKeys.contains(key)) {
       throw StateError('storage unavailable');
     }
@@ -2801,6 +2805,127 @@ void main() {
       reason: 'successful initialization must cancel the deadline',
     );
   });
+
+  test(
+    'shot completion waits for storage initialization before checking state',
+    () async {
+      final kvStore = _ControlledKeyValueStore();
+      final shot = _shot();
+      await kvStore.set(
+        namespace: _manifest.id,
+        key: 'serverState',
+        value: jsonEncode({
+          'https://visualizer.coffee': {
+            'shotMap': <String, dynamic>{},
+            'lastUploadedShot': null,
+            'lastVisualizerId': null,
+            'lastCheckedShotId': 'shot-0',
+            'uploadedGrinderModels': <String, dynamic>{},
+            'backSyncCursor': 0,
+            'backSyncState': <String, dynamic>{},
+            'managedLocalTags': <String, dynamic>{},
+          },
+        }),
+      );
+      kvStore.writes.clear();
+      final releaseStorage = Completer<void>();
+      kvStore.gates['serverState'] = releaseStorage;
+
+      final manager = await _loadPlugin('''
+        globalThis.__latestFetches = 0;
+        globalThis.__uploads = [];
+        globalThis.__uploadBodies = [];
+        globalThis.fetch = async (url, init = {}) => {
+          if (url.endsWith('/shots/latest')) {
+            globalThis.__latestFetches += 1;
+            return { ok: true, json: async () => ({ id: 'shot-1' }) };
+          }
+          if (url.endsWith('/shots/shot-1') && (!init.method || init.method === 'GET')) {
+            return { ok: true, json: async () => (${jsonEncode(shot)}) };
+          }
+          if (url.endsWith('/shots/upload')) {
+            globalThis.__uploads = [...globalThis.__uploads, globalThis.__uploads.length + 1];
+            const start = init.body.indexOf('\\r\\n\\r\\n') + 4;
+            const end = init.body.lastIndexOf('\\r\\n--');
+            globalThis.__uploadBodies = [...globalThis.__uploadBodies, JSON.parse(init.body.slice(start, end))];
+            return { ok: true, json: async () => ({ id: 'visualizer-1' }) };
+          }
+          if (url.endsWith('/shots/shot-1') && init.method === 'PUT') {
+            return { ok: true, json: async () => ({}) };
+          }
+          if (url.endsWith('/shots/visualizer-1?essentials=1')) {
+            return { ok: true, json: async () => ({ id: 'visualizer-1', tags: [] }) };
+          }
+          if (url.endsWith('/shots/visualizer-1') && init.method === 'PATCH') {
+            return { ok: true, json: async () => ({ id: 'visualizer-1', updated_at: 1 }) };
+          }
+          throw new Error('Unexpected URL: ' + url + ' ' + (init.method || 'GET'));
+        };
+        ''', kvStore: kvStore);
+
+      final uploaded = manager.emitStream.firstWhere(
+        (event) => event['event'] == 'shotUploaded',
+      );
+      _startAutoUpload(manager);
+      await pumpEventQueue();
+      expect(
+        _jsInt(manager, 'globalThis.__latestFetches'),
+        0,
+        reason: 'shot completion must not inspect or update state before storage loads',
+      );
+
+      releaseStorage.complete();
+      await uploaded.timeout(const Duration(seconds: 5));
+      expect(await _waitForJs(manager, 'globalThis.__uploads.length'), 1);
+      await pumpEventQueue();
+
+      // A repeated completion for the same shot must not be treated as new
+      // because delayed storage overwrote the newer lastCheckedShotId.
+      _startAutoUpload(manager);
+      await _waitForJs(
+        manager,
+        'globalThis.__latestFetches === 2 ? true : null',
+      );
+      await pumpEventQueue();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await pumpEventQueue();
+      expect(
+        await _waitForJs(manager, 'globalThis.__uploads.length'),
+        1,
+        reason: 'the checked shot must not be uploaded twice',
+      );
+      expect(_jsBool(manager, 'globalThis.__latestFetches === 2'), isTrue);
+    },
+  );
+
+  test(
+    'credential verification reports non-authentication HTTP failures',
+    () async {
+      final manager = await _loadPlugin(
+        '''
+        globalThis.fetch = async (url, init = {}) => ({
+          ok: false,
+          status: 404,
+        });
+        ''',
+        settings: {'ServerUrl': 'https://preview.example/prefix'},
+      );
+
+      final response = await _callApi(manager, 'verifyCredentials', {
+        'serverUrl': 'https://preview.example/prefix',
+        'username': 'user',
+        'password': 'secret-value',
+      });
+      final body =
+          jsonDecode(response['body'] as String) as Map<String, dynamic>;
+      expect(response['status'], 200);
+      expect(body['valid'], isFalse);
+      expect(body['serverUrl'], 'https://preview.example/prefix');
+      expect(body['error'], contains('HTTP 404'));
+      expect(body['error'], contains('https://preview.example/prefix'));
+      expect(response['body'], isNot(contains('secret-value')));
+    },
+  );
 
   test('plugin source and manifest versions match', () {
     final sourceVersion = RegExp(r'version:\s*"([^"]+)"')

@@ -530,6 +530,7 @@ function createPlugin(host) {
     isUploading = true;
 
     try {
+      await waitForServerState();
       if (!state.autoUpload) {
         log("Auto upload disabled, skipping");
         return;
@@ -631,7 +632,7 @@ function createPlugin(host) {
     try {
       const response = await visualizerFetch(`${target}/api/me`, { method: "GET", headers }, target, redactionSecrets);
       if (response.status === 401 || response.status === 403) return { valid: false, serverUrl: target, error: `Visualizer rejected the credentials for ${target}. Check the username and password.` };
-      if (!response.ok) throw new Error(`Visualizer returned HTTP ${response.status}. Check that ${target} is a Visualizer server.`);
+      if (!response.ok) return { valid: false, serverUrl: target, error: `Visualizer returned HTTP ${response.status}. Check that ${target} is a Visualizer server.` };
       return { valid: true, serverUrl: target };
     } catch (error) {
       return { valid: false, serverUrl: target, error: connectionError(error, target, redactionSecrets) };
