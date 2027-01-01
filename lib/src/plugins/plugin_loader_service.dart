@@ -773,10 +773,41 @@ class PluginLoaderService {
   }
 
   Future<void> _reconcileNotificationPermission(PluginManifest manifest) async {
-    if (!manifest.permissions.contains(PluginPermissions.notifications)) {
+    if (manifest.permissions.contains(PluginPermissions.notifications)) return;
+    final notices = pluginManager.notifications.value
+        .where(
+          (notice) =>
+              notice.namespace == NotificationNamespace.plugin &&
+              notice.sourceId == manifest.id,
+        )
+        .toList();
+    final preservesMachineControl = notices.any(
+      (notice) =>
+          notice.id == machineControlNoticeId &&
+          notice.actions.any(
+            (action) =>
+                action.type == NotificationActionType.reviewMachineControl,
+          ),
+    );
+    if (!preservesMachineControl) {
       await pluginManager.notifications.removeSource(
         NotificationNamespace.plugin,
         manifest.id,
+      );
+      return;
+    }
+    for (final notice in notices) {
+      if (notice.id == machineControlNoticeId &&
+          notice.actions.any(
+            (action) =>
+                action.type == NotificationActionType.reviewMachineControl,
+          )) {
+        continue;
+      }
+      await pluginManager.notifications.removeSource(
+        NotificationNamespace.plugin,
+        manifest.id,
+        notice.id,
       );
     }
   }
