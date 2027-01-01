@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -48,12 +49,44 @@ Map<String, dynamic> _shot({
   ],
 };
 
+class _ControlledKeyValueStore extends FakeKeyValueStoreService {
+  _ControlledKeyValueStore({this.failingKeys = const {}});
+
+  final Set<String> failingKeys;
+  final Map<String, Completer<void>> gates = {};
+  final List<String> writes = [];
+
+  @override
+  Future<Object?> get({
+    String namespace = 'default',
+    required String key,
+  }) async {
+    final gate = gates[key];
+    if (gate != null) await gate.future;
+    if (failingKeys.contains(key)) {
+      throw StateError('storage unavailable');
+    }
+    return super.get(namespace: namespace, key: key);
+  }
+
+  @override
+  Future<void> set({
+    String namespace = 'default',
+    required String key,
+    required Object value,
+  }) async {
+    writes.add(key);
+    await super.set(namespace: namespace, key: key, value: value);
+  }
+}
+
 Future<PluginManager> _loadPlugin(
   String fetchSource, {
   Map<String, dynamic> settings = const {},
+  FakeKeyValueStoreService? kvStore,
 }) async {
   final manager = PluginManager(
-    kvStore: FakeKeyValueStoreService(),
+    kvStore: kvStore ?? FakeKeyValueStoreService(),
     debugPrepareRealm: (_, js) {
       final setupResult = js.evaluate('''
     globalThis.__testTimers = [];
@@ -509,6 +542,177 @@ void _setRemoteGrinderModel(PluginManager manager, String value) {
 }
 
 void main() {
+  test('uses a normalized custom server for uploads', () async {
+    final shot = _shot();
+    final manager = await _loadPlugin(
+      '''
+      globalThis.__uploadUrl = null;
+      globalThis.fetch = async (url, init = {}) => {
+        if (url.endsWith('/shots/latest')) {
+          return { ok: true, json: async () => ({ id: 'shot-1' }) };
+        }
+        if (url.endsWith('/shots/shot-1') && (!init.method || init.method === 'GET')) {
+          return { ok: true, json: async () => (${jsonEncode(shot)}), text: async () => JSON.stringify(${jsonEncode(shot)}) };
+        }
+        if (url === 'https://mock.example/visualizer/api/shots/upload') {
+          globalThis.__uploadUrl = url;
+          return { ok: true, json: async () => ({ id: 'custom-1' }) };
+        }
+        if (url.endsWith('/shots/shot-1') && init.method === 'PUT') {
+          return { ok: true, json: async () => ({}) };
+        }
+        if (url.endsWith('/shots/custom-1?essentials=1')) {
+          return { ok: true, json: async () => ({ id: 'custom-1', tags: [] }) };
+        }
+        if (url.endsWith('/shots/custom-1') && init.method === 'PATCH') {
+          return { ok: true, json: async () => ({ id: 'custom-1', updated_at: 1 }) };
+        }
+        throw new Error('Unexpected URL: ' + url);
+      };
+    ''',
+      settings: {'ServerUrl': 'https://mock.example/visualizer///'},
+    );
+
+    _startAutoUpload(manager);
+    expect(
+      await _waitForJs(manager, 'globalThis.__uploadUrl'),
+      'https://mock.example/visualizer/api/shots/upload',
+    );
+
+    final manual = await _callApi(manager, 'upload', {'shotId': 'shot-1'});
+    expect(manual['status'], 202);
+    expect(
+      await _waitForJs(manager, 'globalThis.__uploadUrl'),
+      'https://mock.example/visualizer/api/shots/upload',
+    );
+  });
+
+  test(
+    'rejects invalid server URL without falling back to hosted service',
+    () async {
+      final manager = await _loadPlugin(
+        '''
+      globalThis.fetch = async (url, init = {}) => {
+        throw new Error('unexpected request: ' + url);
+      };
+    ''',
+        settings: {'ServerUrl': 'https://mock.example/?token=secret'},
+      );
+
+      final status = await _callApi(manager, 'status', {});
+      final body = jsonDecode(status['body'] as String) as Map<String, dynamic>;
+      expect(body['serverUrl'], 'https://visualizer.coffee');
+      expect(body['serverUrlError'], contains('query'));
+    },
+  );
+
+  test('account validation uses the selected server', () async {
+    final manager = await _loadPlugin(
+      '''
+      globalThis.__accountUrl = null;
+      globalThis.fetch = async (url, init = {}) => {
+        if (url === 'https://mock.example/visualizer/api/me') {
+          globalThis.__accountUrl = url;
+          return { ok: true, json: async () => ({ id: 'user-1' }) };
+        }
+        throw new Error('Unexpected URL: ' + url);
+      };
+    ''',
+      settings: {'ServerUrl': 'https://mock.example/visualizer'},
+    );
+
+    final result = await _callApi(manager, 'verifyCredentials', {
+      'username': 'user',
+      'password': 'password',
+    });
+    expect(jsonDecode(result['body'] as String)['valid'], isTrue);
+    expect(
+      await _waitForJs(manager, 'globalThis.__accountUrl'),
+      'https://mock.example/visualizer/api/me',
+    );
+  });
+
+  test(
+    'preview credentials are explicit and do not change the selected server',
+    () async {
+      final manager = await _loadPlugin(
+        '''
+      globalThis.__previewRequests = [];
+      globalThis.fetch = async (url, init = {}) => {
+        globalThis.__previewRequests.push({url, auth: init.headers.Authorization});
+        return {ok: true, status: 200};
+      };
+    ''',
+        settings: {'ServerUrl': 'https://selected.example'},
+      );
+      final missing = await _callApi(manager, 'verifyCredentials', {
+        'serverUrl': 'https://preview.example',
+      });
+      expect(missing['status'], 400);
+      expect(
+        _jsBool(manager, 'globalThis.__previewRequests.length === 0'),
+        isTrue,
+      );
+      final preview = await _callApi(manager, 'verifyCredentials', {
+        'serverUrl': 'https://preview.example/prefix/',
+        'username': 'preview-user',
+        'password': 'preview-password',
+      });
+      expect(jsonDecode(preview['body'] as String)['valid'], isTrue);
+      expect(
+        _jsBool(
+          manager,
+          'globalThis.__previewRequests[0].url === "https://preview.example/prefix/api/me" && globalThis.__previewRequests[0].auth === "Basic " + btoa("preview-user:preview-password")',
+        ),
+        isTrue,
+      );
+      final status = await _callApi(manager, 'status', {});
+      expect(
+        jsonDecode(status['body'] as String)['serverUrl'],
+        'https://selected.example',
+      );
+    },
+  );
+
+  test(
+    'preview credentials reject invalid candidates before requesting',
+    () async {
+      final manager = await _loadPlugin('''
+      globalThis.__previewRequests = [];
+      globalThis.fetch = async (url, init = {}) => {
+        globalThis.__previewRequests.push(url);
+        return {ok: true, status: 200};
+      };
+    ''');
+      for (final candidate in [
+        'ftp://preview.example',
+        'https://preview.example/?token=secret',
+        'https://user:pass@preview.example',
+        'https://preview.example/../other',
+      ]) {
+        final response = await _callApi(manager, 'verifyCredentials', {
+          'serverUrl': candidate,
+          'username': 'preview-user',
+          'password': 'preview-password',
+        });
+        final body =
+            jsonDecode(response['body'] as String) as Map<String, dynamic>;
+        expect(response['status'], 400, reason: candidate);
+        expect(body['valid'], isFalse, reason: candidate);
+        expect(body['error'], contains('server URL'), reason: candidate);
+        expect(
+          response['body'],
+          isNot(contains('preview-password')),
+          reason: candidate,
+        );
+      }
+      expect(
+        _jsBool(manager, 'globalThis.__previewRequests.length === 0'),
+        isTrue,
+      );
+    },
+  );
+
   test('upload encodes non-zero stage markers', () async {
     final shot = _shot();
     final manager = await _loadPlugin('''
@@ -1081,13 +1285,18 @@ void main() {
       '({remoteTags: globalThis.__remoteTags, patches: globalThis.__patches})',
     );
     await manager.unloadPlugin(_manifest.id);
-    final storedOwnership = await manager.kvStore.get(
+    final storedState = await manager.kvStore.get(
       namespace: _manifest.id,
-      key: 'managedLocalTags',
+      key: 'serverState',
     );
-    expect(jsonDecode(storedOwnership as String), {
-      'visualizer-9': ['washed'],
-    });
+    final serverState =
+        jsonDecode(storedState as String) as Map<String, dynamic>;
+    expect(
+      (serverState['https://visualizer.coffee'] as Map)['managedLocalTags'],
+      {
+        'visualizer-9': ['washed'],
+      },
+    );
 
     await manager.loadPlugin(
       id: _manifest.id,
@@ -1383,8 +1592,8 @@ void main() {
             globalThis.__failTagSync = () => resolve({
               ok: false,
               status: 400,
-              statusText: 'Bad Request',
-              text: async () => '{"error":"param is missing or the value is empty or invalid: shot"}',
+              statusText: 'Authorization: Basic c2Vuc2l0aXZlLXNlY3JldA==',
+              text: async () => '{"error":"Authorization: Basic c2Vuc2l0aXZlLXNlY3JldA=="}',
             });
           });
         }
@@ -1400,7 +1609,12 @@ void main() {
           jsonDecode(response['body'] as String) as Map<String, dynamic>;
 
       expect(response['status'], 202);
-      expect(body, {'visualizer_id': 'visualizer-1', 'tag_sync_pending': true});
+      expect(body, {
+        'visualizer_id': 'visualizer-1',
+        'serverUrl': 'https://visualizer.coffee',
+        'shotUrl': 'https://visualizer.coffee/shots/visualizer-1',
+        'tag_sync_pending': true,
+      });
 
       final tagPatch = await _waitForJs(
         manager,
@@ -1419,8 +1633,37 @@ void main() {
       final event = await errorEvent.timeout(const Duration(seconds: 5));
       expect(event['payload']['error'], contains('Visualizer Premium'));
       expect(event['payload']['error'], contains('HTTP 400'));
+      expect(
+        event['payload']['error'],
+        isNot(contains('c2Vuc2l0aXZlLXNlY3JldA==')),
+      );
     },
   );
+
+  test('malformed remote JSON does not expose response text', () async {
+    final manager = await _loadPlugin('''
+      globalThis.fetch = async (url, init = {}) => {
+        if (url.endsWith('/shots/shot-1') && (!init.method || init.method === 'GET')) {
+          return { ok: true, json: async () => (${jsonEncode(_shot())}), text: async () => JSON.stringify(${jsonEncode(_shot())}) };
+        }
+        if (url.endsWith('/shots/upload')) {
+          return { ok: true, json: async () => { throw new Error('malformed body echoed Authorization: Basic c2Vuc2l0aXZlLXNlY3JldA=='); } };
+        }
+        throw new Error('Unexpected URL: ' + url);
+      };
+    ''');
+    final responseFuture = _callApi(manager, 'upload', {'shotId': 'shot-1'});
+    for (var i = 0; i < 3; i++) {
+      _js(manager).evaluate('globalThis.__runTimers(2000)');
+      while (_js(manager).executePendingJob() > 0) {}
+      await pumpEventQueue();
+    }
+    final response = await responseFuture;
+    expect(response['status'], 502);
+    expect(response['body'], contains('invalid JSON response'));
+    expect(response['body'], isNot(contains('c2Vuc2l0aXZlLXNlY3JldA==')));
+    expect(response['body'], isNot(contains('malformed body echoed')));
+  });
 
   test(
     'upload scales annotations.enjoyment to Visualizer espresso_enjoyment',
@@ -2011,6 +2254,151 @@ void main() {
     },
   );
 
+  test('custom server is used for share-code and profile imports', () async {
+    final manager = await _loadPlugin(
+      '''
+      globalThis.__importUrls = [];
+      globalThis.fetch = async (url, init = {}) => {
+        if (url === 'https://mock.example/prefix/api/shots/shared?code=1234') {
+          globalThis.__importUrls = [...globalThis.__importUrls, url];
+          return { ok: true, json: async () => ([{ id: 'remote-1' }]) };
+        }
+        if (url === 'https://mock.example/prefix/api/shots/remote-1/profile?format=json') {
+          globalThis.__importUrls = [...globalThis.__importUrls, url];
+          return { ok: true, json: async () => ({ id: 'remote-1', title: 'Test profile' }) };
+        }
+        if (url.endsWith('/api/v1/profiles') && init.method === 'POST') {
+          return { ok: true, json: async () => ({ id: 'local-profile' }) };
+        }
+        throw new Error('Unexpected URL: ' + url);
+      };
+    ''',
+      settings: {'ServerUrl': 'https://mock.example/prefix'},
+    );
+
+    final response = await _callApi(manager, 'import', {'shareCode': '1234'});
+    expect(response['status'], 200);
+    expect(await _waitForJs(manager, 'globalThis.__importUrls.length'), 2);
+    expect(
+      _jsBool(
+        manager,
+        'globalThis.__importUrls.every((url) => url.startsWith("https://mock.example/prefix/api/"))',
+      ),
+      isTrue,
+    );
+  });
+
+  test('custom server is used for authenticated back-sync', () async {
+    final kvStore = FakeKeyValueStoreService();
+    await kvStore.set(
+      namespace: _manifest.id,
+      key: 'serverState',
+      value: jsonEncode({
+        'https://mock.example/prefix': {
+          'shotMap': {'remote-1': 'local-1'},
+          'backSyncCursor': 100,
+          'backSyncState': {},
+          'uploadedGrinderModels': {},
+          'managedLocalTags': {},
+        },
+      }),
+    );
+    final manager = await _loadPlugin(
+      '''
+      globalThis.__backSyncUrls = [];
+      globalThis.fetch = async (url, init = {}) => {
+        if (url === 'https://mock.example/prefix/api/me') {
+          globalThis.__backSyncUrls = [...globalThis.__backSyncUrls, url];
+          return { ok: true, json: async () => ({ id: 'user-1' }) };
+        }
+        if (url.startsWith('https://mock.example/prefix/api/shots?sort=updated_at')) {
+          globalThis.__backSyncUrls = [...globalThis.__backSyncUrls, url];
+          return { ok: true, json: async () => ({ user_id: 'user-1', data: [{ id: 'remote-1', updated_at: 110 }] }) };
+        }
+        if (url === 'https://mock.example/prefix/api/shots/remote-1?essentials=1') {
+          globalThis.__backSyncUrls = [...globalThis.__backSyncUrls, url];
+          return { ok: true, json: async () => ({ id: 'remote-1', updated_at: 110, espresso_enjoyment: '80' }) };
+        }
+        if (url.includes('/api/v1/shots?')) {
+          return { ok: true, json: async () => ({ items: [{
+            id: 'local-1', annotations: { extras: {
+              visualizerId: 'remote-1', visualizerServerUrl: 'https://mock.example/prefix',
+            } },
+          }], total: 1 }) };
+        }
+        if (url.endsWith('/api/v1/shots/local-1') && init.method === 'GET') {
+          return {
+            ok: true,
+            json: async () => ({
+              id: 'local-1',
+              annotations: { extras: {
+                visualizerId: 'remote-1',
+                visualizerServerUrl: 'https://mock.example/prefix',
+              } },
+            }),
+          };
+        }
+        if (url.endsWith('/api/v1/shots/local-1') && init.method === 'PUT') {
+          globalThis.__localBackSync = JSON.parse(init.body);
+          return { ok: true, json: async () => ({}) };
+        }
+        throw new Error('Unexpected URL: ' + url);
+      };
+    ''',
+      settings: {'ServerUrl': 'https://mock.example/prefix', 'BackSync': true},
+      kvStore: kvStore,
+    );
+    await _callApi(manager, 'backSyncNow', const {});
+
+    expect(await _waitForJs(manager, 'globalThis.__localBackSync'), isNotNull);
+    expect(
+      _jsBool(
+        manager,
+        'globalThis.__backSyncUrls.every((url) => url.startsWith("https://mock.example/prefix/api/"))',
+      ),
+      isTrue,
+    );
+  });
+
+  test('TLS errors are surfaced without exposing credentials', () async {
+    final manager = await _loadPlugin(
+      '''
+      globalThis.fetch = async (url, init = {}) => {
+        throw new Error('CERTIFICATE_VERIFY_FAILED');
+      };
+    ''',
+      settings: {'ServerUrl': 'https://tls.example'},
+    );
+
+    final response = await _callApi(manager, 'verifyCredentials', {
+      'username': 'user',
+      'password': 'secret-value',
+    });
+    expect(jsonDecode(response['body'] as String)['valid'], isFalse);
+    expect(response['body'], isNot(contains('secret-value')));
+  });
+
+  test('credential verification never returns a candidate secret from a remote error', () async {
+    final manager = await _loadPlugin(
+      '''
+      globalThis.fetch = async () => {
+        throw new Error('transport echoed candidate-password Basic Y2FuZGlkYXRlLXVzZXI6Y2FuZGlkYXRlLXBhc3N3b3Jk');
+      };
+    ''',
+      settings: {'ServerUrl': 'https://verify.example'},
+    );
+
+    final response = await _callApi(manager, 'verifyCredentials', {
+      'username': 'candidate-user',
+      'password': 'candidate-password',
+    });
+    expect(response['body'], isNot(contains('candidate-password')));
+    expect(
+      response['body'],
+      isNot(contains('Y2FuZGlkYXRlLXVzZXI6Y2FuZGlkYXRlLXBhc3N3b3Jk')),
+    );
+  });
+
   test('manual upload of an older shot uses that shot bean batch, not the current one', () async {
     final shot = _shot(context: {'beanBatchId': 'batch-old'});
     final manager = await _loadPlugin(
@@ -2195,6 +2583,351 @@ void main() {
       },
     );
   }
+
+  test('upload errors do not expose an untrusted response body', () async {
+    final manager = await _loadPlugin('''
+      globalThis.__uploadAttempts = 0;
+      globalThis.fetch = async (url, init = {}) => {
+        if (url.endsWith('/shots/shot-1') && (!init.method || init.method === 'GET')) {
+          return { ok: true, json: async () => (${jsonEncode(_shot())}), text: async () => JSON.stringify(${jsonEncode(_shot())}) };
+        }
+        if (url.endsWith('/shots/upload')) {
+          globalThis.__uploadAttempts += 1;
+          return { ok: false, status: 500, text: async () => 'remote echoed shot-secret' };
+        }
+        throw new Error('Unexpected URL: ' + url);
+      };
+    ''');
+
+    final responseFuture = _callApi(manager, 'upload', {'shotId': 'shot-1'});
+    for (var i = 0; i < 3; i++) {
+      _js(manager).evaluate('globalThis.__runTimers(2000)');
+      while (_js(manager).executePendingJob() > 0) {}
+      await pumpEventQueue();
+    }
+    final response = await responseFuture;
+    expect(response['status'], 502);
+    expect(
+      await _waitForJs(manager, 'globalThis.__uploadAttempts'),
+      greaterThan(0),
+    );
+    expect(response['body'], isNot(contains('remote echoed shot-secret')));
+  });
+
+  test(
+    'scopes persisted upload mappings by server across A-B-A reloads',
+    () async {
+      final kvStore = FakeKeyValueStoreService();
+      final shot = _shot();
+      final managerA = await _loadPlugin(
+        _uploadFetchSource(shot),
+        settings: {'ServerUrl': 'https://server-a.example'},
+        kvStore: kvStore,
+      );
+      _startAutoUpload(managerA);
+      await _waitForJs(managerA, 'globalThis.__uploadStamp');
+      await managerA.unloadPlugin(_manifest.id);
+
+      final persistedAfterA = jsonDecode(
+        await kvStore.get(namespace: _manifest.id, key: 'serverState')
+            as String,
+      ) as Map<String, dynamic>;
+      expect(persistedAfterA['https://server-a.example'], isNotNull);
+
+      final managerB = await _loadPlugin(
+        'globalThis.fetch = async () => { throw new Error("unexpected B request"); };',
+        settings: {'ServerUrl': 'https://server-b.example'},
+        kvStore: kvStore,
+      );
+      await managerB.unloadPlugin(_manifest.id);
+
+      final managerAAgain = await _loadPlugin(
+        'globalThis.fetch = async () => { throw new Error("unexpected A request"); };',
+        settings: {'ServerUrl': 'https://server-a.example'},
+        kvStore: kvStore,
+      );
+      final response = await _callApi(managerAAgain, 'lastUpload', {});
+      final body =
+          jsonDecode(response['body'] as String) as Map<String, dynamic>;
+      expect(body['visId'], 'visualizer-1');
+      expect(body['serverUrl'], 'https://server-a.example');
+    },
+  );
+
+  test('storage failure settles initialization with an error and preserves stored state', () async {
+    final kvStore = _ControlledKeyValueStore(
+      failingKeys: const {'managedLocalTags'},
+    );
+    final stored = jsonEncode({
+      'https://visualizer.coffee': {
+        'shotMap': {'visualizer-old': 'shot-old'},
+        'lastUploadedShot': 'shot-old',
+        'lastVisualizerId': 'visualizer-old',
+        'uploadedGrinderModels': <String, dynamic>{},
+        'backSyncCursor': 100,
+        'backSyncState': <String, dynamic>{},
+        'managedLocalTags': <String, dynamic>{},
+      },
+    });
+    await kvStore.set(
+      namespace: _manifest.id,
+      key: 'serverState',
+      value: stored,
+    );
+    kvStore.writes.clear();
+
+    final shot = _shot();
+    final manager = await _loadPlugin('''
+        globalThis.__remoteUploads = 0;
+        globalThis.fetch = async (url, init = {}) => {
+          if (url === 'http://localhost:8080/api/v1/shots/shot-1') {
+            return { ok: true, text: async () => JSON.stringify(${jsonEncode(shot)}) };
+          }
+          if (url.endsWith('/shots/upload')) {
+            globalThis.__remoteUploads += 1;
+            return { ok: true, json: async () => ({ id: 'visualizer-new' }) };
+          }
+          throw new Error('Unexpected URL: ' + url);
+        };
+        ''', kvStore: kvStore);
+    await pumpEventQueue();
+    expect(
+      _jsBool(
+        manager,
+        'globalThis.__testTimers.filter((timer) => timer.delay === 6000).length === 1',
+      ),
+      isTrue,
+      reason: 'the startup deadline must be armed while a read is missing',
+    );
+
+    final beforeDeadline = await _callApi(manager, 'status', {});
+    final beforeBody =
+        jsonDecode(beforeDeadline['body'] as String) as Map<String, dynamic>;
+    expect(beforeBody['storageReady'], isFalse);
+    expect(beforeBody['storageError'], isNull);
+
+    var settled = false;
+    final lastUploadFuture = _callApi(manager, 'lastUpload', {}).then((value) {
+      settled = true;
+      return value;
+    });
+    await pumpEventQueue();
+    expect(
+      settled,
+      isFalse,
+      reason: 'actions stay pending until the startup deadline settles',
+    );
+
+    final fire = _js(manager).evaluate('globalThis.__runTimers(6000)');
+    expect(fire.isError, isFalse, reason: fire.stringResult);
+
+    final lastUpload = await lastUploadFuture;
+    expect(lastUpload['status'], 503);
+    expect(
+      jsonDecode(lastUpload['body'] as String)['error'],
+      contains('plugin storage'),
+    );
+
+    final status = await _callApi(manager, 'status', {});
+    final statusBody =
+        jsonDecode(status['body'] as String) as Map<String, dynamic>;
+    expect(statusBody['storageReady'], isFalse);
+    expect(statusBody['storageError'], contains('plugin storage'));
+
+    final upload = await _callApi(manager, 'upload', {'shotId': 'shot-1'});
+    expect(upload['status'], 503);
+    expect(await _waitForJs(manager, 'globalThis.__remoteUploads'), 0);
+
+    final import = await _callApi(manager, 'import', {'shareCode': '1234'});
+    expect(import['status'], 503);
+
+    final forward = await _callApi(manager, 'forwardSyncNow', {
+      'shotId': 'shot-old',
+    });
+    expect(forward['status'], 503);
+    expect(jsonDecode(forward['body'] as String)['ok'], isFalse);
+
+    final back = await _callApi(manager, 'backSyncNow', {});
+    expect(
+      (jsonDecode(back['body'] as String)['result'] as Map)['error'],
+      contains('plugin storage'),
+    );
+
+    await manager.unloadPlugin(_manifest.id);
+    expect(
+      await kvStore.get(namespace: _manifest.id, key: 'serverState'),
+      stored,
+    );
+    expect(kvStore.writes, isEmpty);
+  });
+
+  test('successful serverState initialization clears the deadline and serves lastUpload', () async {
+    final kvStore = _ControlledKeyValueStore();
+    final stored = jsonEncode({
+      'https://visualizer.coffee': {
+        'shotMap': {'visualizer-1': 'shot-1'},
+        'lastUploadedShot': 'shot-1',
+        'lastVisualizerId': 'visualizer-1',
+        'uploadedGrinderModels': <String, dynamic>{},
+        'backSyncCursor': 100,
+        'backSyncState': <String, dynamic>{},
+        'managedLocalTags': <String, dynamic>{},
+      },
+    });
+    await kvStore.set(
+      namespace: _manifest.id,
+      key: 'serverState',
+      value: stored,
+    );
+    kvStore.writes.clear();
+
+    final manager = await _loadPlugin('''
+        globalThis.fetch = async () => { throw new Error('unexpected request'); };
+        ''', kvStore: kvStore);
+
+    final response = await _callApi(manager, 'lastUpload', {});
+    expect(response['status'], 200);
+    final body = jsonDecode(response['body'] as String) as Map<String, dynamic>;
+    expect(body['reaId'], 'shot-1');
+    expect(body['visId'], 'visualizer-1');
+
+    final status = await _callApi(manager, 'status', {});
+    final statusBody =
+        jsonDecode(status['body'] as String) as Map<String, dynamic>;
+    expect(statusBody['storageReady'], isTrue);
+    expect(statusBody['storageError'], isNull);
+    expect(
+      _jsBool(
+        manager,
+        'globalThis.__testTimers.filter((timer) => timer.delay === 6000).length === 0',
+      ),
+      isTrue,
+      reason: 'successful initialization must cancel the deadline',
+    );
+  });
+
+  test(
+    'shot completion waits for storage initialization before checking state',
+    () async {
+      final kvStore = _ControlledKeyValueStore();
+      final shot = _shot();
+      await kvStore.set(
+        namespace: _manifest.id,
+        key: 'serverState',
+        value: jsonEncode({
+          'https://visualizer.coffee': {
+            'shotMap': <String, dynamic>{},
+            'lastUploadedShot': null,
+            'lastVisualizerId': null,
+            'lastCheckedShotId': 'shot-0',
+            'uploadedGrinderModels': <String, dynamic>{},
+            'backSyncCursor': 0,
+            'backSyncState': <String, dynamic>{},
+            'managedLocalTags': <String, dynamic>{},
+          },
+        }),
+      );
+      kvStore.writes.clear();
+      final releaseStorage = Completer<void>();
+      kvStore.gates['serverState'] = releaseStorage;
+
+      final manager = await _loadPlugin('''
+        globalThis.__latestFetches = 0;
+        globalThis.__uploads = [];
+        globalThis.__uploadBodies = [];
+        globalThis.fetch = async (url, init = {}) => {
+          if (url.endsWith('/shots/latest')) {
+            globalThis.__latestFetches += 1;
+            return { ok: true, json: async () => ({ id: 'shot-1' }) };
+          }
+          if (url.endsWith('/shots/shot-1') && (!init.method || init.method === 'GET')) {
+            return { ok: true, json: async () => (${jsonEncode(shot)}) };
+          }
+          if (url.endsWith('/shots/upload')) {
+            globalThis.__uploads = [...globalThis.__uploads, globalThis.__uploads.length + 1];
+            const start = init.body.indexOf('\\r\\n\\r\\n') + 4;
+            const end = init.body.lastIndexOf('\\r\\n--');
+            globalThis.__uploadBodies = [...globalThis.__uploadBodies, JSON.parse(init.body.slice(start, end))];
+            return { ok: true, json: async () => ({ id: 'visualizer-1' }) };
+          }
+          if (url.endsWith('/shots/shot-1') && init.method === 'PUT') {
+            return { ok: true, json: async () => ({}) };
+          }
+          if (url.endsWith('/shots/visualizer-1?essentials=1')) {
+            return { ok: true, json: async () => ({ id: 'visualizer-1', tags: [] }) };
+          }
+          if (url.endsWith('/shots/visualizer-1') && init.method === 'PATCH') {
+            return { ok: true, json: async () => ({ id: 'visualizer-1', updated_at: 1 }) };
+          }
+          throw new Error('Unexpected URL: ' + url + ' ' + (init.method || 'GET'));
+        };
+        ''', kvStore: kvStore);
+
+      final uploaded = manager.emitStream.firstWhere(
+        (event) => event['event'] == 'shotUploaded',
+      );
+      _startAutoUpload(manager);
+      await pumpEventQueue();
+      expect(
+        _jsInt(manager, 'globalThis.__latestFetches'),
+        0,
+        reason: 'shot completion must not inspect or update state before storage loads',
+      );
+
+      releaseStorage.complete();
+      await uploaded.timeout(const Duration(seconds: 5));
+      expect(await _waitForJs(manager, 'globalThis.__uploads.length'), 1);
+      await pumpEventQueue();
+
+      // A repeated completion for the same shot must not be treated as new
+      // because delayed storage overwrote the newer lastCheckedShotId.
+      _startAutoUpload(manager);
+      await _waitForJs(
+        manager,
+        'globalThis.__latestFetches === 2 ? true : null',
+      );
+      await pumpEventQueue();
+      for (var i = 0; i < 10; i++) {
+        while (_js(manager).executePendingJob() > 0) {}
+        await pumpEventQueue();
+      }
+      expect(
+        await _waitForJs(manager, 'globalThis.__uploads.length'),
+        1,
+        reason: 'the checked shot must not be uploaded twice',
+      );
+      expect(_jsBool(manager, 'globalThis.__latestFetches === 2'), isTrue);
+    },
+  );
+
+  test(
+    'credential verification reports non-authentication HTTP failures',
+    () async {
+      final manager = await _loadPlugin(
+        '''
+        globalThis.fetch = async (url, init = {}) => ({
+          ok: false,
+          status: 404,
+        });
+        ''',
+        settings: {'ServerUrl': 'https://preview.example/prefix'},
+      );
+
+      final response = await _callApi(manager, 'verifyCredentials', {
+        'serverUrl': 'https://preview.example/prefix',
+        'username': 'user',
+        'password': 'secret-value',
+      });
+      final body =
+          jsonDecode(response['body'] as String) as Map<String, dynamic>;
+      expect(response['status'], 200);
+      expect(body['valid'], isFalse);
+      expect(body['serverUrl'], 'https://preview.example/prefix');
+      expect(body['error'], contains('HTTP 404'));
+      expect(body['error'], contains('https://preview.example/prefix'));
+      expect(response['body'], isNot(contains('secret-value')));
+    },
+  );
 
   test('plugin source and manifest versions match', () {
     final sourceVersion = RegExp(r'version:\s*"([^"]+)"')
