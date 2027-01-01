@@ -4506,25 +4506,19 @@ class PluginManager {
 
   Future<void> _cancelDiscoveryBrowse(_ActiveDiscoveryBrowse active) async {
     active.cancelled = true;
-    try {
-      await active.session.cancel();
-    } finally {
-      if (identical(_activeDiscovery[active.pluginId], active)) {
-        _activeDiscovery.remove(active.pluginId);
-      }
+    await active.session.cancel();
+    if (!active.session.shutdownConfirmed) {
+      throw StateError('Discovery shutdown was not confirmed');
+    }
+    if (identical(_activeDiscovery[active.pluginId], active)) {
+      _activeDiscovery.remove(active.pluginId);
     }
   }
 
   Future<void> _cancelActiveDiscoveryForPlugin(String pluginId) async {
     final active = _activeDiscovery[pluginId];
     if (active == null) return;
-    try {
-      await _cancelDiscoveryBrowse(active);
-    } finally {
-      if (identical(_activeDiscovery[pluginId], active)) {
-        _activeDiscovery.remove(pluginId);
-      }
-    }
+    await _cancelDiscoveryBrowse(active);
   }
 
   Future<void> _handleDiscoveryMessage(
@@ -4585,13 +4579,22 @@ class PluginManager {
       _completeOp(op, error: e.message, errorCode: 'validation');
       return;
     }
-    if (_activeDiscovery.containsKey(pluginId)) {
-      _completeOp(
-        op,
-        error: 'A discovery browse is already running',
-        errorCode: 'busy',
-      );
-      return;
+    final existingDiscovery = _activeDiscovery[pluginId];
+    if (existingDiscovery != null) {
+      if (existingDiscovery.cancelled &&
+          !existingDiscovery.session.shutdownConfirmed) {
+        try {
+          await _cancelDiscoveryBrowse(existingDiscovery);
+        } catch (_) {}
+      }
+      if (_activeDiscovery.containsKey(pluginId)) {
+        _completeOp(
+          op,
+          error: 'A discovery browse is already running',
+          errorCode: 'busy',
+        );
+        return;
+      }
     }
     bool accepts(String name) =>
         pluginDiscoveryNameMatches(name, request.namePrefixes);
@@ -4623,13 +4626,18 @@ class PluginManager {
     }
 
     if (outcome is _DiscoveryTimedOut) {
-      await _cancelDiscoveryBrowse(active);
-      releaseActive();
+      try {
+        await _cancelDiscoveryBrowse(active);
+      } catch (error) {
+        _log.warning(
+          'Discovery timeout shutdown was not confirmed for $pluginId: $error',
+        );
+      }
       _completeOp(op, error: 'Discovery timed out');
       return;
     }
     if (outcome is _DiscoveryFailure) {
-      releaseActive();
+      if (session.shutdownConfirmed) releaseActive();
       final error = outcome.error;
       if (error is PluginDiscoveryTimeoutException) {
         _completeOp(op, error: 'Discovery timed out');
@@ -4638,6 +4646,10 @@ class PluginManager {
       } else {
         _completeOp(op, error: 'Discovery failed: $error');
       }
+      return;
+    }
+    if (!session.shutdownConfirmed) {
+      _completeOp(op, error: 'Discovery shutdown was not confirmed');
       return;
     }
     releaseActive();

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 
 import 'package:bonsoir/bonsoir.dart';
@@ -7,6 +8,8 @@ const maxPluginDiscoveryResults = 32;
 const defaultPluginDiscoveryTimeout = Duration(seconds: 3);
 const minPluginDiscoveryTimeout = Duration(milliseconds: 250);
 const maxPluginDiscoveryTimeout = Duration(seconds: 10);
+const pluginDiscoveryStopTimeout = Duration(seconds: 2);
+const maxInFlightPluginDiscoveryResolutions = 8;
 
 final _serviceTypePattern = RegExp(
   r'^_[A-Za-z0-9][A-Za-z0-9-]{0,62}\._(tcp|udp)$',
@@ -203,6 +206,9 @@ typedef PluginMdnsBrowseStarter = PluginMdnsBrowseSession Function(
 abstract interface class PluginMdnsBrowseSession {
   Future<List<PluginMdnsService>> get result;
 
+  /// Whether native browsing resources are confirmed stopped.
+  bool get shutdownConfirmed;
+
   Future<void> cancel();
 }
 
@@ -238,6 +244,9 @@ class PluginMdnsFutureBrowse implements PluginMdnsBrowseSession {
   Future<List<PluginMdnsService>> get result => _result.future;
 
   @override
+  bool get shutdownConfirmed => true;
+
+  @override
   Future<void> cancel() async {
     if (!_result.isCompleted) {
       _result.completeError(const PluginDiscoveryCancelledException());
@@ -268,15 +277,24 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
   late final Future<List<PluginMdnsService>> _result;
   final Completer<void> _timerDone = Completer<void>();
   final Completer<Object> _abort = Completer<Object>();
-  final Completer<void> _finished = Completer<void>();
+  final Completer<void> _cleanupDone = Completer<void>();
   BonsoirDiscovery? _discovery;
   StreamSubscription<BonsoirDiscoveryEvent>? _subscription;
   Timer? _timer;
+  Future<void>? _stopOperation;
+  Object? _stopFailure;
+  StackTrace? _stopFailureStack;
+  bool _shutdownConfirmed = false;
   bool _started = false;
   bool _cancelled = false;
+  bool _cancelAttempted = false;
+  bool _closed = false;
 
   @override
   Future<List<PluginMdnsService>> get result => _result;
+
+  @override
+  bool get shutdownConfirmed => _shutdownConfirmed;
 
   void _abortWith(Object reason) {
     if (_abort.isCompleted) return;
@@ -305,8 +323,85 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
     return completer.future;
   }
 
+  Future<void> _stopNativeWithTimeout() async {
+    final discovery = _discovery;
+    if (discovery == null || _shutdownConfirmed) {
+      _shutdownConfirmed = true;
+      return;
+    }
+    final stop = _stopOperation ??= Future<void>.sync(discovery.stop);
+    try {
+      await stop.timeout(pluginDiscoveryStopTimeout);
+      _shutdownConfirmed = true;
+      _stopOperation = null;
+      _stopFailure = null;
+      _stopFailureStack = null;
+    } catch (error, stackTrace) {
+      _stopFailure = error;
+      _stopFailureStack = stackTrace;
+      if (error is TimeoutException) {
+        // Keep the pending stop future tracked. If it settles later, update
+        // shutdown state instead of allowing a replacement browse to overlap.
+        unawaited(
+          stop.then(
+            (_) {
+              _shutdownConfirmed = true;
+              if (identical(_stopOperation, stop)) _stopOperation = null;
+              _stopFailure = null;
+              _stopFailureStack = null;
+            },
+            onError: (Object error, StackTrace stackTrace) {
+              if (identical(_stopOperation, stop)) _stopOperation = null;
+              _stopFailure = error;
+              _stopFailureStack = stackTrace;
+            },
+          ),
+        );
+      } else if (identical(_stopOperation, stop)) {
+        // A rejected stop may be retried by a later cancel attempt.
+        _stopOperation = null;
+      }
+    }
+  }
+
   Future<List<PluginMdnsService>> _run() async {
     final resolved = <String, BonsoirService>{};
+    final pendingResolves = ListQueue<BonsoirService>();
+    final activeResolveNames = <String>{};
+    var scheduledResolves = 0;
+    var inFlightResolves = 0;
+
+    late void Function() drainResolves;
+    void resolveFinished(String name) {
+      inFlightResolves--;
+      activeResolveNames.remove(name);
+      if (!_closed) drainResolves();
+    }
+
+    drainResolves = () {
+      final discovery = _discovery;
+      if (_closed || discovery == null) return;
+      while (inFlightResolves < maxInFlightPluginDiscoveryResolutions &&
+          pendingResolves.isNotEmpty) {
+        final service = pendingResolves.removeFirst();
+        final name = service.name;
+        inFlightResolves++;
+        Future<void> operation;
+        try {
+          operation = service.resolve(discovery.serviceResolver);
+        } catch (_) {
+          resolveFinished(name);
+          continue;
+        }
+        unawaited(
+          operation.then<void>(
+            (_) => resolveFinished(name),
+            onError: (Object _, StackTrace _) => resolveFinished(name),
+          ),
+        );
+      }
+    };
+
     try {
       _timer = Timer(timeout, () {
         if (_abort.isCompleted || _timerDone.isCompleted) return;
@@ -327,22 +422,24 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
       _subscription = stream.listen((event) {
         switch (event) {
           case BonsoirDiscoveryServiceFoundEvent():
-            if (accepts(event.service.name)) {
-              try {
-                unawaited(
-                  event.service
-                      .resolve(discovery.serviceResolver)
-                      .catchError((Object _) {}),
-                );
-              } catch (_) {}
+            final name = event.service.name;
+            if (!accepts(name) ||
+                resolved.containsKey(name) ||
+                activeResolveNames.contains(name) ||
+                scheduledResolves >= maxPluginDiscoveryResults) {
+              break;
             }
+            scheduledResolves++;
+            activeResolveNames.add(name);
+            pendingResolves.add(event.service);
+            drainResolves();
           case BonsoirDiscoveryServiceResolvedEvent():
             if (accepts(event.service.name)) {
-              resolved[event.service.name] = event.service;
+              _retainResolved(resolved, event.service);
             }
           case BonsoirDiscoveryServiceUpdatedEvent():
             if (accepts(event.service.name)) {
-              resolved[event.service.name] = event.service;
+              _retainResolved(resolved, event.service);
             }
           case BonsoirDiscoveryServiceLostEvent():
             resolved.remove(event.service.name);
@@ -356,19 +453,27 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
       if (_cancelled) throw const PluginDiscoveryCancelledException();
       return resolved.values.map(PluginMdnsService.fromBonsoir).toList();
     } finally {
+      _closed = true;
+      pendingResolves.clear();
       _timer?.cancel();
       final subscription = _subscription;
       _subscription = null;
       try {
         await subscription?.cancel();
       } catch (_) {}
-      final discovery = _discovery;
-      if (discovery != null) {
-        try {
-          await discovery.stop().timeout(const Duration(seconds: 2));
-        } catch (_) {}
-      }
-      if (!_finished.isCompleted) _finished.complete();
+      await _stopNativeWithTimeout();
+      if (!_cleanupDone.isCompleted) _cleanupDone.complete();
+    }
+  }
+
+  void _retainResolved(
+    Map<String, BonsoirService> resolved,
+    BonsoirService service,
+  ) {
+    if (resolved.containsKey(service.name)) {
+      resolved[service.name] = service;
+    } else if (resolved.length < maxPluginDiscoveryResults) {
+      resolved[service.name] = service;
     }
   }
 
@@ -376,6 +481,24 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
   Future<void> cancel() async {
     _cancelled = true;
     _abortWith(const PluginDiscoveryCancelledException());
-    await _finished.future;
+    final retrying = _cancelAttempted;
+    _cancelAttempted = true;
+    await _cleanupDone.future;
+    if (retrying && !_shutdownConfirmed && _stopOperation == null) {
+      await _stopNativeWithTimeout();
+    }
+    if (!_shutdownConfirmed) {
+      final failure = _stopFailure;
+      if (failure != null && failure is! TimeoutException) {
+        Error.throwWithStackTrace(
+          failure,
+          _stopFailureStack ?? StackTrace.current,
+        );
+      }
+      throw TimeoutException(
+        'Discovery shutdown was not confirmed',
+        pluginDiscoveryStopTimeout,
+      );
+    }
   }
 }
