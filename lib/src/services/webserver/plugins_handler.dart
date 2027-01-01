@@ -1,5 +1,39 @@
 part of '../webserver_service.dart';
 
+/// Host-enforced policy for plugin HTML pages served on the API origin.
+///
+/// The WebView can only cancel the initial resource URL on Android; a
+/// same-origin resource that redirects to another origin or a form POST that
+/// skips navigation callbacks would otherwise leave the surface origin. The
+/// browser enforces this policy after redirects and before form submissions or
+/// subframe loads, while keeping inline scripts/styles usable by plugin pages.
+const pluginSurfaceContentSecurityPolicy =
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; "
+    "font-src 'self' data:; "
+    "media-src 'self' data: blob:; "
+    "connect-src 'self'; "
+    "frame-src 'self'; "
+    "form-action 'self'; "
+    "base-uri 'self'; "
+    "object-src 'none'";
+
+Response applyPluginSurfaceContentSecurityPolicy(
+  Response response, {
+  required bool embeddedRequest,
+}) {
+  final contentType = response.headers['content-type']?.toLowerCase() ?? '';
+  final isHtml = contentType.split(';').first.trim() == 'text/html';
+  if (!embeddedRequest && !isHtml) return response;
+  final existing = response.headers['content-security-policy'];
+  final policy = existing == null || existing.trim().isEmpty
+      ? pluginSurfaceContentSecurityPolicy
+      : '$existing, $pluginSurfaceContentSecurityPolicy';
+  return response.change(headers: {'content-security-policy': policy});
+}
+
 final class PluginsHandler {
   final PluginManager pluginManager;
   final PluginLoaderService pluginService;
@@ -710,7 +744,10 @@ final class PluginsHandler {
           );
       final responseBody = response['body'];
 
-      return Response(status, body: responseBody, headers: responseHeaders);
+      return applyPluginSurfaceContentSecurityPolicy(
+        Response(status, body: responseBody, headers: responseHeaders),
+        embeddedRequest: req.url.queryParameters['embed'] == '1',
+      );
     } on PluginHttpError catch (e) {
       _log.warning("Plugin $id HTTP request failed", e);
       return jsonError({'error': e.message});

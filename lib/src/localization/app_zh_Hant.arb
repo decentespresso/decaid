@@ -938,7 +938,7 @@
   "thePluginHoldsStoredPasswordsOrTokens": "此外掛儲存有密碼或權杖。您可以為新版本保留它們，或清除後重新設定外掛。",
   "manageExtensionsLetsThisPluginInstallReplace": "manage.extensions 可讓此外掛在此裝置上安裝、替換、配置和移除外掛與皮膚（包括按遠端伺服器的指令操作），並批准任何外掛（包括其自身）的新權限。請僅對您完全信任的外掛授予此權限。",
   "enterUpTo32HostNamesSuch": "最多輸入 32 個主機名，例如 decent.lan。",
-  "pluginSetUpSurface": "設定",
+  "pluginSetUpSurface": "初始設定",
   "pluginDiagnosticsSurface": "診斷",
   "unableToOpenPluginSurface": "無法開啟 {pluginName}",
   "pluginNeedsSetup": "需要設定",

@@ -8570,7 +8570,7 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
   String get linkAccount => '關聯帳戶';
 
   @override
-  String get pluginSetUpSurface => '設定';
+  String get pluginSetUpSurface => '初始設定';
 
   @override
   String get pluginDiagnosticsSurface => '診斷';
