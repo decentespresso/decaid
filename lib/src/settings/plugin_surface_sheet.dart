@@ -77,6 +77,8 @@ Future<PluginSurfaceLaunchOutcome> openPluginSurface(
   bool? useSheet,
   Widget? webView,
   PluginSurfaceLoadState? loadState,
+  Future<String> Function()? readDefaultUserAgent,
+  bool Function()? isStillValid,
 }) async {
   final brightness = Theme.of(context).brightness;
   final lang = Localizations.maybeLocaleOf(context)?.toLanguageTag();
@@ -95,10 +97,15 @@ Future<PluginSurfaceLaunchOutcome> openPluginSurface(
         : PluginSurfaceLaunchOutcome.failed;
   }
   final state = loadState ?? PluginSurfaceLoadState();
-  final userAgent = webView == null
-      ? await resolvePluginSurfaceUserAgent()
+  final userAgent = (webView == null || readDefaultUserAgent != null)
+      ? await resolvePluginSurfaceUserAgent(
+          readDefaultUserAgent: readDefaultUserAgent,
+        )
       : null;
   if (!context.mounted) return PluginSurfaceLaunchOutcome.failed;
+  if (isStillValid?.call() == false) {
+    return PluginSurfaceLaunchOutcome.failed;
+  }
   await showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -126,6 +133,8 @@ Future<bool> showPluginSurface(
   String? title,
   bool? useSheet,
   Widget? webView,
+  Future<String> Function()? readDefaultUserAgent,
+  bool Function()? isStillValid,
 }) async =>
     await openPluginSurface(
       context,
@@ -133,6 +142,8 @@ Future<bool> showPluginSurface(
       title: title,
       useSheet: useSheet,
       webView: webView,
+      readDefaultUserAgent: readDefaultUserAgent,
+      isStillValid: isStillValid,
     ) !=
     PluginSurfaceLaunchOutcome.failed;
 

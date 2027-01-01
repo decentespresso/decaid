@@ -272,7 +272,7 @@ void main() {
         center: center,
         onOpenAccount: () {},
         launch: (_) => throw StateError('no external launch'),
-        onOpenPluginSurface: (notice, href) async {
+        onOpenPluginSurface: (notice, href, {isStillValid}) async {
           opened.add('${notice.sourceId} $href');
           return PluginSurfaceLaunchOutcome.sheetClosed;
         },
@@ -287,6 +287,42 @@ void main() {
     });
 
     test(
+      'openPluginSurface validity rechecks the captured binding after opening',
+      () async {
+        final gate = Completer<void>();
+        bool Function()? capturedValidity;
+        bool? validAfterRetirement;
+        actions.dispose();
+        actions = NotificationActions(
+          center: center,
+          onOpenAccount: () {},
+          launch: (_) => throw StateError('no external launch'),
+          onOpenPluginSurface: (notice, href, {isStillValid}) async {
+            capturedValidity = isStillValid;
+            await gate.future;
+            validAfterRetirement = capturedValidity?.call();
+            return validAfterRetirement == true
+                ? PluginSurfaceLaunchOutcome.sheetClosed
+                : PluginSurfaceLaunchOutcome.failed;
+          },
+        );
+        final notice = await publish(surfaceAction);
+
+        final opening = actions.activate(notice, notice.actions.single);
+        expect(capturedValidity, isNotNull);
+        expect(capturedValidity!(), isTrue);
+
+        center.retireSource(NotificationNamespace.plugin, 'plugin');
+        gate.complete();
+        await opening;
+
+        expect(validAfterRetirement, isFalse);
+        expect(phases, ['activated']);
+        expect(actions.errorFor(notice), isNull);
+      },
+    );
+
+    test(
       'openPluginSurface reports returned once when the sheet closes',
       () async {
         final opened = <String>[];
@@ -296,7 +332,7 @@ void main() {
           center: center,
           onOpenAccount: () {},
           launch: (_) => throw StateError('no external launch'),
-          onOpenPluginSurface: (notice, href) {
+          onOpenPluginSurface: (notice, href, {isStillValid}) {
             opened.add('${notice.sourceId} $href');
             return closed.future;
           },
@@ -333,7 +369,7 @@ void main() {
           center: center,
           onOpenAccount: () {},
           launch: (_) => throw StateError('no external launch'),
-          onOpenPluginSurface: (_, _) => closed.future,
+          onOpenPluginSurface: (_, _, {isStillValid}) => closed.future,
         );
         final notice = await publish(surfaceAction);
 
@@ -355,7 +391,8 @@ void main() {
         center: center,
         onOpenAccount: () {},
         launch: (_) => throw StateError('no external launch'),
-        onOpenPluginSurface: (_, _) async => throw StateError('no sheet'),
+        onOpenPluginSurface: (_, _, {isStillValid}) async =>
+            throw StateError('no sheet'),
       );
       final notice = await publish(surfaceAction);
 
@@ -371,7 +408,8 @@ void main() {
       actions = NotificationActions(
         center: center,
         onOpenAccount: () {},
-        onOpenPluginSurface: (_, _) async => PluginSurfaceLaunchOutcome.failed,
+        onOpenPluginSurface: (_, _, {isStillValid}) async =>
+            PluginSurfaceLaunchOutcome.failed,
       );
       final notice = await publish(surfaceAction);
 
@@ -389,7 +427,7 @@ void main() {
           center: center,
           onOpenAccount: () {},
           launch: (_) => throw StateError('no external launch'),
-          onOpenPluginSurface: (_, _) async =>
+          onOpenPluginSurface: (_, _, {isStillValid}) async =>
               PluginSurfaceLaunchOutcome.externalBrowserOpened,
         );
         final notice = await publish(surfaceAction);
@@ -416,7 +454,7 @@ void main() {
           center: center,
           onOpenAccount: () {},
           launch: (_) => throw StateError('no external launch'),
-          onOpenPluginSurface: (_, _) => outcome.future,
+          onOpenPluginSurface: (_, _, {isStillValid}) => outcome.future,
         );
         final notice = await publish(surfaceAction);
 

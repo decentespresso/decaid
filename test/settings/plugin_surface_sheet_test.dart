@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -534,6 +536,51 @@ void main() {
     await tester.pump();
     expect(outcome, PluginSurfaceLaunchOutcome.failed);
   });
+
+  testWidgets(
+    'rechecks validity after the user agent lookup before showing the sheet',
+    (tester) async {
+      final lookup = Completer<String>();
+      var checks = 0;
+      PluginSurfaceLaunchOutcome? outcome;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () async {
+                  outcome = await openPluginSurface(
+                    context,
+                    surface,
+                    title: 'E64 setup',
+                    useSheet: true,
+                    webView: const Text('page'),
+                    readDefaultUserAgent: () => lookup.future,
+                    isStillValid: () {
+                      checks++;
+                      return false;
+                    },
+                  );
+                },
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pump();
+      expect(checks, 0);
+      expect(find.byType(PluginSurfaceSheet), findsNothing);
+
+      lookup.complete('Mozilla/5.0 Test');
+      await tester.pumpAndSettle();
+
+      expect(checks, 1);
+      expect(outcome, PluginSurfaceLaunchOutcome.failed);
+      expect(find.byType(PluginSurfaceSheet), findsNothing);
+    },
+  );
 
   testWidgets('native sheet reports sheetClosed after dismissal', (
     tester,

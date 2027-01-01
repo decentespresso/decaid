@@ -378,7 +378,7 @@ class _MyAppState extends State<MyApp> {
       updateCheckService: widget.updateCheckService,
       onOpenAccount: () => NavigationService.navigatorKey.currentState
           ?.pushNamed(AccountPage.routeName),
-      onOpenPluginSurface: (notice, href) async {
+      onOpenPluginSurface: (notice, href, {isStillValid}) async {
         final context = NavigationService.navigatorKey.currentContext;
         if (context == null || !context.mounted) {
           return PluginSurfaceLaunchOutcome.failed;
@@ -387,6 +387,7 @@ class _MyAppState extends State<MyApp> {
           context,
           Uri.parse(pluginSurfaceOrigin).resolve(href),
           title: notice.sourceName,
+          isStillValid: isStillValid,
         );
       },
       onReviewMachineControl: (notice) async {

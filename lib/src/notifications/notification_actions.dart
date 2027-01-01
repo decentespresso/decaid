@@ -25,8 +25,9 @@ class NotificationActions extends ChangeNotifier with WidgetsBindingObserver {
   final VoidCallback onOpenAccount;
   final Future<PluginSurfaceLaunchOutcome> Function(
     NativeNotification notice,
-    String href,
-  )?
+    String href, {
+    bool Function()? isStillValid,
+  })?
   onOpenPluginSurface;
   final Future<void> Function(NativeNotification notice)?
   onReviewMachineControl;
@@ -106,7 +107,15 @@ class NotificationActions extends ChangeNotifier with WidgetsBindingObserver {
         if (open == null) throw StateError('Plugin pages are unavailable');
         _resetReturnTrackingFor(notice);
         center.reportAction(activation, action, 'activated');
-        final outcome = await open(notice, action.href!);
+        bool isStillValid() =>
+            !_disposed &&
+            center.isCurrent(activation) &&
+            activation.binding?.canActivate?.call(action) != false;
+        final outcome = await open(
+          notice,
+          action.href!,
+          isStillValid: isStillValid,
+        );
         if (_disposed) return;
         switch (outcome) {
           case PluginSurfaceLaunchOutcome.failed:
