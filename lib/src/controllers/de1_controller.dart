@@ -1183,18 +1183,25 @@ class De1Controller {
       }
     }
 
+    var dispatchReached = false;
     try {
       return await runDeviceWrite((queued) async {
         bool startCurrent() =>
             startEpoch == _guardedStartEpoch &&
             startStillAllowed() &&
             current(currentState());
+        bool dispatchStillCurrent() {
+          final allowed = startCurrent();
+          if (allowed) dispatchReached = true;
+          return allowed;
+        }
+
         if (!identical(queued, device) || !startCurrent()) return false;
         try {
           await _dispatchGuardedState(
             queued,
             MachineState.espresso,
-            startCurrent,
+            dispatchStillCurrent,
           );
         } on GuardedStateDispatchRejectedException {
           return false;
@@ -1204,7 +1211,9 @@ class De1Controller {
         return true;
       });
     } on StateError catch (error) {
-      if (error.message.startsWith('Machine changed')) return false;
+      if (!dispatchReached && error.message.startsWith('Machine changed')) {
+        return false;
+      }
       rethrow;
     }
   }

@@ -14,6 +14,7 @@ import 'package:reaprime/src/models/errors.dart';
 
 import '../helpers/fake_ble_transport.dart';
 import '../helpers/mock_device_discovery_service.dart';
+import '../helpers/test_de1.dart';
 
 final class _FaultTransport extends FakeBleTransport {
   MachineState? timeoutAfterDispatch;
@@ -22,6 +23,8 @@ final class _FaultTransport extends FakeBleTransport {
   void Function()? onGuardedWrite;
   Object? cancelGuardedWrites;
   Object? cancelGuardedWritesAfterDispatch;
+  Completer<void>? guardedCompletionEntered;
+  Completer<void>? guardedCompletionGate;
   bool throwDisconnectedAfterGuardedDispatch = false;
 
   @override
@@ -44,6 +47,12 @@ final class _FaultTransport extends FakeBleTransport {
       timeout: timeout,
       beforeDispatch: beforeDispatch,
     );
+    final completionEntered = guardedCompletionEntered;
+    if (completionEntered != null && !completionEntered.isCompleted) {
+      completionEntered.complete();
+    }
+    final completionGate = guardedCompletionGate;
+    if (completionGate != null) await completionGate.future;
     final postDispatchCancel = cancelGuardedWritesAfterDispatch;
     if (postDispatchCancel != null) {
       cancelGuardedWritesAfterDispatch = null;
@@ -293,5 +302,35 @@ void main() {
       );
       expect(requestedStateWrites(), 1, reason: '$error');
     }
+  });
+
+  test('replacement after guarded dispatch but before completion is not normalized', () async {
+    transport.guardedCompletionEntered = Completer<void>();
+    transport.guardedCompletionGate = Completer<void>();
+
+    final pending = controller.requestGuardedMachineState(
+      action(),
+      sourceStillValid: () => true,
+      startStillAllowed: () => true,
+    );
+    await transport.guardedCompletionEntered!.future;
+    expect(requestedStateWrites(), 1);
+
+    final replacement = TestDe1(deviceId: machine.deviceId);
+    controller.adoptDevice(replacement);
+    transport.guardedCompletionGate!.complete();
+
+    await expectLater(
+      pending,
+      throwsA(
+        isA<StateError>().having(
+          (error) => error.message,
+          'message',
+          'Machine changed during device write',
+        ),
+      ),
+    );
+    expect(requestedStateWrites(), 1);
+    await replacement.dispose();
   });
 }
