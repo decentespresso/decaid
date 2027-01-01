@@ -107,7 +107,7 @@ class SerialWriter {
     final done = Completer<void>();
     final copy = Uint8List.fromList(bytes);
     _pendingBytes += copy.length;
-    if (_guarded.isNotEmpty) {
+    if (_guarded.isNotEmpty || _deferredOrdinary.isNotEmpty) {
       _deferredOrdinary.add((id: id, bytes: copy, done: done));
       return done.future;
     }

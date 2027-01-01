@@ -25,6 +25,7 @@ import '../../helpers/test_scale.dart';
 
 final class _CancelBeforeDispatchTransport extends FakeBleTransport {
   Object? cancelGuardedWrites;
+  Object? cancelGuardedWritesAfterDispatch;
   bool reportDisconnected = false;
 
   @override
@@ -49,6 +50,11 @@ final class _CancelBeforeDispatchTransport extends FakeBleTransport {
       timeout: timeout,
       beforeDispatch: beforeDispatch,
     );
+    final postDispatchCancel = cancelGuardedWritesAfterDispatch;
+    if (postDispatchCancel != null) {
+      cancelGuardedWritesAfterDispatch = null;
+      throw postDispatchCancel;
+    }
   }
 }
 
@@ -210,6 +216,36 @@ void main() {
         'reason': 'stale_precondition',
       });
       expect(requestedStateWrites(), isEmpty);
+    },
+  );
+
+  test(
+    'post-dispatch typed transport cancellations are not mapped to guarded 409',
+    () async {
+      final errors = <Object>[
+        const BleGuardedWriteCancelledException(
+          'GATT write cancelled after dispatch',
+        ),
+        const SerialGuardedWriteCancelledException(
+          'serial session changed after dispatch',
+        ),
+      ];
+      for (final error in errors) {
+        transport.writes.clear();
+        transport.cancelGuardedWritesAfterDispatch = error;
+        final response = await handler(
+          Request(
+            'PUT',
+            Uri.parse('http://localhost/api/v1/machine/state/espresso'),
+            body: jsonEncode(await guardedStartBody()),
+          ),
+        );
+        final captured = await response.readAsString();
+
+        expect(response.statusCode, 500, reason: '$error');
+        expect(captured, isNot(contains('guarded_action_rejected')));
+        expect(requestedStateWrites(), hasLength(1), reason: '$error');
+      }
     },
   );
 }

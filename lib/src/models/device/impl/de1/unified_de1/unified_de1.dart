@@ -825,9 +825,11 @@ class UnifiedDe1
       if (!dispatchReached) throw _guardedTransportCancelled(error);
       rethrow;
     } on BleGuardedWriteCancelledException catch (error) {
-      throw _guardedTransportCancelled(error);
+      if (!dispatchReached) throw _guardedTransportCancelled(error);
+      rethrow;
     } on SerialGuardedWriteCancelledException catch (error) {
-      throw _guardedTransportCancelled(error);
+      if (!dispatchReached) throw _guardedTransportCancelled(error);
+      rethrow;
     }
   }
 

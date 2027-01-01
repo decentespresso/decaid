@@ -9,6 +9,7 @@ import 'package:reaprime/src/models/device/impl/de1/unified_de1/unified_de1.dart
 import 'package:reaprime/src/models/device/machine.dart';
 import 'package:reaprime/src/models/device/transport/ble_timeout_exception.dart';
 import 'package:reaprime/src/models/device/transport/ble_transport.dart';
+import 'package:reaprime/src/models/device/transport/serial_port.dart';
 import 'package:reaprime/src/models/errors.dart';
 
 import '../helpers/fake_ble_transport.dart';
@@ -20,6 +21,7 @@ final class _FaultTransport extends FakeBleTransport {
   Completer<void>? timeoutWriteGate;
   void Function()? onGuardedWrite;
   Object? cancelGuardedWrites;
+  Object? cancelGuardedWritesAfterDispatch;
   bool throwDisconnectedAfterGuardedDispatch = false;
 
   @override
@@ -42,6 +44,11 @@ final class _FaultTransport extends FakeBleTransport {
       timeout: timeout,
       beforeDispatch: beforeDispatch,
     );
+    final postDispatchCancel = cancelGuardedWritesAfterDispatch;
+    if (postDispatchCancel != null) {
+      cancelGuardedWritesAfterDispatch = null;
+      throw postDispatchCancel;
+    }
     if (throwDisconnectedAfterGuardedDispatch) {
       throwDisconnectedAfterGuardedDispatch = false;
       throw const DeviceNotConnectedException.machine();
@@ -262,4 +269,29 @@ void main() {
       expect(requestedStateWrites(), 1);
     },
   );
+
+  test('post-dispatch typed transport cancellations are preserved as transport errors', () async {
+    final errors = <Object>[
+      const BleGuardedWriteCancelledException(
+        'GATT write cancelled after dispatch',
+      ),
+      const SerialGuardedWriteCancelledException(
+        'serial session changed after dispatch',
+      ),
+    ];
+    for (final error in errors) {
+      transport.writes.clear();
+      transport.cancelGuardedWritesAfterDispatch = error;
+
+      await expectLater(
+        controller.requestGuardedMachineState(
+          action(),
+          sourceStillValid: () => true,
+          startStillAllowed: () => true,
+        ),
+        throwsA(same(error)),
+      );
+      expect(requestedStateWrites(), 1, reason: '$error');
+    }
+  });
 }
