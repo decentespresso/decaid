@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:logging/logging.dart';
 import 'package:reaprime/src/controllers/workflow_controller.dart';
 import 'package:reaprime/src/models/data/profile_hash.dart';
 import 'package:reaprime/src/models/data/workflow.dart';
@@ -71,6 +73,81 @@ void _advance(WorkflowController controller) {
 }
 
 void main() {
+  test(
+    'host broadcasts skip a plugin without the permission silently',
+    () async {
+      final manager = PluginManager(kvStore: FakeKeyValueStoreService());
+      final controller = WorkflowController();
+      addTearDown(manager.dispose);
+      addTearDown(controller.dispose);
+      final denials = <String>[];
+      final previousLevel = Logger.root.level;
+      Logger.root.level = Level.ALL;
+      final subscription = Logger.root.onRecord
+          .where((record) => record.message.contains('denied permission'))
+          .listen((record) => denials.add(record.message));
+      addTearDown(() {
+        Logger.root.level = previousLevel;
+        return subscription.cancel();
+      });
+
+      manager.attachWorkflowController(controller);
+      await _loadPlugin(manager, 'quiet.plugin', permitted: false);
+      _advance(controller);
+      await _loadPlugin(manager, 'other.plugin');
+
+      expect(_events(manager, 'quiet.plugin'), isEmpty);
+      expect(denials, isEmpty);
+    },
+  );
+
+  test('repeated transport denials log once per permission', () async {
+    final manager = PluginManager(kvStore: FakeKeyValueStoreService());
+    addTearDown(manager.dispose);
+    final denials = <String>[];
+    final tlsDenialLogged = Completer<void>();
+    final previousLevel = Logger.root.level;
+    Logger.root.level = Level.ALL;
+    final subscription = Logger.root.onRecord
+        .where((record) => record.message.contains('denied permission'))
+        .listen((record) {
+          denials.add(record.message);
+          if (record.message.contains('network.tls') &&
+              !tlsDenialLogged.isCompleted) {
+            tlsDenialLogged.complete();
+          }
+        });
+    addTearDown(() {
+      Logger.root.level = previousLevel;
+      return subscription.cancel();
+    });
+
+    await _loadPlugin(
+      manager,
+      'asking.plugin',
+      permitted: false,
+      onLoad: '''
+        host.transport.open({ kind: "tcp", host: "127.0.0.1", port: 9 }).catch(() => {});
+        host.transport.open({ kind: "tcp", host: "127.0.0.1", port: 9 }).catch(() => {});
+        host.transport.open({ kind: "tls", host: "127.0.0.1", port: 9 }).catch(() => {});
+      ''',
+    );
+    await tlsDenialLogged.future.timeout(const Duration(seconds: 1));
+
+    final tcpDenials = denials
+        .where((message) => message.contains('network.tcp'))
+        .toList();
+    final tlsDenials = denials
+        .where((message) => message.contains('network.tls'))
+        .toList();
+    expect(tcpDenials, [
+      contains('asking.plugin denied permission network.tcp'),
+    ]);
+    expect(tlsDenials, [
+      contains('asking.plugin denied permission network.tls'),
+    ]);
+  });
+
   test('permission gates snapshots and workflow change events', () async {
     final manager = PluginManager(kvStore: FakeKeyValueStoreService());
     final controller = WorkflowController();
