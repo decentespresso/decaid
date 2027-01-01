@@ -179,6 +179,7 @@ class UnifiedDe1
 
   @override
   MachineState? get latestMachineState {
+    if (!_transport.hasRawStateInfoEvidence) return null;
     final stateInfo = _transport.latestStateInfo;
     if (stateInfo == null || stateInfo.lengthInBytes == 0) return null;
     return mapDe1StateInfoToMachineStateSnapshot(
@@ -808,16 +809,21 @@ class UnifiedDe1
         'Transport does not support guarded machine state writes',
       );
     }
+    var dispatchReached = false;
     try {
       await _writeState(
         newState,
         beforeDispatch: () {
+          dispatchReached = true;
           if (!stillCurrent()) {
             throw const GuardedStateDispatchRejectedException();
           }
         },
         retryOnTimeout: false,
       );
+    } on DeviceNotConnectedException catch (error) {
+      if (!dispatchReached) throw _guardedTransportCancelled(error);
+      rethrow;
     } on BleGuardedWriteCancelledException catch (error) {
       throw _guardedTransportCancelled(error);
     } on SerialGuardedWriteCancelledException catch (error) {

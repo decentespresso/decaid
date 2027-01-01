@@ -1007,14 +1007,13 @@ class De1Controller {
     De1Interface device,
     MachineState state,
     bool Function() stillCurrent,
-  ) {
-    if (device is GuardedStateSession) {
-      return device.requestGuardedState(state, stillCurrent: stillCurrent);
+  ) async {
+    if (device is! GuardedStateSession) {
+      throw UnsupportedError(
+        'Guarded machine state writes require a live guarded state session',
+      );
     }
-    if (!stillCurrent()) {
-      throw const GuardedStateDispatchRejectedException();
-    }
-    return device.requestState(state);
+    await device.requestGuardedState(state, stillCurrent: stillCurrent);
   }
 
   Future<void> _requestPistonPurgeStart() async {
@@ -1133,10 +1132,10 @@ class De1Controller {
       return false;
     }
     final device = connectedDe1OrNull;
+    if (device is! GuardedStateSession) return false;
     final generation = guardedConnectionGeneration;
     final startEpoch = _guardedStartEpoch;
-    if (device == null ||
-        device.deviceId != action.expectedMachineId ||
+    if (device.deviceId != action.expectedMachineId ||
         generation != action.expectedMachineGeneration ||
         !sourceStillValid()) {
       return false;
@@ -1162,7 +1161,7 @@ class De1Controller {
       return false;
     }
 
-    MachineState? currentState() => _guardedStateNow(device, observedState);
+    MachineState? currentState() => _guardedStateNow(device);
 
     bool current(MachineState? current) =>
         generation == guardedConnectionGeneration &&
@@ -1210,18 +1209,14 @@ class De1Controller {
     }
   }
 
-  /// State evidence for a guarded action: the live session's freshest state
-  /// when the machine exposes one, otherwise its current shot sample.
+  /// State evidence for a guarded action: the live session's freshest state.
   Future<MachineState?> _guardedMachineState(De1Interface device) async =>
-      device is GuardedStateSession
-      ? device.latestMachineState
-      : (await device.currentSnapshot.first).state.state;
+      device is GuardedStateSession ? device.latestMachineState : null;
 
-  /// Synchronous recheck of that evidence immediately before a dispatch. A
-  /// machine without live-session evidence can only be rechecked against the
-  /// value observed when the action was validated.
-  MachineState? _guardedStateNow(De1Interface device, MachineState? observed) =>
-      device is GuardedStateSession ? device.latestMachineState : observed;
+  /// Synchronous recheck of the same live-session evidence immediately before
+  /// a dispatch.
+  MachineState? _guardedStateNow(De1Interface device) =>
+      device is GuardedStateSession ? device.latestMachineState : null;
 
   bool _guardedStateMatches(
     De1Interface device,

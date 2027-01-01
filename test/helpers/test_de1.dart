@@ -7,10 +7,11 @@ import 'package:reaprime/src/models/device/de1_rawmessage.dart';
 import 'package:reaprime/src/models/device/device.dart';
 import 'package:reaprime/src/models/device/machine.dart';
 import 'package:reaprime/src/models/device/device_implementation.dart';
+import 'package:reaprime/src/models/device/guarded_state_session.dart';
 import 'package:reaprime/src/models/device/transport/data_transport.dart';
 import 'package:rxdart/rxdart.dart';
 
-class TestDe1 implements De1Interface {
+class TestDe1 implements De1Interface, GuardedStateSession {
   final String _deviceId;
   final String _name;
   final String serialNumber;
@@ -111,6 +112,21 @@ class TestDe1 implements De1Interface {
   @override
   Future<void> requestState(MachineState newState) async {
     requestedStates.add(newState);
+  }
+
+  @override
+  int get transportSessionGeneration => 0;
+
+  @override
+  MachineState? get latestMachineState => snapshotSubject.value.state.state;
+
+  @override
+  Future<void> requestGuardedState(
+    MachineState newState, {
+    required bool Function() stillCurrent,
+  }) async {
+    if (!stillCurrent()) throw const GuardedStateDispatchRejectedException();
+    await requestState(newState);
   }
 
   @override

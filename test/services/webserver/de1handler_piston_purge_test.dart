@@ -827,6 +827,46 @@ void main() {
     });
 
     test(
+      'HANDLER_PISTON_PURGE_GUARDED_OR_MALFORMED_BODY_400_NO_DISPATCH',
+      () async {
+        final h = await _openScripted();
+        final bodies = <String>[
+          '{not-json',
+          jsonEncode({'guarded': 'true'}),
+          jsonEncode({'guarded': true}),
+          jsonEncode({
+            'guarded': true,
+            'expectedMachineId': 'MockDe1',
+            'expectedMachineGeneration': 0,
+            'expectedState': 'idle',
+            'requireInactiveGhc': true,
+            'sourceScale': {
+              'role': 'primary',
+              'deviceId': 'scale',
+              'connectionId': 'c',
+              'selectionId': 's',
+            },
+          }),
+        ];
+        for (final body in bodies) {
+          final response = await h.handler(
+            Request(
+              'PUT',
+              Uri.parse('http://localhost/api/v1/machine/state/pistonPurge'),
+              body: body,
+            ),
+          );
+          final text = await response.readAsString();
+          expect(response.statusCode, 400, reason: body);
+          _expectNoStack(text, 'PISTON_PURGE_INVALID_BODY');
+        }
+        expect(h.device.beginCalls, 0);
+        expect(h.device.dispatchCalls, 0);
+        expect(h.device.requestStates, isEmpty);
+      },
+    );
+
+    test(
       'HANDLER_PISTON_PURGE_STATUS_ERRORS_MAP_504_500_NO_FAKE_CLEAR',
       () async {
         final h = await _openScripted();

@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/controllers/de1_controller.dart';
 import 'package:reaprime/src/controllers/device_controller.dart';
 import 'package:reaprime/src/models/device/de1_interface.dart';
+import 'package:reaprime/src/models/device/impl/mock_de1/mock_de1.dart';
 import 'package:reaprime/src/models/device/guarded_state_session.dart';
 import 'package:reaprime/src/models/device/machine.dart';
 
@@ -23,7 +24,17 @@ final class _GhcDe1 extends TestDe1 {
   );
 }
 
-final class _SessionDe1 extends TestDe1 implements GuardedStateSession {
+final class _NoGuardedSessionDe1 extends MockDe1 {
+  int requestStateCalls = 0;
+
+  @override
+  Future<void> requestState(MachineState newState) async {
+    requestStateCalls++;
+    await super.requestState(newState);
+  }
+}
+
+final class _SessionDe1 extends TestDe1 {
   _SessionDe1({super.deviceId});
 
   MachineState? liveState = MachineState.idle;
@@ -330,6 +341,60 @@ void main() {
       await controller.initSettled.firstWhere(
         (generation) => generation != null,
       );
+    });
+
+    test('a guarded start captured while idle is rejected after a queued write changes state', () async {
+      final release = Completer<void>();
+      final started = Completer<void>();
+      final active = controller.runDeviceWrite((_) async {
+        started.complete();
+        await release.future;
+        session.liveState = MachineState.sleeping;
+      });
+      await started.future;
+
+      final pending = controller.requestGuardedMachineState(
+        _action(controller, session),
+        sourceStillValid: () => true,
+        startStillAllowed: () => true,
+      );
+      await pumpEventQueue();
+      release.complete();
+
+      expect(await pending, isFalse);
+      await active;
+      expect(session.requestedStates, isEmpty);
+      expect(session.guardedDispatches, 0);
+    });
+
+    test('machines without a guarded state session fail closed', () async {
+      final unsupported = _NoGuardedSessionDe1();
+      controller.adoptDevice(unsupported);
+      await controller.initSettled.firstWhere(
+        (generation) => generation != null,
+      );
+
+      final accepted = await controller.requestGuardedMachineState(
+        GuardedMachineAction(
+          targetState: MachineState.espresso,
+          expectedMachineId: unsupported.deviceId,
+          expectedMachineGeneration: controller.guardedConnectionGeneration,
+          expectedState: MachineState.idle,
+          requireInactiveGhc: true,
+          sourceScale: const GuardedScaleSource(
+            role: 'primary',
+            deviceId: 'brew-scale',
+            connectionId: 'session-1',
+            selectionId: 'selection-1',
+          ),
+        ),
+        sourceStillValid: () => true,
+        startStillAllowed: () => true,
+      );
+
+      expect(accepted, isFalse);
+      expect(unsupported.requestStateCalls, 0);
+      await unsupported.dispose();
     });
 
     test(

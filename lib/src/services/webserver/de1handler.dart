@@ -1113,9 +1113,6 @@ class De1Handler {
     Request request,
     String newState,
   ) async {
-    if (newState == MachineState.pistonPurge.name) {
-      return _requestPistonPurgeStartHandler();
-    }
     return _mapDe1WriteErrors(() async {
       final requestState = MachineState.values.byName(newState);
       final body = await readBoundedRequestBodyString(
@@ -1131,6 +1128,9 @@ class De1Handler {
       }
       if (guarded is _GuardedActionParseSuccess) {
         return _guardedRequestState(requestState, guarded.action);
+      }
+      if (requestState == MachineState.pistonPurge) {
+        return _requestPistonPurgeStartHandler();
       }
       return withDe1((_) => _legacyRequestState(requestState));
     });

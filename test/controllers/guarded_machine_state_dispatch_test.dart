@@ -9,14 +9,18 @@ import 'package:reaprime/src/models/device/impl/de1/unified_de1/unified_de1.dart
 import 'package:reaprime/src/models/device/machine.dart';
 import 'package:reaprime/src/models/device/transport/ble_timeout_exception.dart';
 import 'package:reaprime/src/models/device/transport/ble_transport.dart';
+import 'package:reaprime/src/models/errors.dart';
 
 import '../helpers/fake_ble_transport.dart';
 import '../helpers/mock_device_discovery_service.dart';
 
 final class _FaultTransport extends FakeBleTransport {
   MachineState? timeoutAfterDispatch;
+  Completer<void>? timeoutWriteEntered;
+  Completer<void>? timeoutWriteGate;
   void Function()? onGuardedWrite;
   Object? cancelGuardedWrites;
+  bool throwDisconnectedAfterGuardedDispatch = false;
 
   @override
   Future<void> writeGuarded(
@@ -38,6 +42,10 @@ final class _FaultTransport extends FakeBleTransport {
       timeout: timeout,
       beforeDispatch: beforeDispatch,
     );
+    if (throwDisconnectedAfterGuardedDispatch) {
+      throwDisconnectedAfterGuardedDispatch = false;
+      throw const DeviceNotConnectedException.machine();
+    }
   }
 
   @override
@@ -62,6 +70,10 @@ final class _FaultTransport extends FakeBleTransport {
       timeout: timeout,
     );
     if (injectTimeout) {
+      final entered = timeoutWriteEntered;
+      if (entered != null && !entered.isCompleted) entered.complete();
+      final gate = timeoutWriteGate;
+      if (gate != null) await gate.future;
       timeoutAfterDispatch = null;
       throw BleTimeoutException('injected after the state write');
     }
@@ -184,6 +196,70 @@ void main() {
 
       expect(accepted, isFalse);
       expect(requestedStateWrites(), 0);
+    },
+  );
+
+  test('an earlier queued write that recovers in place rejects a pre-recovery guarded start', () async {
+    final stale = action();
+    final generationBefore = controller.guardedConnectionGeneration;
+    final sessionBefore = machine.transportSessionGeneration;
+    final connectCallsBefore = transport.connectCalls;
+    transport.queueRead(
+      Endpoint.stateInfo.uuid,
+      Uint8List.fromList([
+        De1StateEnum.fromMachineState(MachineState.idle).hexValue,
+        0,
+      ]),
+    );
+    transport.timeoutAfterDispatch = MachineState.sleeping;
+    transport.timeoutWriteEntered = Completer<void>();
+    transport.timeoutWriteGate = Completer<void>();
+
+    final earlier = controller.runDeviceWrite(
+      (device) => device.requestState(MachineState.sleeping),
+    );
+    await transport.timeoutWriteEntered!.future;
+
+    final pending = controller.requestGuardedMachineState(
+      stale,
+      sourceStillValid: () => true,
+      startStillAllowed: () => true,
+    );
+    await pumpEventQueue();
+    transport.timeoutWriteGate!.complete();
+    await earlier;
+
+    expect(await pending, isFalse);
+    expect(controller.guardedConnectionGeneration, isNot(generationBefore));
+    expect(machine.transportSessionGeneration, isNot(sessionBefore));
+    expect(transport.connectCalls, connectCallsBefore + 1);
+    expect(
+      transport.writes.where(
+        (write) =>
+            write.characteristicUUID == Endpoint.requestedState.uuid &&
+            write.data.isNotEmpty &&
+            write.data[0] ==
+                De1StateEnum.fromMachineState(MachineState.espresso).hexValue,
+      ),
+      isEmpty,
+    );
+    expect(requestedStateWrites(), 2);
+  });
+
+  test(
+    'a post-dispatch disconnect still escapes as a transport error',
+    () async {
+      transport.throwDisconnectedAfterGuardedDispatch = true;
+
+      await expectLater(
+        controller.requestGuardedMachineState(
+          action(),
+          sourceStillValid: () => true,
+          startStillAllowed: () => true,
+        ),
+        throwsA(isA<DeviceNotConnectedException>()),
+      );
+      expect(requestedStateWrites(), 1);
     },
   );
 }

@@ -24,6 +24,8 @@ class SerialWriter {
   final _ready = Completer<void>();
   final _exited = Completer<void>();
   final _pending = <int, (Completer<void>, int)>{};
+  final _deferredOrdinary =
+      <({int id, Uint8List bytes, Completer<void> done})>[];
   final _guarded =
       <
         ({
@@ -97,15 +99,19 @@ class SerialWriter {
     if (_closing || _exited.isCompleted) {
       throw StateError('Serial writer is closed');
     }
-    if (_pending.length >= _maxPendingWrites ||
+    if (_pending.length + _deferredOrdinary.length >= _maxPendingWrites ||
         _pendingBytes + bytes.length > _maxPendingBytes) {
       throw StateError('Serial write queue is full');
     }
     final id = _nextId++;
     final done = Completer<void>();
     final copy = Uint8List.fromList(bytes);
-    _pending[id] = (done, copy.length);
     _pendingBytes += copy.length;
+    if (_guarded.isNotEmpty) {
+      _deferredOrdinary.add((id: id, bytes: copy, done: done));
+      return done.future;
+    }
+    _pending[id] = (done, copy.length);
     _ready.future.then(
       (_) => _send?.call((id, copy)),
       onError: (Object _, StackTrace _) {},
@@ -199,10 +205,14 @@ class SerialWriter {
     if (_closing ||
         _exited.isCompleted ||
         !_ready.isCompleted ||
-        send == null) {
+        send == null ||
+        _pending.isNotEmpty) {
       return;
     }
-    while (_pending.isEmpty && _guarded.isNotEmpty) {
+    while (_guarded.isNotEmpty &&
+        !_closing &&
+        !_exited.isCompleted &&
+        _ready.isCompleted) {
       final entry = _guarded.removeAt(0);
       _guardedBytes -= entry.bytes.length;
       try {
@@ -224,6 +234,14 @@ class SerialWriter {
       send((id, entry.bytes));
       return;
     }
+    if (_closing || _exited.isCompleted || !_ready.isCompleted) return;
+    if (_deferredOrdinary.isEmpty) return;
+    final deferred = List.of(_deferredOrdinary);
+    _deferredOrdinary.clear();
+    for (final entry in deferred) {
+      _pending[entry.id] = (entry.done, entry.bytes.length);
+      send((entry.id, entry.bytes));
+    }
   }
 
   void _failAll(Object error, StackTrace stack) {
@@ -231,6 +249,10 @@ class SerialWriter {
       done.completeError(error, stack);
     }
     _pending.clear();
+    for (final entry in _deferredOrdinary) {
+      entry.done.completeError(error, stack);
+    }
+    _deferredOrdinary.clear();
     for (final entry in _guarded) {
       entry.done.completeError(error, stack);
     }

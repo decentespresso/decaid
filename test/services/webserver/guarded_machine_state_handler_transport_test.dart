@@ -9,6 +9,7 @@ import 'package:reaprime/src/controllers/device_controller.dart';
 import 'package:reaprime/src/controllers/scale_controller.dart';
 import 'package:reaprime/src/controllers/workflow_controller.dart';
 import 'package:reaprime/src/models/device/impl/de1/de1.models.dart';
+import 'package:reaprime/src/models/device/device.dart' show ConnectionState;
 import 'package:reaprime/src/models/device/impl/de1/unified_de1/unified_de1.dart';
 import 'package:reaprime/src/models/device/machine.dart';
 import 'package:reaprime/src/models/device/transport/ble_transport.dart';
@@ -24,6 +25,12 @@ import '../../helpers/test_scale.dart';
 
 final class _CancelBeforeDispatchTransport extends FakeBleTransport {
   Object? cancelGuardedWrites;
+  bool reportDisconnected = false;
+
+  @override
+  Stream<ConnectionState> get connectionState => reportDisconnected
+      ? Stream.value(ConnectionState.disconnected)
+      : super.connectionState;
 
   @override
   Future<void> writeGuarded(
@@ -180,4 +187,29 @@ void main() {
       expect(requestedStateWrites(), isEmpty, reason: '$error');
     }
   });
+
+  test(
+    'a pre-dispatch disconnect returns 409 guarded_action_rejected',
+    () async {
+      final body = await guardedStartBody();
+      transport.reportDisconnected = true;
+
+      final response = await handler(
+        Request(
+          'PUT',
+          Uri.parse('http://localhost/api/v1/machine/state/espresso'),
+          body: jsonEncode(body),
+        ),
+      );
+      final captured = await response.readAsString();
+
+      expect(response.statusCode, 409);
+      expect(jsonDecode(captured), {
+        'error': 'Guarded machine action rejected',
+        'type': 'guarded_action_rejected',
+        'reason': 'stale_precondition',
+      });
+      expect(requestedStateWrites(), isEmpty);
+    },
+  );
 }
