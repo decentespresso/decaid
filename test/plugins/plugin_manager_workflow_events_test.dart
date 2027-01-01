@@ -101,18 +101,21 @@ void main() {
     },
   );
 
-  test('a plugin transport denial is still logged', () async {
+  test('repeated transport denials log once per permission', () async {
     final manager = PluginManager(kvStore: FakeKeyValueStoreService());
     addTearDown(manager.dispose);
     final denials = <String>[];
-    final denialLogged = Completer<void>();
+    final tlsDenialLogged = Completer<void>();
     final previousLevel = Logger.root.level;
     Logger.root.level = Level.ALL;
     final subscription = Logger.root.onRecord
         .where((record) => record.message.contains('denied permission'))
         .listen((record) {
           denials.add(record.message);
-          if (!denialLogged.isCompleted) denialLogged.complete();
+          if (record.message.contains('network.tls') &&
+              !tlsDenialLogged.isCompleted) {
+            tlsDenialLogged.complete();
+          }
         });
     addTearDown(() {
       Logger.root.level = previousLevel;
@@ -123,11 +126,26 @@ void main() {
       manager,
       'asking.plugin',
       permitted: false,
-      onLoad: 'host.transport.open({ kind: "tcp", host: "127.0.0.1", port: 9 }).catch(() => {});',
+      onLoad: '''
+        host.transport.open({ kind: "tcp", host: "127.0.0.1", port: 9 }).catch(() => {});
+        host.transport.open({ kind: "tcp", host: "127.0.0.1", port: 9 }).catch(() => {});
+        host.transport.open({ kind: "tls", host: "127.0.0.1", port: 9 }).catch(() => {});
+      ''',
     );
-    await denialLogged.future.timeout(const Duration(seconds: 1));
+    await tlsDenialLogged.future.timeout(const Duration(seconds: 1));
 
-    expect(denials, [contains('asking.plugin denied permission network.tcp')]);
+    final tcpDenials = denials
+        .where((message) => message.contains('network.tcp'))
+        .toList();
+    final tlsDenials = denials
+        .where((message) => message.contains('network.tls'))
+        .toList();
+    expect(tcpDenials, [
+      contains('asking.plugin denied permission network.tcp'),
+    ]);
+    expect(tlsDenials, [
+      contains('asking.plugin denied permission network.tls'),
+    ]);
   });
 
   test('permission gates snapshots and workflow change events', () async {
