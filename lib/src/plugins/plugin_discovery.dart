@@ -328,7 +328,12 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
       _shutdownConfirmed = true;
       return;
     }
-    final stop = _stopOperation ??= Future<void>.sync(discovery.stop);
+    var stop = _stopOperation;
+    if (stop == null) {
+      _stopFailure = null;
+      _stopFailureStack = null;
+      stop = _stopOperation = Future<void>.sync(discovery.stop);
+    }
     try {
       await stop.timeout(pluginDiscoveryStopTimeout);
       _shutdownConfirmed = true;
@@ -367,8 +372,24 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
     final resolved = <String, BonsoirService>{};
     final pendingResolves = ListQueue<BonsoirService>();
     final activeResolveNames = <String>{};
-    var scheduledResolves = 0;
     var inFlightResolves = 0;
+
+    int occupiedSlots() {
+      var count = resolved.length;
+      for (final name in activeResolveNames) {
+        if (!resolved.containsKey(name)) count++;
+      }
+      return count;
+    }
+
+    void retainResolved(BonsoirService service) {
+      if (resolved.containsKey(service.name)) {
+        resolved[service.name] = service;
+      } else if (activeResolveNames.contains(service.name) ||
+          occupiedSlots() < maxPluginDiscoveryResults) {
+        resolved[service.name] = service;
+      }
+    }
 
     late void Function() drainResolves;
     void resolveFinished(String name) {
@@ -425,23 +446,29 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
             if (!accepts(name) ||
                 resolved.containsKey(name) ||
                 activeResolveNames.contains(name) ||
-                scheduledResolves >= maxPluginDiscoveryResults) {
+                occupiedSlots() >= maxPluginDiscoveryResults) {
               break;
             }
-            scheduledResolves++;
             activeResolveNames.add(name);
             pendingResolves.add(event.service);
             drainResolves();
           case BonsoirDiscoveryServiceResolvedEvent():
             if (accepts(event.service.name)) {
-              _retainResolved(resolved, event.service);
+              retainResolved(event.service);
             }
           case BonsoirDiscoveryServiceUpdatedEvent():
             if (accepts(event.service.name)) {
-              _retainResolved(resolved, event.service);
+              retainResolved(event.service);
             }
           case BonsoirDiscoveryServiceLostEvent():
-            resolved.remove(event.service.name);
+            final lostName = event.service.name;
+            resolved.remove(lostName);
+            if (pendingResolves.any((service) => service.name == lostName)) {
+              pendingResolves.removeWhere(
+                (service) => service.name == lostName,
+              );
+              activeResolveNames.remove(lostName);
+            }
           default:
         }
       });
@@ -462,17 +489,6 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
       } catch (_) {}
       await _stopNativeWithTimeout();
       if (!_cleanupDone.isCompleted) _cleanupDone.complete();
-    }
-  }
-
-  void _retainResolved(
-    Map<String, BonsoirService> resolved,
-    BonsoirService service,
-  ) {
-    if (resolved.containsKey(service.name)) {
-      resolved[service.name] = service;
-    } else if (resolved.length < maxPluginDiscoveryResults) {
-      resolved[service.name] = service;
     }
   }
 

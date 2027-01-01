@@ -4553,7 +4553,8 @@ class PluginManager {
     }
     _pendingOps[op.key] = op;
 
-    if (msg['bridgeToken'] != _realms[pluginId]?.bridgeToken) {
+    final bridgeToken = msg['bridgeToken'];
+    if (bridgeToken != _realms[pluginId]?.bridgeToken) {
       _log.warning('Discovery message from $pluginId has invalid token');
       _completeOp(op, error: 'Invalid plugin discovery caller');
       return;
@@ -4613,6 +4614,21 @@ class PluginManager {
         );
         return;
       }
+    }
+    // The previous teardown wait above yields to unload, cancelAllOperations,
+    // dispose and reload. Recheck every ownership condition immediately
+    // before starting a native browse that cleanup would no longer reach.
+    final stillCurrent =
+        _lifecycle == PluginManagerLifecycle.active &&
+        identical(_pendingOps[op.key], op) &&
+        _pluginGenerations[pluginId] == generation &&
+        _realms[pluginId]?.bridgeToken == bridgeToken &&
+        identical(_plugins[pluginId], runtime) &&
+        runtime.isAlive &&
+        !_isRestrictedGeneration(pluginId, generation);
+    if (!stillCurrent) {
+      _completeOp(op, error: 'Discovery cancelled');
+      return;
     }
     bool accepts(String name) =>
         pluginDiscoveryNameMatches(name, request.namePrefixes);
