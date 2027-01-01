@@ -6,6 +6,8 @@ enum NotificationActionType {
   viewUpdate,
   downloadUpdate,
   skipUpdate,
+  openPluginSurface,
+  reviewMachineControl,
 }
 
 class NotificationAction {
@@ -14,18 +16,25 @@ class NotificationAction {
     required this.label,
     required this.type,
     this.url,
+    this.href,
+    this.deviceRegistrationId,
   });
 
   final String id;
   final String label;
   final NotificationActionType type;
   final Uri? url;
+  final String? href;
+  final String? deviceRegistrationId;
 
   Map<String, dynamic> toJson() => {
     'id': id,
     'label': label,
     'type': type.name,
     if (url != null) 'url': url.toString(),
+    if (href != null) 'href': href,
+    if (deviceRegistrationId != null)
+      'deviceRegistrationId': deviceRegistrationId,
   };
 
   factory NotificationAction.fromJson(Map<String, dynamic> json) {
@@ -47,11 +56,27 @@ class NotificationAction {
         'Notification links require credential-free HTTPS',
       );
     }
+    final href = json['href'];
+    if ((type == NotificationActionType.openPluginSurface) != (href != null) ||
+        (href != null && !isPluginSurfaceHref(href))) {
+      throw const FormatException('Invalid plugin surface action');
+    }
+    final rawRegistrationId = json['deviceRegistrationId'];
+    if (rawRegistrationId != null &&
+        (type != NotificationActionType.openPluginSurface ||
+            !Uri.parse(href! as String).queryParameters
+                .containsKey('deviceId'))) {
+      throw const FormatException('Invalid plugin surface action');
+    }
     return NotificationAction(
       id: notificationText(json['id'], 128),
       label: notificationText(json['label'], 40),
       type: type,
       url: url,
+      href: href as String?,
+      deviceRegistrationId: rawRegistrationId == null
+          ? null
+          : notificationText(rawRegistrationId, 128),
     );
   }
 }
@@ -111,6 +136,8 @@ class NativeNotification {
     if (revision is! int || revision < 1 || read is! bool) {
       throw const FormatException('Invalid notification state');
     }
+    final sourceId = notificationText(json['sourceId'], 128);
+    final id = notificationText(json['id'], 128);
     final actions = (json['actions'] as List)
         .map(
           (action) => NotificationAction.fromJson(
@@ -124,15 +151,25 @@ class NativeNotification {
               (action) =>
                   action.type == NotificationActionType.viewUpdate ||
                   action.type == NotificationActionType.downloadUpdate ||
-                  action.type == NotificationActionType.skipUpdate,
+                  action.type == NotificationActionType.skipUpdate ||
+                  (action.type == NotificationActionType.reviewMachineControl &&
+                      !_isHostNoticeId(id)),
             ))) {
       throw const FormatException('Invalid plugin actions');
     }
+    for (final action in actions) {
+      if (action.type == NotificationActionType.openPluginSurface &&
+          Uri.parse(action.href!).pathSegments[3] != sourceId) {
+        throw const FormatException(
+          'Plugin surface action does not belong to this source',
+        );
+      }
+    }
     return NativeNotification(
       namespace: namespace,
-      sourceId: notificationText(json['sourceId'], 128),
+      sourceId: sourceId,
       sourceName: notificationText(json['sourceName'], 256),
-      id: notificationText(json['id'], 128),
+      id: id,
       message: notificationText(
         json['message'],
         namespace == NotificationNamespace.plugin ? 600 : 2048,
@@ -144,17 +181,21 @@ class NativeNotification {
   }
 }
 
+bool _isHostNoticeId(String id) => id.toLowerCase().startsWith('host.');
+
 class NotificationBinding {
   NotificationBinding({
     this.owner,
     this.confirmed = true,
     this.onAction,
     this.onActivate,
+    this.canActivate,
     bool Function()? isAlive,
   }) : isAlive = isAlive ?? (() => true);
 
   final void Function(NotificationAction, String)? onAction;
   final Future<void> Function(NotificationAction)? onActivate;
+  final bool Function(NotificationAction)? canActivate;
   final Object? owner;
   final bool confirmed;
   final bool Function() isAlive;
@@ -175,4 +216,17 @@ String notificationText(dynamic value, int maxLength) {
     throw const FormatException('Invalid notification text');
   }
   return value;
+}
+
+bool isPluginSurfaceHref(Object? href) {
+  if (href is! String ||
+      href.length > 2048 ||
+      !href.startsWith('/api/v1/plugins/')) {
+    return false;
+  }
+  final uri = Uri.tryParse(href);
+  return uri != null &&
+      !uri.hasScheme &&
+      !uri.hasAuthority &&
+      uri.pathSegments.length == 5;
 }

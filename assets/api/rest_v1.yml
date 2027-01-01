@@ -10836,6 +10836,80 @@ components:
           description: >
             Present when the app's bundled copy is newer than the working
             installation but requires a newer Decaid version.
+        surfaces:
+          type: array
+          maxItems: 8
+          description: >
+            Host-resolved links for plugin-level pages declared in the
+            manifest's top-level `surfaces` (PluginSurfaceDeclaration), not tied
+            to a device. Absent when none are declared. At most one `setup` and
+            one `settings` surface. Each href is a same-origin relative URL to
+            one of the plugin's own HTTP endpoints, built by the host from the
+            declared endpoint; plugins cannot supply URLs or hrefs.
+          items:
+            $ref: '#/components/schemas/PluginSurfaceLink'
+        needsSetup:
+          type: boolean
+          description: >
+            True while the plugin has a current notice whose action is
+            openPluginSurface to its declared `setup` surface. Always present
+            on hosts that support it, so a client can feature-detect the key.
+        setupReason:
+          type: string
+          description: >
+            The message of that notice. Present only when needsSetup is true.
+
+    PluginSurfaceDeclaration:
+      type: object
+      description: >
+        Manifest input declaration for one plugin-level page in a
+        manifest.json top-level `surfaces` array. Declarations name a
+        same-plugin HTTP `endpoint` and never carry a URL or href. The host
+        validates and resolves each declaration into a PluginSurfaceLink in
+        GET /api/v1/plugins responses.
+      additionalProperties: false
+      required: [id, role, endpoint]
+      properties:
+        id:
+          type: string
+          description: Unique safe surface identifier within the manifest.
+        role:
+          type: string
+          enum: [setup, settings, diagnostics]
+          description: >
+            Host-owned page role; at most one `setup` and one `settings`
+            surface. Driver surfaces allow only `settings` and `diagnostics`.
+        endpoint:
+          type: string
+          description: >
+            Safe non-reserved ID naming a declared same-plugin HTTP endpoint.
+            The manifest must hold the `api` permission. Unpaired UTF-16
+            surrogates are rejected.
+        label:
+          type: string
+          description: Optional display text.
+
+    PluginSurfaceLink:
+      type: object
+      description: >
+        Host-built output entry inside PluginManifest.surfaces in
+        GET /api/v1/plugins responses. Manifest declarations use
+        PluginSurfaceDeclaration with an `endpoint` instead of `href`.
+      additionalProperties: false
+      required: [id, role, href]
+      properties:
+        id:
+          type: string
+        role:
+          type: string
+          enum: [setup, settings, diagnostics]
+        label:
+          type: string
+          description: Optional display text from the manifest.
+        href:
+          type: string
+          description: Host-built same-origin relative URL for the declared endpoint.
+          example: /api/v1/plugins/mahlkoenig-e64.reaplugin/setup?ui=1&surface=setup
 
     PluginSettingSchema:
       type: object

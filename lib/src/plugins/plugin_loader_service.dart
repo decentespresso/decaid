@@ -317,11 +317,29 @@ class PluginLoaderService {
         );
       }
     }
+    _rebindMachineControlNotices();
 
     if (_autoFlowGrantCleared) {
       await _notifyAutoFlowGrantCleared();
     }
     _initialized = true;
+  }
+
+  void _rebindMachineControlNotices({String? pluginId}) {
+    for (final notice in pluginManager.notifications.value) {
+      if (!isHostMachineControlReviewNotice(notice) ||
+          (pluginId != null && notice.sourceId != pluginId) ||
+          !_availablePluginsCache.containsKey(notice.sourceId)) {
+        continue;
+      }
+      pluginManager.notifications.bind(
+        notice,
+        NotificationBinding(
+          owner: (machineControlNoticeId, notice.sourceId),
+          isAlive: () => _lifecycle == PluginLoaderLifecycle.active,
+        ),
+      );
+    }
   }
 
   Future<void> _notifyAutoFlowGrantCleared() async {
@@ -756,12 +774,11 @@ class PluginLoaderService {
   }
 
   Future<void> _reconcileNotificationPermission(PluginManifest manifest) async {
-    if (!manifest.permissions.contains(PluginPermissions.notifications)) {
-      await pluginManager.notifications.removeSource(
-        NotificationNamespace.plugin,
-        manifest.id,
-      );
-    }
+    if (manifest.permissions.contains(PluginPermissions.notifications)) return;
+    await removePluginNoticesPreservingMachineControl(
+      pluginManager.notifications,
+      manifest.id,
+    );
   }
 
   static void _deleteQuietly(File file) {
@@ -1326,6 +1343,7 @@ class PluginLoaderService {
 
     await _prefs.remove(_loadingPluginKey);
     await _prefs.remove(_loadFailureKey(pluginId));
+    _rebindMachineControlNotices(pluginId: pluginId);
     _log.info('Plugin loaded: $pluginId');
   }
 
@@ -1788,9 +1806,10 @@ class PluginLoaderService {
   /// cannot call either.
   Future<void> setMachineControlGrant(
     String pluginId,
-    bool granted,
-  ) => _withLifecycleAdmission(() {
-    final reviewed = _availablePluginsCache[pluginId];
+    bool granted, {
+    PluginManifest? reviewedManifest,
+  }) => _withLifecycleAdmission(() {
+    final reviewed = reviewedManifest ?? _availablePluginsCache[pluginId];
     return _withPluginMutationLock(
       pluginId,
       () => _withPluginSettingsLock(pluginId, () async {

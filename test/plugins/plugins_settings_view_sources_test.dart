@@ -48,7 +48,11 @@ class _FakeLoader extends Fake implements PluginLoaderService {
       machineControl.contains(pluginId);
 
   @override
-  Future<void> setMachineControlGrant(String pluginId, bool granted) async {
+  Future<void> setMachineControlGrant(
+    String pluginId,
+    bool granted, {
+    PluginManifest? reviewedManifest,
+  }) async {
     granted ? machineControl.add(pluginId) : machineControl.remove(pluginId);
   }
 

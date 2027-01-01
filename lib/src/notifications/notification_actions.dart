@@ -3,6 +3,7 @@ import 'package:logging/logging.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../services/update_check_service.dart';
+import '../settings/plugin_surface_sheet.dart';
 import 'native_notification.dart';
 import 'notification_center.dart';
 
@@ -10,6 +11,8 @@ class NotificationActions extends ChangeNotifier with WidgetsBindingObserver {
   NotificationActions({
     required this.center,
     required this.onOpenAccount,
+    this.onOpenPluginSurface,
+    this.onReviewMachineControl,
     this.updateCheckService,
     Future<bool> Function(Uri)? launch,
   }) : _launch =
@@ -20,6 +23,14 @@ class NotificationActions extends ChangeNotifier with WidgetsBindingObserver {
 
   final NotificationCenter center;
   final VoidCallback onOpenAccount;
+  final Future<PluginSurfaceLaunchOutcome> Function(
+    NativeNotification notice,
+    String href, {
+    bool Function()? isStillValid,
+  })?
+  onOpenPluginSurface;
+  final Future<void> Function(NativeNotification notice)?
+  onReviewMachineControl;
   final UpdateCheckService? updateCheckService;
   final Future<bool> Function(Uri) _launch;
   List<(NotificationActivation, NotificationAction)> _pendingReturns = const [];
@@ -49,6 +60,18 @@ class NotificationActions extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  void _resetReturnTrackingFor(NativeNotification notice) {
+    _leftApplication = false;
+    _returnedDuringLaunch = false;
+    _pendingReturns = _pendingReturns
+        .where(
+          (pending) =>
+              pending.$1.notice.key != notice.key &&
+              center.isCurrent(pending.$1),
+        )
+        .toList();
+  }
+
   void _reportReturns() {
     final pending = _pendingReturns;
     _pendingReturns = const [];
@@ -73,9 +96,39 @@ class NotificationActions extends ChangeNotifier with WidgetsBindingObserver {
     _failed = null;
     notifyListeners();
     try {
+      if (activation.binding?.canActivate?.call(action) == false) {
+        throw StateError('Notification action is no longer available');
+      }
       if (action.type == NotificationActionType.openDecentAccount) {
         onOpenAccount();
         center.reportAction(activation, action, 'activated');
+      } else if (action.type == NotificationActionType.openPluginSurface) {
+        final open = onOpenPluginSurface;
+        if (open == null) throw StateError('Plugin pages are unavailable');
+        _resetReturnTrackingFor(notice);
+        center.reportAction(activation, action, 'activated');
+        bool isStillValid() =>
+            !_disposed &&
+            center.isCurrent(activation) &&
+            activation.binding?.canActivate?.call(action) != false;
+        final outcome = await open(
+          notice,
+          action.href!,
+          isStillValid: isStillValid,
+        );
+        if (_disposed) return;
+        switch (outcome) {
+          case PluginSurfaceLaunchOutcome.failed:
+            throw StateError('Plugin page could not be opened');
+          case PluginSurfaceLaunchOutcome.sheetClosed:
+            center.reportAction(activation, action, 'returned');
+          case PluginSurfaceLaunchOutcome.externalBrowserOpened:
+            if (center.isCurrent(activation)) {
+              _pendingReturns = [..._pendingReturns, (activation, action)];
+            }
+        }
+      } else if (action.type == NotificationActionType.reviewMachineControl) {
+        await onReviewMachineControl?.call(notice);
       } else if (action.type == NotificationActionType.viewUpdate ||
           action.type == NotificationActionType.downloadUpdate ||
           action.type == NotificationActionType.skipUpdate) {
@@ -86,15 +139,7 @@ class NotificationActions extends ChangeNotifier with WidgetsBindingObserver {
         if (_disposed || !center.isCurrent(activation)) return;
         await activation.binding?.onActivate?.call(action);
       } else {
-        _leftApplication = false;
-        _returnedDuringLaunch = false;
-        _pendingReturns = _pendingReturns
-            .where(
-              (pending) =>
-                  pending.$1.notice.key != notice.key &&
-                  center.isCurrent(pending.$1),
-            )
-            .toList();
+        _resetReturnTrackingFor(notice);
         center.reportAction(activation, action, 'activated');
         final opened = await _launch(action.url!);
         if (!opened) throw StateError('External browser is unavailable');
@@ -111,7 +156,10 @@ class NotificationActions extends ChangeNotifier with WidgetsBindingObserver {
       }
     } finally {
       if (!_disposed) {
-        if (_returnedDuringLaunch) _reportReturns();
+        if (_returnedDuringLaunch) {
+          _returnedDuringLaunch = false;
+          _reportReturns();
+        }
         _launching = false;
         notifyListeners();
       }

@@ -36,6 +36,7 @@ android {
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = 28
         targetSdk = 35
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Use git commit count as versionCode so debug and release builds always
         // share the same monotonically increasing version, preventing downgrade uninstalls.
         versionCode = providers.exec {
@@ -81,6 +82,9 @@ dependencies {
     implementation("androidx.browser:browser:1.9.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.14.1")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.1")
+    androidTestImplementation("androidx.webkit:webkit:1.14.0")
 }
 
 val guardGeneratedPluginRegistration = tasks.register("guardGeneratedPluginRegistration") {

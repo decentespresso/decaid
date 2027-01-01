@@ -6,6 +6,7 @@ import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 import 'package:reaprime/src/notifications/native_notification.dart';
 import 'package:reaprime/src/notifications/notification_actions.dart';
 import 'package:reaprime/src/notifications/notification_center.dart';
+import 'package:reaprime/src/settings/plugin_surface_sheet.dart';
 import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
 
 class _Launcher extends Fake
@@ -235,4 +236,255 @@ void main() {
       expect(phases, ['activated']);
     });
   }
+
+  group('host-routed actions', () {
+    const surfaceAction = NotificationAction(
+      id: 'open',
+      label: 'Set up',
+      type: NotificationActionType.openPluginSurface,
+      href: '/api/v1/plugins/plugin/setup?ui=1&surface=setup',
+    );
+    const reviewAction = NotificationAction(
+      id: 'review',
+      label: 'Review',
+      type: NotificationActionType.reviewMachineControl,
+    );
+
+    Future<NativeNotification> publish(NotificationAction action) async {
+      await center.publish(
+        NativeNotification(
+          namespace: NotificationNamespace.plugin,
+          sourceId: 'plugin',
+          sourceName: 'Plugin',
+          id: action.id,
+          message: 'Needs you',
+          actions: [action],
+        ),
+        binding: NotificationBinding(onAction: (_, phase) => phases.add(phase)),
+      );
+      return center.value.singleWhere((notice) => notice.id == action.id);
+    }
+
+    test('openPluginSurface opens the resolved href in the app', () async {
+      final opened = <String>[];
+      actions.dispose();
+      actions = NotificationActions(
+        center: center,
+        onOpenAccount: () {},
+        launch: (_) => throw StateError('no external launch'),
+        onOpenPluginSurface: (notice, href, {isStillValid}) async {
+          opened.add('${notice.sourceId} $href');
+          return PluginSurfaceLaunchOutcome.sheetClosed;
+        },
+      );
+      final notice = await publish(surfaceAction);
+
+      await actions.activate(notice, notice.actions.single);
+
+      expect(opened, ['plugin ${surfaceAction.href}']);
+      expect(phases, ['activated', 'returned']);
+      expect(actions.errorFor(notice), isNull);
+    });
+
+    test(
+      'openPluginSurface validity rechecks the captured binding after opening',
+      () async {
+        final gate = Completer<void>();
+        bool Function()? capturedValidity;
+        bool? validAfterRetirement;
+        actions.dispose();
+        actions = NotificationActions(
+          center: center,
+          onOpenAccount: () {},
+          launch: (_) => throw StateError('no external launch'),
+          onOpenPluginSurface: (notice, href, {isStillValid}) async {
+            capturedValidity = isStillValid;
+            await gate.future;
+            validAfterRetirement = capturedValidity?.call();
+            return validAfterRetirement == true
+                ? PluginSurfaceLaunchOutcome.sheetClosed
+                : PluginSurfaceLaunchOutcome.failed;
+          },
+        );
+        final notice = await publish(surfaceAction);
+
+        final opening = actions.activate(notice, notice.actions.single);
+        expect(capturedValidity, isNotNull);
+        expect(capturedValidity!(), isTrue);
+
+        center.retireSource(NotificationNamespace.plugin, 'plugin');
+        gate.complete();
+        await opening;
+
+        expect(validAfterRetirement, isFalse);
+        expect(phases, ['activated']);
+        expect(actions.errorFor(notice), isNull);
+      },
+    );
+
+    test(
+      'openPluginSurface reports returned once when the sheet closes',
+      () async {
+        final opened = <String>[];
+        final closed = Completer<PluginSurfaceLaunchOutcome>();
+        actions.dispose();
+        actions = NotificationActions(
+          center: center,
+          onOpenAccount: () {},
+          launch: (_) => throw StateError('no external launch'),
+          onOpenPluginSurface: (notice, href, {isStillValid}) {
+            opened.add('${notice.sourceId} $href');
+            return closed.future;
+          },
+        );
+        final notice = await publish(surfaceAction);
+
+        final opening = actions.activate(notice, notice.actions.single);
+        expect(opened, ['plugin ${surfaceAction.href}']);
+        expect(phases, ['activated']);
+        expect(actions.busy, isTrue);
+
+        await actions.activate(notice, notice.actions.single);
+        expect(opened, hasLength(1));
+
+        actions.didChangeAppLifecycleState(AppLifecycleState.inactive);
+        actions.didChangeAppLifecycleState(AppLifecycleState.resumed);
+        expect(phases, ['activated']);
+        expect(actions.busy, isTrue);
+
+        closed.complete(PluginSurfaceLaunchOutcome.sheetClosed);
+        await opening;
+        expect(phases, ['activated', 'returned']);
+        expect(actions.busy, isFalse);
+        expect(actions.errorFor(notice), isNull);
+      },
+    );
+
+    test(
+      'retiring a notice while its sheet is open suppresses returned',
+      () async {
+        final closed = Completer<PluginSurfaceLaunchOutcome>();
+        actions.dispose();
+        actions = NotificationActions(
+          center: center,
+          onOpenAccount: () {},
+          launch: (_) => throw StateError('no external launch'),
+          onOpenPluginSurface: (_, _, {isStillValid}) => closed.future,
+        );
+        final notice = await publish(surfaceAction);
+
+        final opening = actions.activate(notice, notice.actions.single);
+        expect(phases, ['activated']);
+        expect(actions.busy, isTrue);
+        await center.removeSource(NotificationNamespace.plugin, 'plugin');
+        closed.complete(PluginSurfaceLaunchOutcome.sheetClosed);
+        await opening;
+
+        expect(phases, ['activated']);
+        expect(actions.busy, isFalse);
+      },
+    );
+
+    test('a surface that throws reports failure without returned', () async {
+      actions.dispose();
+      actions = NotificationActions(
+        center: center,
+        onOpenAccount: () {},
+        launch: (_) => throw StateError('no external launch'),
+        onOpenPluginSurface: (_, _, {isStillValid}) async =>
+            throw StateError('no sheet'),
+      );
+      final notice = await publish(surfaceAction);
+
+      await actions.activate(notice, notice.actions.single);
+
+      expect(phases, ['activated', 'failed']);
+      expect(actions.busy, isFalse);
+      expect(actions.errorFor(notice), isNotNull);
+    });
+
+    test('a surface that cannot open reports failure', () async {
+      actions.dispose();
+      actions = NotificationActions(
+        center: center,
+        onOpenAccount: () {},
+        onOpenPluginSurface: (_, _, {isStillValid}) async =>
+            PluginSurfaceLaunchOutcome.failed,
+      );
+      final notice = await publish(surfaceAction);
+
+      await actions.activate(notice, notice.actions.single);
+
+      expect(phases, ['activated', 'failed']);
+      expect(actions.errorFor(notice), isNotNull);
+    });
+
+    test(
+      'browser fallback reports returned after leave and resume, not on launch',
+      () async {
+        actions.dispose();
+        actions = NotificationActions(
+          center: center,
+          onOpenAccount: () {},
+          launch: (_) => throw StateError('no external launch'),
+          onOpenPluginSurface: (_, _, {isStillValid}) async =>
+              PluginSurfaceLaunchOutcome.externalBrowserOpened,
+        );
+        final notice = await publish(surfaceAction);
+
+        await actions.activate(notice, notice.actions.single);
+        expect(phases, ['activated']);
+        expect(actions.busy, isFalse);
+
+        actions.didChangeAppLifecycleState(AppLifecycleState.inactive);
+        expect(phases, ['activated']);
+        actions.didChangeAppLifecycleState(AppLifecycleState.resumed);
+        expect(phases, ['activated', 'returned']);
+        actions.didChangeAppLifecycleState(AppLifecycleState.resumed);
+        expect(phases, ['activated', 'returned']);
+      },
+    );
+
+    test(
+      'browser fallback returning during launch reports returned once',
+      () async {
+        final outcome = Completer<PluginSurfaceLaunchOutcome>();
+        actions.dispose();
+        actions = NotificationActions(
+          center: center,
+          onOpenAccount: () {},
+          launch: (_) => throw StateError('no external launch'),
+          onOpenPluginSurface: (_, _, {isStillValid}) => outcome.future,
+        );
+        final notice = await publish(surfaceAction);
+
+        final opening = actions.activate(notice, notice.actions.single);
+        expect(phases, ['activated']);
+        actions.didChangeAppLifecycleState(AppLifecycleState.inactive);
+        actions.didChangeAppLifecycleState(AppLifecycleState.resumed);
+        expect(phases, ['activated']);
+        outcome.complete(PluginSurfaceLaunchOutcome.externalBrowserOpened);
+        await opening;
+        expect(phases, ['activated', 'returned']);
+        expect(actions.busy, isFalse);
+        expect(actions.errorFor(notice), isNull);
+      },
+    );
+
+    test('reviewMachineControl asks the host, not the plugin', () async {
+      final reviewed = <String>[];
+      actions.dispose();
+      actions = NotificationActions(
+        center: center,
+        onOpenAccount: () {},
+        onReviewMachineControl: (notice) async => reviewed.add(notice.sourceId),
+      );
+      final notice = await publish(reviewAction);
+
+      await actions.activate(notice, notice.actions.single);
+
+      expect(reviewed, ['plugin']);
+      expect(phases, isEmpty);
+    });
+  });
 }

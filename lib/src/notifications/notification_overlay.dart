@@ -249,6 +249,10 @@ class _NotificationRow extends StatelessWidget {
                                 LucideIcons.download,
                               NotificationActionType.skipUpdate =>
                                 LucideIcons.skipForward,
+                              NotificationActionType.openPluginSurface =>
+                                LucideIcons.panelBottomOpen,
+                              NotificationActionType.reviewMachineControl =>
+                                LucideIcons.shieldCheck,
                             }, size: 16),
                             child: Flexible(
                               child: Text(context.l10n.message(action.label)),

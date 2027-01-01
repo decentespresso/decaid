@@ -52,6 +52,38 @@ enum _PendingOpKind { fetch, pluginHttp, decentProxy, localApi }
 /// grant.
 const machineControlNoticeId = 'host.machine-control';
 
+bool isHostMachineControlReviewNotice(NativeNotification notice) =>
+    notice.namespace == NotificationNamespace.plugin &&
+    notice.id == machineControlNoticeId &&
+    notice.actions.any(
+      (action) => action.type == NotificationActionType.reviewMachineControl,
+    );
+
+Future<void> removePluginNoticesPreservingMachineControl(
+  NotificationCenter notifications,
+  String pluginId,
+) async {
+  final notices = notifications.value
+      .where(
+        (notice) =>
+            notice.namespace == NotificationNamespace.plugin &&
+            notice.sourceId == pluginId,
+      )
+      .toList();
+  if (!notices.any(isHostMachineControlReviewNotice)) {
+    await notifications.removeSource(NotificationNamespace.plugin, pluginId);
+    return;
+  }
+  for (final notice in notices) {
+    if (isHostMachineControlReviewNotice(notice)) continue;
+    await notifications.removeSource(
+      NotificationNamespace.plugin,
+      pluginId,
+      notice.id,
+    );
+  }
+}
+
 bool _noMachineControl(String _) => false;
 
 enum PluginManagerLifecycle { active, disposing, disposed }
@@ -3681,7 +3713,7 @@ class PluginManager {
           );
         }
         if (!manifest.permissions.contains(PluginPermissions.notifications)) {
-          await notifications.removeSource(NotificationNamespace.plugin, id);
+          await removePluginNoticesPreservingMachineControl(notifications, id);
         }
       }
       _log.info("loaded: $id");
@@ -3996,6 +4028,31 @@ class PluginManager {
             canOpenAccount: _plugins[pluginId]!.manifest.permissions.contains(
               PluginPermissions.proxyDecentApi,
             ),
+            manifest: _plugins[pluginId]?.manifest,
+            activeDeviceAuthority: (deviceId) {
+              if (generation == null ||
+                  _lifecycle != PluginManagerLifecycle.active) {
+                return null;
+              }
+              return deviceService
+                  .activeRegistration(
+                    pluginId: pluginId,
+                    generation: generation,
+                    deviceId: deviceId,
+                  )
+                  ?.surfaceAuthority;
+            },
+            activeDeviceRegistrationId: (deviceId) {
+              if (generation == null ||
+                  _lifecycle != PluginManagerLifecycle.active) {
+                return null;
+              }
+              return deviceService.activeRegistrationId(
+                pluginId: pluginId,
+                generation: generation,
+                deviceId: deviceId,
+              );
+            },
           );
           await notifications.publish(
             notice,
@@ -4005,6 +4062,28 @@ class PluginManager {
                   _lifecycle == PluginManagerLifecycle.active &&
                   _pluginGenerations[pluginId] == generation &&
                   _plugins[pluginId]?.isAlive == true,
+              canActivate: (action) {
+                if (action.type != NotificationActionType.openPluginSurface) {
+                  return true;
+                }
+                final href = action.href;
+                if (href == null) return false;
+                final deviceId = Uri.parse(href).queryParameters['deviceId'];
+                if (deviceId == null) return true;
+                final registrationId = action.deviceRegistrationId;
+                if (registrationId == null || generation == null) return false;
+                if (_lifecycle != PluginManagerLifecycle.active) return false;
+                if (_pluginGenerations[pluginId] != generation ||
+                    _plugins[pluginId]?.isAlive != true) {
+                  return false;
+                }
+                return deviceService.isRegistrationActive(
+                  pluginId: pluginId,
+                  generation: generation,
+                  deviceId: deviceId,
+                  registrationId: registrationId,
+                );
+              },
               onAction: (action, phase) => dispatchNotificationEvent(
                 'notificationAction',
                 {'id': notice.id, 'actionId': action.id, 'phase': phase},
@@ -5090,6 +5169,17 @@ class PluginManager {
                   'allow it, on this device open Plugins on the Decaid '
                   'dashboard and turn on "Allow machine control" on the $name '
                   'card. A phone or browser cannot allow it.',
+              actions: const [
+                NotificationAction(
+                  id: 'review',
+                  label: 'Review',
+                  type: NotificationActionType.reviewMachineControl,
+                ),
+              ],
+            ),
+            binding: NotificationBinding(
+              owner: (machineControlNoticeId, pluginId),
+              isAlive: () => _lifecycle == PluginManagerLifecycle.active,
             ),
           )
           .catchError(

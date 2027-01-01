@@ -4273,6 +4273,29 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get linkAccount => '关联账户';
+
+  @override
+  String get pluginSetUpSurface => '设置';
+
+  @override
+  String get pluginDiagnosticsSurface => '诊断';
+
+  @override
+  String unableToOpenPluginSurface(Object pluginName) {
+    return '无法打开 $pluginName';
+  }
+
+  @override
+  String get pluginNeedsSetup => '需要设置';
+
+  @override
+  String machineControlReviewTitle(Object pluginName) {
+    return '允许 $pluginName 控制机器？';
+  }
+
+  @override
+  String get machineControlReviewBody =>
+      '它将能够开始和停止萃取，并更改机器设定和校准。您可以稍后在“设定 > 插件”中更改。';
 }
 
 /// The translations for Chinese, using the Han script (`zh_Hant`).
@@ -8545,4 +8568,27 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
 
   @override
   String get linkAccount => '關聯帳戶';
+
+  @override
+  String get pluginSetUpSurface => '初始設定';
+
+  @override
+  String get pluginDiagnosticsSurface => '診斷';
+
+  @override
+  String unableToOpenPluginSurface(Object pluginName) {
+    return '無法開啟 $pluginName';
+  }
+
+  @override
+  String get pluginNeedsSetup => '需要設定';
+
+  @override
+  String machineControlReviewTitle(Object pluginName) {
+    return '允許 $pluginName 控制機器？';
+  }
+
+  @override
+  String get machineControlReviewBody =>
+      '它將能夠開始和停止萃取，並變更機器設定和校正。您可以稍後在「設定 > 外掛」中變更。';
 }

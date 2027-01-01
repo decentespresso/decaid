@@ -168,6 +168,7 @@ A Decaid plugin consists of two required files:
   `GET /api/v1/plugins` returns this schema verbatim under `settings`, so a skin can render a settings form — labels, help text and defaults included — without reading the plugin's repository. `GET /api/v1/plugins/:id/settings` returns the stored values only.
 
   Write a `label` and a `description` for every setting. Without a `label`, clients fall back to the storage key, so a user sees `LengthThreshold` rather than "Minimum shot length"; the `description` is the only explanation they get.
+- **surfaces** (optional): Plugin-level pages with role `setup`, `settings` or `diagnostics`, not tied to a device. See [Plugin surfaces](#plugin-surfaces).
 - **api**: HTTP and WebSocket endpoints exposed by the plugin
 
 Unknown permission names make the manifest invalid. Calls without their required
@@ -253,12 +254,73 @@ valid. Acceptance means retained for presentation, not displayed, read, or
 acknowledged. A plugin can retry capacity or storage rejection while its
 condition remains relevant; it must correlate each result with its request ID.
 
-Only two action types are supported: `openExternalUrl` opens an absolute HTTPS
+Three action types are supported: `openExternalUrl` opens an absolute HTTPS
 URL without embedded credentials in the external browser; `openDecentAccount`
-opens native account settings and additionally requires `proxy.decent_api`.
-Both require an explicit user tap. Plugins cannot supply native routes, custom
-URL schemes, executable callbacks, automatic actions, or UI priority. The host
-displays the plugin name/ID and external destination hostname alongside the copy.
+opens native account settings and additionally requires `proxy.decent_api`;
+`openPluginSurface` opens one of the plugin's own declared surfaces in the
+[native surface sheet](#native-surface-sheet). All require an explicit user tap.
+
+```javascript
+host.notify({
+  id: "setup",
+  message: "E64 needs its password again.",
+  action: { id: "setup", label: "Set up", type: "openPluginSurface", surfaceId: "setup" }
+});
+```
+
+`openPluginSurface` names its target with exactly one of `surfaceId` (or
+`surface` as an alias) or `endpoint`, and accepts only the keys `id`, `label`,
+`type`, `pluginId`, `surface`, `surfaceId`, `endpoint` and `deviceId`:
+
+- Without `deviceId` the target must be a top-level
+  [plugin surface](#plugin-surfaces); the host opens
+  `/api/v1/plugins/<id>/<endpoint>?ui=1&surface=<surfaceId>`.
+- With `deviceId` (1-256 characters) the target must be a driver surface on
+  that plugin generation's active registration for that device; the host
+  validates the surface against the device's driver/surface authority and opens
+  it with `ui=1&deviceId=<deviceId>` like device management does. Nonexistent,
+  retired or foreign devices reject with `validation`. The page validates the
+  device identity, as for any device surface.
+- `pluginId`, when present, must be the posting plugin's own ID. A plugin can
+  never open another plugin's pages or an arbitrary URL; the host resolves the
+  href when the notice is published. An `endpoint` target must match exactly one
+  declared surface; an ambiguous endpoint is rejected like an undeclared one.
+
+An undeclared or ambiguous target, another plugin's ID, an unknown key or a
+resolved href that fails restoration validation rejects the notice with
+`reason: "validation"`. Hosts without this action reject it the
+same way, so feature-detect from `notificationResult` and republish without the
+action:
+
+```javascript
+onEvent(event) {
+  if (event.name === "notificationResult" && event.payload.id === "setup" &&
+      event.payload.reason === "validation") {
+    host.notify({ id: "setup", message: "Open Decaid > Settings > Plugins > E64 > Set up." });
+  }
+}
+```
+
+The host's own machine-control notice (`id: "host.machine-control"`, raised when
+a plugin without the grant writes a machine route) carries a host-only
+**Review** action. It opens a native dialog, "Allow <name> to control the
+machine?", with **Allow** (grants, like the switch on the Plugins screen, and
+removes the notice) and **Not now**. The host captures the installed plugin
+manifest before showing the dialog and refuses Allow if the plugin was updated
+or replaced meanwhile. Retained machine-control notices are rebound during
+startup so Review stays available after a restart without another refused write.
+Plugins cannot post this action type.
+
+For `openPluginSurface` the plugin receives `notificationAction` with phase
+`activated` when the user taps the action, followed by `returned` once when the
+native surface sheet closes, or `failed` if the page cannot be opened. Where
+the host has no native sheet and opens the platform browser instead (Linux or
+an equivalent fallback), it reports `returned` after the browser launch in the
+same leave/resume tracking as an external URL, not immediately on launch. The
+host-only `reviewMachineControl` action emits no `notificationAction` to
+plugins. Plugins cannot supply native routes, custom URL schemes, executable
+callbacks, automatic actions, or UI priority. The host displays the plugin
+name/ID and external destination hostname alongside the copy.
 
 Notifications represent current conditions, not transient feedback or history.
 The launcher Notifications destination shows all current conditions, including
@@ -287,20 +349,30 @@ notices the host posts under the plugin's name, such as the
 (`validation`) and `host.dismissNotification` leaves them in place, with or
 without an ID. Shutdown and reload retain messages but retire action bindings;
 explicit unload, disable, uninstall, removal of the notification permission,
-programmatic resolution remove the relevant messages. Startup also removes
-retained notices from missing or disabled plugins.
+programmatic resolution remove the relevant messages. A host-owned
+`host.machine-control` Review notice is the exception: it is not plugin-posted,
+so removing the plugin's `notifications` permission or loading a plugin without
+it preserves that Review notice. Startup also removes retained notices from
+missing or disabled plugins, then rebinds retained host machine-control Review
+notices for installed, loaded or auto-loaded plugins so Review remains
+available after a restart.
 Failed saves preserve the previous visible state and report an error. Corrupt or
 unknown saved snapshots remain untouched rather than resetting the center.
 
 `notificationAction` is delivered only to the originating plugin, with payload
 `{id, actionId, phase}`. `activated` means the user invoked an action; `failed`
-reports an unsuccessful external launch. `returned` is delivered once after a
-successful external launch and a subsequent leave/resume transition, provided the
-notification and plugin generation remain current. It is not evidence that an
-external task succeeded. The plugin decides whether to refresh or retry.
+reports an unsuccessful external launch or plugin page open. `returned` is
+delivered once after a successful external launch and a subsequent leave/resume
+transition, once when an opened native plugin surface sheet closes, or once
+after a browser-fallback plugin surface launch and its leave/resume transition,
+provided the notification and plugin generation remain current. It is not evidence that
+an external task or plugin task succeeded. The plugin decides whether to
+refresh or retry.
 The app tracks browser return independently of the overlay. Closing the overlay
 or marking a notice read does not cancel an outstanding return; replacement,
-removal and generation retirement do.
+removal and generation retirement do. A plugin surface sheet likewise reports
+`returned` only when it closes while the notification and generation remain
+current.
 
 There is no generic user dismissal, trash control, Dismiss all, or user-dismissal
 event. `host.dismissNotification(id?)` remains the originating plugin's operation
@@ -1797,6 +1869,138 @@ HTML unescaped, and fall back to the page's normal empty state when the value
 names nothing. Most parameters are then used as a lookup key against the REST
 API. **`return` is the exception, and it needs its own rule**, because it is a
 navigation target rather than a lookup key.
+
+### Plugin surfaces
+
+A plugin can declare plugin-level pages in a top-level `surfaces` array. They
+are not tied to a device, so a setup page works before any device exists:
+
+```json
+"surfaces": [
+  { "id": "setup", "role": "setup", "endpoint": "setup", "label": "Set up E64" },
+  { "id": "diagnostics", "role": "diagnostics", "endpoint": "diagnostics" }
+]
+```
+
+- `role` is `setup`, `settings` or `diagnostics`; at most one `setup` and one
+  `settings` surface, at most 8 surfaces, unique `id`s.
+- Each entry has exactly the keys `id`, `role`, `endpoint` and optional
+  `label`, validated like driver surfaces: a safe `id`, a safe non-reserved
+  `endpoint` naming a declared HTTP endpoint of the same plugin, and the `api`
+  permission. Surface ids must be valid UTF-16 without unpaired surrogates so
+  they round-trip through the `surface` query parameter. An invalid declaration
+  makes the manifest invalid.
+- The host builds the URL: `/api/v1/plugins/<id>/<endpoint>?ui=1&surface=<id>`.
+  Plugins cannot supply URLs, hosts or routes.
+- The manifest declaration shape is `PluginSurfaceDeclaration`:
+  `{id, role, endpoint, label?}`. The OpenAPI `PluginManifest.surfaces`
+  response shape is `PluginSurfaceLink`: `{id, role, label?, href}`, where
+  `href` replaces `endpoint` with the host-built URL. OpenAPI documents both
+  separately so manifest declarations are never confused with host output.
+- `GET /api/v1/plugins` lists them per plugin as `surfaces: [{id, role,
+  label?, href}]`. The native Plugins screen shows **Set up**, **Settings** and
+  **Diagnostics** buttons on a loaded plugin's card and opens them in the
+  [native surface sheet](#native-surface-sheet). When a plugin declares several
+  surfaces with the same role, each button also shows the declared label (or
+  the surface id when it has no label). The generated settings form stays in
+  the card's menu.
+- Driver surfaces keep the roles `settings` and `diagnostics` only. Do not put
+  `setup` in a driver surface: hosts reject the whole manifest.
+
+Hosts without this contract ignore the unknown top-level key, so the plugin
+still loads there; such a plugin should keep its pages reachable another way
+(for example a `ui` endpoint).
+
+#### Reporting "needs setup"
+
+A plugin reports that it needs setup with an ordinary notice whose action
+opens its `setup` surface, and clears the state by dismissing that notice. No
+extra API or permission is involved beyond `notifications`:
+
+```javascript
+host.notify({
+  id: "setup",
+  message: "Enter your grinder's address and Owner password.",
+  action: { id: "setup", label: "Set up", type: "openPluginSurface", surfaceId: "setup" }
+});
+// after a successful configuration:
+host.dismissNotification("setup");
+```
+
+While such a notice is current, `GET /api/v1/plugins` reports
+`needsSetup: true` and `setupReason` (the notice message) for the plugin, and
+the native Plugins card shows a **Needs setup** badge with the reason. The
+state follows the notice: it survives a restart with the retained notice and
+disappears when the plugin dismisses it, is unloaded, disabled or removed.
+`needsSetup` is always present (`false` otherwise) on hosts that support it;
+its absence means an older host. On hosts that reject the action, the plugin
+falls back to a plain notice (see `host.notify`) and no badge is shown. A
+plugin should load in this state rather than throw from `onLoad` on an
+incomplete configuration, because a plugin that fails to load serves no pages.
+
+### Native surface sheet
+
+Native Decaid opens plugin surfaces in a themed bottom sheet
+that hosts a WebView instead of a full-screen browser tab. The sheet draws its
+own title, a close button and an **Open in browser** button, and adds these
+query parameters to the surface URL:
+
+| Parameter | Value |
+|---|---|
+| `embed` | `1`: the page is embedded; do not draw an own header or back button. |
+| `theme` | `light` or `dark`, from the app's current theme. |
+| `lang` | The app locale as a BCP 47 tag, for example `en-US`. |
+
+Pages ignore parameters they do not know, so a page written for stock hosts
+keeps working. A page can close the sheet itself, for example after a
+successful save:
+
+```javascript
+window.flutter_inappwebview?.callHandler("pluginSurface", { type: "close" });
+```
+
+Only `{type: "close"}` is understood and only the current sheet route closes,
+so repeated or delayed messages cannot pop the underlying page; a retained
+Close callback becomes a no-op once the sheet is disposed. The WebView stays on
+the surface origin: same-origin main-frame and subframe navigation is loaded,
+while cross-origin subframes and non-`http`/`https` schemes (`file:`, `content:`,
+`javascript:`, custom schemes) are blocked. Cross-origin main-frame `http` and
+`https` navigation opens in the external browser instead of inside the sheet;
+cross-origin main-frame form POSTs are blocked by the host CSP below because
+Android skips the navigation callback for them. On Android the pinned
+`flutter_inappwebview` integration intercepts requests to reject every
+non-surface-origin target and restricts the JavaScript bridge, handlers and
+internal scripts to the surface origin and main frame. File and content access
+are disabled. On Linux, where the WebView is a no-op, and for **Open in
+browser**, the page opens in the platform browser with `theme` and `lang` but
+without `embed`.
+
+Plugins that declare surfaces (plugin-level or driver surfaces) receive a
+host-enforced `Content-Security-Policy` on every executable document they serve
+(`text/html`, `application/xhtml+xml`, `image/svg+xml`, XML variants, responses
+without a usable `Content-Type` or with sniffable types such as
+`unknown/unknown`, `application/unknown`, `*/*`, or malformed content types
+such as `invalid`, and embedded surface
+requests), including same-origin navigation that drops the
+`embed` query and pages opened via **Open in browser**. Every request from the
+native surface sheet carries an explicit `User-Agent` composed from the
+platform default User-Agent plus a dedicated `DecaidPluginSurface/1` token (with
+a fallback base User-Agent where the platform cannot report a default), so
+executable documents from any plugin reached inside the sheet—including
+same-origin navigation or iframes to another plugin that declares no
+surfaces—also receive the host policy; requests from ordinary browsers are
+unaffected. The policy is
+`default-src 'self'`; inline scripts and styles are allowed
+(`'unsafe-inline'`), and images/fonts/media allow `'self'` plus `data:`/`blob:`
+where needed, while `connect-src`, `frame-src`, `form-action` and `base-uri`
+stay same-origin, and `object-src` and `worker-src` are `'none'` (workers do
+not inherit the creator document's CSP, so they are disabled). A plugin's own
+`Content-Security-Policy` header is preserved and intersected with this host
+policy, so plugins can tighten but not loosen it. External CDN scripts, styles,
+fonts, images, frames, forms and `fetch` targets are blocked, as are `eval` and
+`new Function`. Plugins that declare no surfaces keep ordinary browser pages
+unchanged (unless loaded inside the sheet or an explicit embedded surface
+request applies the policy).
 
 ### The `return` parameter
 

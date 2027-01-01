@@ -4478,4 +4478,27 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get linkAccount => 'Link account';
+
+  @override
+  String get pluginSetUpSurface => 'Set up';
+
+  @override
+  String get pluginDiagnosticsSurface => 'Diagnostics';
+
+  @override
+  String unableToOpenPluginSurface(Object pluginName) {
+    return 'Unable to open $pluginName';
+  }
+
+  @override
+  String get pluginNeedsSetup => 'Needs setup';
+
+  @override
+  String machineControlReviewTitle(Object pluginName) {
+    return 'Allow $pluginName to control the machine?';
+  }
+
+  @override
+  String get machineControlReviewBody =>
+      'It will be able to start and stop shots and change machine settings and calibration. You can change this later in Settings > Plugins.';
 }

@@ -7387,6 +7387,42 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Link account'**
   String get linkAccount;
+
+  /// Button on a plugin card that opens the plugin's declared setup surface.
+  ///
+  /// In en, this message translates to:
+  /// **'Set up'**
+  String get pluginSetUpSurface;
+
+  /// Button on a plugin card that opens the plugin's declared diagnostics surface.
+  ///
+  /// In en, this message translates to:
+  /// **'Diagnostics'**
+  String get pluginDiagnosticsSurface;
+
+  /// Snackbar shown when a plugin surface cannot be opened.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to open {pluginName}'**
+  String unableToOpenPluginSurface(Object pluginName);
+
+  /// Badge on a plugin card while the plugin's setup notice is active.
+  ///
+  /// In en, this message translates to:
+  /// **'Needs setup'**
+  String get pluginNeedsSetup;
+
+  /// Title of the dialog opened from the machine-control notification's Review action.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow {pluginName} to control the machine?'**
+  String machineControlReviewTitle(Object pluginName);
+
+  /// Body of the dialog opened from the machine-control notification's Review action.
+  ///
+  /// In en, this message translates to:
+  /// **'It will be able to start and stop shots and change machine settings and calibration. You can change this later in Settings > Plugins.'**
+  String get machineControlReviewBody;
 }
 
 class _AppLocalizationsDelegate
