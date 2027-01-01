@@ -431,4 +431,113 @@ void main() {
       containsPair('reason', 'validation'),
     );
   });
+
+  test('a device surface notice requires an active registration for the generation', () async {
+    final results = manager.emitStream
+        .where(
+          (event) =>
+              event['pluginId'] == 'device.owner' && event['event'] == 'result',
+        )
+        .map((event) => event['payload'] as Map)
+        .take(3)
+        .toList();
+    await manager.loadPlugin(
+      id: 'device.owner',
+      manifest: PluginManifest.fromJson({
+        'id': 'device.owner',
+        'name': 'Device owner',
+        'author': 'Test',
+        'description': 'Test',
+        'version': '1.0.0',
+        'apiVersion': 1,
+        'permissions': ['api', 'emit', 'notifications'],
+        'settings': <String, dynamic>{},
+        'api': [
+          {
+            'id': 'device-settings',
+            'type': 'http',
+            'data': <String, dynamic>{},
+          },
+        ],
+        'drivers': [
+          {
+            'id': 'grinder',
+            'type': 'sensor',
+            'surfaces': [
+              {
+                'id': 'device-settings',
+                'role': 'settings',
+                'endpoint': 'device-settings',
+              },
+            ],
+          },
+        ],
+      }),
+      settings: {},
+      jsCode: '''
+          function createPlugin(host) {
+            const action = (id, deviceId) => ({
+              id, label: 'Open', type: 'openPluginSurface',
+              surfaceId: 'device-settings', deviceId
+            });
+            return {
+              id: 'device.owner',
+              onLoad() {
+                host.devices.register({
+                  driverId: 'grinder',
+                  instanceId: 'one',
+                  name: 'Device',
+                  vendor: 'Test',
+                  dataChannels: [{ key: 'value', type: 'number', unit: '' }],
+                  commands: []
+                }, {
+                  connect() {},
+                  disconnect() {},
+                  execute() { return { value: 1 }; }
+                }).then((device) => {
+                  host.notify({
+                    id: 'valid', message: 'Valid',
+                    action: action('valid', device.deviceId)
+                  });
+                  host.notify({
+                    id: 'missing', message: 'Missing',
+                    action: action('missing', 'plugin:device.owner:grinder:missing')
+                  });
+                  device.unregister().then(() => {
+                    host.notify({
+                      id: 'retired', message: 'Retired',
+                      action: action('retired', device.deviceId)
+                    });
+                  });
+                });
+              },
+              onEvent(event) {
+                if (event.name === 'notificationResult') {
+                  host.emit('result', event.payload);
+                }
+              }
+            };
+          }
+        ''',
+    );
+    final delivered = await results;
+    await manager.notifications.settled;
+
+    final valid = delivered.singleWhere(
+      (result) => result['status'] == 'accepted',
+    );
+    expect(valid['id'], 'valid');
+    expect(
+      delivered
+          .where((result) => result['status'] == 'rejected')
+          .every((result) => result['reason'] == 'validation'),
+      isTrue,
+    );
+    final notice = manager.notifications.value.singleWhere(
+      (notice) => notice.id == 'valid',
+    );
+    final href = Uri.parse(notice.actions.single.href!);
+    expect(href.path, '/api/v1/plugins/device.owner/device-settings');
+    expect(href.queryParameters['deviceId'], 'plugin:device.owner:grinder:one');
+  });
 }

@@ -6,6 +6,7 @@ import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 import 'package:reaprime/src/notifications/native_notification.dart';
 import 'package:reaprime/src/notifications/notification_actions.dart';
 import 'package:reaprime/src/notifications/notification_center.dart';
+import 'package:reaprime/src/settings/plugin_surface_sheet.dart';
 import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
 
 class _Launcher extends Fake
@@ -273,7 +274,7 @@ void main() {
         launch: (_) => throw StateError('no external launch'),
         onOpenPluginSurface: (notice, href) async {
           opened.add('${notice.sourceId} $href');
-          return true;
+          return PluginSurfaceLaunchOutcome.sheetClosed;
         },
       );
       final notice = await publish(surfaceAction);
@@ -289,7 +290,7 @@ void main() {
       'openPluginSurface reports returned once when the sheet closes',
       () async {
         final opened = <String>[];
-        final closed = Completer<bool>();
+        final closed = Completer<PluginSurfaceLaunchOutcome>();
         actions.dispose();
         actions = NotificationActions(
           center: center,
@@ -315,7 +316,7 @@ void main() {
         expect(phases, ['activated']);
         expect(actions.busy, isTrue);
 
-        closed.complete(true);
+        closed.complete(PluginSurfaceLaunchOutcome.sheetClosed);
         await opening;
         expect(phases, ['activated', 'returned']);
         expect(actions.busy, isFalse);
@@ -326,7 +327,7 @@ void main() {
     test(
       'retiring a notice while its sheet is open suppresses returned',
       () async {
-        final closed = Completer<bool>();
+        final closed = Completer<PluginSurfaceLaunchOutcome>();
         actions.dispose();
         actions = NotificationActions(
           center: center,
@@ -340,7 +341,7 @@ void main() {
         expect(phases, ['activated']);
         expect(actions.busy, isTrue);
         await center.removeSource(NotificationNamespace.plugin, 'plugin');
-        closed.complete(true);
+        closed.complete(PluginSurfaceLaunchOutcome.sheetClosed);
         await opening;
 
         expect(phases, ['activated']);
@@ -370,7 +371,7 @@ void main() {
       actions = NotificationActions(
         center: center,
         onOpenAccount: () {},
-        onOpenPluginSurface: (_, _) async => false,
+        onOpenPluginSurface: (_, _) async => PluginSurfaceLaunchOutcome.failed,
       );
       final notice = await publish(surfaceAction);
 
@@ -379,6 +380,58 @@ void main() {
       expect(phases, ['activated', 'failed']);
       expect(actions.errorFor(notice), isNotNull);
     });
+
+    test(
+      'browser fallback reports returned after leave and resume, not on launch',
+      () async {
+        actions.dispose();
+        actions = NotificationActions(
+          center: center,
+          onOpenAccount: () {},
+          launch: (_) => throw StateError('no external launch'),
+          onOpenPluginSurface: (_, _) async =>
+              PluginSurfaceLaunchOutcome.externalBrowserOpened,
+        );
+        final notice = await publish(surfaceAction);
+
+        await actions.activate(notice, notice.actions.single);
+        expect(phases, ['activated']);
+        expect(actions.busy, isFalse);
+
+        actions.didChangeAppLifecycleState(AppLifecycleState.inactive);
+        expect(phases, ['activated']);
+        actions.didChangeAppLifecycleState(AppLifecycleState.resumed);
+        expect(phases, ['activated', 'returned']);
+        actions.didChangeAppLifecycleState(AppLifecycleState.resumed);
+        expect(phases, ['activated', 'returned']);
+      },
+    );
+
+    test(
+      'browser fallback returning during launch reports returned once',
+      () async {
+        final outcome = Completer<PluginSurfaceLaunchOutcome>();
+        actions.dispose();
+        actions = NotificationActions(
+          center: center,
+          onOpenAccount: () {},
+          launch: (_) => throw StateError('no external launch'),
+          onOpenPluginSurface: (_, _) => outcome.future,
+        );
+        final notice = await publish(surfaceAction);
+
+        final opening = actions.activate(notice, notice.actions.single);
+        expect(phases, ['activated']);
+        actions.didChangeAppLifecycleState(AppLifecycleState.inactive);
+        actions.didChangeAppLifecycleState(AppLifecycleState.resumed);
+        expect(phases, ['activated']);
+        outcome.complete(PluginSurfaceLaunchOutcome.externalBrowserOpened);
+        await opening;
+        expect(phases, ['activated', 'returned']);
+        expect(actions.busy, isFalse);
+        expect(actions.errorFor(notice), isNull);
+      },
+    );
 
     test('reviewMachineControl asks the host, not the plugin', () async {
       final reviewed = <String>[];

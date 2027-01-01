@@ -43,7 +43,9 @@ Uri themedPluginSurfaceUri(
 
 bool get pluginSurfaceSheetSupported => !Platform.isLinux;
 
-Future<bool> showPluginSurface(
+enum PluginSurfaceLaunchOutcome { sheetClosed, externalBrowserOpened, failed }
+
+Future<PluginSurfaceLaunchOutcome> openPluginSurface(
   BuildContext context,
   Uri uri, {
   String? title,
@@ -53,7 +55,7 @@ Future<bool> showPluginSurface(
   final brightness = Theme.of(context).brightness;
   final lang = Localizations.maybeLocaleOf(context)?.toLanguageTag();
   if (!(useSheet ?? pluginSurfaceSheetSupported)) {
-    return launchUrl(
+    final opened = await launchUrl(
       themedPluginSurfaceUri(
         uri,
         brightness: brightness,
@@ -62,6 +64,9 @@ Future<bool> showPluginSurface(
       ),
       mode: LaunchMode.inAppBrowserView,
     );
+    return opened
+        ? PluginSurfaceLaunchOutcome.externalBrowserOpened
+        : PluginSurfaceLaunchOutcome.failed;
   }
   await showModalBottomSheet<void>(
     context: context,
@@ -77,8 +82,24 @@ Future<bool> showPluginSurface(
       ),
     ),
   );
-  return true;
+  return PluginSurfaceLaunchOutcome.sheetClosed;
 }
+
+Future<bool> showPluginSurface(
+  BuildContext context,
+  Uri uri, {
+  String? title,
+  bool? useSheet,
+  Widget? webView,
+}) async =>
+    await openPluginSurface(
+      context,
+      uri,
+      title: title,
+      useSheet: useSheet,
+      webView: webView,
+    ) !=
+    PluginSurfaceLaunchOutcome.failed;
 
 class PluginSurfaceSheet extends StatefulWidget {
   const PluginSurfaceSheet({

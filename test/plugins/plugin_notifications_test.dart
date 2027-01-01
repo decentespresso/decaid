@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/notifications/native_notification.dart';
+import 'package:reaprime/src/plugins/plugin_device_surface_authority.dart';
 import 'package:reaprime/src/plugins/plugin_manifest.dart';
 import 'package:reaprime/src/plugins/plugin_notifications.dart';
 
@@ -112,18 +113,34 @@ void main() {
       ],
     });
 
-    NativeNotification parse(Map<String, dynamic> action) =>
-        parsePluginNotification(
-          pluginId: 'e64',
-          pluginName: 'E64',
-          payload: {
-            'id': 'setup',
-            'message': 'E64 needs setup',
-            'action': {'id': 'open', 'label': 'Set up', ...action},
-          },
-          canOpenAccount: false,
-          manifest: manifest,
-        );
+    final deviceSurface = PluginDeviceSurface(
+      id: 'device-settings',
+      role: 'settings',
+      endpoint: 'device-settings',
+    );
+    final deviceAuthority = PluginDeviceSurfaceAuthority(
+      pluginId: 'e64',
+      surfaces: [deviceSurface],
+    );
+
+    NativeNotification parse(
+      Map<String, dynamic> action, {
+      PluginDeviceSurfaceAuthority? activeDeviceAuthority,
+    }) => parsePluginNotification(
+      pluginId: 'e64',
+      pluginName: 'E64',
+      payload: {
+        'id': 'setup',
+        'message': 'E64 needs setup',
+        'action': {'id': 'open', 'label': 'Set up', ...action},
+      },
+      canOpenAccount: false,
+      manifest: manifest,
+      activeDeviceAuthority: activeDeviceAuthority == null
+          ? null
+          : (deviceId) =>
+                deviceId == 'grinder 1' ? activeDeviceAuthority : null,
+    );
 
     test('resolves a declared plugin surface by id or endpoint', () {
       for (final action in [
@@ -137,15 +154,94 @@ void main() {
       }
     });
 
-    test('resolves a driver surface for a device', () {
+    test('resolves a driver surface for its active registration', () {
       final resolved = parse({
         'type': 'openPluginSurface',
         'surfaceId': 'device-settings',
         'deviceId': 'grinder 1',
-      }).actions.single;
+      }, activeDeviceAuthority: deviceAuthority).actions.single;
       expect(
         resolved.href,
         '/api/v1/plugins/e64/device-settings?ui=1&deviceId=grinder+1',
+      );
+    });
+
+    test('rejects nonexistent, foreign or mismatched device registrations', () {
+      Map<String, dynamic> action(String deviceId) => {
+        'type': 'openPluginSurface',
+        'surfaceId': 'device-settings',
+        'deviceId': deviceId,
+      };
+      expect(
+        () => parse(action('grinder 1')),
+        throwsFormatException,
+        reason: 'no active registration',
+      );
+      expect(
+        () => parse(action('missing'), activeDeviceAuthority: deviceAuthority),
+        throwsFormatException,
+        reason: 'nonexistent device',
+      );
+      expect(
+        () => parse(
+          action('grinder 1'),
+          activeDeviceAuthority: PluginDeviceSurfaceAuthority(
+            pluginId: 'other',
+            surfaces: [deviceSurface],
+          ),
+        ),
+        throwsFormatException,
+        reason: 'foreign authority',
+      );
+      expect(
+        () => parse(
+          action('grinder 1'),
+          activeDeviceAuthority: PluginDeviceSurfaceAuthority(
+            pluginId: 'e64',
+            surfaces: const [],
+          ),
+        ),
+        throwsFormatException,
+        reason: 'device driver does not declare the surface',
+      );
+    });
+
+    test('rejects resolved hrefs that cannot be restored', () {
+      final longEndpoint = 'x' * 2048;
+      final longManifest = PluginManifest.fromJson({
+        'id': 'e64',
+        'name': 'E64',
+        'version': '1.0.0',
+        'apiVersion': 1,
+        'settings': <String, dynamic>{},
+        'author': 'Test',
+        'description': 'Test',
+        'permissions': ['api', 'notifications'],
+        'api': [
+          {'id': longEndpoint, 'type': 'http', 'data': <String, dynamic>{}},
+        ],
+        'surfaces': [
+          {'id': 'setup', 'role': 'setup', 'endpoint': longEndpoint},
+        ],
+      });
+      expect(
+        () => parsePluginNotification(
+          pluginId: 'e64',
+          pluginName: 'E64',
+          payload: {
+            'id': 'setup',
+            'message': 'E64 needs setup',
+            'action': {
+              'id': 'open',
+              'label': 'Set up',
+              'type': 'openPluginSurface',
+              'surfaceId': 'setup',
+            },
+          },
+          canOpenAccount: false,
+          manifest: longManifest,
+        ),
+        throwsFormatException,
       );
     });
 

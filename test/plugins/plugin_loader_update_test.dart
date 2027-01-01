@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/src/notifications/native_notification.dart';
 import 'package:reaprime/src/notifications/notification_actions.dart';
+import 'package:reaprime/src/notifications/notification_center.dart';
 import 'package:reaprime/src/plugins/plugin_loader_service.dart';
 import 'package:reaprime/src/plugins/plugin_manager.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -371,6 +372,25 @@ function createPlugin() {
       });
 
       test(
+        'review consent is rejected if the plugin changes before granting',
+        () async {
+          await install(id);
+          final reviewed = service.getPluginManifest(id);
+          expect(reviewed, isNotNull);
+          await update(id, '1.1.0');
+          await expectLater(
+            service.setMachineControlGrant(
+              id,
+              true,
+              reviewedManifest: reviewed,
+            ),
+            throwsA(isA<StateError>()),
+          );
+          expect(service.machineControlGranted(id), isFalse);
+        },
+      );
+
+      test(
         'Review Allow grants machine control and clears the notice',
         () async {
           final reviewId = 'review.reaplugin';
@@ -437,6 +457,97 @@ function createPlugin(host) {
           );
         },
       );
+
+      test('retained machine-control Review is rebound and activatable after restart', () async {
+        final reviewId = 'reviewrestart.reaplugin';
+        final api = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => api.close(force: true));
+        api.listen((request) async {
+          await request.drain<void>();
+          request.response.write('{}');
+          await request.response.close();
+        });
+        final prefs = await SharedPreferences.getInstance();
+        await service.dispose();
+        service = PluginLoaderService(
+          kvStore: FakeKeyValueStoreService(),
+          notifications: NotificationCenter(preferences: prefs),
+        );
+        await service.initialize();
+        final dir = Directory('${tempDir.path}/review_restart_source')
+          ..createSync(recursive: true);
+        final manifest = manifestJson(reviewId)
+          ..['permissions'] = ['api', 'emit', 'notifications'];
+        File('${dir.path}/manifest.json')
+            .writeAsStringSync(jsonEncode(manifest));
+        File('${dir.path}/plugin.js').writeAsStringSync('''
+function createPlugin(host) {
+  return { id: "$reviewId", onLoad() {
+    fetch("http://127.0.0.1:${api.port}/api/v1/machine/state/espresso", { method: "PUT" })
+      .then((r) => host.emit("refused", r.status));
+  }};
+}
+''');
+        await service.addPlugin(dir.path);
+        await service.setPluginAutoLoad(reviewId, true);
+        service.pluginManager.hostApiPort = () => api.port;
+        await service.loadPlugin(reviewId);
+        await waitForNotification(
+          service.pluginManager.notifications,
+          (notices) => notices.any((notice) => notice.sourceId == reviewId),
+        );
+        await service.pluginManager.notifications.settled;
+        final firstNotice = service.pluginManager.notifications.value
+            .singleWhere((notice) => notice.sourceId == reviewId);
+        expect(firstNotice.id, machineControlNoticeId);
+        expect(
+          service.pluginManager.notifications.isConfirmed(firstNotice),
+          isTrue,
+        );
+
+        await service.dispose();
+        final restoredCenter = NotificationCenter(preferences: prefs);
+        addTearDown(() async {
+          await service.dispose();
+          restoredCenter.dispose();
+        });
+        service = PluginLoaderService(
+          kvStore: FakeKeyValueStoreService(),
+          notifications: restoredCenter,
+        );
+        await service.initialize();
+        await restoredCenter.settled;
+
+        final restored = restoredCenter.value.singleWhere(
+          (notice) =>
+              notice.sourceId == reviewId &&
+              notice.id == machineControlNoticeId,
+        );
+        expect(restoredCenter.isConfirmed(restored), isTrue);
+
+        final actions = NotificationActions(
+          center: restoredCenter,
+          onOpenAccount: () {},
+          onReviewMachineControl: (notice) async {
+            final reviewed = service.getPluginManifest(notice.sourceId);
+            if (reviewed == null) return;
+            await service.setMachineControlGrant(
+              notice.sourceId,
+              true,
+              reviewedManifest: reviewed,
+            );
+          },
+        );
+        addTearDown(actions.dispose);
+        await actions.activate(restored, restored.actions.single);
+        await restoredCenter.settled;
+
+        expect(service.machineControlGranted(reviewId), isTrue);
+        expect(
+          restoredCenter.value.where((notice) => notice.sourceId == reviewId),
+          isEmpty,
+        );
+      });
     });
   });
 }

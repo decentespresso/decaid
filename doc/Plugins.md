@@ -275,16 +275,20 @@ host.notify({
 - Without `deviceId` the target must be a top-level
   [plugin surface](#plugin-surfaces); the host opens
   `/api/v1/plugins/<id>/<endpoint>?ui=1&surface=<surfaceId>`.
-- With `deviceId` (1-256 characters) the target must be a driver surface; the
-  host opens it with `ui=1&deviceId=<deviceId>` like device management does.
-  The page validates the device identity, as for any device surface.
+- With `deviceId` (1-256 characters) the target must be a driver surface on
+  that plugin generation's active registration for that device; the host
+  validates the surface against the device's driver/surface authority and opens
+  it with `ui=1&deviceId=<deviceId>` like device management does. Nonexistent,
+  retired or foreign devices reject with `validation`. The page validates the
+  device identity, as for any device surface.
 - `pluginId`, when present, must be the posting plugin's own ID. A plugin can
   never open another plugin's pages or an arbitrary URL; the host resolves the
   href when the notice is published. An `endpoint` target must match exactly one
   declared surface; an ambiguous endpoint is rejected like an undeclared one.
 
-An undeclared or ambiguous target, another plugin's ID or an unknown key rejects
-the notice with `reason: "validation"`. Hosts without this action reject it the
+An undeclared or ambiguous target, another plugin's ID, an unknown key or a
+resolved href that fails restoration validation rejects the notice with
+`reason: "validation"`. Hosts without this action reject it the
 same way, so feature-detect from `notificationResult` and republish without the
 action:
 
@@ -301,11 +305,18 @@ The host's own machine-control notice (`id: "host.machine-control"`, raised when
 a plugin without the grant writes a machine route) carries a host-only
 **Review** action. It opens a native dialog, "Allow <name> to control the
 machine?", with **Allow** (grants, like the switch on the Plugins screen, and
-removes the notice) and **Not now**. Plugins cannot post this action type.
+removes the notice) and **Not now**. The host captures the installed plugin
+manifest before showing the dialog and refuses Allow if the plugin was updated
+or replaced meanwhile. Retained machine-control notices are rebound during
+startup so Review stays available after a restart without another refused write.
+Plugins cannot post this action type.
 
 For `openPluginSurface` the plugin receives `notificationAction` with phase
 `activated` when the user taps the action, followed by `returned` once when the
-native surface sheet closes, or `failed` if the page cannot be opened. The
+native surface sheet closes, or `failed` if the page cannot be opened. Where
+the host has no native sheet and opens the platform browser instead (Linux or
+an equivalent fallback), it reports `returned` after the browser launch in the
+same leave/resume tracking as an external URL, not immediately on launch. The
 host-only `reviewMachineControl` action emits no `notificationAction` to
 plugins. Plugins cannot supply native routes, custom URL schemes, executable
 callbacks, automatic actions, or UI priority. The host displays the plugin
@@ -347,8 +358,9 @@ unknown saved snapshots remain untouched rather than resetting the center.
 `{id, actionId, phase}`. `activated` means the user invoked an action; `failed`
 reports an unsuccessful external launch or plugin page open. `returned` is
 delivered once after a successful external launch and a subsequent leave/resume
-transition, or once when an opened native plugin surface sheet closes, provided
-the notification and plugin generation remain current. It is not evidence that
+transition, once when an opened native plugin surface sheet closes, or once
+after a browser-fallback plugin surface launch and its leave/resume transition,
+provided the notification and plugin generation remain current. It is not evidence that
 an external task or plugin task succeeded. The plugin decides whether to
 refresh or retry.
 The app tracks browser return independently of the overlay. Closing the overlay

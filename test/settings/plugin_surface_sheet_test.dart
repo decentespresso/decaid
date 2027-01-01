@@ -1,6 +1,21 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 import 'package:reaprime/src/settings/plugin_surface_sheet.dart';
+import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
+
+class _Launcher extends Fake
+    with MockPlatformInterfaceMixin
+    implements UrlLauncherPlatform {
+  bool result = true;
+  final launches = <({String url, LaunchOptions options})>[];
+
+  @override
+  Future<bool> launchUrl(String url, LaunchOptions options) async {
+    launches.add((url: url, options: options));
+    return result;
+  }
+}
 
 void main() {
   final surface = Uri.parse(
@@ -331,5 +346,81 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('home'), findsOneWidget);
     expect(delayedGuard.take(delayedContext), isFalse);
+  });
+  testWidgets('browser fallback distinguishes launch from native sheet', (
+    tester,
+  ) async {
+    final original = UrlLauncherPlatform.instance;
+    final launcher = _Launcher();
+    UrlLauncherPlatform.instance = launcher;
+    addTearDown(() => UrlLauncherPlatform.instance = original);
+    PluginSurfaceLaunchOutcome? outcome;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () async {
+              outcome = await openPluginSurface(
+                context,
+                surface,
+                title: 'E64 setup',
+                useSheet: false,
+              );
+            },
+            child: const Text('open'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pump();
+
+    expect(outcome, PluginSurfaceLaunchOutcome.externalBrowserOpened);
+    final launched = Uri.parse(launcher.launches.single.url);
+    expect(launched.queryParameters, {
+      'ui': '1',
+      'surface': 'setup',
+      'theme': 'light',
+      'lang': 'en-US',
+    });
+    expect(launched.queryParameters.containsKey('embed'), isFalse);
+
+    outcome = null;
+    launcher.result = false;
+    await tester.tap(find.text('open'));
+    await tester.pump();
+    expect(outcome, PluginSurfaceLaunchOutcome.failed);
+  });
+
+  testWidgets('native sheet reports sheetClosed after dismissal', (
+    tester,
+  ) async {
+    PluginSurfaceLaunchOutcome? outcome;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () async {
+                outcome = await openPluginSurface(
+                  context,
+                  surface,
+                  title: 'E64 setup',
+                  useSheet: true,
+                  webView: const Text('page'),
+                );
+              },
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    expect(outcome, isNull);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(outcome, PluginSurfaceLaunchOutcome.sheetClosed);
   });
 }

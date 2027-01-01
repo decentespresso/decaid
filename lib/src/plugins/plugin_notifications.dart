@@ -9,12 +9,16 @@ import 'plugin_manifest.dart';
 /// dismiss.
 bool isHostNoticeId(String id) => id.toLowerCase().startsWith('host.');
 
+typedef PluginDeviceSurfaceAuthorityLookup =
+    PluginDeviceSurfaceAuthority? Function(String deviceId);
+
 NativeNotification parsePluginNotification({
   required String pluginId,
   required String pluginName,
   required dynamic payload,
   required bool canOpenAccount,
   PluginManifest? manifest,
+  PluginDeviceSurfaceAuthorityLookup? activeDeviceAuthority,
 }) {
   if (payload is! Map) throw const FormatException('Invalid notification');
   final rawAction = payload['action'];
@@ -31,7 +35,11 @@ NativeNotification parsePluginNotification({
         id: notificationText(rawAction['id'], 128),
         label: notificationText(rawAction['label'], 40),
         type: NotificationActionType.openPluginSurface,
-        href: resolvePluginSurfaceAction(manifest, rawAction),
+        href: resolvePluginSurfaceAction(
+          manifest,
+          rawAction,
+          activeDeviceAuthority: activeDeviceAuthority,
+        ),
       );
     } else if (type != 'openExternalUrl' &&
         !(type == 'openDecentAccount' && canOpenAccount)) {
@@ -58,7 +66,18 @@ NativeNotification parsePluginNotification({
   );
 }
 
-String resolvePluginSurfaceAction(PluginManifest manifest, Map action) {
+String _checkedPluginSurfaceHref(String href) {
+  if (!isPluginSurfaceHref(href)) {
+    throw const FormatException('Invalid plugin surface action');
+  }
+  return href;
+}
+
+String resolvePluginSurfaceAction(
+  PluginManifest manifest,
+  Map action, {
+  PluginDeviceSurfaceAuthorityLookup? activeDeviceAuthority,
+}) {
   const allowedKeys = {
     'id',
     'label',
@@ -90,19 +109,27 @@ String resolvePluginSurfaceAction(PluginManifest manifest, Map action) {
     if (surfaces.length != 1) {
       throw const FormatException('Undeclared plugin surface');
     }
-    return pluginSurfaceHref(manifest.id, surfaces.single);
+    return _checkedPluginSurfaceHref(
+      pluginSurfaceHref(manifest.id, surfaces.single),
+    );
   }
-  final surfaces = manifest.drivers
-      .expand((driver) => driver.surfaces)
-      .where(matches)
-      .toList();
+  final targetDeviceId = notificationText(deviceId, 256);
+  final authority = activeDeviceAuthority?.call(targetDeviceId);
+  if (authority == null || authority.pluginId != manifest.id) {
+    throw const FormatException('Undeclared plugin device surface');
+  }
+  final surfaces = authority.declaredSurfaces.where(matches).toList();
   if (surfaces.length != 1) {
     throw const FormatException('Undeclared plugin device surface');
   }
-  return PluginDeviceSurfaceAuthority(
-    pluginId: manifest.id,
-    surfaces: [surfaces.single],
-  ).resolve(notificationText(deviceId, 256)).single['href']!;
+  final resolved = authority.resolve(
+    targetDeviceId,
+    available: [surfaces.single.id],
+  );
+  if (resolved.length != 1) {
+    throw const FormatException('Undeclared plugin device surface');
+  }
+  return _checkedPluginSurfaceHref(resolved.single['href']!);
 }
 
 String? pluginSetupReason(

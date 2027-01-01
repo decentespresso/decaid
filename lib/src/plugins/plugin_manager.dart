@@ -3997,6 +3997,19 @@ class PluginManager {
               PluginPermissions.proxyDecentApi,
             ),
             manifest: _plugins[pluginId]?.manifest,
+            activeDeviceAuthority: (deviceId) {
+              if (generation == null ||
+                  _lifecycle != PluginManagerLifecycle.active) {
+                return null;
+              }
+              return deviceService
+                  .activeRegistration(
+                    pluginId: pluginId,
+                    generation: generation,
+                    deviceId: deviceId,
+                  )
+                  ?.surfaceAuthority;
+            },
           );
           await notifications.publish(
             notice,

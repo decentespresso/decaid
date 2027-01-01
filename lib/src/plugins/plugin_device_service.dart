@@ -56,6 +56,21 @@ class PluginDeviceService implements DeviceDiscoveryService {
 
   bool get hasRegistrations => _registrations.isNotEmpty;
 
+  PluginDeviceAdapter? activeRegistration({
+    required String pluginId,
+    required int generation,
+    required String deviceId,
+  }) {
+    for (final entry in _registrations.entries) {
+      if (entry.key.$1 == pluginId &&
+          entry.key.$2 == generation &&
+          entry.value.deviceId == deviceId) {
+        return entry.value;
+      }
+    }
+    return null;
+  }
+
   List<PluginGrinder> get registeredGrinders =>
       List.unmodifiable(_registrations.values.whereType<PluginGrinder>());
 

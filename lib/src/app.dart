@@ -380,8 +380,10 @@ class _MyAppState extends State<MyApp> {
           ?.pushNamed(AccountPage.routeName),
       onOpenPluginSurface: (notice, href) async {
         final context = NavigationService.navigatorKey.currentContext;
-        if (context == null || !context.mounted) return false;
-        return showPluginSurface(
+        if (context == null || !context.mounted) {
+          return PluginSurfaceLaunchOutcome.failed;
+        }
+        return openPluginSurface(
           context,
           Uri.parse(pluginSurfaceOrigin).resolve(href),
           title: notice.sourceName,
@@ -390,6 +392,10 @@ class _MyAppState extends State<MyApp> {
       onReviewMachineControl: (notice) async {
         final context = NavigationService.navigatorKey.currentContext;
         if (context == null || !context.mounted) return;
+        final reviewed = widget.pluginLoaderService.getPluginManifest(
+          notice.sourceId,
+        );
+        if (reviewed == null) return;
         if (await showMachineControlReview(
           context,
           pluginName: notice.sourceName,
@@ -397,6 +403,7 @@ class _MyAppState extends State<MyApp> {
           await widget.pluginLoaderService.setMachineControlGrant(
             notice.sourceId,
             true,
+            reviewedManifest: reviewed,
           );
         }
       },

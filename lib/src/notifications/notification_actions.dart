@@ -3,6 +3,7 @@ import 'package:logging/logging.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../services/update_check_service.dart';
+import '../settings/plugin_surface_sheet.dart';
 import 'native_notification.dart';
 import 'notification_center.dart';
 
@@ -22,7 +23,10 @@ class NotificationActions extends ChangeNotifier with WidgetsBindingObserver {
 
   final NotificationCenter center;
   final VoidCallback onOpenAccount;
-  final Future<bool> Function(NativeNotification notice, String href)?
+  final Future<PluginSurfaceLaunchOutcome> Function(
+    NativeNotification notice,
+    String href,
+  )?
   onOpenPluginSurface;
   final Future<void> Function(NativeNotification notice)?
   onReviewMachineControl;
@@ -55,6 +59,18 @@ class NotificationActions extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  void _resetReturnTrackingFor(NativeNotification notice) {
+    _leftApplication = false;
+    _returnedDuringLaunch = false;
+    _pendingReturns = _pendingReturns
+        .where(
+          (pending) =>
+              pending.$1.notice.key != notice.key &&
+              center.isCurrent(pending.$1),
+        )
+        .toList();
+  }
+
   void _reportReturns() {
     final pending = _pendingReturns;
     _pendingReturns = const [];
@@ -85,11 +101,20 @@ class NotificationActions extends ChangeNotifier with WidgetsBindingObserver {
       } else if (action.type == NotificationActionType.openPluginSurface) {
         final open = onOpenPluginSurface;
         if (open == null) throw StateError('Plugin pages are unavailable');
+        _resetReturnTrackingFor(notice);
         center.reportAction(activation, action, 'activated');
-        if (!await open(notice, action.href!)) {
-          throw StateError('Plugin page could not be opened');
+        final outcome = await open(notice, action.href!);
+        if (_disposed) return;
+        switch (outcome) {
+          case PluginSurfaceLaunchOutcome.failed:
+            throw StateError('Plugin page could not be opened');
+          case PluginSurfaceLaunchOutcome.sheetClosed:
+            center.reportAction(activation, action, 'returned');
+          case PluginSurfaceLaunchOutcome.externalBrowserOpened:
+            if (center.isCurrent(activation)) {
+              _pendingReturns = [..._pendingReturns, (activation, action)];
+            }
         }
-        if (!_disposed) center.reportAction(activation, action, 'returned');
       } else if (action.type == NotificationActionType.reviewMachineControl) {
         await onReviewMachineControl?.call(notice);
       } else if (action.type == NotificationActionType.viewUpdate ||
@@ -102,15 +127,7 @@ class NotificationActions extends ChangeNotifier with WidgetsBindingObserver {
         if (_disposed || !center.isCurrent(activation)) return;
         await activation.binding?.onActivate?.call(action);
       } else {
-        _leftApplication = false;
-        _returnedDuringLaunch = false;
-        _pendingReturns = _pendingReturns
-            .where(
-              (pending) =>
-                  pending.$1.notice.key != notice.key &&
-                  center.isCurrent(pending.$1),
-            )
-            .toList();
+        _resetReturnTrackingFor(notice);
         center.reportAction(activation, action, 'activated');
         final opened = await _launch(action.url!);
         if (!opened) throw StateError('External browser is unavailable');

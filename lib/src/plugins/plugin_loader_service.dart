@@ -317,6 +317,23 @@ class PluginLoaderService {
         );
       }
     }
+    for (final notice in pluginManager.notifications.value) {
+      if (notice.namespace == NotificationNamespace.plugin &&
+          notice.id == machineControlNoticeId &&
+          notice.actions.any(
+            (action) =>
+                action.type == NotificationActionType.reviewMachineControl,
+          ) &&
+          _availablePluginsCache.containsKey(notice.sourceId)) {
+        pluginManager.notifications.bind(
+          notice,
+          NotificationBinding(
+            owner: (machineControlNoticeId, notice.sourceId),
+            isAlive: () => _lifecycle == PluginLoaderLifecycle.active,
+          ),
+        );
+      }
+    }
 
     if (_autoFlowGrantCleared) {
       await _notifyAutoFlowGrantCleared();
@@ -1788,9 +1805,10 @@ class PluginLoaderService {
   /// cannot call either.
   Future<void> setMachineControlGrant(
     String pluginId,
-    bool granted,
-  ) => _withLifecycleAdmission(() {
-    final reviewed = _availablePluginsCache[pluginId];
+    bool granted, {
+    PluginManifest? reviewedManifest,
+  }) => _withLifecycleAdmission(() {
+    final reviewed = reviewedManifest ?? _availablePluginsCache[pluginId];
     return _withPluginMutationLock(
       pluginId,
       () => _withPluginSettingsLock(pluginId, () async {
