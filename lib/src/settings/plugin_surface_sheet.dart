@@ -12,7 +12,7 @@ const pluginSurfaceHandlerName = 'pluginSurface';
 
 final String pluginSurfaceOriginPattern = _escapeRegex(pluginSurfaceOrigin);
 final String pluginSurfaceSubFrameCancelPattern =
-    '^(?!$pluginSurfaceOriginPattern(?:[/?#]|\$)).*\$';
+    '^(?!$pluginSurfaceOriginPattern(?:[/?#]|\$))[\\s\\S]*\$';
 final Set<String> pluginSurfaceOriginAllowList = Set.unmodifiable({
   pluginSurfaceOrigin,
 });
@@ -101,6 +101,10 @@ class _PluginSurfaceSheetState extends State<PluginSurfaceSheet> {
 
   void _handleJavaScriptMessage(List<dynamic> arguments) {
     if (!isPluginSurfaceCloseMessage(arguments)) return;
+    _close();
+  }
+
+  void _close() {
     if (!_closeGuard.take(context)) return;
     Navigator.of(context).pop();
   }
@@ -134,7 +138,7 @@ class _PluginSurfaceSheetState extends State<PluginSurfaceSheet> {
               IconButton(
                 tooltip: context.l10n.close,
                 icon: const Icon(Icons.close),
-                onPressed: () => Navigator.of(context).pop(),
+                onPressed: _close,
               ),
             ],
           ),

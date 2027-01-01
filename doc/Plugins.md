@@ -1876,6 +1876,17 @@ frame. File and content access are disabled. On Linux, where the WebView is a
 no-op, and for **Open in browser**, the page opens in the platform browser with
 `theme` and `lang` but without `embed`.
 
+Plugin HTML responses and embedded plugin requests also receive a host-enforced
+`Content-Security-Policy`: `default-src 'self'`; inline scripts and styles are
+allowed (`'unsafe-inline'`), and images/fonts/media allow `'self'` plus
+`data:`/`blob:` where needed, while `connect-src`, `frame-src`, `form-action`
+and `base-uri` stay same-origin and `object-src` is `'none'`. A plugin's own
+`Content-Security-Policy` header is preserved and intersected with this host
+policy, so plugins can tighten but not loosen it. External CDN scripts, styles,
+fonts, images, frames, forms and `fetch` targets are blocked, as are `eval` and
+`new Function`. This applies both inside the native sheet (`embed=1`) and to
+HTML pages opened via **Open in browser**.
+
 ### The `return` parameter
 
 `return` cannot be assigned to `location` as it arrives, for two reasons.

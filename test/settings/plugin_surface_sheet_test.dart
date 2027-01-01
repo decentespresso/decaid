@@ -122,6 +122,7 @@ void main() {
       'https://localhost:8080/x',
       'data:text/html,<iframe></iframe>',
       'file:///etc/passwd',
+      'https://example.com/\nhttp://localhost:8080/',
     ]) {
       expect(pattern.hasMatch(blocked), isTrue, reason: blocked);
     }
@@ -283,6 +284,57 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(PluginSurfaceSheet), findsNothing);
   });
+
+  testWidgets(
+    'repeated close button activations during dismissal keep the page beneath',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (pageContext) => Scaffold(
+                      body: TextButton(
+                        onPressed: () => showPluginSurface(
+                          pageContext,
+                          surface,
+                          title: 'E64 setup',
+                          useSheet: true,
+                          webView: const Text('page'),
+                        ),
+                        child: const Text('open'),
+                      ),
+                    ),
+                  ),
+                ),
+                child: const Text('base'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('base'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+
+      final closeButton = tester.widget<IconButton>(
+        find.widgetWithIcon(IconButton, Icons.close),
+      );
+      closeButton.onPressed!();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.byType(PluginSurfaceSheet), findsOneWidget);
+      closeButton.onPressed!();
+      await tester.pumpAndSettle();
+
+      expect(find.byType(PluginSurfaceSheet), findsNothing);
+      expect(find.text('open'), findsOneWidget);
+      expect(find.text('base'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('close guard ignores repeated and delayed closes', (
     tester,
