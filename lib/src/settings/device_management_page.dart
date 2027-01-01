@@ -365,14 +365,14 @@ class _DeviceManagementPageState extends State<DeviceManagementPage> {
     if (!widget.deviceController.devices.any(
       (current) => identical(current, device),
     )) {
-      _showSettingsError();
+      _showSurfaceError(role);
       return;
     }
     bool launched = false;
     try {
       final href = _surfaceHrefs(device)[role];
       if (href == null) {
-        _showSettingsError();
+        _showSurfaceError(role);
         return;
       }
       final uri = Uri.parse(_appOrigin).resolve(href);
@@ -382,16 +382,18 @@ class _DeviceManagementPageState extends State<DeviceManagementPage> {
     } catch (_) {
       launched = false;
     }
-    if (mounted && !launched) _showSettingsError();
+    if (mounted && !launched) _showSurfaceError(role);
   }
 
-  void _showSettingsError() {
+  void _showSurfaceError(String role) {
     if (!mounted) return;
+    final message = switch (role) {
+      'diagnostics' => context.l10n.unableToOpenDeviceDiagnostics,
+      _ => context.l10n.unableToOpenDeviceSettings,
+    };
     ScaffoldMessenger.of(context)
       ..clearSnackBars()
-      ..showSnackBar(
-        SnackBar(content: Text(context.l10n.unableToOpenDeviceSettings)),
-      );
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   void _showSavedSnackbar() {

@@ -4735,6 +4735,10 @@
   "@unableToOpenDeviceSettings": {
     "description": "Not in the DE1 translation sheet; zh and zh_Hant need native review."
   },
+  "unableToOpenDeviceDiagnostics": "Unable to open device diagnostics.",
+  "@unableToOpenDeviceDiagnostics": {
+    "description": "Not in the DE1 translation sheet; zh and zh_Hant need native review."
+  },
   "preferenceSavedTakesEffectOnNextApp": "Preference saved. Takes effect on next app start.",
   "@preferenceSavedTakesEffectOnNextApp": {
     "description": "Not in the DE1 translation sheet; zh and zh_Hant need native review."

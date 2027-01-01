@@ -5965,6 +5965,12 @@ abstract class AppLocalizations {
   /// Not in the DE1 translation sheet; zh and zh_Hant need native review.
   ///
   /// In en, this message translates to:
+  /// **'Unable to open device diagnostics.'**
+  String get unableToOpenDeviceDiagnostics;
+
+  /// Not in the DE1 translation sheet; zh and zh_Hant need native review.
+  ///
+  /// In en, this message translates to:
   /// **'Preference saved. Takes effect on next app start.'**
   String get preferenceSavedTakesEffectOnNextApp;
 

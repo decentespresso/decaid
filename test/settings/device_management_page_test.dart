@@ -770,6 +770,7 @@ void main() {
     await tester.tap(find.byTooltip('Device settings'));
     await tester.pump();
     expect(find.text('Unable to open device settings.'), findsOneWidget);
+    expect(find.text('Unable to open device diagnostics.'), findsNothing);
     ScaffoldMessenger.of(tester.element(find.byType(DeviceManagementPage)))
         .removeCurrentSnackBar();
     await tester.pumpAndSettle();
@@ -778,6 +779,58 @@ void main() {
     await tester.tap(find.byTooltip('Device settings'));
     await tester.pump();
     expect(find.text('Unable to open device settings.'), findsOneWidget);
+    expect(find.text('Unable to open device diagnostics.'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    controller.dispose();
+    service.dispose();
+  });
+
+  testWidgets('diagnostics-only launch failures show a diagnostics error', (
+    tester,
+  ) async {
+    final service = PluginDeviceService();
+    final controller = DeviceController([service]);
+    await controller.initialize();
+    final settings = SettingsController(MockSettingsService());
+    await settings.loadSettings();
+    await registerSettingsDevice(
+      service,
+      handle: 'one',
+      type: PluginDriverType.scale,
+      role: 'diagnostics',
+    );
+    var throwOnLaunch = false;
+    await tester.pumpWidget(
+      ShadApp(
+        home: ScaffoldMessenger(
+          child: DeviceManagementPage(
+            settingsController: settings,
+            deviceController: controller,
+            isPluginRuntimeActive: (id) => id == 'test.plugin',
+            settingsLauncher: (_) async {
+              if (throwOnLaunch) throw StateError('browser unavailable');
+              return false;
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byTooltip('Device settings'), findsNothing);
+    expect(find.byTooltip('Device diagnostics'), findsOneWidget);
+    await tester.tap(find.byTooltip('Device diagnostics'));
+    await tester.pump();
+    expect(find.text('Unable to open device diagnostics.'), findsOneWidget);
+    expect(find.text('Unable to open device settings.'), findsNothing);
+    ScaffoldMessenger.of(tester.element(find.byType(DeviceManagementPage)))
+        .removeCurrentSnackBar();
+    await tester.pumpAndSettle();
+    expect(find.text('Unable to open device diagnostics.'), findsNothing);
+    throwOnLaunch = true;
+    await tester.tap(find.byTooltip('Device diagnostics'));
+    await tester.pump();
+    expect(find.text('Unable to open device diagnostics.'), findsOneWidget);
+    expect(find.text('Unable to open device settings.'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     controller.dispose();
     service.dispose();

@@ -973,6 +973,7 @@
   "deviceSettings": "裝置設定",
   "deviceDiagnostics": "裝置診斷",
   "unableToOpenDeviceSettings": "無法開啟裝置設定。",
+  "unableToOpenDeviceDiagnostics": "無法開啟裝置診斷。",
   "preferenceSavedTakesEffectOnNextApp": "偏好已儲存。下次啟動應用程式時生效。",
   "looksUpThePublishedDe1StableFirmware": "查詢已發布的 DE1 正式版韌體。不會讀取您的咖啡機，也無法安裝韌體。",
   "checkingForPublishedFirmware2": "正在檢查已發布的韌體",
