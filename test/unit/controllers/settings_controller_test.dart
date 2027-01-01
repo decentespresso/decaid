@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reaprime/main.dart';
 import 'package:reaprime/src/plugins/plugin_loader_service.dart';
@@ -94,6 +96,14 @@ class _SpySettingsService implements SettingsService {
 
   @override
   Future<List<String>> allowedHostNames() async => const [];
+
+  @override
+  Future<bool> keepServiceRunningBatteryExemptionRequested() async => false;
+
+  @override
+  Future<void> setKeepServiceRunningBatteryExemptionRequested(
+    bool value,
+  ) async {}
 
   @override
   dynamic noSuchMethod(Invocation invocation) {
@@ -642,6 +652,173 @@ void main() {
       expect(spy.calls, ['optIn:true', 'optIn:true']);
     });
   });
+
+  group('keep-service-running exemptions', () {
+    test(
+      'serializes enable and disable across a delayed preference write',
+      () async {
+        final service = _DelayedKeepServiceRunningSettingsService();
+        final controller = SettingsController(service);
+        addTearDown(controller.dispose);
+        await controller.loadSettings();
+        final notifications = <bool>[];
+        controller.addListener(
+          () => notifications.add(controller.keepServiceRunning),
+        );
+
+        final enable = controller.setKeepServiceRunning(true);
+        await service.firstKeepServiceRunningWriteStarted.future;
+        final disable = controller.setKeepServiceRunning(false);
+        expect(controller.keepServiceRunning, isFalse);
+        service.firstKeepServiceRunningWriteRelease.complete();
+        await Future.wait([enable, disable]);
+
+        expect(service.keepServiceRunningWriteValues, [true, false]);
+        expect(controller.keepServiceRunning, isFalse);
+        expect(await service.keepServiceRunning(), isFalse);
+        expect(notifications, [true, false]);
+      },
+    );
+
+    test(
+      'a failed enable preserves retryability and does not block the queue',
+      () async {
+        final service = _DelayedKeepServiceRunningSettingsService()
+          ..failFirstKeepServiceRunningWrite = true;
+        final controller = SettingsController(service);
+        addTearDown(controller.dispose);
+        await controller.loadSettings();
+
+        final enable = expectLater(
+          controller.setKeepServiceRunning(true),
+          throwsStateError,
+        );
+        await service.firstKeepServiceRunningWriteStarted.future;
+        final disable = controller.setKeepServiceRunning(false);
+        service.firstKeepServiceRunningWriteRelease.complete();
+        await Future.wait([enable, disable]);
+
+        expect(service.keepServiceRunningWriteValues, [true]);
+        expect(controller.keepServiceRunning, isFalse);
+        expect(await service.keepServiceRunning(), isFalse);
+
+        await controller.setKeepServiceRunning(true);
+        expect(service.keepServiceRunningWriteValues, [true, true]);
+        expect(controller.keepServiceRunning, isTrue);
+        expect(await service.keepServiceRunning(), isTrue);
+      },
+    );
+
+    test(
+      'overlapping exemption claims persist once and only one caller wins',
+      () async {
+        final service = _DelayedKeepServiceRunningSettingsService();
+        final controller = SettingsController(service);
+        addTearDown(controller.dispose);
+        await controller.loadSettings();
+
+        final first = controller
+            .claimKeepServiceRunningBatteryExemptionPrompt();
+        final second = controller
+            .claimKeepServiceRunningBatteryExemptionPrompt();
+        expect(await second, isFalse);
+        await service.flagWriteStarted.future;
+        expect(service.flagWriteValues, [true]);
+        expect(controller.keepServiceRunningBatteryExemptionRequested, isFalse);
+        expect(
+          await service.keepServiceRunningBatteryExemptionRequested(),
+          isFalse,
+        );
+
+        service.flagWriteRelease.complete();
+        expect(await first, isTrue);
+        expect(controller.keepServiceRunningBatteryExemptionRequested, isTrue);
+        expect(
+          await service.keepServiceRunningBatteryExemptionRequested(),
+          isTrue,
+        );
+        expect(
+          await controller.claimKeepServiceRunningBatteryExemptionPrompt(),
+          isFalse,
+        );
+        expect(service.flagWriteValues, [true]);
+      },
+    );
+
+    test('a failed exemption persist releases the claim for retry', () async {
+      final service = _DelayedKeepServiceRunningSettingsService()
+        ..failFirstFlagWrite = true;
+      final controller = SettingsController(service);
+      addTearDown(controller.dispose);
+      await controller.loadSettings();
+
+      final failure = expectLater(
+        controller.claimKeepServiceRunningBatteryExemptionPrompt(),
+        throwsStateError,
+      );
+      await service.flagWriteStarted.future;
+      service.flagWriteRelease.complete();
+      await failure;
+
+      expect(controller.keepServiceRunningBatteryExemptionRequested, isFalse);
+      expect(
+        await service.keepServiceRunningBatteryExemptionRequested(),
+        isFalse,
+      );
+      expect(service.flagWriteValues, [true]);
+
+      expect(
+        await controller.claimKeepServiceRunningBatteryExemptionPrompt(),
+        isTrue,
+      );
+      expect(service.flagWriteValues, [true, true]);
+      expect(controller.keepServiceRunningBatteryExemptionRequested, isTrue);
+      expect(
+        await service.keepServiceRunningBatteryExemptionRequested(),
+        isTrue,
+      );
+    });
+  });
+}
+
+class _DelayedKeepServiceRunningSettingsService extends MockSettingsService {
+  final firstKeepServiceRunningWriteStarted = Completer<void>();
+  final firstKeepServiceRunningWriteRelease = Completer<void>();
+  final List<bool> keepServiceRunningWriteValues = [];
+  bool failFirstKeepServiceRunningWrite = false;
+
+  final flagWriteStarted = Completer<void>();
+  final flagWriteRelease = Completer<void>();
+  final List<bool> flagWriteValues = [];
+  bool failFirstFlagWrite = false;
+
+  @override
+  Future<void> setKeepServiceRunning(bool value) async {
+    keepServiceRunningWriteValues.add(value);
+    if (keepServiceRunningWriteValues.length == 1) {
+      firstKeepServiceRunningWriteStarted.complete();
+      await firstKeepServiceRunningWriteRelease.future;
+      if (failFirstKeepServiceRunningWrite) {
+        throw StateError('simulated delayed keep-service write failure');
+      }
+    }
+    await super.setKeepServiceRunning(value);
+  }
+
+  @override
+  Future<void> setKeepServiceRunningBatteryExemptionRequested(
+    bool value,
+  ) async {
+    flagWriteValues.add(value);
+    if (flagWriteValues.length == 1) {
+      flagWriteStarted.complete();
+      await flagWriteRelease.future;
+      if (failFirstFlagWrite) {
+        throw StateError('simulated delayed exemption write failure');
+      }
+    }
+    await super.setKeepServiceRunningBatteryExemptionRequested(value);
+  }
 }
 
 class _ShotUploadSpy extends MockSettingsService {

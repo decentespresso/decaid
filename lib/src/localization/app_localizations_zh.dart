@@ -2763,6 +2763,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get keepAwakeFor => '保持唤醒时长';
 
   @override
+  String get keepServiceRunning => '让 Decaid 继续在后台运行';
+
+  @override
+  String get keepServiceRunningDescription => '在机器关闭时保持 API、插件和集成可用；会使用常驻通知。';
+
+  @override
   String get maximumIs720Minutes12Hours => '最长 720 分钟（12 小时）';
 
   @override
@@ -7033,6 +7039,12 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
 
   @override
   String get keepAwakeFor => '保持喚醒時長';
+
+  @override
+  String get keepServiceRunning => '讓 Decaid 繼續在背景執行';
+
+  @override
+  String get keepServiceRunningDescription => '在機器關閉時保持 API、外掛與整合可用；會使用常駐通知。';
 
   @override
   String get maximumIs720Minutes12Hours => '最長 720 分鐘（12 小時）';

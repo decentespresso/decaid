@@ -49,6 +49,8 @@ class MockSettingsService extends SettingsService {
   String _rememberedDevices = '[]';
   bool _lowBatteryBrightnessLimit = false;
   bool _keepAwake = true;
+  bool _keepServiceRunning = false;
+  bool _keepServiceRunningBatteryExemptionRequested = false;
   bool _onboardingCompleted = true;
   bool _onboardingReplayRequested = false;
   int onboardingReplayRequestWrites = 0;
@@ -285,6 +287,27 @@ class MockSettingsService extends SettingsService {
   Future<bool> keepAwake() async => _keepAwake;
   @override
   Future<void> setKeepAwake(bool value) async => _keepAwake = value;
+  int keepServiceRunningWrites = 0;
+  bool failKeepServiceRunningWrite = false;
+
+  @override
+  Future<bool> keepServiceRunning() async => _keepServiceRunning;
+  @override
+  Future<void> setKeepServiceRunning(bool value) async {
+    keepServiceRunningWrites++;
+    if (failKeepServiceRunningWrite) {
+      throw StateError('simulated keep-service-running write failure');
+    }
+    _keepServiceRunning = value;
+  }
+
+  @override
+  Future<bool> keepServiceRunningBatteryExemptionRequested() async =>
+      _keepServiceRunningBatteryExemptionRequested;
+  @override
+  Future<void> setKeepServiceRunningBatteryExemptionRequested(
+    bool value,
+  ) async => _keepServiceRunningBatteryExemptionRequested = value;
   @override
   Future<bool> onboardingCompleted() async => _onboardingCompleted;
   @override

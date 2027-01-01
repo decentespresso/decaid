@@ -2903,6 +2903,13 @@ class AppLocalizationsDe extends AppLocalizations {
   String get keepAwakeFor => 'Keep awake for';
 
   @override
+  String get keepServiceRunning => 'Keep Decaid running in the background';
+
+  @override
+  String get keepServiceRunningDescription =>
+      'Keeps the API, plugins and integrations available while the machine is off; uses a persistent notification.';
+
+  @override
   String get maximumIs720Minutes12Hours => 'Maximum is 720 minutes (12 hours)';
 
   @override
