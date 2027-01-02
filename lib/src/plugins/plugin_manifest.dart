@@ -4,6 +4,7 @@ import 'package:reaprime/src/util/safe_path.dart';
 
 import 'plugin_ble_matcher.dart';
 import 'plugin_compatibility.dart';
+import 'plugin_discovery.dart';
 
 List<String> parsePluginEnumValues(String key, dynamic schema) {
   if (schema is! Map || schema['type'] != 'enum') return const [];
@@ -287,6 +288,7 @@ class PluginManifest {
   final List<PluginDriverDeclaration> drivers;
   final Map<String, dynamic> settings;
   final PluginApi? api;
+  final List<PluginMdnsDeclaration> mdnsDiscovery;
 
   PluginManifest({
     required this.id,
@@ -300,6 +302,7 @@ class PluginManifest {
     this.drivers = const [],
     required this.settings,
     required this.api,
+    this.mdnsDiscovery = const [],
   });
 
   factory PluginManifest.fromJson(Map<String, dynamic> json) {
@@ -338,6 +341,7 @@ class PluginManifest {
       drivers: drivers,
       settings: settings,
       api: api,
+      mdnsDiscovery: parsePluginDiscovery(json['discovery']),
     );
   }
 
@@ -354,6 +358,10 @@ class PluginManifest {
       'drivers': drivers.map((driver) => driver.toJson()).toList(),
       'settings': settings,
       'api': api?.toJson(),
+      if (mdnsDiscovery.isNotEmpty)
+        'discovery': {
+          'mdns': mdnsDiscovery.map((entry) => entry.toJson()).toList(),
+        },
     };
   }
 }
@@ -372,6 +380,7 @@ enum PluginPermissions {
   networkWebsocket('network.websocket'),
   networkTcp('network.tcp'),
   networkTls('network.tls'),
+  networkDiscovery('network.discovery'),
   transportBle('transport.ble'),
   manageExtensions('manage.extensions');
 

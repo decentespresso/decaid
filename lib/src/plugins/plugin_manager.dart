@@ -27,6 +27,7 @@ import 'plugin_ble_service.dart';
 import 'plugin_ble_session.dart';
 import 'plugin_decent_proxy_bridge.dart';
 import 'plugin_device_service.dart';
+import 'plugin_discovery.dart';
 import 'plugin_local_api_bridge.dart';
 import 'plugin_runtime.dart';
 import 'plugin_transport_service.dart';
@@ -46,7 +47,7 @@ const _c11FaultCallerSettlesBackend = bool.fromEnvironment(
   'C11_FAULT_CALLER_SETTLES_BACKEND',
 );
 
-enum _PendingOpKind { fetch, pluginHttp, decentProxy, localApi }
+enum _PendingOpKind { fetch, pluginHttp, decentProxy, localApi, discovery }
 
 /// Notice id the host uses to ask the user for a plugin's machine-control
 /// grant.
@@ -132,6 +133,25 @@ class _PendingDeviceInvocation {
   final Timer? timer;
   final bool cleanupWindow;
   final HostOperationLease? admissionLease;
+}
+
+final class _ActiveDiscoveryBrowse {
+  _ActiveDiscoveryBrowse({required this.pluginId, required this.session});
+
+  final String pluginId;
+  final PluginMdnsBrowseSession session;
+  bool cancelled = false;
+  bool completed = false;
+}
+
+final class _DiscoveryTimedOut {
+  const _DiscoveryTimedOut();
+}
+
+final class _DiscoveryFailure {
+  const _DiscoveryFailure(this.error);
+
+  final Object error;
 }
 
 class _TimedOutDeviceInvocation {
@@ -239,6 +259,9 @@ class PluginManager {
   bool Function(String pluginId) machineControlGranted = _noMachineControl;
   final Duration decentProxyTimeout;
   final Duration localApiTimeout;
+  final PluginMdnsBrowser? mdnsBrowser;
+  final PluginMdnsBrowseStarter mdnsBrowseStarter;
+  final Map<String, _ActiveDiscoveryBrowse> _activeDiscovery = {};
   final Duration transportCloseTimeout;
   final Duration deviceInvocationTimeout;
   final PluginDeviceService deviceService;
@@ -294,6 +317,7 @@ class PluginManager {
   Set<String> get pendingDeviceInvocationIds =>
       Set.unmodifiable(_pendingDeviceInvocations.keys);
   int get activePendingOperationCount => _pendingOps.length;
+  int get activeDiscoveryCount => _activeDiscovery.length;
   int get activePluginStorageOperationCount => _pluginStorageOperations.values
       .fold(0, (count, operations) => count + operations.length);
   bool get hasRegisteredPluginDevices => deviceService.hasRegistrations;
@@ -331,6 +355,8 @@ class PluginManager {
     this.hostApiPort = _noHostApi,
     this.decentProxyTimeout = const Duration(seconds: 30),
     this.localApiTimeout = const Duration(seconds: 60),
+    this.mdnsBrowser,
+    PluginMdnsBrowseStarter? mdnsBrowseStarter,
     JavascriptRuntime Function()? createJsRuntime,
     @visibleForTesting this.debugPrepareRealm,
     @visibleForTesting this.debugAllowInjectedRuntimeDirectStateUpdate = false,
@@ -343,7 +369,8 @@ class PluginManager {
     PluginBleRegistry? bleRegistry,
     StorageOperationCoordinator? storageCoordinator,
     DeviceOperationAdmission? admission,
-  }) : notifications = notifications ?? NotificationCenter(),
+  }) : mdnsBrowseStarter = mdnsBrowseStarter ?? startBonsoirMdnsBrowse,
+       notifications = notifications ?? NotificationCenter(),
        storageCoordinator = storageCoordinator ?? StorageOperationCoordinator(),
        admission = admission ?? DeviceOperationAdmission(),
        _createJsRuntime =
@@ -511,6 +538,14 @@ class PluginManager {
         } catch (_) {}
       }
       _pendingOps.clear();
+      // Manager disposal is terminal: release any still-unresolved discovery
+      // observation resources before dropping their records.
+      for (final active in _activeDiscovery.values.toList()) {
+        try {
+          await active.session.abandon();
+        } catch (_) {}
+      }
+      _activeDiscovery.clear();
       _httpClient?.close(force: true);
       _httpClient = null;
       _plugins.clear();
@@ -1157,6 +1192,32 @@ class PluginManager {
           return __wrapDecentProxyPromise(promise);
         }
 
+        function __discoveryBrowse(pluginId, generation, bridgeToken, options) {
+          const requestId = "__discovery_" + __decentProxyNonce + "_" + (++__decentProxySeq);
+          const promise = new __NativePromise((resolve, reject) => {
+            const pendingByPlugin = __pendingDecentProxyByPlugin(pluginId);
+            __mapSet(pendingByPlugin, requestId, { generation: generation, resolve: resolve, reject: reject });
+            try {
+              __sendHostMessage({
+                pluginId: pluginId,
+                generation: generation,
+                bridgeToken: bridgeToken,
+                type: "discoveryBrowse",
+                requestId: requestId,
+                options: options
+              });
+            } catch (e) {
+              __mapDelete(pendingByPlugin, requestId);
+              reject(e);
+            }
+          });
+          return __wrapDecentProxyPromise(
+            __nativeReflectApply(__nativePromiseThen, promise, [
+              (response) => response.services
+            ])
+          );
+        }
+
         function __completeDecentProxyRequest(pluginId, requestId, response) {
           const pendingByPlugin = __mapGet(__pendingDecentProxyRequests, pluginId);
           if (!pendingByPlugin) return;
@@ -1197,6 +1258,7 @@ class PluginManager {
         __pinGlobal("__reaprimePluginBridge", __nativeFreeze({
           decentProxy: __decentProxy,
           localApi: __localApi,
+          discoveryBrowse: __discoveryBrowse,
           completeDecentProxyRequest: __completeDecentProxyRequest,
           cancelForPlugin: __cancelDecentProxyRequestsForPlugin,
           cancelAll: __cancelAllDecentProxyRequests
@@ -1901,6 +1963,10 @@ class PluginManager {
       }
       if (type == 'localApi') {
         await _handleLocalApiMessage(pluginId, msg);
+        return;
+      }
+      if (type == 'discoveryBrowse') {
+        await _handleDiscoveryMessage(pluginId, msg);
         return;
       }
       if (!_isCurrentPluginMessage(pluginId, msg) && !retiringStorageWrite) {
@@ -3616,7 +3682,16 @@ class PluginManager {
             );
           },
           transport: transport,
-          devices: devices
+          devices: devices,
+          discovery: Object.freeze({
+            browse: (options = {}) =>
+              globalThis.__reaprimePluginBridge.discoveryBrowse(
+                pluginId,
+                pluginGeneration,
+                pluginBridgeToken,
+                options
+              )
+          })
         };
         
         // Inject and evaluate the plugin code
@@ -3796,6 +3871,7 @@ class PluginManager {
     }
 
     attempt(() => _rejectOpsForPlugin(pluginId));
+    attempt(() => _cancelTimersForPlugin(pluginId, pluginBridgeToken));
     attempt(() {
       _realmOf(pluginId, retiringGeneration)?.evaluate('''
         globalThis.__cancelFetchesForBridgeToken(
@@ -3815,7 +3891,12 @@ class PluginManager {
         );
       ''');
     });
-    attempt(() => _cancelTimersForPlugin(pluginId, pluginBridgeToken));
+    try {
+      await _cancelActiveDiscoveryForPlugin(pluginId);
+    } catch (error, stackTrace) {
+      firstError ??= error;
+      firstStackTrace ??= stackTrace;
+    }
     attempt(
       () => _rejectDeviceInvocations(
         pluginId,
@@ -4153,13 +4234,18 @@ class PluginManager {
     }
   }
 
-  void cancelAllOperations() {
+  /// Cancels pending operations and attempts to cancel active discoveries.
+  ///
+  /// A discovery whose shutdown cannot be confirmed stays tracked and keeps
+  /// blocking replacement browsing until its shutdown is confirmed.
+  Future<void> cancelAllOperations() {
     _ensureActive();
-    unawaited(
-      _cancelAllOperations().catchError((Object error, StackTrace stackTrace) {
-        _log.warning('cancelAllOperations failed', error, stackTrace);
-      }),
-    );
+    return _cancelAllOperations().catchError((
+      Object error,
+      StackTrace stackTrace,
+    ) {
+      _log.warning('cancelAllOperations failed', error, stackTrace);
+    });
   }
 
   Future<void> _cancelAllOperations() async {
@@ -4180,13 +4266,14 @@ class PluginManager {
         _completeOp(op, error: 'manager disposal');
       });
     }
-    attempt(() {
-      _httpClient?.close(force: true);
-      _httpClient = null;
-    });
+    for (final record in _timers.values) {
+      record.timer.cancel();
+    }
+    _timers.clear();
     for (final realm in _realms.values.toList()) {
       attempt(() {
         realm.evaluate('''
+          globalThis.__cancelAllTimers();
           globalThis.__cancelAllFetches("manager disposal");
           globalThis.__reaprimePluginBridge.cancelAll("manager disposal");
           globalThis.__rejectAllTransportPending("manager disposal");
@@ -4196,15 +4283,18 @@ class PluginManager {
         ''');
       });
     }
-    for (final record in _timers.values) {
-      record.timer.cancel();
+    for (final active in _activeDiscovery.values.toList()) {
+      try {
+        await _cancelDiscoveryBrowse(active);
+      } catch (error, stackTrace) {
+        firstError ??= error;
+        firstStackTrace ??= stackTrace;
+      }
     }
-    _timers.clear();
-    for (final realm in _realms.values.toList()) {
-      attempt(() {
-        realm.evaluate('globalThis.__cancelAllTimers();');
-      });
-    }
+    attempt(() {
+      _httpClient?.close(force: true);
+      _httpClient = null;
+    });
     try {
       await _transportService.dispose();
     } catch (error, stackTrace) {
@@ -4304,7 +4394,9 @@ class PluginManager {
         } else {
           completer.complete(result);
         }
-      case _PendingOpKind.decentProxy || _PendingOpKind.localApi:
+      case _PendingOpKind.decentProxy ||
+          _PendingOpKind.localApi ||
+          _PendingOpKind.discovery:
         _realmOf(op.pluginId, op.generation)?.evaluate(
           'globalThis.__reaprimePluginBridge.completeDecentProxyRequest('
           '${jsonEncode(op.pluginId)}, ${jsonEncode(op.requestId)}, '
@@ -4406,6 +4498,223 @@ class PluginManager {
     } catch (e) {
       _completeOp(op, error: e.toString());
     }
+  }
+
+  PluginMdnsBrowseSession _startDiscoveryBrowse(
+    PluginDiscoveryRequest request,
+    bool Function(String name) accepts,
+  ) {
+    final legacy = mdnsBrowser;
+    if (legacy != null) {
+      return PluginMdnsFutureBrowse(
+        legacy(request.serviceType, request.timeout, accepts),
+      );
+    }
+    return mdnsBrowseStarter(request.serviceType, request.timeout, accepts);
+  }
+
+  Future<void> _cancelDiscoveryBrowse(_ActiveDiscoveryBrowse active) async {
+    active.cancelled = true;
+    await active.session.cancel();
+    if (!active.session.shutdownConfirmed) {
+      throw StateError('Discovery shutdown was not confirmed');
+    }
+    if (identical(_activeDiscovery[active.pluginId], active)) {
+      _activeDiscovery.remove(active.pluginId);
+    }
+  }
+
+  Future<void> _cancelActiveDiscoveryForPlugin(String pluginId) async {
+    final active = _activeDiscovery[pluginId];
+    if (active == null) return;
+    await _cancelDiscoveryBrowse(active);
+  }
+
+  Future<void> _handleDiscoveryMessage(
+    String pluginId,
+    Map<String, dynamic> msg,
+  ) async {
+    final requestId = msg['requestId'] as String?;
+    if (requestId == null) {
+      _log.warning('Discovery message from $pluginId missing requestId');
+      return;
+    }
+    final generation = msg['generation'] is num
+        ? (msg['generation'] as num).toInt()
+        : 0;
+    final op = _PendingOp(
+      kind: _PendingOpKind.discovery,
+      pluginId: pluginId,
+      generation: generation,
+      requestId: requestId,
+    );
+    if (_pendingOps.containsKey(op.key)) {
+      _log.warning('Discovery message from $pluginId reuses a request id');
+      return;
+    }
+    _pendingOps[op.key] = op;
+
+    final bridgeToken = msg['bridgeToken'];
+    if (bridgeToken != _realms[pluginId]?.bridgeToken) {
+      _log.warning('Discovery message from $pluginId has invalid token');
+      _completeOp(op, error: 'Invalid plugin discovery caller');
+      return;
+    }
+    if (generation != _pluginGenerations[pluginId] ||
+        _plugins[pluginId]?.isAlive != true) {
+      _completeOp(op, error: 'Plugin generation changed');
+      return;
+    }
+    if (_isRestrictedGeneration(pluginId, generation)) {
+      _completeOp(op, error: 'restore-triggered action is restricted');
+      return;
+    }
+    final runtime = _plugins[pluginId];
+    if (runtime == null ||
+        !_hasPermission(pluginId, PluginPermissions.networkDiscovery)) {
+      _completeOp(
+        op,
+        error: 'host.discovery requires the network.discovery permission',
+        errorCode: 'permission',
+      );
+      return;
+    }
+    final PluginDiscoveryRequest request;
+    try {
+      request = resolvePluginDiscoveryRequest(
+        runtime.manifest.mdnsDiscovery,
+        msg['options'],
+      );
+    } on FormatException catch (e) {
+      _completeOp(op, error: e.message, errorCode: 'validation');
+      return;
+    }
+    final existingDiscovery = _activeDiscovery[pluginId];
+    if (existingDiscovery != null) {
+      // A still-running browse stays busy without being cancelled by a
+      // competitor. A settled or cancelled browse may retain unresolved
+      // teardown that must be released or retried before starting another.
+      final finished =
+          existingDiscovery.cancelled || existingDiscovery.completed;
+      if (finished) {
+        if (!existingDiscovery.session.shutdownConfirmed) {
+          try {
+            await _cancelDiscoveryBrowse(existingDiscovery);
+          } catch (_) {}
+        }
+        if (existingDiscovery.session.shutdownConfirmed &&
+            identical(_activeDiscovery[pluginId], existingDiscovery)) {
+          _activeDiscovery.remove(pluginId);
+        }
+      }
+      if (_activeDiscovery.containsKey(pluginId)) {
+        _completeOp(
+          op,
+          error: 'A discovery browse is already running',
+          errorCode: 'busy',
+        );
+        return;
+      }
+    }
+    // The previous teardown wait above yields to unload, cancelAllOperations,
+    // dispose and reload. Recheck every ownership condition immediately
+    // before starting a native browse that cleanup would no longer reach.
+    final stillCurrent =
+        _lifecycle == PluginManagerLifecycle.active &&
+        identical(_pendingOps[op.key], op) &&
+        _pluginGenerations[pluginId] == generation &&
+        _realms[pluginId]?.bridgeToken == bridgeToken &&
+        identical(_plugins[pluginId], runtime) &&
+        runtime.isAlive &&
+        !_isRestrictedGeneration(pluginId, generation);
+    if (!stillCurrent) {
+      _completeOp(op, error: 'Discovery cancelled');
+      return;
+    }
+    bool accepts(String name) =>
+        pluginDiscoveryNameMatches(name, request.namePrefixes);
+    final PluginMdnsBrowseSession session;
+    try {
+      session = _startDiscoveryBrowse(request, accepts);
+    } catch (e) {
+      _completeOp(op, error: 'Discovery failed: $e');
+      return;
+    }
+    final active = _ActiveDiscoveryBrowse(pluginId: pluginId, session: session);
+    _activeDiscovery[pluginId] = active;
+    final timeoutCompleter = Completer<void>();
+    // Allow the session's bounded native-stop confirmation to finish before
+    // imposing the manager timeout, so a normal browse can still return its
+    // collected results when shutdown confirmation is delayed.
+    final timer = Timer(request.timeout + session.shutdownTimeoutGrace, () {
+      if (!timeoutCompleter.isCompleted) timeoutCompleter.complete();
+    });
+    final outcome = await Future.any<Object?>([
+      session.result.then<Object?>(
+        (services) => services,
+        onError: (Object error, StackTrace _) => _DiscoveryFailure(error),
+      ),
+      timeoutCompleter.future.then<Object?>((_) => const _DiscoveryTimedOut()),
+    ]);
+    timer.cancel();
+    void releaseActive() {
+      if (identical(_activeDiscovery[pluginId], active)) {
+        _activeDiscovery.remove(pluginId);
+      }
+    }
+
+    if (outcome is _DiscoveryTimedOut) {
+      active.completed = true;
+      try {
+        await _cancelDiscoveryBrowse(active);
+      } catch (error) {
+        _log.warning(
+          'Discovery timeout shutdown was not confirmed for $pluginId: $error',
+        );
+      }
+      _completeOp(op, error: 'Discovery timed out');
+      return;
+    }
+    if (outcome is _DiscoveryFailure) {
+      if (session.shutdownConfirmed) {
+        releaseActive();
+      } else {
+        active.completed = true;
+        try {
+          await _cancelDiscoveryBrowse(active);
+        } catch (_) {}
+      }
+      final error = outcome.error;
+      if (error is PluginDiscoveryTimeoutException) {
+        _completeOp(op, error: 'Discovery timed out');
+      } else if (error is PluginDiscoveryCancelledException) {
+        _completeOp(op, error: 'Discovery cancelled');
+      } else {
+        _completeOp(op, error: 'Discovery failed: $error');
+      }
+      return;
+    }
+    if (!session.shutdownConfirmed) {
+      active.completed = true;
+      _completeOp(op, error: 'Discovery shutdown was not confirmed');
+      return;
+    }
+    releaseActive();
+    if (active.cancelled) {
+      _completeOp(op, error: 'Discovery cancelled');
+      return;
+    }
+    final services = outcome as List<PluginMdnsService>;
+    _completeOp(
+      op,
+      result: {
+        'services': services
+            .where((service) => accepts(service.name))
+            .take(maxPluginDiscoveryResults)
+            .map((service) => service.toJson())
+            .toList(),
+      },
+    );
   }
 
   Future<void> _handleLocalApiMessage(

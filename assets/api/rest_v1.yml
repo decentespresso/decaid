@@ -10659,7 +10659,7 @@ components:
           type: array
           items:
             type: string
-            enum: [log, api, emit, notifications, pluginStorage, events.machine, events.shots, events.workflow, proxy.decent_api, proxy.decent_api.write, network.websocket, network.tcp, network.tls, transport.ble, manage.extensions]
+            enum: [log, api, emit, notifications, pluginStorage, events.machine, events.shots, events.workflow, proxy.decent_api, proxy.decent_api.write, network.websocket, network.tcp, network.tls, network.discovery, transport.ble, manage.extensions]
         drivers:
           type: array
           maxItems: 8
@@ -10784,6 +10784,34 @@ components:
                 enum: ['websocket', 'http']
               data:
                 type: object
+        discovery:
+          type: object
+          description: >
+            Optional local-network discovery declarations for `host.discovery`;
+            browsing requires the `network.discovery` permission. Other keys
+            under `discovery` are ignored for forward compatibility.
+          properties:
+            mdns:
+              type: array
+              minItems: 1
+              maxItems: 8
+              description: >
+                DNS-SD service types the plugin may browse, each scoped to a
+                non-blank name prefix. Service types and names are matched
+                case-insensitively.
+              items:
+                type: object
+                additionalProperties: false
+                required: [type, namePrefix]
+                properties:
+                  type:
+                    type: string
+                    pattern: '^_[A-Za-z0-9][A-Za-z0-9-]{0,62}\._(tcp|udp)$'
+                  namePrefix:
+                    type: string
+                    minLength: 1
+                    maxLength: 63
+                    pattern: '\S'
         loaded:
           type: boolean
           description: Whether the plugin is currently loaded
