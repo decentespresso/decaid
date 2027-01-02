@@ -217,6 +217,10 @@ abstract interface class PluginMdnsBrowseSession {
   /// Whether native browsing resources are confirmed stopped.
   bool get shutdownConfirmed;
 
+  /// Extra time the manager should allow after the requested browse timeout
+  /// for bounded native shutdown confirmation.
+  Duration get shutdownTimeoutGrace;
+
   Future<void> cancel();
 
   /// Releases observation resources when the owner abandons this session.
@@ -261,6 +265,9 @@ class PluginMdnsFutureBrowse implements PluginMdnsBrowseSession {
   bool get shutdownConfirmed => true;
 
   @override
+  Duration get shutdownTimeoutGrace => const Duration(seconds: 1);
+
+  @override
   Future<void> cancel() async {
     if (!_result.isCompleted) {
       _result.completeError(const PluginDiscoveryCancelledException());
@@ -277,8 +284,17 @@ class PluginMdnsFutureBrowse implements PluginMdnsBrowseSession {
 PluginMdnsBrowseSession startBonsoirMdnsBrowse(
   String serviceType,
   Duration timeout,
-  bool Function(String name) accepts,
-) => _BonsoirMdnsBrowse(serviceType, timeout, accepts);
+  bool Function(String name) accepts, {
+  bool? stopAckConfirmsAfterTimeout,
+  Duration? stopTimeout,
+}) => _BonsoirMdnsBrowse(
+  serviceType,
+  timeout,
+  accepts,
+  stopAckConfirmsAfterTimeout:
+      stopAckConfirmsAfterTimeout ?? (Platform.isMacOS || Platform.isIOS),
+  stopTimeout: stopTimeout ?? pluginDiscoveryStopTimeout,
+);
 
 Future<List<PluginMdnsService>> browseMdnsWithBonsoir(
   String serviceType,
@@ -301,14 +317,25 @@ class _PrunedResolutionTombstones {
 }
 
 class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
-  _BonsoirMdnsBrowse(String serviceType, this.timeout, this.accepts)
-    : serviceType = serviceType.toLowerCase() {
+  _BonsoirMdnsBrowse(
+    String serviceType,
+    this.timeout,
+    this.accepts, {
+    required this.stopAckConfirmsAfterTimeout,
+    required this.stopTimeout,
+  }) : serviceType = serviceType.toLowerCase() {
     _result = _run();
   }
 
   final String serviceType;
   final Duration timeout;
   final bool Function(String name) accepts;
+  // bonsoir_darwin's dispose() only cancels the browser in .setup/.ready.
+  // A permission-denied browser can sit in .waiting and never emit stopped,
+  // even though stop() acknowledged disposal, so Apple relies on a bounded
+  // fallback instead of holding the plugin busy forever.
+  final bool stopAckConfirmsAfterTimeout;
+  final Duration stopTimeout;
   late final Future<List<PluginMdnsService>> _result;
   final Completer<void> _timerDone = Completer<void>();
   final Completer<Object> _abort = Completer<Object>();
@@ -318,6 +345,9 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
   Future<void>? _cancelSubscriptionOperation;
   Timer? _timer;
   Future<void>? _stopOperation;
+  bool _stopAcknowledged = false;
+  Timer? _stopConfirmationFallback;
+  Completer<void>? _stopAckSignal;
   Completer<void>? _nativeStopSignal;
   bool _nativeStopped = false;
   bool _streamClosed = false;
@@ -336,6 +366,11 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
 
   @override
   Future<List<PluginMdnsService>> get result => _result;
+
+  @override
+  Duration get shutdownTimeoutGrace =>
+      (stopAckConfirmsAfterTimeout ? stopTimeout * 2 : stopTimeout) +
+      const Duration(seconds: 1);
 
   @override
   bool get shutdownConfirmed => _shutdownConfirmed;
@@ -389,8 +424,32 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
     if (signal != null && !signal.isCompleted) signal.complete();
   }
 
+  void _cancelStopConfirmationFallback() {
+    _stopConfirmationFallback?.cancel();
+    _stopConfirmationFallback = null;
+  }
+
+  bool _tryConfirmAcknowledgedStop() {
+    if (!stopAckConfirmsAfterTimeout ||
+        !_stopAcknowledged ||
+        _abandoned ||
+        _nativeStopped ||
+        _shutdownConfirmed ||
+        _streamClosed ||
+        _nativeStopError != null ||
+        _terminalStreamError != null) {
+      return false;
+    }
+    _cancelStopConfirmationFallback();
+    _nativeStopped = true;
+    _shutdownConfirmed = true;
+    _notifyNativeStopChanged();
+    return true;
+  }
+
   void _handleNativeStopped() {
     if (_abandoned || _shutdownConfirmed) return;
+    _cancelStopConfirmationFallback();
     _nativeStopped = true;
     _notifyNativeStopChanged();
   }
@@ -442,15 +501,30 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
     }
     var stop = _stopOperation;
     if (stop == null) {
+      _cancelStopConfirmationFallback();
       _stopFailure = null;
       _stopFailureStack = null;
       _nativeStopError = null;
       _nativeStopErrorStack = null;
       final signal = _nativeStopSignal = Completer<void>();
+      final ackSignal = _stopAckSignal = Completer<void>();
+      _stopAcknowledged = false;
       final ack = Future<void>.sync(discovery.stop);
       stop = _stopOperation = () async {
         await ack;
+        _stopAcknowledged = true;
+        if (!ackSignal.isCompleted) ackSignal.complete();
         if (_abandoned) throw const PluginDiscoveryCancelledException();
+        if (stopAckConfirmsAfterTimeout) {
+          // bonsoir_darwin can acknowledge dispose while NWBrowser is in
+          // .waiting and never emit a stopped event. Start the bounded
+          // confirmation window as soon as ownership was acknowledged.
+          _cancelStopConfirmationFallback();
+          _stopConfirmationFallback = Timer(stopTimeout, () {
+            _stopConfirmationFallback = null;
+            _tryConfirmAcknowledgedStop();
+          });
+        }
         while (!_nativeStopped) {
           if (_abandoned) throw const PluginDiscoveryCancelledException();
           final failure = _nativeStopError ?? _terminalStreamError;
@@ -474,9 +548,24 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
       }();
     }
     try {
-      await stop.timeout(pluginDiscoveryStopTimeout);
+      if (stopAckConfirmsAfterTimeout) {
+        // Bound the acknowledgement wait, then let the post-ack fallback timer
+        // bound the remaining confirmation window. A late acknowledgement must
+        // still receive its full bounded window before fallback confirmation.
+        if (!_stopAcknowledged) {
+          final ackSignal = _stopAckSignal;
+          if (ackSignal == null) {
+            throw StateError('Discovery stop acknowledgement was not tracked');
+          }
+          await Future.any<void>([ackSignal.future, stop]).timeout(stopTimeout);
+        }
+        await stop;
+      } else {
+        await stop.timeout(stopTimeout);
+      }
       if (_abandoned) throw const PluginDiscoveryCancelledException();
       _shutdownConfirmed = true;
+      _cancelStopConfirmationFallback();
       _stopOperation = null;
       _nativeStopSignal = null;
       _stopFailure = null;
@@ -494,6 +583,7 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
           stop.then(
             (_) async {
               if (_abandoned) {
+                _cancelStopConfirmationFallback();
                 if (identical(_stopOperation, stop)) {
                   _stopOperation = null;
                   _nativeStopSignal = null;
@@ -502,9 +592,11 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
                 return;
               }
               _shutdownConfirmed = true;
+              _cancelStopConfirmationFallback();
               if (identical(_stopOperation, stop)) {
                 _stopOperation = null;
                 _nativeStopSignal = null;
+                _stopAckSignal = null;
               }
               _stopFailure = null;
               _stopFailureStack = null;
@@ -514,6 +606,7 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
             },
             onError: (Object error, StackTrace stackTrace) {
               if (identical(_stopOperation, stop)) {
+                _cancelStopConfirmationFallback();
                 _stopOperation = null;
                 _nativeStopSignal = null;
               }
@@ -524,6 +617,7 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
         );
       } else if (identical(_stopOperation, stop)) {
         // A rejected stop may be retried by a later cancel attempt.
+        _cancelStopConfirmationFallback();
         _stopOperation = null;
         _nativeStopSignal = null;
       }
@@ -588,12 +682,14 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
         return;
       }
       final pending = pendingTxtUpdates.remove(service.name);
+      // A complete update that arrived while resolution was in flight is at
+      // least as fresh as the resolver outcome. Never let the older outcome
+      // overwrite that endpoint or its TXT record.
+      if (resolved.containsKey(service.name)) return;
       final effective = pending == null
           ? service
-          : service.copyWith(attributes: {...pending, ...service.attributes});
-      if (resolved.containsKey(service.name)) {
-        resolved[service.name] = effective;
-      } else if (activeResolveNames.contains(service.name) ||
+          : service.copyWith(attributes: Map.of(pending));
+      if (activeResolveNames.contains(service.name) ||
           occupiedSlots() < maxPluginDiscoveryResults) {
         resolved[service.name] = effective;
       }
@@ -607,12 +703,11 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
       final complete = _isCompleteMdnsService(update);
       if (existing != null) {
         if (complete) {
-          resolved[name] = update.copyWith(
-            attributes: {...existing.attributes, ...update.attributes},
-          );
+          pendingTxtUpdates.remove(name);
+          resolved[name] = update;
         } else {
           resolved[name] = existing.copyWith(
-            attributes: {...existing.attributes, ...update.attributes},
+            attributes: Map.of(update.attributes),
           );
         }
         return;
@@ -623,13 +718,12 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
         }
         return;
       }
-      final pending = pendingTxtUpdates.remove(name);
-      final effective = pending == null
-          ? update
-          : update.copyWith(attributes: {...pending, ...update.attributes});
+      // Complete updates carry the full current endpoint and TXT record, so
+      // discard any older TXT-only snapshot instead of merging deleted keys.
+      pendingTxtUpdates.remove(name);
       if (activeResolveNames.contains(name) ||
           occupiedSlots() < maxPluginDiscoveryResults) {
-        resolved[name] = effective;
+        resolved[name] = update;
       }
     }
 
@@ -772,7 +866,12 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
       } else if (attempt.released && consumeSentinelTombstone()) {
         freedNativeSlot = true;
       }
+      final wasReleased = attempt.released;
       attempt.released = true;
+      // Only a failed live attempt owns the pending TXT metadata. A late
+      // rejection from an older released attempt must not clear metadata for
+      // a newer same-name resolution queued behind its tombstone.
+      if (!wasReleased) pendingTxtUpdates.remove(attempt.name);
       resolveFinished(attempt.name);
       updateResolutionStateCount();
       if (freedNativeSlot && !_closed && !resolutionAborted) {
@@ -811,6 +910,7 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
           if (attempt != null) {
             rejectAttempt(attempt);
           } else {
+            pendingTxtUpdates.remove(name);
             resolveFinished(name);
           }
           continue;
@@ -827,6 +927,7 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
               if (attempt != null) {
                 rejectAttempt(attempt);
               } else {
+                pendingTxtUpdates.remove(name);
                 resolveFinished(name);
               }
             },
@@ -868,6 +969,7 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
                 break;
               }
               lostResolveNames.remove(name);
+              pendingTxtUpdates.remove(name);
               updateResolutionStateCount();
               activeResolveNames.add(name);
               pendingResolves.add(event.service);
@@ -886,7 +988,9 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
                 }
               } else {
                 final consumedTombstone = takeReleasedTombstone(name);
-                if (!wasLost && !consumedTombstone) {
+                if (!wasLost &&
+                    !consumedTombstone &&
+                    !resolved.containsKey(name)) {
                   retainResolved(event.service);
                 }
                 if (consumedTombstone && !_closed && !resolutionAborted) {
@@ -904,9 +1008,13 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
                   entry.count--;
                   if (entry.count > 0) nativeAttempts.addFirst(entry);
                 } else if (entry is _NativeResolutionAttempt) {
+                  // liveCount == 0 means this entry was already released by
+                  // Lost; its pending TXT metadata was cleared then and a
+                  // newer same-name attempt may own pendingTxtUpdates now.
                   if (entry.released) {
                     releasedAttemptCount--;
                   } else {
+                    pendingTxtUpdates.remove(entry.name);
                     resolveFinished(entry.name);
                   }
                 }
@@ -916,6 +1024,7 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
                 final entry = nativeAttempts.removeFirst();
                 if (entry is _NativeResolutionAttempt && !entry.released) {
                   updateResolutionStateCount();
+                  pendingTxtUpdates.remove(entry.name);
                   resolveFinished(entry.name);
                 } else {
                   updateResolutionStateCount();
@@ -923,6 +1032,7 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
               } else {
                 resolutionAborted = true;
                 pendingResolves.clear();
+                pendingTxtUpdates.clear();
                 _abortWith(
                   StateError('Ambiguous plugin discovery resolution failure'),
                 );
@@ -1008,7 +1118,7 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
       }
       throw TimeoutException(
         'Discovery shutdown was not confirmed',
-        pluginDiscoveryStopTimeout,
+        stopTimeout,
       );
     }
     await _cancelSubscription();
@@ -1018,6 +1128,7 @@ class _BonsoirMdnsBrowse implements PluginMdnsBrowseSession {
   Future<void> abandon() async {
     _abandoned = true;
     _cancelled = true;
+    _cancelStopConfirmationFallback();
     _abortWith(const PluginDiscoveryCancelledException());
     await _cancelSubscription();
     _notifyNativeStopChanged();

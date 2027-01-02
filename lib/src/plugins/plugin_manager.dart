@@ -4643,7 +4643,10 @@ class PluginManager {
     final active = _ActiveDiscoveryBrowse(pluginId: pluginId, session: session);
     _activeDiscovery[pluginId] = active;
     final timeoutCompleter = Completer<void>();
-    final timer = Timer(request.timeout + const Duration(seconds: 1), () {
+    // Allow the session's bounded native-stop confirmation to finish before
+    // imposing the manager timeout, so a normal browse can still return its
+    // collected results when shutdown confirmation is delayed.
+    final timer = Timer(request.timeout + session.shutdownTimeoutGrace, () {
       if (!timeoutCompleter.isCompleted) timeoutCompleter.complete();
     });
     final outcome = await Future.any<Object?>([
